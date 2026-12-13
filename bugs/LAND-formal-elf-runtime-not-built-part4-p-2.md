@@ -1,9 +1,9 @@
-# Land: should finished branch bug-suite-test-regression-param-callee-u land?
+# Land: should finished branch bug-formal-elf-runtime-not-built-part4-p-2 land?
 
-**Branch:** `work/bug-suite-test-regression-param-callee-u` (task `bug-suite-test-regression-param-callee-u`; its tip is also saved as `refs/archive/work/bug-suite-test-regression-param-callee-u`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-11 02:23:03
-**Original work:** Fix the bug (the stale pin `test_regression_param_callee_unpack_spread.py`, red since `307bacb04`) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with 
-**Original claims:** the stale-pin bug above (claim name not recorded here)
+**Branch:** `work/bug-formal-elf-runtime-not-built-part4-p-2` (task `bug-formal-elf-runtime-not-built-part4-p-2`; its tip is also saved as `refs/archive/work/bug-formal-elf-runtime-not-built-part4-p-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 92 behind it; task started 2026-12-11 11:57:42
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-elf-runtime-not-built-part4-p, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted t
+**Original claims:** bug:FORMAL_elf_runtime_not_built-part4-part2-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 02:38:34: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-11 02:23:03)
-  Branch: work/bug-suite-test-regression-param-callee-u
-  Conflicting files: see `git merge master`
+- 2026-12-11 12:10:50: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 92 behind it; task started 2026-12-11 11:57:42)
+  Branch: work/bug-formal-elf-runtime-not-built-part4-p-2
+  Conflicting files: bugs/OPEN_WORK.md
