@@ -1820,6 +1820,59 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
+def test_the_seq2_nested_merge_witness_is_registered():
+    """`TestTheNestedMergeWalkTypechecks` is the kernel witness that the seq2
+    nested-merge walk typechecks, dead stack-floor guard included. It was
+    green and run by NOTHING - the bridge file was a run-by-hand formal suite
+    - so a regression in the dead-guard closer (`_emit_dead_arm` in
+    `formal/arm64_proof_gen.py`) had no gate job to turn red. The job that
+    runs it landed as `formal-nested-walk`; an earlier registration attempt
+    named it `formal-nested-merge-walk` and never landed, so this pins the
+    name that is actually in the registry. The generic estate check cannot
+    catch this row vanishing: the bridge file matches the formal family
+    rule in `_DECLARED_BY_RULE`, so deleting the row would silently return
+    the file to the run-by-hand excuse with every generic check still
+    green. This pin therefore asserts the row itself: registered, runs that
+    one class, in `proofs`, waits for `prooflib`, carries no
+    `expect=`/`disabled=` marker, and is sized `small` from its measured
+    peak with the debt pointer its memwhy owes. The generic ratchet,
+    bucket and estate checks stay the authority for every other property;
+    this one exists so the row cannot quietly vanish again.
+    """
+    name = 'formal-nested-walk'
+    spec = suite.REGISTRY.get(name)
+    check('nested-merge witness: the job is registered', spec is not None,
+          f'{name} is not in tools/suite.py, so no gate job runs '
+          f'TestTheNestedMergeWalkTypechecks and the bridge file falls '
+          f'back to its family excuse')
+    if spec is None:
+        return
+    cmd = [str(c) for c in (getattr(spec, 'cmd', None) or [])]
+    check('nested-merge witness: it runs the seq2 class',
+          'test_formal_eval_eq_mojo_bridge.py' in cmd
+          and 'TestTheNestedMergeWalkTypechecks' in cmd,
+          f'cmd={cmd}')
+    check('nested-merge witness: it is in the proofs bucket',
+          name in suite.expand_bucket('proofs'),
+          f'buckets holding it: '
+          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
+    check('nested-merge witness: it waits for prooflib',
+          'prooflib' in (getattr(spec, 'deps', ()) or ()),
+          f'deps={getattr(spec, "deps", ())}')
+    check('nested-merge witness: no expect=/disabled= marker on a green job',
+          not getattr(spec, 'expect', '') and not suite.is_disabled(spec),
+          f"expect={getattr(spec, 'expect', '')!r} "
+          f"disabled={getattr(spec, 'disabled', '')!r}")
+    check('nested-merge witness: sized small from its measured peak, with '
+          'the debt pointer',
+          suite.memclass_for(spec) == 'small'
+          and suite.MEM_DEBT_DOC in (getattr(spec, 'memwhy', '') or '')
+          and suite.measured_peak(name) is not None,
+          f"mem={suite.memclass_for(spec)}, "
+          f"memwhy={getattr(spec, 'memwhy', '')!r}, "
+          f'peak={suite.measured_peak(name)}')
+
+
 def test_every_job_is_reserved_before_it_starts():
     """Every kind of job — cmd, mem, make, and each fanout item — reserves
     before it starts, and the sum of live reservations never exceeds the
@@ -7929,7 +7982,8 @@ def main():
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
-               test_formal_sys_is_registered_to_run):
+               test_formal_sys_is_registered_to_run,
+               test_the_seq2_nested_merge_witness_is_registered):
         fn()
     print()
     print(f'Results: {PASSES} passed, {len(FAILURES)} failed')
