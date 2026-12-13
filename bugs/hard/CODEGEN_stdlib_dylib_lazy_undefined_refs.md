@@ -219,7 +219,7 @@ Not a part:
   evidence` (the same error `std/simd.mojo` gives at 2247). A module that
   falls back to source is the dylib's documented, accepted state; making ffi
   compile is a diagnostics/elaboration bug (see the `lacking evidence` note in
-  `bugs/hard/DIAGNOSTICS_missing_validation_modular.md` and
+  the diagnostics missing-validation work (fixed 2026-12-13) and
   `test_binding_deferral_diagnostic.py`), not this doc's name-resolution work.
 - The Array/Deque/List `__getitem__` entries in the old bare-dunder list are
   gone after part 3; the in-flight

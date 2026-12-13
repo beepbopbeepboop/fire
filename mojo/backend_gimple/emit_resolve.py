@@ -1858,7 +1858,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     # neither on the search path nor importable as Python is a genuine
     # missing module: modular rejects it at compile time
     # (`error: unable to locate module 'X'`), and so do we (2026-11-09,
-    # bugs/hard/DIAGNOSTICS_missing_validation_modular.md). `loc` is None for
+    # the diagnostics missing-validation work). `loc` is None for
     # a compiler-synthesized name (a `from X import Y` joined candidate, a
     # link-inline module), which is not an import site and must not raise.
     if isinstance(loc, str) and ':' in loc:
