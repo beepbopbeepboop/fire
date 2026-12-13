@@ -5,4 +5,4 @@ sizes = [1024]
 seed = 12648430
 ops_per_rep = "size"
 [mode]
-note = "inputs masked to 53 bits; sequential sum so IEEE bits match; checksum = trunc(sum)"
+note = "inputs masked to 53 bits; sequential sum so IEEE bits match; checksum = trunc(sum). Typed UInt64/Float64 spelling (signed-bit constants as index_sum): lowers to get_int_fast + (double) cast + libm sqrt, no boxing."
