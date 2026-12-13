@@ -1,0 +1,190 @@
+SPLIT: GIR_selfhost_worklist-part2-part1-part1, GIR_selfhost_worklist-part2-part1-part2, GIR_selfhost_worklist-part2-part1-part3
+
+# GIR self-host worklist part 2 part 1: the unknown-arity `*args` pair in `lower_call_args`
+
+Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
+`object is not subscriptable`, and the worklist names the one-pair path of `lower_call_args` as the
+next suspect. That path has three SPREAD arms — tuple-slots, list/tuple-literal, and unknown-arity
+— plus a pointer-deref arm (`f(*p)` for a Mojo pointer, `emit_calls.py:13157-13161`) that
+`funcs/28` does not use, and the `**` family (part 4). This part takes the arm the worklist names:
+a single `*x` whose arity is not statically known (a list/tuple variable), the arm that appends
+the pass-through pair `out.append((_st, _sv))` at
+`mojo/backend_gimple/emit_calls.py:13197`.
+
+The other arms are separate parts and must not be touched here:
+`GIR_selfhost_worklist-part2-part2.md` (list-LITERAL spreads, `emit_calls.py:13184-13193`),
+`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`) and
+`GIR_selfhost_worklist-part2-part4.md` (the `**dict` binder, `emit_calls.py:331`).
+
+## Goal
+
+Make `add3(*args)` with `args` a list variable of unknown arity compile and run under the
+self-hosted compiler with CPython's stdout and exit code, by fixing (or clearing) the pair that
+`lower_call_args` builds at `emit_calls.py:13197` and that the spread consumer
+`_expand_sole_spread_into_fixed_slots` reads back.
+
+## Measured (2026-12-10, this worktree)
+
+- The reference path is already correct and is the oracle:
+  `python3 fire.py run tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` exits 0 and its
+  output is `diff`-clean against `python3` on the same file. The single-shape probe
+  (`args = [1, 2, 3]; print(add3(*args))`) is also `SAME` under `fire.py run`.
+- The emitted C for the arm, from one module compile
+  (`gimple_codegen.compile_to_gimple(src, do_imports=False)` on
+  `mojo/backend_gimple/emit_calls.py`; 0.5 GB peak, 20 s, 487,384 lines — cheap enough to repeat):
+  the pair is a `mojo_list_new()` tuple with kinds `"pi"`, appended to `out` with
+  `mojo_list_append_kinded(out, <pair>, 'l', 'l')`; the consumer then reads element `i` with
+  `mojo_list_get_untyped(arg_pairs, i)` and subscripts that WORD
+  (`mojo_word_subscript(word, 0)` / `(word, 1)`, source lines 13359-13360).
+- `mojo_word_subscript` (`runtime/fire_runtime.c:13857`) raises exactly
+  `object is not subscriptable` for a word that is not a box of a subscriptable kind, a lazy
+  range, a registered list/bytes, a registered dict read with a str key, or a str. So the
+  worklist's message names a word that reached a `mojo_word_subscript` read and was none of those;
+  in the spread path the only such reads are the pair reads at source lines 13359-13360 (part 4
+  owns the `_kwp[0]` read at 13353).
+- There is no self-hosted binary in this worktree and none in `SELFHOST_OUT`; building one is
+  ~15 min / ~10 GB (`tools/selfhost_probe.py`), which is an integrator job for a light worker.
+- The earlier `_kwp is not None` failure of the same class is already fixed (commit fca35dff2,
+  `_has_kwp`); this part is the remaining pass-through pair only.
+
+## Acceptance
+
+- The arm's program and `tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` are OK under the
+  self-hosted binary (probe verdict OK, exit 0, CPython's output), once parts 2, 3 and 4 cover
+  their arms too.
+- The doc records which value was being subscripted and why it was not a live pair — measured on
+  the binary (a print of the pair word's runtime kind at the read, or an lldb breakpoint on
+  `mojo_word_subscript`), not guessed.
+- Reference behaviour is unchanged: `fire.py run` on the arm's program and on `funcs/28` still
+  prints CPython's output.
+
+## Done when
+
+New test `test_gir_selfhost_worklist_part2_part1.py` (added by this part). It writes the arm's
+program (`def add3(a, b, c)`, `args = [1, 2, 3]`, `print(add3(*args))`) into a scratch directory,
+asserts `python3 fire.py run` on it equals `python3` on it, and then runs
+`tools/selfhost_probe.py probe <SELFHOST_OUT> <program>` and asserts the verdict is OK. It FAILS
+(does not skip) when `SELFHOST_OUT` is unset, so an unbuilt binary cannot read as a pass.
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part1.py
+
+The self-hosted half costs seconds per run; the one ~15-minute build behind `SELFHOST_OUT` is the
+integrator's, exactly as for `test_selfhost.py`.
+
+## Notes
+
+- Measure before changing anything: reproduce the arm on the binary, then print the pair word and
+  its kind at the consumer's read. The fix belongs where the pair is built or read, in
+  `lower_call_args`/its consumer — not a `funcs/28` special case.
+- `arg_pairs` is a `MojoList *` of pairs; a pair is `(ctype, value)`. If the word at element `i` is
+  not the pair, find who wrote that slot: this arm (13197), the slots/literal arms (parts 2/3), the
+  pointer-deref arm (13159-13161, unused by `funcs/28`) or the `**` branch (part 4).
+- Do not add a second pair representation beside the existing one; if a typed carry is needed,
+  reuse `_tuple_elem_value`'s accessor choice rather than inventing a parallel reader.
+
+## Status (2026-12-13, respawn a20cc round): consumer defects fixed and measured on the reference compiler; binary verdict still open
+
+Measured this round (no binary at round start; build queued, see below):
+
+- **Reference compiler battery** (~60 unknown-arity shapes through `fire.py build` + run vs
+  CPython; interpreter agreed with CPython on every shape). The basic arm
+  (`add3(*args)`, positional-around-spread, two spreads, param/return/slice/loop-built
+  spreads, str/float/list/object elements at top level) was already correct compiled.
+  The defects were in this arm's CONSUMER, `_expand_sole_spread_into_fixed_slots`, and the
+  `*args`-callee binder it delegates to (`_bind_spread_vararg_call`):
+  a None/bool element spread into a tagged-word parameter arrived as the bare word 0/1
+  (`mojo_list_get_int` slot reads strip the box `mojo_args_extend_word` packed);
+  a short spread bound a typed zero and a long spread dropped its surplus where CPython
+  raises `TypeError`; the same typed-zero fallback in the binder for `g(*[])` against
+  `def g(a, *xs)`.
+- **Producer/consumer pair agreement re-measured in the emitted C** of
+  `mojo/backend_gimple/emit_calls.py` (`compile_to_gimple`, `do_imports=False`): the
+  pass-through pair is `mojo_list_new()` + `append_str`/`append_word` kinds `"pi"`,
+  appended `mojo_list_append_kinded(out, <pair>, 'l', 'l')`; the consumer reads
+  `mojo_list_get_untyped_keep_none(arg_pairs, i)` and subscripts that word, so a healthy
+  pair (bare list pointer from a kind-`'l'` slot) subscript reads fine. The side tests in
+  this function also lower soundly: `_slots` is tested against the boxed-None word
+  (`mojo_box_word(mojo_box_none()) == 0`, and a dict miss boxes to that same 0);
+  `_bound_d`/`_bound_x` get the combined null-or-None-box test; `_kwp` is gated by the
+  `_has_kwp` flag (fca35dff2) and `_kwnames` by `mojo_truthy_word`. So the mojoc43
+  `object is not subscriptable` on this arm is NOT reproduced by the static shape today —
+  the `_has_kwp` fix already in tree is the likely clearance. The runtime word kind on
+  the binary is still unmeasured (build below).
+- **Evidence-rule clarification (measured, not a spread defect):** an UNtagged parameter
+  (no annotation, no default, no literal call site, no body conflict — `show3` used only
+  via `str()`) loses None/bool kinds on a direct `show3(xs[0], xs[1], xs[2])` call
+  exactly as on `show3(*xs)` (both print `0|0|1`). Spread/direct parity is the invariant;
+  the fix below makes tagged parameters agree across the two call shapes, which is what
+  the written-out call already did.
+
+Landed (`mojo/backend_gimple/emit_calls.py`, `emit_infra.py`, `runtime/fire_runtime.{c,h}`,
+`mojo/middle/rt_sigs.py` regenerated):
+
+- `_expand_sole_spread_into_fixed_slots`: a tagged-word parameter's slot now reads
+  `mojo_list_get_boxed_tagged` (and its `**`-dict read goes through the existing
+  `_read_dict_slot_into(boxed=...)`), the slot is `_word_mark_tagged`, and a bool/None
+  DEFAULT fills tagged (`_spread_default_value` / `mojo_box_none`). Tagged-ness is read
+  from `_param_box_names` ∪ `_param_box_defaults` by parameter name (presence tests into
+  typed locals; a copy, never the table's own set). Plain int/pointer slots keep the
+  `mojo_list_get_int` read, so arithmetic callees never receive a box pointer.
+- Runtime arity: a required slot the packed list does not reach raises CPython's
+  missing-required `TypeError` (per-slot static message via the new
+  `_spread_missing_message`, names from `_callee_slot_layout`); surplus elements against
+  a DEFINED fixed-arity callee (layout known, no `*args` slot) raise through the new
+  runtime helper `mojo_raise_too_many_positional` (CPython's exact pluralisation).
+  Unlaid-out callees keep the old surplus-drop.
+- `_bind_spread_vararg_call`: the same tagged read for tagged parameters (name-table
+  lookup, plus the bool-default case it already had), the dict read now passes the full
+  `_boxed_slot`, and the no-element/no-default branch raises missing-required when no
+  `**` dict is present.
+- `_box_param_call_args` (emit_infra): an omitted-argument slot that already holds a
+  tagged word (a spread expansion put it there) is recorded in
+  `_tagged_call_arg_vals` so `_emit_call` does not `mojo_unbox_plain` it back to 0.
+
+Verified this round: the Done-when test (below) — reference half 3/3, compiler half
+18/18 shapes match CPython. `test_gir_selfhost_worklist_part2_part4.py` — reference and
+compiler halves pass (28/28 shapes; its self-hosted half fails unset, by its spec).
+`python3 tools/suite.py stdlib` exits 0 (`stdlib-syntax` ok, 2.4 GB peak;
+`stdlib-dylib` DISABLED by its bug-doc switch, not run). The sibling static tests
+(`..._part1_part2.py`, `..._part1_part3.py`) initially caught a real self-host hazard in
+the first cut of this fix (a destructure-copied `_slot_names` refused when
+`emit_calls.py` is itself compiled); restructured to the subscript pattern
+`_bind_star_callee_spread` uses, after which both pass — their consumer-read patterns
+also had to follow master's 2026-12-12 keep-None subscript read (281bd6938:
+`mojo_list_get_untyped_keep_none` + `mojo_word_untyped_from_keep`), stale since before
+this round and unrelated to this fix; both tests now accept both spellings.
+
+Still open (the doc is NOT deleted):
+
+1. **The self-hosted binary verdict** — the doc's core acceptance and the runtime
+   subscripted-word reading. A build from this branch was queued under
+   `tools/memslot.py --gb 30` into `build/selfhost-a20cc/` (log in
+   `build/selfhost-a20cc/build.log`; still queued behind other lanes' 30 GB builds when
+   this round committed — the waiter was left running, and admission reads the tree as
+   landed). Next step: `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part1.py`, plus `probe` on
+   `tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` once parts 2/3/4 confirm
+   their arms on the same binary.
+2. **Method calls**: `obj.m(*args)` with `args` a list variable never expands in
+   `_lower_struct_method_call`'s ordinary path (`_repack_method_call_spread_args` only
+   fires for hardcoded `_func_kwargs_slot` methods) — measured: the list itself binds as
+   parameter 0 / as the sole `*args` element. Fix site: emit_methods ordinary path,
+   reusing this consumer with the method's non-self parameter types.
+3. **Builtin `print(*args)` / `len(*args)`**: measured printing/binding the list itself
+   (`print(*[1, 2, 3])` literal works via the elem arm; the unknown-arity variable does
+   not reach `_expand_sole_spread_into_fixed_slots` with usable `expected_params`).
+4. **Bytes-variable spread** (`pair2(*b"ab" var)`): `fire.py build` fails in gcc
+   ("aggregate value used where an integer was expected") — a bytes-iteration lowering
+   shape outside this arm's list/tuple scope.
+5. **Binder `**` corners (part4 family, untouched here):** a required `*args`-callee
+   parameter supplied only by the `**` dict reads the typed zero, and a leftover key in
+   that dict is dropped instead of `mojo_raise_unexpected_keyword` (both measured:
+   `g(*[7], **{"b": 1})` against `def g(a, *xs)` printed `7|0`).
+
+Done when (unchanged): `test_gir_selfhost_worklist_part2_part1.py` (landed this round).
+It writes the arm's program plus the family shapes, asserts `fire.py run` equals
+CPython (reference half) and `fire.py build` + run equals CPython (compiler half), then
+runs `tools/selfhost_probe.py probe <SELFHOST_OUT>` on PROGRAMS and asserts rc=0 and
+`identical`. It FAILS (does not skip) when `SELFHOST_OUT` is unset.
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part1.py

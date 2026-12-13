@@ -3384,15 +3384,6 @@ int64_t mojo_box_none(void)
     return none_word;
 }
 
-/* A container pointer word headed for a box-holding local (`box_word_value`'s
- * container arm). A callee returning `dict | None` as its container type
- * spells None as NULL; the local answers `is None` by the BOX's kind
- * (`mojo_word_is_none`), for which the bare word 0 is not None. */
-int64_t mojo_box_none_if_null(int64_t v)
-{
-    return v ? v : mojo_box_none();
-}
-
 /* Append a TAGGED word (see mojo_box_from_bool / mojo_box_from_double) to a list
  * under the kind it carries, so the list's per-slot kinds render it right: a
  * float box appends a double, a bool box a bool, a str box or a live heap
@@ -7578,15 +7569,6 @@ int mojo_cstr_cmp(char *a, char *b)
  * so the word side is always last and each operand order calls this once. */
 int mojo_cstr_cmp_word(char *s, int64_t w)
 {
-    /* A BOX (the tagged word a None/mixed-kind local holds) arrives here raw
-     * from the sites whose static slot type is that word: its PAYLOAD is the
-     * value being compared. A str box's payload is the char*, an int box's is
-     * the byte code, and a None box's is 0, which the byte-code guard below
-     * already answers "not equal". Without this the box ADDRESS was read as
-     * the string, so `c == in_str` never matched after `in_str = c` stored the
-     * box, `fire_compiler.py`'s `_split_on_separators` never left its quoted
-     * state, and the `;` inside a single-quoted string was not split. */
-    if (w && mojo_is_boxed(w)) w = mojo_box_word(w);
     if ((intptr_t)s < 65536) return 1;      /* a NULL/None string: never equal */
     if (w > 0 && w < 256)
         return (s[0] == (char)w && s[1] == '\0') ? 0 : 1;
@@ -18295,6 +18277,19 @@ void mojo_raise_unexpected_keyword(char *fname, MojoDict *left) {
     snprintf(msg, sizeof msg, "%s() got an unexpected keyword argument '%s'",
              fname, _slot_key(&left->slots[order[0]]));
     free(order);
+    mojo_raise_type_error(msg);
+}
+
+/* Surplus positionals against a fixed-arity callee, for the spread whose
+ * length is a run-time fact (a variable `*args` container packed by
+ * `_expand_sole_spread_into_fixed_slots`): raises CPython's
+ * `TypeError: f() takes N positional argument(s) but M was/were given`.
+ * The caller tests the packed length first; `given` is that length. */
+void mojo_raise_too_many_positional(char *fname, int64_t expected, int64_t given) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s() takes %lld positional argument%s but %lld %s given",
+             fname, (long long)expected, expected == 1 ? "" : "s",
+             (long long)given, given == 1 ? "was" : "were");
     mojo_raise_type_error(msg);
 }
 
@@ -29059,106 +29054,6 @@ void mojo_gen_cm_exit_exc(int64_t w)
      * generator handled/suppressed the exception. If it set pending, that's
      * the exception to propagate (possibly the same one re-raised). */
     ((void (*)(void *))sg->destroy)(h);
-}
-
-/* `__enter__` for a context manager reached as an untyped WORD (a dynamic
- * call's result, a container-stored manager): dispatch on the word's
- * runtime class tag through the class table, the ordinary-path analogue
- * of the coroutine body's tag dispatch. A registered generator handle
- * delegates to `mojo_gen_cm_enter` unchanged. (contextlib inner part15:
- * `with managed(21)` over a dyn-call result previously bound the raw
- * word and never called __enter__ at all.) */
-int64_t mojo_dyn_cm_enter(int64_t w)
-{
-    if (_gen_handle_peek(w)) return mojo_gen_cm_enter(w);
-    /* An open-file word (`with open(path) as f:` where `open`'s result is an
-     * untyped word, as in the self-hosted compiler's own `fire.py`): the
-     * file's `__enter__` is itself, and it has no class-table entry for the
-     * getattr below to find -- which turned every such `with` into "object
-     * does not support the context manager protocol". The exit twins close
-     * it. */
-    if (mojo_is_registered_file(w)) return w;
-    /* Instance getattr (bound method) rather than the class table: the
-     * registration constructor files only some method slots there
-     * (__enter__/__exit__ are absent), while the per-TU dispatchers
-     * answer bound methods for every declared method. */
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__enter__", 0);
-    if (!fn) {
-        mojo_raise_type_error((char *)"object does not support the context manager protocol");
-        return 0;
-    }
-    return mojo_dyn_call(fn, mojo_list_new(), mojo_dict_new());
-}
-
-/* `__exit__` on the normal path for a word-held manager: `__exit__(None,
- * None, None)` through the class table, result discarded. */
-void mojo_dyn_cm_exit_normal(int64_t w)
-{
-    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_normal(w); return; }
-    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return; }
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
-    if (!fn) return;
-    MojoList *a = mojo_list_new();
-    int64_t none = mojo_box_none();
-    mojo_list_append_int(a, none);
-    mojo_list_append_int(a, none);
-    mojo_list_append_int(a, none);
-    (void)mojo_dyn_call(fn, a, mojo_dict_new());
-}
-
-/* `__exit__` on the exception path for a word-held manager: hand the
- * pending exception's three words to `__exit__(typ, value, tb)`. A
- * truthy answer with no new exception pending suppresses (pending
- * stays cleared); a falsy answer restores the pending exception; an
- * exception raised BY `__exit__` replaces it (already pending).
- * Returns 1 suppressed, 0 propagate-original, -1 __exit__ raised. */
-int64_t mojo_dyn_cm_exit_exc(int64_t w)
-{
-    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_exc(w); return mojo_exc_pending_get() ? -1 : 1; }
-    /* A file's `__exit__` closes it and never suppresses: propagate the
-     * original exception (0), leaving it pending. */
-    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return 0; }
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
-    if (!fn) return 0;
-    int64_t et = mojo_exc_type_get();
-    char *em = mojo_exc_msg_get();
-    void *eo = mojo_exc_obj_get();
-    mojo_exc_pending_set(0);
-    MojoList *a = mojo_list_new();
-    mojo_list_append_int(a, et);
-    mojo_list_append_int(a, (int64_t)(intptr_t)em);
-    mojo_list_append_int(a, (int64_t)(intptr_t)eo);
-    int64_t suppress = mojo_dyn_call(fn, a, mojo_dict_new());
-    if (mojo_exc_pending_get()) return -1;
-    if (mojo_truthy_word(suppress)) return 1;
-    mojo_exc_type_set(et);
-    mojo_exc_msg_set(em);
-    mojo_exc_obj_set(eo);
-    mojo_exc_pending_set(1);
-    return 0;
-}
-
-/* `.throw(exc)` on a generator handle traveling as an untyped word
- * (dyn-call result, struct field): stage the exception on the handle's
- * throw channel and resume once — the frame's yield await_resume throws
- * it at the suspension point, exactly like the async throw arm. Writes
- * 1/0 to *out_yielded (the generator yielded again vs ended/propagated)
- * and returns the yielded word (boxed by kind) when it yielded.
- * A handle with no gensig registration (not a cpp-compiled generator)
- * is an AttributeError, never a silent no-op (contextlib inner part16). */
-int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded)
-{
-    MojoGenSig *sg = _gen_handle_peek(w);
-    if (!sg || !sg->start) {
-        mojo_raise_attribute_error("throw");
-        *out_yielded = 0;
-        return 0;
-    }
-    void *h = (void *)(intptr_t)w;
-    mojo_gen_throw_set(w, type, msg, obj);
-    int yielded = ((bool (*)(void *))sg->resume)(h) ? 1 : 0;
-    *out_yielded = yielded;
-    return yielded ? _gen_sig_value(sg, h, 1) : 0;
 }
 
 /* One non-raising step's VALUE for a compiled generator handle that travels as

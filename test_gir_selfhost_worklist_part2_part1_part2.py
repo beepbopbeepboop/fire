@@ -56,7 +56,12 @@ PAIR_BUILD = re.compile(
 PAIR_APPEND = re.compile(r"mojo_list_append_kinded \(out, _t\d+, 'l', 'i'\);")
 
 # The consumer's element read, and the word subscript applied to what it read.
-ELEMENT_READ = re.compile(r'(_t\d+) = mojo_list_get_untyped \(arg_pairs, _t\d+\);')
+# Since 2026-12-12 (281bd6938, inlinable subscript reads) the read is the
+# keep-None load, with the plain untyped word derived by
+# `mojo_word_untyped_from_keep` before the subscript — the same read, one
+# load. Accept both spellings and follow the derivation to the subscripted
+# temp.
+ELEMENT_READ = re.compile(r'(_t\d+) = mojo_list_get_untyped(?:_keep_none)? \(arg_pairs, _t\d+\);')
 
 # The `**dict` binder's `*args` slot (`_var_slot`) initialised to the integer -1.
 # A None initialiser is the bare word 0 in the compiled compiler, where
@@ -78,6 +83,11 @@ def consumer_shape_present(c_src):
     for m in ELEMENT_READ.finditer(c_src):
         word = m.group(1)
         if re.search(r'mojo_word_subscript \(' + re.escape(word) + r', ', c_src):
+            return True
+        # The keep-None spelling derives the subscripted word first:
+        # `_tX = mojo_word_untyped_from_keep (_tW); ... mojo_word_subscript (_tX, ...)`.
+        dm = re.search(r'(_t\d+) = mojo_word_untyped_from_keep \(' + re.escape(word) + r'\);', c_src)
+        if dm and re.search(r'mojo_word_subscript \(' + re.escape(dm.group(1)) + r', ', c_src):
             return True
     return False
 

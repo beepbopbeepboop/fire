@@ -76,7 +76,6 @@ import tempfile
 REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 from build_config import find_asan_cc, find_gcc  # noqa: E402
-from exec_budget import run_captured  # noqa: E402
 
 HARNESS = r'''
 #include "fire_runtime.c"
@@ -1409,7 +1408,7 @@ def _asserts_live(tmp, cc):
                        capture_output=True, text=True)
     if b.returncode != 0:
         return "unbuildable: " + b.stderr[-300:]
-    r = run_captured([exe],  text=True)
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
     if r.returncode == 0:
         return ("disabled: the harness's asserts compiled out, so every case "
                 "below is a no-op reporting PASS")
@@ -1426,7 +1425,7 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
     if b.returncode != 0:
         return None, b.stderr[-1500:]
     argv = [exe] + ([group] if group else [])
-    r = run_captured(argv,  text=True)
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
     return r, ""
 
 
