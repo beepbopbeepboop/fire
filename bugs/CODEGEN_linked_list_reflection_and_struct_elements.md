@@ -6,6 +6,96 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-13 partial fix (struct elements link; prelude-lane re-measure; Optional carrier assessed)
+
+**Current-master re-measure** (temp worktree at master `768a778d6` +
+this branch's three commits cherry-picked, measured there, temp
+removed): (a) `check_bounds` is CLOSED upstream -- landed in
+`bda402f8a` ("check_bounds emitted at the call site", in the
+prelude-sort stack): master's own `linked-list-check-bounds` pin
+passes in that tree and indexed `pop(1)`/`maybe_pop(0)` are silent
+with exact stdout. Struck from Remaining below; this branch's base
+predates it, so it arrives with master at landing, not from this
+branch. (b) Struct elements still failed on current master with the
+identical undefined `_int64_t_unsafe_value` (local struct and
+`Optional[Int]`, forward and bracketed shapes); `CopyCounter`
+additionally cannot be located in link mode (`std.datatypes`
+unlocatable, pre-existing on master too).
+
+**Root cause + fix (this round, `elab_intu._erased_pointee_struct`):**
+the scalar-only gate `all(a in _TYPE_MAP for a in pargs)` declined
+`Node[Ctr]`/`Node[Optional[Int]]`, leaving `LinkedList`'s
+`_head`/`_tail` erased to `int64_t *`; `current.unsafe_value()` in
+`index()` then composed the undefined extern `_int64_t_unsafe_value`
+(`Node[Ctr]` itself grafts fine). The gate now also accepts a
+concrete capitalized type-name argument (struct element types);
+residual `Self.` arguments still decline (`_is_concrete` rejects the
+`Self` head), and the pointee struct itself is still
+NEVER-declined. Measured post-fix on current master **and** on this
+branch: local-struct forward loop and bracketed backward loop link
+and run (`10, 20` / `20, 10`), `Optional[Int]` bracketed links and
+runs. `CopyCounter` single-TU: the `_int64_t_unsafe_value` reference
+is gone, but its bare inferred construction `CopyCounter(10)` still
+lowers to an undefined bare extern (no `CopyCounter_1_T_3_Int`
+instance materialized) -- a separate pre-existing gap, recorded
+below.
+
+**Pin:** `test_linked_list_bracketed_iter.py` extended (suite
+`linked-list-bracketed-iter`): bracketed construction now also steps
+backward over a local-struct element and an `Optional[Int]` element
+in link mode, CPython-twin checked.
+**Verification:** suite battery 10 passed, 0 failed (the round-3
+nine plus `linked-list-bracketed-iter`; `stdlib-syntax` at
+`MEMLIMIT_GB=12`); standalone generic-struct pin passes; direct
+`compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected); direct
+`build_stdlib_dylib.py --no-cache` rc 0, skip 0; `test_gimple.py`
+486 passed / 10 failed both ways, identical failure sets (this tree
+vs temp worktree at round-3 commit `f6149e90b`).
+
+**Erased-Optional carrier -- assessed, NOT attempted (unbounded).**
+Enumeration: `ERASED_WORD_STRUCTS` (`mojo/middle/types.py:1240`:
+Optional/OptionalReg/Pointer/UnsafePointer) is read by the mention
+materializer (`emit_resolve`), the in-TU alias/field routes
+(`elab_intu._erased_pointee_struct`/`_is_self`, `_eval_pointer_fields`,
+`_comptime_alias_values` erased-ptr NULL-word-0 sites), method unwrap
+(`emit_methods` struct-pointer `.value()`/`.unsafe_value()` arm), and
+`module_gen`'s util declarations. An empty `maybe_pop()` prints `0`
+because the erased word carries no `has_value`: a carrier means
+either materializing `Optional[T]` as a real struct (explicitly
+guarded against -- `test_erased_word_structs_not_materialized` pins
+the measured regression) or a side-band pair return changing every
+Optional-returning function's ABI. Implementation-ready design if
+pursued: (1) remove Optional/OptionalReg from `ERASED_WORD_STRUCTS`;
+(2) materialize `Optional[T]` as `{_has_value: _Bool, value: T}` with
+default `has=false`; (3) retire the NULL-word-0 alias sites in
+`elab_intu` (erased-ptr zero-arg calls become the default struct);
+(4) retype `.value()`/`.unsafe_value()`/`or_else` consumers in
+`emit_methods` to field reads; (5) print/repr arm: `None` when
+`has=false` else the value (this entry's symptom); (6) invert
+`test_erased_word_structs_not_materialized`, update
+`test_linked_list_pop_values.py` EXPECTED (empty `maybe_pop()` ->
+`None`), `test_optional*` pins, then stdlib + bootstrap
+byte-identity re-measure. Blast radius is every Optional site in
+stdlib and the compiler's own source -- not bounded, not attempted.
+
+**Next items measured (not fixed):** custom `Hasher` -- a
+`SumHasher(Hasher)` passed to `l.__hash__(h)` compiles and runs but
+`h.finish()` is 0 (update never dispatched to the custom hasher; the
+replicated AHasher word is used, `hash(l)` correct) -- true
+`Some[Hasher]` monomorphization still owed (2026-11-01 plan steps
+1-4 below). Item 2 -- `print(l)`/`repr(l)` fall back to
+`<__main__.LinkedList... object at 0x...>` (the `write_to` reflection
+path is not dispatched). Interpreter -- `fire.py run` on a
+`LinkedList[Int]` iteration infinite-loops printing `0`
+(31M lines in 120 s, timeout kill): the iterator never advances in
+`myinterpreter.py`, its own lane.
+
+**Remaining:** `CopyCounter`-class elements (bare inferred ctor
+extern, above); erased-Optional carrier (design above); true
+`Some[Hasher]` monomorphization; Item 2 reflection dispatch;
+interpreter iteration. (`check_bounds` struck -- closed upstream in
+`bda402f8a`.)
+
 ### 2026-12-13 partial fix (bracketed `_LinkedListIter[...]` construction links)
 
 **Constructing `_LinkedListIter[...](...)` directly in user code now

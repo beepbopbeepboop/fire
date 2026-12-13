@@ -971,7 +971,7 @@ MEASURED_PEAK_GB = {
     'linked-list-dunder-reversed':            (0.3, 'measured'),
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-13
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-bracketed-iter':             (0.2, 'measured'),
+    'linked-list-bracketed-iter':             (0.7, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason

@@ -3593,9 +3593,10 @@ _ELEM_COPY_RE = re.compile(
 
 
 def _erased_pointee_struct(resolved):
-    """`(Struct, scalar args)` when the first argument of an erased-word
+    """`(Struct, args)` when the first argument of an erased-word
     alias (`Optional[Pointer[Node[Int], o]]`, `Pointer[Node[Int], o]`) is a
-    pointer to a generic struct instantiated at scalar types, else None."""
+    pointer to a generic struct instantiated at scalar types, or at a
+    struct element type (`Node[Ctr]`, `Node[Optional[Int]]`), else None."""
     if not resolved:
         return None
     arg = resolved[0].strip()
@@ -3616,7 +3617,23 @@ def _erased_pointee_struct(resolved):
     pargs = [a.strip() for a in
              gimple_exprtypes._split_top_level_commas(m.group(2))
              if a.strip()]
-    if not pargs or not all(a in gimple_ctypes._TYPE_MAP for a in pargs):
+    # Scalar spellings qualify as before; a STRUCT element type now
+    # qualifies too (`Node[Ctr]`, `Node[Optional[Int]]`): measured on
+    # `LinkedList[Ctr]` -- the scalar-only gate left `_head`/`_tail`
+    # erased to `int64_t *`, so `current.unsafe_value()` in `index()`
+    # composed the undefined extern `_int64_t_unsafe_value` and the
+    # link died, although `Node[Ctr]` itself grafts fine. A residual
+    # `Self.` argument (`LinkedList[Self.Element]`) is still declined:
+    # `_is_concrete` rejects the `Self` head, so it never reaches the
+    # mangled name.
+    def _pointee_arg_ok(a):
+        if a in gimple_ctypes._TYPE_MAP:
+            return True
+        if not _is_concrete(a):
+            return False
+        _head = a.split('[', 1)[0].strip()
+        return _head[:1].isupper()
+    if not pargs or not all(_pointee_arg_ok(a) for a in pargs):
         return None
     return m.group(1), pargs
 

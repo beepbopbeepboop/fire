@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Regression: BRACKETED construction of `_LinkedListIter[...]` in user
 code links and steps backward in link mode (`fire.py build`), for an
-`Int` list and a `String` (struct) element list.
+`Int` list, a `String` (struct) element list, a local-struct element
+list, and an `Optional[Int]` element list.
 
 Pre-fix (measured): the graft walked `_LinkedListIter`'s sites and
 enqueued the `__init__` parameter mention
@@ -24,13 +25,18 @@ enqueues its own resolved keys and the annotation resolvers read
 the mention keeps its existing erased/resolver path, exactly as in
 the direct-`__reversed__` program that already worked.
 
-NOT covered, measured pre-existing at baseline (identical failure with
-and without this fix): a NON-erased struct element (`CopyCounter`,
-a local struct, `Optional[Int]`) in `LinkedList[T]` does not link in
-either mode -- its instance TU's `_mojo_index` references undefined
-`_int64_t_unsafe_value` (and single-TU a bare `_CopyCounter` alloc);
-the instance-TU dependency family the prelude lane owns. `String` is
-the struct element that links today.
+Struct elements (`String`, a local struct `Ctr` defined in the
+program, `Optional[Int]`) are covered below: `_erased_pointee_struct`
+now accepts a concrete struct type argument (capitalized head), not
+only `_TYPE_MAP` scalars -- the scalar-only gate left
+`LinkedList[Ctr]`'s `_head`/`_tail` erased to `int64_t *`, so
+`current.unsafe_value()` in `index()` composed the undefined extern
+`_int64_t_unsafe_value` at link (measured identical at the round-2
+baseline and on current master with the round-1..3 commits). Still
+NOT covered, measured pre-existing: `CopyCounter` elements -- link
+mode cannot locate `std.datatypes` at all, and single-TU its bare
+inferred construction `CopyCounter(10)` lowers to an undefined bare
+extern (no `CopyCounter_1_T_3_Int` instance is materialized).
 
 The CPython twin mirrors the shapes (a list-backed class; bracketed
 construction simulated by constructing its reversed iterator
@@ -54,6 +60,15 @@ from std.collections import LinkedList
 from std.collections.linked_list import _LinkedListIter
 from std.memory import Pointer
 
+struct Ctr(ImplicitlyCopyable, Movable, Deinitable, Writable):
+    var value: Int
+
+    def __init__(out self, v: Int):
+        self.value = v
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write(self.value)
+
 def main():
     var l = LinkedList[Int](1, 2, 3)
     var it = _LinkedListIter[Int, MutAnyOrigin, forward=False](Pointer(to=l))
@@ -72,12 +87,28 @@ def main():
     print(sit.__next__())
     for x in sit:
         print(x)
+    var c = LinkedList[Ctr](Ctr(10), Ctr(20))
+    var cit = _LinkedListIter[Ctr, MutAnyOrigin, forward=False](
+        Pointer(to=c)
+    )
+    print(cit.__next__().value)
+    for x in cit:
+        print(x.value)
+    var o = LinkedList[Optional[Int]](Optional(10), Optional(20))
+    var oit = _LinkedListIter[Optional[Int], MutAnyOrigin, forward=False](
+        Pointer(to=o)
+    )
+    print(oit.__next__().value())
+    for x in oit:
+        print(x.value())
 '''
 EXPECTED = (
     '3\n2\n1\n'
     '3\n2\n1\n'
     '1\n'
     'c\nb\na\n'
+    '20\n10\n'
+    '20\n10\n'
 )
 
 TWIN = '''\
@@ -88,6 +119,10 @@ class LL:
         return iter(self.xs)
     def __reversed__(self):
         return reversed(self.xs)
+
+class Ctr:
+    def __init__(self, v):
+        self.value = v
 
 def main():
     l = LL([1, 2, 3])
@@ -102,6 +137,16 @@ def main():
     sit = reversed(s.xs)
     print(next(sit))
     for x in sit:
+        print(x)
+    c = LL([Ctr(10), Ctr(20)])
+    cit = reversed(c.xs)
+    print(next(cit).value)
+    for x in cit:
+        print(x.value)
+    o = LL([10, 20])
+    oit = reversed(o.xs)
+    print(next(oit))
+    for x in oit:
         print(x)
 
 main()
