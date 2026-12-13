@@ -812,7 +812,33 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1054),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1080),   # --fix writes the live figure
+    # 1054 -> 1080 (2026-12-12, the `gate-formal-doc-truth` census repair):
+    # TWENTY-SIX net declarations, read off the header by diffing the scan
+    # at the 1054 rung (cd8265f2c) against HEAD -- 29 added, 3 removed, none
+    # of them this repair's work. Added: the dict None-key pop family
+    # (`mojo_dict_pop_none_key_{boxed,double,int,str,tagged}`), the
+    # sep-or-none pair (`mojo_str_sep_or_none`, `mojo_bytes_sep_or_none`),
+    # the hasher updates (`mojo_hasher_update_{bytes,double,float}`), the
+    # fp16/bfloat16 bit readers (`mojo_half_to_bits`,
+    # `mojo_bfloat16_to_bits`), `mojo_bytes_free`,
+    # `mojo_builtin_type_handle`, `mojo_dict_adopt_key`,
+    # `mojo_dict_union_spread`, `mojo_func_value_repr`, `mojo_open_vf`,
+    # `mojo_percent_int_word`, `mojo_raise_key_error_{int,none}`,
+    # `mojo_raise_unexpected_keyword`, `mojo_re_getattr_ex`,
+    # `mojo_register_setattr_dispatch`, `mojo_register_struct_str`,
+    # `mojo_setattr_any`, `mojo_str_struct_word`,
+    # `mojo_unbox_keep_none_bool` and `mojo_unbox_ptr` (11 word-shaped).
+    # Removed: `mojo_bytes_translate_del` (box-shaped), `mojo_sprintf_ptr`
+    # and `mojo_open_default` (both word-shaped). Net: word 575 -> 584,
+    # box 599 -> 616, total 1174 -> 1200; `--fix` wrote every quoted figure
+    # from this scan, and the §2.2 percentage moved 49.0% -> 48.7% with it.
+    # The §6 triple moved with the word row, measured (not scanned) by
+    # `test_formal_runtime_link.py` on both architectures: 575/496/426 ->
+    # 584/505/434, handles 70 -> 71 (the two added `void *`-parameter words
+    # `mojo_func_value_repr` / `mojo_setattr_any` less the removed
+    # `mojo_sprintf_ptr`), so the unexported gap stays 79 -- which is why
+    # --fix's derived gap figure needed the measured exports row under it.
     # 1047 -> 1054 (2026-12-10, the lazy-range family, landed on master while
     # the runtime-link census repair was being landed): SEVEN declarations —
     # `mojo_range_lazy`, `mojo_range_len`, `mojo_range_get`,

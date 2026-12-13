@@ -309,14 +309,32 @@ def group_constants():
     check(L.LEAN_THREADS == 4 and '`-j 4`' in text,
           f'Lean runs with -j {L.LEAN_THREADS}, FORMAL.md §12 publishes -j 4')
 
-    # §7 row 7: the CFG leaves that admit. Named in the document, and the
-    # document says eighteen; the generator stamps each name into the Lean, so a
-    # site added here is a site a reader is told about.
-    check(len(AP.CFG_LEAF_SITES) == 18,
-          f'CFG_LEAF_SITES has {len(AP.CFG_LEAF_SITES)} sites, FORMAL.md §7 row 7 '
-          f'publishes eighteen')
-    check('**eighteen named sites**' in text,
-          "FORMAL.md §7 row 7 states the CFG_LEAF_SITES count as 'eighteen'")
+    # §7 row 7: the CFG leaves that admit. The generator stamps each name
+    # into the Lean, so a site added here is a site a reader is told about.
+    # The count is READ OUT OF the document (spelled, as the row publishes
+    # it) rather than restated here: pinning `18` in this file was a second
+    # copy, and it went stale when the range-loop rewrite took the registry
+    # to seventeen (`range-loop-model-invariance` / `-back-edge-target`
+    # retired, the exit/back-edge frame leaves added) while this check still
+    # demanded eighteen -- the exact drift this file's first rule exists to
+    # prevent. The exact SET is pinned where it belongs, in
+    # `test_formal_call_proof_gen.py::EXPECTED_CFG_LEAF_SITES`.
+    _NUM_WORDS = {'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4,
+                  'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9,
+                  'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13,
+                  'fourteen': 14, 'fifteen': 15, 'sixteen': 16,
+                  'seventeen': 17, 'eighteen': 18, 'nineteen': 19,
+                  'twenty': 20}
+    m_cfg = re.search(r'\*\*(\w+) named sites\*\*', text)
+    check(m_cfg is not None
+          and m_cfg.group(1).lower() in _NUM_WORDS,
+          "FORMAL.md §7 row 7 states the CFG_LEAF_SITES count as a spelled "
+          "number ('**<word> named sites**')")
+    check(m_cfg is not None
+          and _NUM_WORDS.get(m_cfg.group(1).lower())
+          == len(AP.CFG_LEAF_SITES),
+          f'CFG_LEAF_SITES has {len(AP.CFG_LEAF_SITES)} sites, FORMAL.md §7 '
+          f'row 7 publishes {m_cfg and m_cfg.group(1)}')
 
     # §1: the runtime translation unit's size, which is the one figure in the
     # thesis paragraph and was 299 KB when written.
@@ -591,19 +609,19 @@ CITATION_LINES = [
     ('FORMAL.md', 'runtime/fire_python.c:7', 'runtime/fire_python.c', 'USE_PYTHON'),
     ('FORMAL.md', 'runtime/fire_sqlite3.c:156-157', 'runtime/fire_sqlite3.c',
      'int64_t'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:622', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:641', 'runtime/fire_runtime.h',
      'setjmp is emitted directly'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:623', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:642', 'runtime/fire_runtime.h',
      'no setjmp, safe to wrap'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:630', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:649', 'runtime/fire_runtime.h',
      'void mojo_raise'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:643-644', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:662-664', 'runtime/fire_runtime.h',
      'mojo_exc_type_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:745-747', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:765-767', 'runtime/fire_runtime.h',
      'mojo_exc_pending_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:745-747', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:765-767', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:719-745', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:738-764', 'runtime/fire_runtime.h',
      'mojo_exc_pending_set'),
 ]
 
