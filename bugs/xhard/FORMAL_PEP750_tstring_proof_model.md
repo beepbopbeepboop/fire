@@ -1446,3 +1446,189 @@ methods/subscript/containment; and the ELF container's own
 doc.  The doc stays open for this remainder; its Done-when
 remains met.
 
+## PARKED 2026-12-13 (owner directive) — cold-resume state record
+
+This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
+content above is intact and is the round-by-round record (rounds
+1–22).  This section is the resume point: everything needed to
+continue cold is here or in the Status sections above.
+
+**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20az-formal-pep750-tstring-`,
+branch `work/a20az-formal-pep750-tstring-`, claim
+`a20az-formal-pep750-tstring-` (registered by the parent lane;
+NOT released/renewed by this agent — do not release or renew
+without the owner).  Tree was CLEAN at park (checkpoint =
+round-22 commit below; the park commit adds only this move).
+
+**Commits on this branch segment (15 commits, rounds 8–22;
+rounds 1–7 are in the Status sections above and on the parent
+history this branch forked from), grouped by theme:**
+
+ _Member-read semantics (both backends):_
+- `211405511` (r8) `.conversion` reads lower as text via
+  `mojo_interpolation_conversion_str`; None-sensitive questions
+  refuse by name (`template_conversion_refusal`).
+- `c0e63f81c` (r9) `print(t)` via `mojo_template_repr`.
+- `40ab992e2` (r12) value-position `.value` reads term as the
+  field's own model term (sentinel + scope registration).
+
+ _Proof-generator readbacks + contracts:_
+- `2c9d78921` (r10) gated member reads stated as readback
+  theorems over `TemplateAt` (`lib/Extern.lean` projections).
+- `998da2f11` (r13) conversion-helper `char *` contracts
+  (`ConversionStrBody`/`ConversionStrReturns`/`…X86`,
+  `conversionText`) + conversion chains + via-name sentinel.
+- `9e4e20c13` (r14) nested literal reads + while-body ExprStmt.
+- `8e11673b3` (r15) nested-statement t-string bindings.
+
+ _arm64 walk terminals:_
+- `443eacdee` (r11) pre-BL trap reach in the halt guard;
+  literal-base readbacks prove on arm64.
+- `97971dd14` (r16) single-arm call terminal (trap-gated) +
+  effect-only `for`-range bodies (x86_64).
+- `5687ef033` (r17) generalized single-arm acceptance (any call
+  count, one selection; edge-removal reachability) + typed pins.
+- `fa966c78c` (r18) provenance-less arrivals pinned refusing;
+  trap-arm attempt measured/bounded (gate restored).
+- `3d7ba223b` (r19) trap weakening landed for forced walks
+  (pre-BL gate removed at terminals; `halt_only` guard relaxed
+  for `forced_branch`/`two_path` only) — div-in-arm proves.
+
+ _Visibility + arrival ties:_
+- `3d7ba223b` (r19) `Template` visible declared kind
+  (`declared_type_kind` + `_declared_value_shape` mirror);
+  Template-parameter entry-state generic readbacks (callee).
+- `c75657d26` (r20) literal caller supply renders in
+  `_call_go` (constant-binder dummy `(0 : UInt64)` under the
+  all-gated-reads condition); x86_64 real arrival readback,
+  arm64 straight-line-leaf boundary; field/container bounded.
+- `a36c8fecf` (r21) via-name caller supply (callarg gated
+  sites + sentinel intercept); multi-field field arrival from
+  construction-site evidence (no-`__init__` positional arm in
+  `struct_ctor_field_value`; framed-ctor hook gate dropped in
+  both emitters) + field-load readbacks, both backends.
+- `c709c1a34` (r22) one-field holder + method-receiver
+  classification (single-binding / image-wide-unanimity /
+  nearest-preceding-store doors in both emitters'
+  `_is_template_base`; shared helpers
+  `one_word_local_template_base` /
+  `template_field_base_established` in
+  `formal/model/structs.py`); helper-return literal tied
+  callee-side (return-literal registration + gated dummy
+  return + caller sentinel binding) + caller generic
+  return readbacks (x86_64; arm64 leaf-bounded).
+
+**What landed, with per-backend boundaries (details in the
+Status sections above; do not re-derive):**
+- `.conversion` text reads, `print(t)`, proof readbacks,
+  conversion contracts/chains: both backends.
+- Value-position `.value` (bound + literal bases): both.
+- Nested literals/bindings; dead bindings: both.
+- Single-arm/two-path walk terminals incl. trap weakening:
+  arm64 (post-call traps + pre-call traps on forced walks);
+  straight-line div guard still refuses by name.
+- Effect-only `for`-range bodies: x86_64 (arm64 loop-layer
+  UNKNOWN, pre-existing).
+- Typed Template parameter: emitter classification both
+  backends; callee generic readbacks both; caller supply —
+  literal arg renders both, x86_64 real readback; arm64 stops
+  at `_same_image_call_plan` straight-line-leaf boundary
+  (plain control pinned identical).
+- Via-name arguments: readback-tagged sentinel supply;
+  x86_64 both readbacks; arm64 leaf boundary.
+- Field arrival: multi-field (construction evidence) tied
+  both backends with field-load readbacks; one-field holder +
+  method receivers (multi & one-field) classified from
+  construction/store evidence — x86_64 readbacks, arm64 leaf
+  boundary on method-call shapes; store-established reads
+  generate halt-only (no readback emitted).
+- Helper-returned literal: callee registration + chain;
+  caller via-name generic return readbacks on x86_64; arm64
+  leaf boundary; direct reads x86_64 halt-only (callee def,
+  no caller readback). Forwarding (return-of-parameter) and
+  field-returning helpers refuse by name.
+
+**Measured evidence at park (last full runs, round 22):**
+readback suite layers 1–15 PASS (Lean layers run, 0-sorry
+assertions in pins); dead-binding PASS; walk neighbours PASS;
+declared-param census PASS; value-model suite 154 PASS/0 FAIL;
+24-row t-string set in `test_formal_run.py` 144 PASS/0 FAIL;
+`dangling_doc_refs --ratchet` clean.  No `make gate`/`bootstrap`/
+`native`/full `check` was run by this lane (owner's call);
+formal-only touches throughout, no stdlib run (stated per round).
+Unverified at park: nothing uncommitted — tree clean at
+`c709c1a34` before this park commit; the park commit itself
+(doc move only) was not test-run, per directive.
+
+**Remaining, in recorded order, with loci:**
+1. `TemplateAt` instantiation at call sites (the
+   binder-in-signature programme: `Template` binder in
+   `<fn>_go`'s signature + entry-state `TemplateAt` premise +
+   call-site threading).  Until then: conditional generic
+   readbacks (param/field/return) are hypotheses, honestly
+   labelled; a ConversionStr-style CallView return contract
+   (`TemplateReturnBody`/`TemplateReturnReturns` + X86 twin)
+   should be added ONLY when a generated theorem can cite it
+   (no uncited contracts).  Loci: `formal/arm64_proof_gen.py`
+   (`_gen_go` sig/env, `_call_go`, `_tstring_template_plan`),
+   `lib/Extern.lean`, `lib/X86.lean`.
+2. Forwarding-helper compositions (return of a Template
+   parameter/field through the same machinery; currently
+   VALUE-position refusal at the call intercept's gated-scan
+   condition — `_tstring_param_sites` returns None for the
+   return read by design).
+3. Non-leaf intra-image call follow in the arm64 walk
+   (`_same_image_call_plan`: only straight-line leaf callees;
+   callee calling out of image needs the return-address map —
+   the `FORMAL_arm64_the_universal_theorem_cannot_follow_a_call_into_the_same_image`
+   doc's steps).  This gates every arm64 caller-side proof
+   above; plain controls pin the identical refusal.
+4. Store-established field readback (store-then-read currently
+   classifies at the emitter but the proof scan treats the
+   store as ungated; locus `_tstring_field_sites` in
+   `formal/arm64_proof_gen.py`).
+5. Per-element container tie (bound list: ListExpr fold
+   refusal; direct element read: halt-only, no readback —
+   never present halt reachability as a tie).  Needs a
+   list-element model term + subscript-base plan event.
+6. Trap-stop terminal proper (a terminal theorem stating
+   reachability OF the trap stop; current form is the sound
+   but weak trap-weakened disjunct).  Locus:
+   `_gen_universal_e2e_cfg` forced walks +
+   `_cfg_decomposition_refusal`.
+7. `str(t)`/`repr(t)`/`f"{t}"` spellings (currently refused
+   via kind/template refusals; measure first).
+8. Conversion-text string methods/subscript/containment
+   (sentinel refuses by name today).
+9. ELF container's own doc (`bugs/hard/` ELF items referencing
+   this umbrella — separate doc, not this one's scope).
+
+**Blockers:** none technical for the slices above beyond
+their recorded programme sizes.  Operational: the machine-wide
+memslot ledger saturates under sibling lanes (88/96 GB held,
+long FIFO queues observed at park) — heavy Lean runs queue for
+tens of minutes; budget accordingly, do not kill other lanes'
+processes (identify-by-pid rules in CLAUDE.md apply).
+
+**Landing note (stack-9 divergence):** master
+`formal/arm64_proof_gen.py` moved under this branch at stack-9
+(the seq2 branch's competing generator implementation was kept
+over the pass-7 one at 4 loci).  This branch still carries the
+pass-7-era generator and was deliberately NOT rebased/merged
+mid-lane.  All round edits were kept localized (t-string plan/
+readback/arrival machinery, `_call_go`/`_bind_one` intercepts,
+walk terminal gates, scope plumbing in
+`_gen_universal_e2e_cfg`/`generate_*_proof`, model visibility +
+ctor-evidence rows, both emitters' `_is_template_base` arms) so
+the landing-stack merge stays mechanical; expect the 4 seq2
+loci to need hand-resolution against these hunks.  Never touch
+`_gen_win_frame`/simp sets (sibling lane a20bm) during landing
+either.
+
+**Resume checklist:** read this section + the last two Status
+sections (r21/r22) in the moved doc; confirm claim/branch;
+run readback layers 1–15 + 24-row set as the baseline before
+changing code (expect the memslot queue); proceed at item 1
+above.  Do not edit `bugs/hard/README.md`/`bugs/OPEN_WORK.md`
+from this lane — the landing stack regenerates the index.
+
