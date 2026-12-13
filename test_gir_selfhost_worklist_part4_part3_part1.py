@@ -6,8 +6,14 @@ was defined separately in `mojo/backend_gimple/emit_exprs.py` (the NoneLiteral
 arm OR the bare `None` name, which is what `_list_literal_slot_kind` keys its
 'n' byte on) and in `mojo/middle/resolve_shared.py` (the bare-name arm only).
 This test pins the consolidation: the predicate lives once, in
-`mojo/middle/exprtypes.py`, every consumer reaches the SAME callable, and its
-truth table is the union of the two original arms.
+`mojo/middle/exprtypes.py`, every consumer delegates to it, and its truth
+table is the union of the two original arms. The `_is_none_literal` names in
+`emit_exprs.py` / `resolve_shared.py` are REAL defs returning
+`is_none_literal_expr(e)`, not aliases: the self-hosted compiler does not
+resolve a RENAMED import, so `from ... import is_none_literal_expr as
+_is_none_literal` became a weak "unavailable in compiled mode" stub returning
+0 (see `resolve_shared._is_none_literal`). Identity (`is`) is therefore the
+wrong pin for those two names; agreement on every case is the contract.
 
 It needs no self-host build and no SELFHOST_OUT; it only imports the modules
 and calls the predicate on hand-built AST nodes.
@@ -38,10 +44,13 @@ def check(label: str, got, want) -> None:
 def main() -> int:
     pred = exprtypes.is_none_literal_expr
 
-    # One home: the predicate is a single callable, and every consumer
-    # reaches that same object rather than a re-definition.
-    check("resolve_shared is the shared predicate", resolve_pred is pred, True)
-    check("emit_exprs is the shared predicate", emit_pred is pred, True)
+    # One home: the predicate is defined once, and every consumer reaches it
+    # (the two `_is_none_literal` wrappers delegate; see the docstring for why
+    # they cannot be the same object in the compiled compiler).
+    check("resolve_shared delegates to the shared predicate",
+          all(resolve_pred(x) == pred(x) for x in _cases()), True)
+    check("emit_exprs delegates to the shared predicate",
+          all(emit_pred(x) == pred(x) for x in _cases()), True)
     check("emit_infra's node predicate agrees on every case",
           all(is_none_literal_node(x) == pred(x) for x in _cases()), True)
 

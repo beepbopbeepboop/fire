@@ -156,3 +156,89 @@ re-fix it from this doc.
 Still not proven: the self-hosted probe over strings/17, 19, 20
 (`test_gir_selfhost_worklist_part4.py`) needs a built binary — the integrator's run,
 recorded in the part5 doc. This census is reference-tree evidence only.
+
+## Status (2026-12-13, a20n42 round — pin corrected; probe still blocked on the self-host build)
+
+Branch `work/a20n42-gir-selfhost-worklist-part4`. Verdict: **partial** (one real
+coverage fix landed; the three-program self-host acceptance remains unproven and is
+a >1h integrator programme, scoped exactly below).
+
+Landed this round (coverage, no production code changed):
+- `test_gir_selfhost_worklist_part4_part3_part1.py` corrected: its two identity
+  assertions (`resolve_pred is pred`, `emit_pred is pred`) failed on clean master —
+  they were the "two identity FAILs" the part5 status recorded as pre-existing.
+  The wrappers in `mojo/backend_gimple/emit_exprs.py:53` and
+  `mojo/middle/resolve_shared.py:48` are deliberately REAL defs delegating to
+  `is_none_literal_expr` (a renamed import becomes a weak stub in the compiled
+  compiler; see `resolve_shared.py`'s comment), so identity is the wrong contract.
+  The pin now asserts both wrappers AGREE with the shared predicate on every
+  truth-table case (the old resolve-only arm answered False for `NoneLiteral()`,
+  so agreement still catches a re-split). Red before (2 FAIL, exit 1), PASS after.
+
+Measured this round (HEAD `833796e00`; ancestry of `2924d6b45`, `8c3188e35`,
+`d6c9a9042`, `5b145633b`, `8dd4fdad5` verified with `git merge-base --is-ancestor`):
+- Census refreshed: still ZERO unpaired `_RuntimeKinded` writers. Four constructor
+  sites — `emit_infra.py:9517` (the `mark_runtime_kinded_container` helper body,
+  class at `:9496`) and the three paired triples in
+  `emit_exprs.py::_lower_tuple_literal` (`:13867`, `:13878`, `:13895`, each
+  followed by `_word_mark_slot_kinds` + `_word_mark_runtime_kinded` on the same
+  `t`) — and 17 `mark_runtime_kinded_container` calls elsewhere. Anchors drifted
+  since `310193c80`: `_list_repr_fn` is now `emit_infra.py:9311`,
+  `_LITERAL_SLOT_KIND_LONG` is `emit_exprs.py:13354` (still no `b`/`n` entries),
+  `_STRUCT_KIND_BYTE` is `emit_infra.py:9459` (still no `bool`),
+  `_list_literal_slot_kind` is `emit_exprs.py:13032`.
+- Pinned tests PASS: `test_gimple_list_repr_precedence.py`,
+  `test_rowless_list_repr.py`, `test_ptr_registry.py --group kinds_table` (4/4),
+  `test_gir_selfhost_worklist_part4_part1.py --pins` (3/3),
+  `test_gir_selfhost_worklist_part4_part4.py` (all),
+  `test_gir_selfhost_worklist_part4_part3_part2.py` (`ipnb`/`n`/`bb`/`ii`),
+  and the corrected part3-part1 pin above.
+  `test_mixed_kind_name_representation.py` (named in the part5 Acceptance) sat
+  in the memslot admission queue for 20+ minutes under fleet load and never
+  spawned its test child in this lane, so it is NOT counted as a pass here;
+  re-run it with step 3 below.
+- Reference end-to-end: `tools/pydiff.py` over strings/17, 19, 20 under memslot
+  (8 GB) — `3 programs: OK 3` against CPython.
+- Done-when test as designed: `env -u SELFHOST_OUT python3
+  test_gir_selfhost_worklist_part4.py` FAILS (exit 1) — cannot pass by accident,
+  not yet run against a built binary.
+
+Not re-measured this round, by provenance: the self-host build. It was measured
+FAILING today at `269636925` (commit `c2395a921`: 34 gcc error lines —
+`fire_compiler.py` `_parse_stmt` semicolon sites, `myinterpreter.py`
+`_assign_target` shape + `_clscell_*` members, `gimple_codegen.py`
+`_expand_sole_spread_into_fixed_slots`; peak 15.5 GB, no binary produced), and no
+commit in `269636925..833796e00` touches those three loci (`git log -S
+_parse_stmt` / `-S _assign_target` / `-S _expand_sole_spread_into_fixed_slots`
+over that range is empty; the two parser commits in range touch other functions).
+That break is owned by the parked xhard build docs, not by any part of this
+worklist; re-running a 24 GB build in an 8 GB lane would only re-confirm it.
+
+Exact remaining plan (integrator, in order):
+1. Fix the HEAD self-host build break per `c2395a921`'s enumeration (bisect
+   `9e5670197..269636925` with `tools/selfhost_probe.py build` per step if the
+   single-change hypothesis does not pan out).
+2. Build once, absolute out dir:
+   `python3 tools/memslot.py --gb 24 --minutes 240 --label <label> -- python3
+   tools/selfhost_probe.py build <abs-out>` (measured peak 15.5 GB).
+3. `SELFHOST_OUT=<abs-out> python3 test_gir_selfhost_worklist_part4.py` — asserts
+   strings/17, 19, 20 `identical` plus a `mojo_repr_list_kinds (` call in each
+   self-hosted `.ci` wherever the reference has one. Also run the part1/part2/
+   part3 done-when tests against the same binary.
+4. Decision branches if a shape differs (fix on the owning part's doc): strings/17
+   list tag → part1 (landed; re-check `_lower_list_literal` /
+   `_append_container_word_element`); strings/20 tuple → part2 (landed; returned-
+   tuple residue → `gen._return_value_slot_kinds`, recorded on part2); strings/19
+   `set_kinds` bytes → part3-part3 (parked xhard: raw-name `_bool_valued` lookups
+   in `is_python_bool_expr`, `exprtypes.py`, vs `_record_bool_valued` in
+   `emit_stmts.py`). Do not touch `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE`
+   unless the runtime row alone cannot carry a shape.
+5. On a full pass: delete the part2, part3 and part5 docs in the same commit, fix
+   their citations (`bugs/hard/README.md` rows, SPLIT lines), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean. This umbrella doc
+   itself stays — deleting it is the owner's once every part is closed (part5
+   plan, step 4).
+
+Blockers: the 24 GB self-host build (xhard programme above) and its memslot queue
+under fleet load. No code blocker is known on the reference path. This doc must
+not be deleted on the reference-path results above alone.
