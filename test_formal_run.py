@@ -3011,6 +3011,17 @@ CASES = [
      "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
      "    printf(\"[%s]\", t.interpolations[0].expression)\n"
      "    return 0\n", 0, "[04d][n]"),
+    # The same read through the LITERAL itself, not a name: the literal-base
+    # path part 6 exempted (`(t"...").strings[i]` above) carries
+    # `.interpolations[i].format_spec` the same way, with the written spec
+    # `04d` telling offset 24 from `expression`'s offset 8 (`n`) on the
+    # literal's own record. It rides `both_arch_names` with the two rows
+    # above, so each backend builds and runs it.
+    ("tstring_format_spec_on_literal_builds_and_evaluates",
+     "def main(n):\n"
+     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].format_spec)\n"
+     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].expression)\n"
+     "    return 0\n", 0, "[04d][n]"),
     # A number conversion of a Template reads its pointer as a number —
     # refused by name, the way `%d` of a container is.
     ("tstring_number_conversion_is_refused",
@@ -27842,7 +27853,7 @@ def main():
                       # (`_emit_template_field` on each). They were host rows
                       # while only arm64 lowered the reads; the x86-64 mirror
                       # exists — including `.format_spec` at offset 24 — so the
-                      # pin is on both machines, and the two `.format_spec`
+                      # pin is on both machines, and the `.format_spec`
                       # rows are the ones that tell offset 24 from offset 8.
                       | {"tstring_strings_index_builds_and_evaluates",
                          "tstring_strings_last_chunk_builds_and_evaluates",
@@ -27852,7 +27863,9 @@ def main():
                          "build_and_evaluate",
                          "tstring_format_spec_builds_and_evaluates",
                          "tstring_format_spec_is_the_spec_not_the_"
-                         "expression"}) - {
+                         "expression",
+                         "tstring_format_spec_on_literal_"
+                         "builds_and_evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything

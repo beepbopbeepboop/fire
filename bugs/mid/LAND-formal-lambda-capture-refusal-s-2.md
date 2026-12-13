@@ -1,9 +1,9 @@
-# Land: should finished branch a20v-land-formal-lambda-captu land?
+# Land: should finished branch fix-proof-bug-land-formal-lambda-capture-refusal-s-2 land?
 
-**Branch:** `work/a20v-land-formal-lambda-captu` (task `a20v-land-formal-lambda-captu`; its tip is also saved as `refs/archive/work/a20v-land-formal-lambda-captu`, so dropping it loses nothing).
-**Age:** last commit 2026-12-12, first unlanded commit 2026-12-11; 4 commit(s) ahead of master, 21 behind it; task started 2026-12-11 06:24:07
-**Original work:** a20 external worker a20v-land-formal-lambda-captu: full (LAND by merge) at 38d83298a
-**Original claims:** bug:LAND-formal-lambda-capture-refusal-shadow
+**Branch:** `work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2` (task `fix-proof-bug-land-formal-lambda-capture-refusal-s-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51
+**Original work:** Branch work/bug-land-formal-lambda-capture-refusal-s (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-lambda-capture-refusal-s.md at its ROOT CAUSE. Read the doc's Status/next
+**Original claims:** bug:LAND-formal-lambda-capture-refusal-s
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 21:19:10: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-11; 4 commit(s) ahead of master, 21 behind it; task started 2026-12-11 06:24:07)
-  Branch: work/a20v-land-formal-lambda-captu
+- 2026-12-11 05:13:41: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51)
+  Branch: work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2
   Conflicting files: bugs/OPEN_WORK.md

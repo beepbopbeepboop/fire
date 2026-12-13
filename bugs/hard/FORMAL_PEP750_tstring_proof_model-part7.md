@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part7-part1, FORMAL_PEP750_tstring_proof_model-part7-part2
+SPLIT: FORMAL_PEP750_tstring_proof_model-part7-part1 (fixed, doc deleted), FORMAL_PEP750_tstring_proof_model-part7-part2 (fixed 2026-12-12, x86_64 `.format_spec` read at offset 24 + both-arch rows incl. the literal-base row, doc deleted)
 
 # FORMAL PEP 750: lower the Template `.format_spec` read on both architectures
 
