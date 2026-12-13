@@ -1843,6 +1843,15 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         t = gen._new_val(ctype, f'*{gen._cname(name)}')
         return ctype, t
     if name == '__file__':
+        if not gen.module_name:
+            # The ENTRY module: CPython's __file__ is the script path as
+            # invoked (argv[0] here), which Path arithmetic at module init
+            # (`Path(__file__).parents[2]`, summarize_stats' SOURCE_DIR)
+            # depends on. Imported modules keep the "<bootstrap>" sentinel
+            # (the self-hosted compiler detects compiled mode by it in
+            # gimple_codegen.py) -- their own paths are not argv[0].
+            t = gen._call_expr('char *', 'mojo_argv0', [])
+            return 'char *', t
         t = gen._new_val('char *', f'{gen._intern_string("<bootstrap>")}')
         return 'char *', t
     if name == '__name__':
@@ -4771,7 +4780,13 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # model and raised a fatal `AttributeError: name` at runtime (real:
     # Apple/__main__.py's module level `SCRIPT_NAME = Path(__file__).name`,
     # which crashed the whole program before main() ran).
-    if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent'):
+    if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent', 'parents'):
+        if node.member == 'parents':
+            # `Path(__file__).parents[2]` at module init (summarize_stats'
+            # SOURCE_DIR): the ancestor sequence as a list of strings --
+            # subscripting it then goes through the ordinary list arm.
+            return 'MojoList *', gen._call_expr('MojoList *', 'mojo_path_parents',
+                                                [('char *', ov)])
         if node.member == 'name':
             return 'char *', gen._call_expr('char *', 'int64_t_basename',
                                             [('char *', ov)])

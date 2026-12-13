@@ -6,6 +6,62 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-12, sixth round — PARTIAL: alloc-by-tag + os.name landed; run dies at argparse, a dylib-content gap)
+
+Landed this round:
+
+- Runtime alloc-by-tag registry (`mojo_register_struct_alloc` /
+  `mojo_struct_alloc_by_tag`) and home-TU registration emission for every
+  emitted struct allocator (`module_gen._gmp_emit_struct_accessors`,
+  constructor per struct). Importing-TU allocation in
+  `_lower_imported_struct_ctor` and the `collections.Counter` arm
+  (`_lower_counter_ctor`): allocate the tagged home struct, store the
+  dict argument at the measured `_data` word offset (2, from the dylib
+  `Counter___len__` disassembly `ldr x0,[x0,#0x10]`), or dyn-dispatch
+  `__init__` for other shapes; unregistered tags keep the old stub
+  answer exactly. Verified with a rebuilt dylib (`build_stdlib_dylib.py`,
+  249 modules): `Counter` construction is now tagged, `len(c)` dispatches
+  to the home `__len__` and reads the stored `_data` (2 and 0 -- pinned in
+  `test_counter_tagged_construction_and_len_cross_unit_runs`).
+  `total()`/`most_common()` reach the home implementations but crash
+  inside the dylib's own `Counter.values()` (`_DictEntryIter`
+  instantiation stubbed in the dylib build; a native in-TU Counter
+  program also answers wrong there) -- a pre-existing dylib-build
+  defect, not dispatch.
+- `os.name`: entry added to `_BUILTIN_MODULE_CONSTANTS` (the table every
+  cross-unit module-constant read already composes through), and
+  `Path.parents` on the char* path representation (`mojo_path_parents`
+  runtime helper + the `.parents` member arm): module init now passes
+  both (`print(os.name)` and the parents repros match CPython; pinned).
+  Entry-module `__file__` now reads `mojo_argv0()` (argv[0] as invoked)
+  instead of the `"<bootstrap>"` sentinel -- imported modules keep the
+  sentinel the self-hosted compiler detects compiled mode by.
+- Marker-arm module-class construction (`argparse.ArgumentParser(...)`
+  shape): tagged alloc-by-tag attempt with dyn `__init__` (kwarg twins),
+  falling through to the existing module-not-compiled raise only when no
+  home allocation is registered. `gen._lower_imported_struct_ctor`'s
+  gate also routes `Counter` through the dict-store path.
+
+Real file stages now: refusal **none** -> g++ **clean** -> link **clean**
+-> run: passes module init (os.name, Path.parents, SOURCE_DIR), dies in
+`main()` at `argparse.ArgumentParser(...)` -- "module 'argparse' is not
+compiled into this binary": argparse is not in the rebuilt dylib at all
+(no symbols, no registration), so no allocation path can reach it. That
+is the gate-stdlib-dylib content gap (its step is DISABLED by its own
+doc), not a summarize_stats-shaped defect. Next step there: get
+argparse (and the `_DictEntryIter` instantiation Counter.values needs)
+actually compiled into the dylib, after which this file's construction
+and method calls dispatch through the paths landed here.
+
+Tests: factory suite **31 passed** (Counter len pin instead of
+total/most_common, os.name pin, missing-attr AttributeError guard pin).
+Neighbours 8/8 suite jobs pass. `tools/suite.py stdlib`: stdlib-syntax
+PASSED (wrapped attempt RESOURCE-capped at the job's own ceiling under
+load, passed on retry); stdlib-dylib DISABLED by its doc as before.
+The dylib in `build/` was rebuilt locally to verify (gitignored, not
+committed); the registration emission must land with a gate dylib
+rebuild to take effect there.
+
 ## Status (2026-12-12, fifth round — PARTIAL: allocation locus root-caused; fix needs dylib-visible alloc registration)
 
 Trim typing (round-4 item 1) is fixed and pinned. Item 2 (cross-unit

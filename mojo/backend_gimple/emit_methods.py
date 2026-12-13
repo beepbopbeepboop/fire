@@ -2481,8 +2481,65 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
             if _trunc:
                 return 'int64_t', gen._coerce_to_type(_ret, 'int64_t', _raw)
             return _ret, _raw
+        # Lower the arguments ONCE (the raise path below previously dropped
+        # kwargs unlowered): the tagged-allocation attempt and the raise
+        # both consume these temps.
+        _widened = []
         for _ea in node.args:
-            gen.lower_expr(_ea)
+            _at, _av = gen.lower_expr(_ea)
+            _widened.append(_av if gimple_ctypes.TypeLattice.is_word(_at)
+                            else gen._cast('int64_t', _av))
+        _kwds = getattr(node, 'kwargs', None) or []
+        _kwv = (gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in _kwds})
+                if _kwds else None)
+        # A CAPITALIZED member is a class construction (`argparse.ArgumentParser(...)`):
+        # allocate the home TU's tagged struct by tag (alloc-by-tag registry)
+        # and run its `__init__` through the cross-unit dispatcher, instead
+        # of the module-not-compiled raise below. Unregistered tags (no home
+        # allocation registered) keep the raise exactly as before.
+        if method[:1].isupper() and len(_widened) <= 8:
+            _alloc_v = gen._call_expr(
+                'int64_t', 'mojo_struct_alloc_by_tag',
+                [('int64_t', str(gimple_exprtypes._struct_type_id(method)))])
+            _res = gen._new_temp('int64_t')
+            _bb_ok = gen._new_bb()
+            _bb_raise = gen._new_bb()
+            _bb_done = gen._new_bb()
+            _nz = gen._new_temp('int')
+            gen._binop_into(_nz, _alloc_v, '!=', '0')
+            gen._cond_goto(_nz, _bb_ok, _bb_raise)
+            gen._emit_label(_bb_ok)
+            _init_name = gen._new_val('char *', gen._intern_string('__init__'))
+            _bound = gen._call_expr('int64_t', 'mojo_getattr_default',
+                                    [('void *', gen._cast('void *', f"{_alloc_v}")),
+                                     ('char *', _init_name), ('int64_t', '0')])
+            _has = gen._new_temp('int')
+            gen._binop_into(_has, _bound, '!=', '0')
+            _bb_call = gen._new_bb()
+            gen._cond_goto(_has, _bb_call, _bb_raise)
+            gen._emit_label(_bb_call)
+            if _kwv is not None:
+                gen._call_expr('int64_t', f'mojo_maybe_bound_call_kw_{len(_widened)}',
+                               [('void *', gen._cast('void *', f"{_bound}")),
+                                ('void *', gen._cast('void *', f"{_kwv}"))]
+                               + [('int64_t', _w) for _w in _widened])
+            else:
+                gen._call_expr('int64_t', f'mojo_maybe_bound_call_{len(_widened)}',
+                               [('void *', gen._cast('void *', f"{_bound}"))]
+                               + [('int64_t', _w) for _w in _widened])
+            build.assign(gen, f'{_res}', f'{_alloc_v}')
+            gen._goto(_bb_done)
+            gen._emit_label(_bb_raise)
+            gen._emit_call(
+                'void', '', 'mojo_module_not_compiled',
+                [('char *', gen._intern_string(_as_str(_marker_mod))),
+                 ('char *', gen._intern_string(_as_str(method)))])
+            _st_t, _st_v = gen._stub_result(ot, ov_local,
+                                            f'{_marker_mod}.{method}() — raises: module '
+                                            f'not compiled')
+            gen._copy(_res, _st_v)
+            gen._emit_label(_bb_done)
+            return 'int64_t', _res
         # A qualified access `mod.name` where `mod` resolves to a local
         # `.mojo` module that does NOT declare `name` is a hard compile
         # error (modular's import_qualified_member_no_leak.mojo), not a

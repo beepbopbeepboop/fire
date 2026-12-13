@@ -1022,3 +1022,59 @@ TRIM_SRC = (
 def test_list_of_tuples_inner_slot_typed_by_slot_not_joined():
     out = _run_via_fire(TRIM_SRC)
     assert out.stdout == "[('<= 2', 3, 3)]\n", out.stdout + out.stderr
+
+
+# Cross-unit allocation/dispatch (summarize_stats round 6): an imported
+# dict-subclass/generic struct constructed in this TU must arrive as the
+# TAGGED home struct (alloc-by-tag registry), not a bare dict, so its
+# methods dispatch. `os.name` is the module-constant sibling: a value
+# fixed by the platform, read through the builtin-constants table.
+COUNTER_XUNIT_SRC = (
+    'from collections import Counter\n'
+    '\n'
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Op:\n'
+    '    def __init__(self, data: dict):\n'
+    '        self._data = data\n'
+    '\n'
+    '    def get_counts(self, name: str) -> Counter[str]:\n'
+    '        return self._data[name]\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_tables(op: Op):\n'
+    '        for name in ["a", "b"]:\n'
+    '            counts = op.get_counts(name)\n'
+    '            yield Table(name, len(counts))\n'
+    '\n'
+    '    op = Op({"a": Counter({"x": 3, "y": 1}), "b": Counter()})\n'
+    '    for t in iter_tables(op):\n'
+    '        print(t.title, t.mode)\n'
+    '\n'
+    'outer()\n')
+# total()/most_common() reach the home implementations but crash inside
+# the dylib's own Counter.values() (_DictEntryIter instantiation stubbed
+# in the dylib build -- pre-existing there, verified with a native
+# Counter program); len() dispatches and reads the stored _data, which
+# is what this pin proves about allocation+dispatch.
+COUNTER_XUNIT_OUTPUT = 'a 2\nb 0\n'
+
+
+def test_counter_tagged_construction_and_len_cross_unit_runs():
+    out = _run_via_fire(COUNTER_XUNIT_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == COUNTER_XUNIT_OUTPUT, out.stdout + out.stderr
+
+
+def test_os_name_module_constant_runs():
+    out = _run_via_fire('import os\nprint(os.name)\n')
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == 'posix\n', out.stdout + out.stderr
+
+
+def test_missing_module_attribute_still_raises():
+    out = _run_via_fire('import os\nprint(os.definitely_not_an_attr_xyz)\n')
+    assert out.returncode != 0, out.stdout
+    assert 'AttributeError' in out.stderr, out.stderr[-1000:]

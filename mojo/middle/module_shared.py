@@ -414,6 +414,7 @@ def _selfhost_homogeneous_tuple_ret_funcs(self, sd: str) -> dict:
 # unresolved-attribute answer rather than risking a wrong number.
 _BUILTIN_MODULE_CONSTANTS = {
     'os': {
+        'name': ('char *', 'posix'),
         'sep': ('char *', '/'),
         'pathsep': ('char *', ':'),
         'curdir': ('char *', '.'),

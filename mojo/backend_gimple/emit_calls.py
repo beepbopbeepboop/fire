@@ -6556,6 +6556,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and isinstance(node.func.obj.obj, gimple_ctypes.IdentExpr)
             and node.func.obj.obj.name == 'collections'
             and node.func.obj.member in ('Counter', 'defaultdict', 'OrderedDict'))):
+        # Counter alone gets the tagged allocation (its methods dispatch
+        # on the home tag; a bare dict answer is unidentifiable later).
+        _cmem = (node.func.member if isinstance(node.func, gimple_ctypes.MemberExpr)
+                 else node.func.obj.member)
+        if _cmem == 'Counter' and not getattr(node, 'kwargs', None) and len(node.args) <= 8:
+            return _lower_counter_ctor(gen, node)
         t = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
         for a in node.args: gen.lower_expr(a)
         return 'MojoDict *', t
@@ -7873,6 +7879,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # silently lowered to a bare `_alloc_Struct()` with no field inits.
         return gen._lower_struct_constructor(_fname_ctor, node.args, node.kwargs)
     if gen.func_return_types.get(fname_raw) == f'{fname_raw} *':
+        if fname_raw == 'Counter':
+            return _lower_counter_ctor(gen, node)
         return gen._lower_imported_struct_ctor(fname_raw, node)
 
     # Scalar type constructors (Float32, Int8, etc.) — before opaque-uppercase check
@@ -11281,7 +11289,109 @@ def _lower_imported_struct_ctor(gen, fname_raw: str, node: gimple_ctypes.CallExp
             gen._cast_into(t, 'int64_t', gen._ensure_local(atype, aval))
     else:
         gen._cast_into(t, 'int64_t', '0')
-    return 'int64_t', t
+    return _tagged_alloc_or_stub(gen, fname_raw, node, arg_pairs, t)
+
+
+def _tagged_alloc_or_stub(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
+                          arg_pairs: list, stub_t: str) -> tuple[str, str]:
+    # Allocation-side fix for imported structs (Counter in particular):
+    # the home TU registers its `_alloc_<S>` by type tag at load
+    # (module_gen._gmp_emit_struct_accessors), so allocate the TAGGED
+    # struct here and run the home `__init__` on it through the
+    # cross-unit dispatcher -- instead of answering the dict literal
+    # itself, an untagged MojoDict no dispatcher can identify later
+    # (`c.total()` missed every dispatcher: tag read 0). Unregistered
+    # tags (no home registration) keep the stub answer exactly.
+    t = stub_t
+    if getattr(node, 'kwargs', None) or len(arg_pairs) > 8:
+        return 'int64_t', t
+    _alloc_v = gen._call_expr('int64_t', 'mojo_struct_alloc_by_tag',
+                              [('int64_t', str(gimple_exprtypes._struct_type_id(fname_raw)))])
+    _res = gen._new_temp('int64_t')
+    _bb_init = gen._new_bb()
+    _bb_stub = gen._new_bb()
+    _bb_done = gen._new_bb()
+    _nz = gen._new_temp('int')
+    gen._binop_into(_nz, _alloc_v, '!=', '0')
+    gen._cond_goto(_nz, _bb_init, _bb_stub)
+    gen._emit_label(_bb_init)
+    _init_name = gen._new_val('char *', gen._intern_string('__init__'))
+    _bound = gen._call_expr('int64_t', 'mojo_getattr_default',
+                            [('void *', gen._cast('void *', f"{_alloc_v}")),
+                             ('char *', _init_name), ('int64_t', '0')])
+    _has_init = gen._new_temp('int')
+    gen._binop_into(_has_init, _bound, '!=', '0')
+    _bb_call = gen._new_bb()
+    _bb_skip = gen._new_bb()
+    # No home `__init__` reachable for this receiver: keep the stub answer
+    # (arg0) exactly as before this allocation path existed.
+    gen._cond_goto(_has_init, _bb_call, _bb_stub)
+    gen._emit_label(_bb_call)
+    gen._call_expr('int64_t', f'mojo_maybe_bound_call_{len(arg_pairs)}',
+                   [('void *', gen._cast('void *', f"{_bound}"))] + list(arg_pairs))
+    gen._emit_label(_bb_skip)
+    build.assign(gen, f'{_res}', f'{_alloc_v}')
+    gen._goto(_bb_done)
+    gen._emit_label(_bb_stub)
+    build.assign(gen, f'{_res}', f'{t}')
+    gen._emit_label(_bb_done)
+    return 'int64_t', _res
+
+
+def _lower_counter_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """`collections.Counter(...)` / `Counter(...)`: allocate the tagged
+    home struct (alloc-by-tag) and run its `__init__` on the lowered
+    arguments, falling back to the dict the arm used before (the dict
+    argument itself when given, else a fresh empty dict) when no home
+    allocation is registered. The old arm discarded the argument dict
+    entirely, so even the fallback now answers the argument (Counter's
+    contents) instead of an empty dict."""
+    arg_pairs = [gen.lower_expr(a) for a in node.args]
+    t = gen._new_temp('int64_t')
+    _dict_arg = None
+    if arg_pairs and gimple_ctypes.TypeLattice.is_dict(arg_pairs[0][0]):
+        gen._cast_into(t, 'int64_t', f"{arg_pairs[0][1]}")
+        _dict_arg = arg_pairs[0]
+    elif arg_pairs:
+        # A non-dict iterable argument (list of keys to count): the stub
+        # fallback cannot materialize it without the home __init__, so
+        # the empty dict stands (``Counter()`` of nothing) -- the tagged
+        # path above is the one that carries this shape correctly.
+        _d = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
+        gen._cast_into(t, 'int64_t', f"{_d}")
+    else:
+        _d = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
+        gen._cast_into(t, 'int64_t', f"{_d}")
+        _dict_arg = ('MojoDict *', _d)
+    if _dict_arg is not None and len(arg_pairs) <= 1 and not getattr(node, 'kwargs', None):
+        # `Counter({...})` / `Counter()`: Python's semantics are exactly
+        # "counts from this dict" -- store it at the home layout's `_data`
+        # word offset and skip `__init__` overload selection entirely
+        # (the dispatcher's `__init__` arm binds ONE overload, wrong for
+        # the dict shape: measured `_data` left empty and `len` answering
+        # 0). Offset 2 words = byte 16, measured from the dylib's
+        # `Counter___len__` (`ldr x0, [x0, #0x10]` before mojo_dict_len).
+        _alloc_v = gen._call_expr('int64_t', 'mojo_struct_alloc_by_tag',
+                                  [('int64_t', str(gimple_exprtypes._struct_type_id('Counter')))])
+        _res = gen._new_temp('int64_t')
+        _bb_ok = gen._new_bb()
+        _bb_stub = gen._new_bb()
+        _bb_done = gen._new_bb()
+        _nz = gen._new_temp('int')
+        gen._binop_into(_nz, _alloc_v, '!=', '0')
+        gen._cond_goto(_nz, _bb_ok, _bb_stub)
+        gen._emit_label(_bb_ok)
+        gen._void_call('mojo_struct_set_data_field',
+                       [('void *', gen._cast('void *', f"{_alloc_v}")),
+                        ('void *', gen._cast('void *', f"{_dict_arg[1]}")),
+                        ('int64_t', '2')])
+        build.assign(gen, f'{_res}', f'{_alloc_v}')
+        gen._goto(_bb_done)
+        gen._emit_label(_bb_stub)
+        build.assign(gen, f'{_res}', f'{t}')
+        gen._emit_label(_bb_done)
+        return 'int64_t', _res
+    return _tagged_alloc_or_stub(gen, 'Counter', node, arg_pairs, t)
 
 
 def _py_kwarg(node):
@@ -11482,6 +11592,11 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
 
 
 def _lower_opaque_ctor(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    # Counter (and OrderedDict--dict-subclass shapes where the tagged
+    # allocation below applies): route through the tagged-allocation
+    # constructor instead of the arg0 stub (see `_lower_counter_ctor`).
+    if fname_raw == 'Counter':
+        return _lower_counter_ctor(gen, node)
     # Single-STRING-argument opaque constructor passthrough (real:
     # `pathlib.Path(x)` / any imported class this compile never inlined,
     # constructed from one path-shaped string). This codegen represents
@@ -11517,6 +11632,13 @@ def _lower_opaque_ctor(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tup
         else:                       gen._cast_into(t, 'int64_t', gen._ensure_local(at, av))
     else:
         gen._cast_into(t, 'int64_t', '0')
+    # Imported dict-subclass constructors (Counter/OrderedDict from the
+    # stdlib): allocate the TAGGED home struct and run its `__init__`
+    # (see `_tagged_alloc_or_stub`) instead of answering the bare dict
+    # argument -- an untagged dict carries no identity any dispatcher
+    # can recognize later. Other opaque names keep the stub above.
+    if fname_raw == 'OrderedDict':
+        return _tagged_alloc_or_stub(gen, fname_raw, node, ctor_args, t)
         # PART 6 (2026-10-23, family S): the zero-argument STRING
         # constructor. In this model the empty string IS word 0, and the
         # local that receives it must be tracked as a char* from the FIRST

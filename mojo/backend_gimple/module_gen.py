@@ -8463,6 +8463,19 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"}}"
         )
         parts.append('')
+        # Every struct's allocator is ALSO registered by tag at load, so an
+        # importing TU (which has no layout for this struct and would
+        # otherwise lower `Counter({...})` to a bare dict literal -- an
+        # untagged MojoDict no dispatcher can identify) can allocate the
+        # tagged struct through the runtime registry and call `__init__`
+        # on it through the home dispatcher. See
+        # `_lower_imported_struct_ctor` in emit_calls.py. System structs
+        # have no tag/layout of ours to register (see _is_system_struct).
+        if not _is_system_struct:
+            parts.append(
+                f"__attribute__((constructor)) static void _mojo_reg_alloc_{sn} (void) "
+                f"{{ mojo_register_struct_alloc ((int64_t){_struct_type_id(sn)}, (void *)_alloc_{sn}); }}")
+            parts.append('')
 
 
 # Struct NAMES that collide with a C system header's struct. The typedef pass
@@ -28698,6 +28711,30 @@ def gen_module_impl(self, stmts: list):
             globals_struct_lines.append(
                 f'{c_type} {_acc_sym} (void) {{ return {instance_name}.{_c_field_name(gname)}; }}')
         globals_struct_lines.append("")
+        # Cross-unit module-global registry (see mojo_register_module_global
+        # in fire_runtime.c): register each CAPITALIZED global's cell (the
+        # classes an importing TU constructs through the marker, e.g.
+        # `argparse.ArgumentParser(...)`) under this module's full name and
+        # its last component, so the importer's lookup by its own spelling
+        # of the module finds it. Lowercase/value globals keep their
+        # existing mirror/constant paths.
+        _reg_lines = []
+        for _gt in globals_list:
+            _rgname = _as_str(_gt[0])
+            if not _rgname[:1].isupper():
+                continue
+            _rfield = _c_field_name(_rgname)
+            if '.' in current_mod_str:
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+            else:
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+        if _reg_lines:
+            globals_struct_lines.append(
+                f'__attribute__((constructor)) static void _mojo_reg_modglobals_{safe_name} (void) {{')
+            globals_struct_lines.extend(_reg_lines)
+            globals_struct_lines.append('}')
+            globals_struct_lines.append("")
 
         insert_idx = _module_globals_insert_idx
         if insert_idx is not None and insert_idx <= len(parts):

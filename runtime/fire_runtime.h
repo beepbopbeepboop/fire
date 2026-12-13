@@ -844,6 +844,14 @@ void mojo_str_register(char *s);
 /* A codegen-emitted struct type tag (see `_reg_struct_tag`): struct handles
  * are never strings to `mojo_boxed_is_str`. */
 void mojo_struct_tag_register(int64_t tag);
+/* Alloc-by-tag registry (see fire_runtime.c): a home TU registers its
+ * `_alloc_<Struct>` helper for a dict-subclass struct so an importing TU
+ * can allocate the tagged subclass struct instead of a bare dict. */
+void mojo_register_struct_alloc(int64_t tag, void *fn);
+int64_t mojo_struct_alloc_by_tag(int64_t tag);
+void mojo_register_module_global(const char *mod, const char *name, void *cell);
+int64_t mojo_module_global_try_get(const char *mod, const char *name);
+void mojo_struct_set_data_field(void *obj, void *dictv, int64_t word_offset);
 /* `==` between two words of unknown kind (see the definition). */
 int mojo_word_eq(int64_t a, int64_t b);
 /* `a == b` where at least one side is a tagged word: None equals only None,
@@ -3033,6 +3041,7 @@ int int_items(int obj);
 /* Command-line arguments */
 void mojo_set_argv(int argc, const char **argv);
 MojoList *mojo_get_argv(void);
+char *mojo_argv0(void);   /* argv[0] as invoked, for the entry module's __file__ */
 void mojo_replace_argv(MojoList *lst);
 
 /* File I/O - opaque handle for Python file objects */
@@ -3299,6 +3308,7 @@ void setattr(int obj, int attr, int value);  /* setattr builtin */
 
 /* String utility functions for method access */
 char *int64_t_basename(char *path);    /* basename() from os.path */
+MojoList *mojo_path_parents(char *path);   /* pathlib.Path.parents on the char* path representation */
 char *int64_t_splitext(char *path);    /* splitext() from os.path */
 char *int64_t_expanduser(char *path);  /* expanduser() from os.path */
 char *int64_t_realpath(char *path);    /* Path.resolve()-style realpath (strict=False) */
