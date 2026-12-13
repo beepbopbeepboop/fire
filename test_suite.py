@@ -2392,6 +2392,9 @@ STALE_PER_CHILD_BUDGETS = {
     'test_gir_selfhost_worklist_part1.py': 1,            # selfhost probe (900 s)
     # Stack xhard (a20cf): this branch's new test file carries three literals.
     'test_gir_selfhost_worklist_part2.py': 3,            # selfhost probes (120 s x2, 600 s)
+    # Stack xhard: new probe/regression files' literals (AST walk counts).
+    'test_gir_selfhost_worklist_part2_part4_part2.py': 1,    # selfhost probe (900 s)
+    'test_regress_codegen_contextlib_inner_default_backend.py': 4,  # compiles/runs (60 s, 600 s x2, 60 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -5517,6 +5520,7 @@ UNREGISTERED = {
     'test_pin_dict_content_key_aliases.py': _BATCH_REGRESSION_REASON,
     'test_reg_dispatched_for_loop.py': _BATCH_REGRESSION_REASON,
     'test_regress_bytes_erased.py': _BATCH_REGRESSION_REASON,
+    'test_regress_codegen_contextlib_inner_default_backend.py': _BATCH_REGRESSION_REASON,
     'test_regress_interface_request_1.py': _BATCH_REGRESSION_REASON,
     'test_regress_nested_gen_yield.py': _BATCH_REGRESSION_REASON,
     'test_regress_nested_gen_yield_direct.py': _BATCH_REGRESSION_REASON,
@@ -5703,11 +5707,12 @@ UNREGISTERED = {
     'test_width_piece_returned_ownership.py': _STANDALONE_TEST_REASON,
     'test_zip_enumerate_frees_fresh_iterable.py': _STANDALONE_TEST_REASON,
     'tools/test_orch_drop_decision.py': _STANDALONE_TEST_REASON,
-    # The 42 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
+    # The 46 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
     'test_gir_selfhost_worklist_part10.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part2_bake.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part10_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1_part2.py': _GIR_WORKLIST_PART_REASON,
@@ -5721,6 +5726,8 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part2_part2_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part4.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part4_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part4_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4_part2.py': _GIR_WORKLIST_PART_REASON,
@@ -5743,6 +5750,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part9.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_chain.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_first_negative.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_funcs32.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part3.py': _GIR_WORKLIST_PART_REASON,
