@@ -413,6 +413,17 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         must come from the harness, never hand-written: its peak is read
         from the wrapper's printed peak line, and a wall-killed or
         peak-less run records nothing.
+
+        The freshness check is not the whole of the doc's Acceptance: the
+        record must also carry EVERY field `validate_record` requires (the
+        8192 MB limit it was measured under, `wall_s`, `lean_version`,
+        an `error` that is null-or-string, a parseable `ran_at`) -- a
+        hand-written record with the right fingerprint would otherwise
+        satisfy this test while violating the schema. Nothing else checks
+        the COMMITTED file against that contract (`test_measure_proof_peaks`
+        validates a fixture and the gate never runs the harness), so the
+        schema check lives here, in the test that turns green with the
+        measurement.
         """
         record = self._record()
         self.assertIn(
@@ -421,7 +432,25 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             "measure it with `python3 tools/measure_proof_peaks.py "
             "bigbody_proof` (alone, under memslot) once the frame-carry "
             "sibling has landed, so the fingerprint is the text measured.")
-        self._check_record_fresh("bigbody_proof", record["bigbody_proof"])
+        rec = record["bigbody_proof"]
+        self._check_record_fresh("bigbody_proof", rec)
+        import measure_proof_peaks as M
+        try:
+            M.validate_record("bigbody_proof", rec)
+        except ValueError as exc:
+            self.fail(
+                "the committed bigbody_proof record is not a record the "
+                "harness can have written (%s). Its peak must come from a "
+                "`python3 tools/measure_proof_peaks.py bigbody_proof` run, "
+                "never hand-written." % exc)
+        self.assertEqual(rec["mem_limit_mb"], M.MEM_LIMIT_MB,
+                         "bigbody_proof is measured under a fixed -M %d MB"
+                         % M.MEM_LIMIT_MB)
+        ran = datetime.datetime.fromisoformat(rec["ran_at"])
+        self.assertIsNotNone(
+            ran.tzinfo,
+            "the bigbody_proof record's ran_at (%r) carries no UTC offset; "
+            "the harness writes an aware UTC stamp" % rec["ran_at"])
 
     def test_bigbody_freshness_accepts_a_record_of_the_current_text(self):
         """The bigbody check's other direction, mirroring the wide_expr one:

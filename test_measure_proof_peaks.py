@@ -206,6 +206,8 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
     def test_schema_rejects_bad_records(self):
         bad = {
             "missing field": {k: v for k, v in _fixture_record().items() if k != "ran_at"},
+            "unparseable ran_at": dict(_fixture_record(), ran_at="yesterday"),
+            "non-string ran_at": dict(_fixture_record(), ran_at=1764000000),
             "missing fingerprint": {k: v for k, v in _fixture_record().items()
                                     if k != "text_sha256"},
             "missing error": {k: v for k, v in _fixture_record().items()
@@ -244,6 +246,26 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
         for rc in (None, -6, 1, -9):
             with self.subTest(rc=rc):
                 M.validate_record("wide_expr", dict(_fixture_record(), returncode=rc))
+
+    def test_a_peak_measured_on_stale_text_is_refused(self):
+        """The emitter can change under a long run; that record is not written.
+
+        Bug: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.
+        `measure()` generates the proof text when the run STARTS and builds the
+        record when it ENDS, up to 150 minutes later. A run that straddles an
+        emitter change measures text no proof will be launched with again --
+        the `wide_expr` record written 2026-12-10T11:57Z did exactly that and
+        carried a fingerprint the freshness test rejects. The freshness test
+        catches it at commit time, but the one expensive run is already spent;
+        this guard refuses it before the record exists, like `measured_peak_mb`
+        refuses a truncated peak. Unchanged text must still be accepted.
+        """
+        text = "theorem t : 1 = 1 := by rfl\n"
+        M.assert_text_is_still_emitted("wide_expr", text, text)
+        with self.assertRaises(RuntimeError) as cm:
+            M.assert_text_is_still_emitted("wide_expr", text, text + " \n")
+        self.assertIn("emitter changed", str(cm.exception))
+        self.assertIn("refusing to record", str(cm.exception))
 
 
 class TestRegistrationVerdict(unittest.TestCase):
