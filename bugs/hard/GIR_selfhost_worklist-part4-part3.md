@@ -135,3 +135,70 @@ probe's `.ci` for `[1, "two", None, True]` check whether the `None` slot is `'n'
 If `'i'`, the failing arm is the `IdentExpr` one; add a single-literal probe to isolate
 `is_none_type(e.name)` against a boxed `IdentExpr` before touching any code, and fold the
 two `_is_none_literal` definitions into one in the same commit as the fix.
+
+### 2026-12-13 — partial/planning round (branch `work/a20n22-gir-selfhost-worklist-part4-pa`; self-host measurement still blocked)
+
+Landed this round (test only, no compiler change):
+- `test_gir_selfhost_worklist_part4_part3_part1.py` fixed and green. It FAILED on
+  the incoming tree: it pinned part 1's consolidation by callable identity
+  (`emit_pred is pred`), but a700544b9 (2026-12-12, see below) deliberately turned
+  the consumers into delegating defs. The pin now checks agreement with
+  `is_none_literal_expr` on every case plus the union truth table. Run:
+  `python3 test_gir_selfhost_worklist_part4_part3_part1.py` → PASS.
+
+Measured this round (reference path, this tree):
+- `test_gir_selfhost_worklist_part4_part3_part2.py` PASS: rows `ipnb`, `n`, `bb`, `ii`.
+- Whole-file `19_repr_containers.py` through `compile_to_gimple`: kinds rows
+  `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`; this file's `check_ci`
+  (the part-3 test's own parser) returns no problems against the reference `.ci`.
+- Single-TU compiled run of `19_repr_containers.py` vs CPython (`test_gimple_runner`
+  harness): byte-identical stdout, incl. `[1, 'two', None, True]` and
+  `{'outer': {'inner': [None]}}`. (The `fire.py build` link-mode exe instead dies
+  on a dyld stdlib symbol in this environment — unrelated to kinds.)
+- Doc-named neighbours PASS: `test_mixed_kind_name_representation.py` (20/20 vs
+  CPython), `test_rowless_list_repr.py`. Interpreter `fire.py run` of 19 also
+  matches CPython. `test_ptr_registry.py --group kinds_table` not run this round.
+
+Why the self-hosted half is now expected to differ from the Dec-11 hypothesis:
+part 1 landed the shared predicate in `mojo/middle/exprtypes.py` but consumers
+reached it via renamed imports (`from ... import is_none_literal_expr as
+_is_none_literal`), which the self-hosted compiler lowers to the weak
+"unavailable in compiled mode" stub returning 0 — i.e. `_is_none_literal`
+answered False for every element when compiled, exactly the boxed-detection
+failure hypothesised above. a700544b9 ("Self-host: real defs for
+imported-alias None predicates") converted those to real delegating defs in
+`emit_exprs.py`, `resolve_shared.py` and `emit_infra.py`, restoring the `'n'`
+arm under the compiled compiler. The bool arm needs no equivalent fix on this
+reading: `_list_literal_slot_kind` calls `gimple_exprtypes.is_python_bool_expr`
+(a module-qualified call to a real def) and its `BoolLiteral` arm is the same
+`isinstance` mechanism the bootstrap-green compiled compiler already relies on
+for every other AST shape; `slot_kind_byte` is string-based. The long-form
+tables stay untouched: the reference `.ci` above carries `ipnb`/`n` with no
+`_struct_slot_kinds` row, so the runtime row alone carries these shapes.
+
+Blocker (why the done-when test is still unrun): building a self-host binary
+from this tree did not complete this round. `python3 tools/suite.py mojoc`
+(cache miss) sat in the memslot queue ~37 min at ticket #2: admission needs
+system-used ≤96 GB for a 24 GB reservation, but the machine measured ~109 GB
+used (~99 GB wired) throughout, so the queue never moved; killed by exact pid.
+Sibling lanes building from near-base trees in the same window also failed
+(no binary produced; one enumerated 34 gcc errors in generated C). This is a
+machine/build-state blocker, not evidence about the kinds bytes.
+
+Next step (exact, integrator side):
+1. When the self-host build is admitted / the tree builds again:
+   `python3 tools/selfhost_probe.py build <dir>`, then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`.
+2. Expected: `identical` verdict and rows `ipnb` + `n` in the probe `.ci`
+   (the reference rows measured above). If it passes, delete this doc in that
+   commit (fix citations in `bugs/hard/GIR_selfhost_worklist-part4.md`'s SPLIT
+   line and `bugs/hard/README.md`'s table row; run
+   `python3 tools/dangling_doc_refs.py --ratchet`).
+3. If a slot comes back `'i'`: isolate with a single-literal probe
+   (`x = [None]` / `x = [True]`) through the built binary before touching code;
+   the suspect arms in order are `is_none_literal_expr`'s `IdentExpr` test
+   (`mojo/middle/exprtypes.py`) and `is_python_bool_expr`'s `BoolLiteral` arm.
+   Do not add `b`/`n` to `_LITERAL_SLOT_KIND_LONG` unless the probe shows a
+   static row is required.
+Proving tests: the done-when test above, plus part 1 (agreement pin) and
+part 2 (reference rows) staying green.
