@@ -75,7 +75,7 @@ def run_compiled(src: str, tmp: str, name: str):
     return p.stdout, p.returncode, p.stderr
 
 def check_every_run_is_cpu_bounded() -> bool:
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     No child run in this file may carry a wall `timeout=`: every run goes
     through `run_captured` and is bounded by CPU time. Compiles keep their

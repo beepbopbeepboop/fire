@@ -94,8 +94,8 @@ A darwin run that prints SKIP does not close this part.
       :1656, `needed` recomputed :1667, `build_elf` called with `deps=needed`);
       `_audit_link_line_containers` :1280 refuses a wrong-container library by name --
       do not patch the audit to pass, fix the stage that handed it the wrong file.
-      (The selection decision itself is pinned host-independently by
-      `test_formal_runtime_elf_select_1.py`, `_2.py` and `_3.py`.)
+      (The selection decision itself is part2's pin,
+      FORMAL_elf_runtime_not_built-part4-part1-part2.)
     - Stage D -- `DT_NEEDED` in the file: `formal/elf.py:497 build_elf`, `:908 elf_needed`
       (libc once, per part1's fix `0407006ea`), read back by `:935 dt_needed_names`.
       This program has the `mojo_strlen` extern, so `.dynamic` is written; the separate
