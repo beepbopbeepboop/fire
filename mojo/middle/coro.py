@@ -4091,10 +4091,17 @@ def _is_async_method_call(node) -> bool:
     drive loop constructs the coroutine by leaving the `<obj>.<method>(...)`
     call in place -- the ordinary type-aware codegen lowers it to
     `__mgco_<Struct>_<method>_start(obj, args...)` via _generator_method_api
-    -- then drives it exactly like a top-level `await f(args)`."""
+    -- then drives it exactly like a top-level `await f(args)`.
+
+    Keyword arguments ride along unchanged: the parser records keyword-only
+    parameters in `fn.params` itself, so `<base>_start` carries their slots
+    and the ordinary call lowering binds them by name (with defaults from
+    `param_defaults`), exactly as for a top-level awaited function. The old
+    blanket `not kwargs` refusal pushed `await obj.m(commands=X)` shapes
+    (Lib/pdb.py's `set_trace_async`) off the stack-switch path entirely,
+    where the ctor call beside them then refused in the cpp emitter."""
     return (isinstance(node, N.CallExpr) and isinstance(node.func, N.MemberExpr)
-            and node.func.member in _ASYNC_METHOD_NAMES
-            and not getattr(node, 'kwargs', None))
+            and node.func.member in _ASYNC_METHOD_NAMES)
 
 
 def _await_stmt_ok(s, task_vars: set) -> bool:

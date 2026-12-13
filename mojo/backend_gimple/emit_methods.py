@@ -3825,6 +3825,7 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
         for _gm_kn, _gm_ke in _gm_kwargs:
             _gm_kwarg_dict[_gmm_as_str(_gm_kn)] = gen.lower_expr(_gm_ke)
         _gm_kwarg_values = list(_gm_kwarg_dict.values())
+        _gm_pnames = _gm_api.get('param_names') or []
         _gm_dflts = gen._func_param_defaults.get(f"{_gm_api['base']}_start", [])
         while len(all_args) < _gm_nfixed:
             # The callee's own `**kwargs` slot (receiver included in the
@@ -3834,7 +3835,21 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
                 all_args.append(('MojoDict *', ggc._pack_kwargs_dict(gen, _gm_kwarg_dict)))
                 _gm_kwarg_values = []
                 continue
-            if _gm_kwarg_values:
+            # A keyword argument binds to the slot of its own NAME, not the
+            # next free slot in sequence (the free-function twin in
+            # emit_calls got this right; the method twin popped values in
+            # dict order, so `obj.m(commands='yo')` landed in the first
+            # omitted positional slot).
+            _gm_pos = len(all_args)
+            if (_gm_kwarg_dict and len(_gm_pnames) == len(_gm_expected)
+                    and _gm_pos < len(_gm_pnames)
+                    and _gm_pnames[_gm_pos] in _gm_kwarg_dict):
+                _gm_kv = _gm_kwarg_dict[_gm_pnames[_gm_pos]]
+                all_args.append(_gm_kv)
+                if _gm_kv in _gm_kwarg_values:
+                    _gm_kwarg_values.remove(_gm_kv)
+                continue
+            if _gm_kwarg_values and not (_gm_kwarg_dict and len(_gm_pnames) == len(_gm_expected)):
                 all_args.append(_gm_kwarg_values.pop(0))
                 continue
             # -1 shifts BOTH the total-param count and the missing

@@ -3903,6 +3903,74 @@ def main():
 main()
 """)
 
+    # An awaited async METHOD call may carry keyword arguments: the drive
+    # loop leaves the call in place for the ordinary lowering, which binds
+    # kwargs by name into the _start slots (kwonly params included). The
+    # kwarg-only call shapes the Lib/pdb.py set_trace_async path.
+    test_generator_matches_cpython("generator_await_method_kwarg_binds_by_name", """\
+import asyncio
+
+class A:
+    def __init__(self):
+        self.v = 1
+    async def m(self, frame=None, *, commands=None):
+        print(commands)
+        print(frame)
+
+async def go():
+    a = A()
+    await a.m('FR', commands='hi')
+    await a.m(commands='yo')
+    await a.m()
+
+def main():
+    asyncio.run(go())
+main()
+""", """\
+import asyncio
+
+class A:
+    def __init__(self):
+        self.v = 1
+    async def m(self, frame=None, *, commands=None):
+        print(commands)
+        print(frame)
+
+async def go():
+    a = A()
+    await a.m('FR', commands='hi')
+    await a.m(commands='yo')
+    await a.m()
+
+def main():
+    asyncio.run(go())
+main()
+""")
+
+    # The sync twin: a generator METHOD call with only a keyword argument
+    # binds it to its own slot, not the next free positional slot.
+    test_generator_matches_cpython("generator_method_kwarg_only_binds_by_name", """\
+class M:
+    def m(self, frame=None, *, commands=None):
+        yield commands
+
+def main():
+    m = M()
+    for v in m.m(commands='zz'):
+        print(v)
+main()
+""", """\
+class M:
+    def m(self, frame=None, *, commands=None):
+        yield commands
+
+def main():
+    m = M()
+    for v in m.m(commands='zz'):
+        print(v)
+main()
+""")
+
     # A list yield beside a scalar yield takes the tagged word (boxed by
     # kind, dispatched by the consumer), never a silent scalar slot.
     test_generator_matches_cpython("generator_mixed_list_and_int_yields", """\

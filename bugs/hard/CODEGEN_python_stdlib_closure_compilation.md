@@ -2,6 +2,41 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13 (sixth entry): open — partial fix landed (the pdb
+dropper was a kwarg on an awaited async-method call, not registration
+order).** Bisecting the verbatim `Pdb` class toward the full module
+isolated the minimal ingredient: `await pdb.set_trace_async(...,
+commands=X)` in the same async function as the `Pdb(...)` construction.
+Two loci chained: `_is_async_method_call` (coro.py) refused ANY kwargs
+on an awaited async-method call, pushing the function off stack-switch
+onto the cpp path, where a kwarg-bearing struct ctor refuses by design
+(`cpp_core` ctor arm takes no kwargs) — reported as the ctor being
+"unresolved". Keyword-only parameters ride in `fn.params` itself and
+`<base>_start` carries their slots, so the restriction is lifted; and
+the generator-method padding loop in `emit_methods` now binds kwargs
+by NAME (its free-function twin in emit_calls already did), where it
+previously popped values in dict order into the next free slot
+(`obj.m(commands='yo')` landed in the first omitted positional).
+Verified genuine oracles: awaited kwarg method calls (positional +
+kwarg-only + default shapes) and the pdb-shaped
+`Pdb(mode=..., commands=...)` + awaited `set_trace_async` path run to
+CPython's answers; mixed-kind 12/12, mixed-yield subset 53/53 (new
+kwarg pins); cold `compile_stdlib.py -j8` PASSED 610 FAILED 0 (U=0),
+peak 3.1 GB. Suite `stdlib` attempted: queued 47 min inside suite
+admission without spawning, killed; direct cold run is the same script.
+
+`pdb.py` standalone now stops at its NEXT gate, measured: mapping
+patterns in `_PdbServer` (`case {"message": str(), "type": str()}:`,
+line 2759) — the parser reads the pattern as a dict display and the
+match lowering refuses honestly. Match-pattern support is the named
+remaining pdb feature. (3) `bpayload` unchanged from the fifth entry —
+the bytes-conflict flip fires only in passes whose scratch already
+types `payload` as a container; the declaration-feeding pass still
+types it from the declared `int64_t` field, and that disagreement is
+the recorded blocker. (3) `tokenlist` unchanged: the plumbing above
+routes proven-container dispatch in emitted bodies; it does not give
+`_infer_param_types` a single signature for a polymorphic struct param.
+
 **Status 2026-12-13 (fifth entry): open — partial fix landed (nested
 GENERATOR captures type by proven container kind; `.index`/`.count`/
 `remove` dispatch on typed list receivers in cpp bodies).**
