@@ -617,6 +617,7 @@ MEASURED_PEAK_GB = {
     # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
+    'formal-x86-cost-baseline': (0.10, 'measured'),  # 2026-12-12 first registration probe under memcap: 0.1 GB peak, ~2 s (ran to its assertions; red while master's pins are stale)
     # The eleven `expect=`-marked tests that were registered and in NO BUCKET,
     # so no run ever executed them and no `expect=` anti-rot could fire on any
     # of them (that bug's doc, deleted with its fix). Same
@@ -3902,6 +3903,25 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
+# The x86-64 end-to-end cost baseline's char pins, as a TEXT measurement (no
+# Lean runs): registered 2026-12-12 on the owner's word after the pins
+# drifted twice while the file sat in no bucket (family-declared only) --
+# the same gap the `gir-builder` registration beside type-lattice-predicates
+# describes. `expect=`-marked while master's pins are stale (measured
+# 525226/308162 vs pinned 525225/308161); the correction is verified on
+# work/a20s2-formal-x86-endtoend-cos (ffa40e5fb) awaiting landing, and a
+# pass under expect= reports as a FAILURE -- drop the marker in the commit
+# that lands the correction. `tiny` from a measurement: memcap peak 0.1 GB,
+# ~2 s, on the registration-day probe.
+test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseline.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_x86_endtoend_hval_cost_baseline.py',
+            'formal/x86_64_endtoend_test.py', 'formal/x86_64_codegen.py'],
+     expect='stale chars pins on master (pinned 525225/308161, measured '
+            '525226/308162); correction verified on '
+            'work/a20s2-formal-x86-endtoend-cos (ffa40e5fb) awaiting '
+            'landing -- drop this marker in the carrying commit',
+     desc='x86-64 end-to-end cost baseline char pins (text-only measurement)')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
      desc='every byte the x86-64 emitter can produce is a step the model can step')
@@ -6008,6 +6028,7 @@ BUCKETS = {
                'formal-link-accounting', 'formal-re', 'formal-runtime-link',
                'refusal-taxonomy', 'comptime-parity',
                'returned-frame-layout', 'formal-x86',
+               'formal-x86-cost-baseline',
                'formal-x86-endtoend', 'formal-x86-model',
                'formal-x86-machine-model',
                # The eight host-module suites registered above. The four in
@@ -6164,7 +6185,7 @@ BUCKETS = {
                 # BYTES, so `proofs` is where the rest of the formal picture
                 # lives and it belongs beside it.
                 'formal-reproducible'],
-    'x86': ['formal-x86', 'formal-x86-endtoend', 'formal-x86-model',
+    'x86': ['formal-x86', 'formal-x86-cost-baseline', 'formal-x86-endtoend', 'formal-x86-model',
             'formal-x86-machine-model',
             # The decoder, which is x86-64 coverage with no image in it: half a
             # second and one round-trip check, and registered with no bucket,
