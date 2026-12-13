@@ -268,7 +268,7 @@ Out dir used throughout:
    (no-op or fix) landing, run
    `python3 tools/dangling_doc_refs.py --ratchet` until clean, and
    rewrite the citations that name this doc's path (test_suite.py
-   ~5679 `bugs/hard/GIR_selfhost_worklist-part2-part3.md` comment;
+   ~5679 `bugs/xhard/GIR_selfhost_worklist-part2-part3.md` comment;
    sibling docs part2-part1/part2-part2/part2-part4 headers;
    bugs/hard/README.md row is landing-stack territory — the park
    directive forbade touching it at park time, re-check at deletion).

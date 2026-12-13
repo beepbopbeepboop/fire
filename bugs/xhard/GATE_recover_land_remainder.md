@@ -309,7 +309,7 @@ both now fixed:
    entry from `tools/gates.json`, DELETE this doc, fix citations
    (`test_gates_bootstrap_jobs_not_off.py` remainder logic,
    `bugs/hard/README.md` row if the hard copy remains,
-   `bugs/hard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:55`,
+   `bugs/xhard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:55`,
    `bugs/hard/GATE_red_recover-land_2026-11-02-part5.md:14,20`,
    `test_gates_runtime_jobs_not_off.py:3`,
    `test_gates_doc_refs_jobs_regression.py:5`), run

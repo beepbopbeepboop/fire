@@ -52,7 +52,7 @@ Two independent checks on current master:
    PASS: "a function VALUE read through a module alias is a real function value
    in the per-file compile (18 shapes)", peak 0.2 GB, child exit 0.
 2. The self-host whole-closure compile (`mojoc`, see
-   `bugs/hard/GATE_recover_land_remainder.md`) now gets PAST
+   `bugs/xhard/GATE_recover_land_remainder.md`) now gets PAST
    `mojo/middle/comptime.py` -- its failure is later, at
    `float8_dtype.py:249` (fixed in `27809e6ef`) and then a `WordFacts`
    reference. So `_fc._as_comptimevar_node` is no longer raised on that path.

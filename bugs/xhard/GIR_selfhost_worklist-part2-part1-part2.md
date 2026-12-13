@@ -134,7 +134,7 @@ Cold-resume state. Read this section first; everything above it is intact histor
   `work/a20-gir-selfhost-worklist-part2-part1-`, claim
   `a20-gir-selfhost-worklist-part2-part1-` (registered by parent for 24h; NOT released by this worker).
   Base at branch creation: `cf4aa5a36` (master HEAD then). This doc was moved
-  `bugs/GIR_selfhost_worklist-part2-part1-part2.md` -> `bugs/xhard/GIR_selfhost_worklist-part2-part1-part2.md`
+  `bugs/xhard/GIR_selfhost_worklist-part2-part1-part2.md` -> `bugs/xhard/GIR_selfhost_worklist-part2-part1-part2.md`
   by the park commit (see below); no README/index/citations/registry were touched (landing stack regenerates).
 - **Commits on this branch**:
   1. `11ddd47ed` — "GIR part2-part1-part2: pin current pair shapes (linked 'l','l' append, fused
@@ -213,7 +213,7 @@ Cold-resume state. Read this section first; everything above it is intact histor
      record `w`, `i`, and whether `w` is the pair (MojoList header, len 2) or a list holding it; if it
      raises instead, break on `mojo_raise_type_error` and read frame-1 `x0`/`x1`. Record all three in
      this doc's Status (this is the Acceptance runtime half).
-  4. Only then choose part 3's fix (parent `bugs/hard/GIR_selfhost_worklist-part2-part1.md`): if the
+  4. Only then choose part 3's fix (parent `bugs/xhard/GIR_selfhost_worklist-part2-part1.md`): if the
      probe passes, part 3 is a no-code-change close-out plus updating
      `test_gir_selfhost_worklist_part2_part1_part3.py`'s stale `ELEMENT_READ` to the fused load; if it
      raises, fix at the producer (`lower_call_arg_pairs`, emit_calls.py:13828) or consumer
