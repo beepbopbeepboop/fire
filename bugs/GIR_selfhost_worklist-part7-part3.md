@@ -410,3 +410,114 @@ and nothing is deleted.
    for-target and augassign ones are fixed, the parameter one is safe by construction.
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
    `identical`.
+
+## Status (2026-12-13, fifth round): item 3's last three shapes MEASURED — comptime-for and with-alias rebinds fixed; the except bind is safe, its body-rebind truthiness filed
+
+Round output: a real partial fix — the fourth round's item 3 ("Binding
+shapes still unmeasured: ComptimeForStmt targets ..., with-statement
+aliases ... and except-handler targets") measured at the reference level
+and fixed where broken, plus two defects the measurement exposed in the
+already-landed sites (the clear path's missing marks; a name-keyed record
+unreachable under a renamed presented word). The closure precondition is
+unchanged — no `identical` verdict exists for funcs/26, funcs/41 or
+funcs/42 — so the three docs stay and nothing is deleted.
+
+### Measured (reference-compiled vs CPython, this worktree, 2026-12-13)
+
+- **Comptime-for targets, every arm**: executed `range` / `reversed(range)`
+  / literal-list / tuple-unpack unrolls bound through `_safe_coerce_emit`
+  with no record clear, so every consumer plus the repr re-read the OLD
+  entry (`x = d["f"]; comptime for x in range(2): pass; if x:` printed
+  falsy and `print(x)` False where CPython says truthy / 1; the tuple arm
+  printed `False False` for `(3, 4)`). The empty arms were correct only
+  by the stale-record coincidence.
+- **With-aliases, every spelling**: `_with_bind_leaf` stored with no
+  record note and the starred tree slot bypassed the leaf entirely, so
+  `x = d["f"]; with C(7) as x:` answered falsy / False inside and after
+  the block, the tuple target re-read both entries, the starred slot
+  printed False for `[8, 9]`, and `n = d["n"]; with C(0) as n: if n is
+  None:` printed yes.
+- **Except-handler targets**: the BIND is safe — consuming the caught
+  object answers off the exception (truthy, the message, not-None) even
+  when the name carried a record before the try. A handler-BODY rebind
+  from a dict read is broken only in truthiness (the forced `char *`
+  type's cstr arm precedes the dict-src arm) — filed, not fixed here
+  (below).
+- **Rebind-to-0 `is None` (the round-3 sites)**: clearing a carried
+  record at plain assignment, call-result and augassign left the
+  `is None` consumer on its plain compare against the `0` None word, so
+  `n = d["n"]; n = 0; if n is None:` (and the `zero()` / `c -= 1`
+  spellings) printed yes. Round 4's augassign pin passed by luck (word
+  1 ≠ 0); word 0 is the unmeasured case.
+- **Renamed presented word**: a parameter named `int` is declared
+  `_kw_int`, so `int = d["f"]; if int:` stored its record under `'int'`
+  while word-keyed consumers presented `_kw_int` — truthy for a stored
+  False (the repr, with its name second-stage lookup, was correct).
+  Plain `new`/`delete` locals are not renamed and were already correct.
+
+### Landed (this branch, commits f99ea25be and e0f689a76)
+
+- **Comptime-for**: `_gen_stmt_ComptimeForStmt`'s entry clears both
+  records per target name (`_note_dict_rebind`, star stripped) — the
+  ForStmt dispatcher's twin, before any arm binds, so range / reversed /
+  product / literal / resolved arms are covered and a zero-iteration
+  arm keeps the marks its empty case needs.
+- **With**: `_with_bind_leaf` takes the assignment stores'
+  propagate-or-clear (`_note_dict_read_src`) after its store — the one
+  leaf every with spelling funnels through — and `_with_bind_tree`'s
+  starred branch takes `_note_dict_rebind` for the starred name before
+  `_emit_starred_slot_list` binds its fresh remainder list.
+- **Marks on clear** (`mojo/middle/stmts_shared.py`): a binding that
+  clears a carried record without propagating a fresh read now marks the
+  word unknown (MAYBE_NONE + dyn, `_mark_dict_word_unknown`), factored
+  with `_dict_record_carried` and shared with `_note_dict_rebind` — one
+  implementation of the carried-record test and the marks, used by both
+  clearing paths. Fixes the assignment / call / augassign / with
+  rebind-to-0 `is None` answers.
+- **Presented-word keys** (`_dict_record_keys`): both records store and
+  clear under the name AND the word a read presents (`_c_names` redirect),
+  in both helpers. Idempotent without a redirect (the corpus dumps
+  below are byte-identical); the `_kw_int` parameter case is the
+  measured end-to-end win.
+- Pin: tests 7-13 in `test_dict_read_source_propagation.py` (comptime
+  range, comptime list/tuple/reversed, with name, with tuple+starred,
+  rebind-to-0, the except-bind guard, the renamed-word parameter).
+  Measured by reverse-applying the source patch: tests 7-11 and 13 FAIL
+  pre-fix with the answers above; test 12 passes before and after (the
+  guard). All 13 pass after (peak 0.2 GB under `tools/memslot.py --gb 8`).
+- Reference identity: `compile_to_gimple_with_cpp` output BYTE-IDENTICAL
+  before vs after for 7 corpus programs (funcs/26, funcs/41, funcs/42,
+  containers/05, containers/18, params/23, params/40) — the blast radius
+  is exactly the record+rebind shapes.
+- Verified: `test_dict_slot_read_regression.py` 7/7 (incl. the compiler's
+  own fire_compiler.py lowering); `test_gir_selfhost_worklist_part7_part3.py`
+  all 6 PASS; own-source lowering smoke (stmts_shared.py, emit_stmts.py,
+  emit_funcs.py all lower to C).
+
+### Filed (not fixed here — measured in this round, separate mechanism)
+
+- `bugs/CODEGEN_except_as_handler_body_rebind_truthiness.md` — a
+  handler-body rebind of the except-as name from a dict read: truthiness
+  answers off the forced exception `char *` type (the cstr arm precedes
+  the dict-src arm in `_ensure_bool_cond`), while the repr and
+  `is None` answer correctly. The record itself now travels (the
+  presented-word key); the consumer ordering / forced-type retype is
+  that doc's next step.
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry:
+   build, then both probe tests; funcs/26, funcs/41 and funcs/42 each
+   `identical`). This round's fixes ride along in the same binary.
+2. The binary's OWN compiled resolution of the rebind shapes — same probe.
+3. Binding shapes still unmeasured: comprehension targets (bind via
+   `_emit_slot_assign` / `_emit_starred_slot_list` in emit_infra's
+   comprehension lowering — no dispatcher clear like the for loop's),
+   match-statement capture binds, walrus binds, and rebinds UNDER an
+   `_c_names` redirect (marks are keyed by name while consumers present
+   the redirect temp — records now clear under both keys, marks do not).
+   Item 3's three named shapes are now all measured: comptime-for and
+   with-alias fixed, the except bind safe by construction (its
+   body-rebind truthiness is the filed doc above).
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three
+   verdicts are `identical`.
