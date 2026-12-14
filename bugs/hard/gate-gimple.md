@@ -255,10 +255,11 @@ as probe-only, decomposed as:
   commit, rewrite its citations, and leave the doc-refs ratchet no worse.
   Pinned by `test_gimple.py` via `python3 tools/suite.py gimple` (the job is a
   `check`-bucket member, 0.5 GB measured).
-- **gate-gimple-part2** (easy, its own part doc): pin
-  `monomorphize._instance_module_object`'s `.links` sidecar cache paths (memo
-  hit, hit-without-sidecar rebuild, failure memo) with a cheap unit test; the
-  parent records that only the miss path was exercised.
+- **gate-gimple-part2** (easy): DONE -- `monomorphize._instance_module_object`'s
+  `.links` sidecar cache paths (miss, memo hit, hit-without-sidecar rebuild,
+  failure memo) are pinned by `test_instance_module_object_links_sidecar.py`
+  (declared in `test_suite.py`'s `UNREGISTERED`); the part doc was deleted
+  with the pin.
 
 Not a part: F4's self-hosted-compiled-path proof (`resolve_shared` qualified
 import of `_solver_local_adoption`) needs a built `mojoc` and is a heavy run,
