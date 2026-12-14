@@ -13084,6 +13084,33 @@ def _try_lower_closure_spread(gen, ci, fname_raw: str, node: gimple_ctypes.CallE
     the same source `_bind_closure_kwargs` reads.
     """
     lifted = _as_str(ci.lifted_name)
+    _layout = _closure_call_layout(gen, ci)
+    if _layout is None:
+        return None
+    _user_slots: list = _layout[0]
+    _names: list = _layout[1]
+    _kwslot: int = _layout[2]
+    _kwonly = _layout[4]
+    _star: int = _layout[3]
+    return _try_lower_call_with_dict_spreads(
+        gen, node, lifted, fname_raw, _user_slots,
+        _pdefs_for(gen, lifted, fname_raw), _names,
+        kwslot=_kwslot, kwonly=_kwonly, star_slot=_star)
+
+
+def _closure_call_layout(gen, ci):
+    """`[user_slots, names, kwslot, star_slot, kwonly]` for a lifted closure
+    call, or None when the layout cannot be proven. `user_slots` are
+    `func_param_types[lifted]` minus the env slot when present, `names` one
+    name per NAMED (ordinary or keyword-only) slot, and the two slot indices
+    name the `*args`/`**kwargs` C slots in the env-stripped list (-1 for
+    none) -- the by-name binder's contract. The env strip is by ALIGNMENT:
+    the user slot count is recomputed from `inner_def.params` with
+    `_gen_lifted_closure_body`'s own truncation rule (a `*args` slot with no
+    `**kwargs` ends the C signature), and the env slot is stripped only when
+    the registered list is exactly one wider than the user slots; any other
+    disagreement declines rather than binds against the wrong slots."""
+    lifted = _as_str(ci.lifted_name)
     _ft: dict = gen.func_param_types
     _all_slots: list = []
     if lifted in _ft:
@@ -13128,10 +13155,147 @@ def _try_lower_closure_spread(gen, ci, fname_raw: str, node: gimple_ctypes.CallE
         _user_slots = _all_slots[1:]
     elif len(_all_slots) != _slot:
         return None
-    return _try_lower_call_with_dict_spreads(
-        gen, node, lifted, fname_raw, _user_slots,
-        _pdefs_for(gen, lifted, fname_raw), _names,
-        kwslot=_kwslot, kwonly=_kwonly, star_slot=_star)
+    return [_user_slots, _names, _kwslot, _star, _kwonly]
+
+
+def _try_expand_closure_star_args(gen, ci, fname_raw: str, node: gimple_ctypes.CallExpr):
+    """Argument pairs for a `*spread` call into a FIXED-arity nested closure,
+    or None to keep the ordinary `[lower_expr(a) ...]` lowering.
+
+    The ordinary lowering passed the spread container itself as parameter 0
+    (`inner(*xs, b=2)` printed a heap address; the same shape into a
+    top-level callee is handled by `_expand_sole_spread_into_fixed_slots`,
+    which declines a call carrying literal keywords, so the closure path
+    packs and expands here). Every positional source argument is packed
+    into one fresh list in source order -- a `*spread` of unknown arity
+    contributing its elements (`mojo_args_extend_word`), a statically-known
+    spread already expanded by `lower_call_arg_pairs` contributing its
+    element pairs, an ordinary positional its own value -- and slot i is
+    then read back typed by the callee's slot: from the packed list when it
+    reaches i, else from the call's keyword argument of the slot's name,
+    else the parameter's declared default (lowered here, at the call site,
+    exactly as `_bind_closure_kwargs` lowers it), else the same typed zero
+    the ordinary padding uses. A surplus packed length raises CPython's
+    too-many-positional TypeError, mirroring the free-function expansion.
+    A slot filled by a packed element wins over a keyword argument of its
+    name, which is `_bind_closure_kwargs`'s own precedence on this path.
+
+    Declined (None, nothing lowered yet): a callee declaring `*args` or
+    `**kwargs` (the pack/dict slots are `_pack_closure_star_slots`' shape,
+    and its `*` early-return keeps today's behaviour there), a `...`
+    sentinel slot, a layout that does not prove, or a boxed (tagged-word)
+    parameter, whose element read would need the free-function expansion's
+    tagged read this helper does not model. When no unknown-arity spread
+    remains after `lower_call_arg_pairs` (a literal/tuple-known `*`), the
+    pairs it produced are returned as-is and the caller's ordinary
+    `_bind_closure_kwargs` fills the keywords -- the same division the
+    free-function path uses. Decided before any argument is lowered, so a
+    decline evaluates nothing twice.
+    """
+    if not _has_spread_of(node, '*'):
+        return None
+    lifted = _as_str(ci.lifted_name)
+    _layout = _closure_call_layout(gen, ci)
+    if _layout is None:
+        return None
+    _slots: list = _layout[0]
+    _names: list = _layout[1]
+    _kwslot: int = _layout[2]
+    _star: int = _layout[3]
+    if _kwslot >= 0 or _star >= 0:
+        return None
+    if len(_slots) != len(_names):
+        return None
+    for _pt0 in _slots:
+        if '...' in _as_str(_pt0):
+            return None
+    _boxed: set = set()
+    _pb_names = getattr(gen, '_param_box_names', None)
+    if _pb_names is not None:
+        for _cand in (lifted, _as_str(fname_raw)):
+            if _cand in _pb_names:
+                for _bn in _pb_names[_cand]:
+                    _boxed.add(_as_str(_bn))
+    _pb_dflts = getattr(gen, '_param_box_defaults', None)
+    if _pb_dflts is not None:
+        for _cand in (lifted, _as_str(fname_raw)):
+            if _cand in _pb_dflts:
+                for _bn2 in _pb_dflts[_cand]:
+                    _boxed.add(_as_str(_bn2))
+    for _nm0 in _names:
+        if _as_str(_nm0) in _boxed:
+            return None
+    _pairs_kinds = lower_call_arg_pairs(gen, node.args)
+    _pairs: list = _pairs_kinds[0]
+    _kinds: list = _pairs_kinds[1]
+    _has_star = False
+    for _kd in _kinds:
+        if _as_str(_kd) == 'star':
+            _has_star = True
+    if not _has_star:
+        return _pairs
+    _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
+    for _ai in range(len(_kinds)):
+        _at = _as_str(_pairs[_ai][0])
+        _av = _as_str(_pairs[_ai][1])
+        if _as_str(_kinds[_ai]) == 'star':
+            _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
+            if gimple_ctypes.TypeLattice.is_word(_at):
+                _w = _as_str(gen._materialize_as_list('int64_t', _w))
+            gen._rt_void('mojo_args_extend_word', [_lst, f"{_w}"])
+        else:
+            _append_vararg_element(gen, _lst, _at, _av)
+    _n_given = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _lst)])
+    _too_many = gen._cmp(f"{_n_given}", '>', gen._cast('int64_t', f"{len(_slots)}"))
+    _bb_many, _bb_many_done = gen._new_bb(), gen._new_bb()
+    gen._cond_goto(_too_many, f"{_bb_many}", f"{_bb_many_done}")
+    gen._emit_label(_bb_many)
+    gen._emit_call('void', '', 'mojo_raise_too_many_positional',
+                   [('char *', gen._intern_string(gimple_ctypes._c_escape(_as_str(fname_raw)))),
+                    ('int64_t', gen._cast('int64_t', f"{len(_slots)}")),
+                    ('int64_t', f"{_n_given}")])
+    gen._emit_label(_bb_many_done)
+    _kw_pairs: dict = {}
+    for _kn2, _ke2 in (getattr(node, 'kwargs', None) or []):
+        _kw_pairs[_as_str(_kn2)] = gen.lower_expr(_ke2)
+    _dflt_by_name: dict = {}
+    for _dpn, _ddv in _pdefs_for(gen, lifted, fname_raw):
+        _dflt_by_name[_as_str(_dpn)] = _ddv
+    _out: list = []
+    for _pos in range(len(_slots)):
+        _ptype = _as_str(_slots[_pos])
+        _pname = _as_str(_names[_pos])
+        _idx64 = gen._cast('int64_t', f"{_pos}")
+        _len64 = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _lst)])
+        _inrange = gen._cmp(f"{_idx64}", '<', _len64)
+        _bb_in, _bb_out, _bb_merge = gen._new_bb(), gen._new_bb(), gen._new_bb()
+        _slotv = gen._new_temp(_ptype if not gimple_ctypes.TypeLattice.is_voidp(_ptype) else 'int64_t')
+        gen._cond_goto(_inrange, f"{_bb_in}", f"{_bb_out}")
+        gen._emit_label(_bb_in)
+        if gimple_ctypes.TypeLattice.is_cstr(_ptype):
+            gen._rt_into(_slotv, 'mojo_list_get_str', [_lst, _idx64])
+        elif gimple_ctypes.TypeLattice.is_double(_ptype):
+            gen._rt_into(_slotv, 'mojo_list_get_double', [_lst, _idx64])
+        else:
+            _raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_lst, _idx64])
+            build.assign(gen, _slotv,
+                         (f"({_ptype}){_raw}"
+                          if not gimple_ctypes.TypeLattice.is_word(_ptype)
+                          else f"{_raw}"))
+        gen._goto(f"{_bb_merge}")
+        gen._emit_label(_bb_out)
+        if _pname in _kw_pairs:
+            _kvp = _kw_pairs[_pname]
+            gen._safe_coerce_emit(_as_str(_kvp[0]), _ptype, _as_str(_kvp[1]), _slotv)
+        elif _pname in _dflt_by_name:
+            _dvp = gen.lower_expr(_dflt_by_name[_pname])
+            gen._safe_coerce_emit(_as_str(_dvp[0]), _ptype, _as_str(_dvp[1]), _slotv)
+        else:
+            build.assign(gen, _slotv, f"({_ptype})0")
+        gen._goto(f"{_bb_merge}")
+        gen._emit_label(_bb_merge)
+        _out.append((_ptype, _slotv))
+    return _out
 
 
 def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -13162,7 +13326,11 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
     if _spread_pairs is not None:
         arg_pairs = _spread_pairs
     else:
-        arg_pairs = [gen.lower_expr(a) for a in node.args]
+        _star_pairs = _try_expand_closure_star_args(gen, ci, fname_raw, node)
+        if _star_pairs is not None:
+            arg_pairs = _star_pairs
+        else:
+            arg_pairs = [gen.lower_expr(a) for a in node.args]
         # Keyword arguments and omitted-with-default parameters bind here too,
         # through the same helper the direct closure-call path uses -- see
         # _bind_closure_kwargs's docstring for what silently went wrong when
@@ -13380,7 +13548,13 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     if _spread_pairs is not None:
         arg_pairs = _spread_pairs
     else:
-        arg_pairs = [gen.lower_expr(a) for a in node.args]
+        _star_pairs = None
+        if _ci_here is not None:
+            _star_pairs = _try_expand_closure_star_args(gen, _ci_here, fname_raw, node)
+        if _star_pairs is not None:
+            arg_pairs = _star_pairs
+        else:
+            arg_pairs = [gen.lower_expr(a) for a in node.args]
     # Pad missing positional args with the closure's own declared
     # defaults (`def _inject(iterator=iterator, suffix=suffix): ...`
     # called bare as `_inject()`) -- see the defaults registration in

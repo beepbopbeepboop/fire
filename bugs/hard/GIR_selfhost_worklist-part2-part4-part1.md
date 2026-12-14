@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part1-part1, GIR_selfhost_worklist-part2-part4-part1-part2, GIR_selfhost_worklist-part2-part4-part1-part3, GIR_selfhost_worklist-part2-part4-part1-part4, GIR_selfhost_worklist-part2-part4-part1-part5
+SPLIT: GIR_selfhost_worklist-part2-part4-part1-part1, GIR_selfhost_worklist-part2-part4-part1-part3, GIR_selfhost_worklist-part2-part4-part1-part4, GIR_selfhost_worklist-part2-part4-part1-part5 (part2, the nested-closure `**` spread, fixed and its doc deleted 2026-12-14)
 
 # GIR self-host worklist part 2 part 4 part 1: binder core by-name binding for `**dict` spreads
 
