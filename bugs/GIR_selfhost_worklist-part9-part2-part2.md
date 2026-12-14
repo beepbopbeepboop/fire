@@ -93,6 +93,29 @@ itself is seconds once the binary exists.
   - The named test without `SELFHOST_OUT`
     (`test_gir_selfhost_worklist_part9_funcs32`) FAILs only naming that unset
     variable, by design — the binary half not run, not a reference failure.
-  - One permitted gb30 build attempt follows in this round (see next entry /
-    commit if it lands); no sibling/CAS binary is used as proof.
+  - One permitted gb30 build attempt from this tree
+    (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <absolute out dir>`,
+    no nested memcap): exit 1, peak 17.9 GB, no `mojo_selfhost` produced, so
+    neither the ladder binary half nor `probe`/`chain` was run (no
+    sibling/CAS binary used). First real gcc errors verbatim (paths relative):
+    `link_inline_module.cpp:374:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope`
+    (the same site a20n199/a20n202 flagged);
+    `mojo/backend_gimple/emit_nvidia.py:110:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_init'`;
+    `:452:3` `_f8_finish` likewise; `:1389:10` `_f8_note_param` likewise plus
+    `:1389:97: error: unexpected RHS for assignment before ';' token`;
+    `:1456:10` `_f8_target_ctype` and `:1456:3` `_f8_check_store` implicit
+    declarations; `:1478:3` `_f8_check_operation` likewise;
+    `myinterpreter.py:9237:1: error: invalid types in conversion to integer` (x3),
+    `:9288:1` likewise, `:11983:1` likewise (x2). The round-2
+    `expected expression before '(' token` sites did not appear as real errors
+    this run (remaining grep hits are echoed source lines). Whether the
+    emit_nvidia `_f8_*` / conversion sites are the same CODEGEN family or a
+    drifted/new one is for a20n196 to classify; not bisected here
+    (single-attempt scope spent).
+  - Exact next steps unchanged from a20n199's entry above once a20n196 lands:
+    fresh gb30 build, part1 ladder (both halves) plus the four-pair `chain`,
+    then this part's funcs32 `identical` test; only on observed `identical`
+    delete this doc and the parent hard doc in the same commit with the
+    dangling-refs ratchet clean (and keep the parent test until part3, per
+    the contradiction noted above).
   - Not run, by lane scope: gate / bootstrap / native / full check.
