@@ -5158,8 +5158,13 @@ class _MojoEnqueueFunctionAccessor:
     def __getitem__(self, item):
         # `ctx.enqueue_function[kernel]` or `[kernel, extra_type_param, ...]`
         # — the kernel function is always the first element when subscripted
-        # with more than one.
+        # with more than one. A `_MojoCompiledKernel` token from
+        # `compile_function[kernel]()` unwraps to the kernel it wraps, so a
+        # launch through the compiled value runs (and is argument-checked
+        # by `_mojo_check_enqueue_arguments`) exactly like the direct one.
         kernel = item[0] if isinstance(item, tuple) else item
+        if isinstance(kernel, _MojoCompiledKernel):
+            kernel = kernel.kernel
         return _MojoEnqueueFunctionCall(kernel, self.interpreter)
 
 
@@ -5175,6 +5180,40 @@ class _MojoCreateBufferCall:
 class _MojoCreateBufferAccessor:
     def __getitem__(self, dtype):
         return _MojoCreateBufferCall(dtype)
+
+
+class _MojoCompiledKernel:
+    """The value `ctx.compile_function[kernel]()` answers: a compiled-kernel
+    token wrapping the kernel it was compiled from. There is no device code
+    to hand to a driver here, so the token carries the kernel itself;
+    `ctx.enqueue_function[token](...)` unwraps it back to that kernel (see
+    `_MojoEnqueueFunctionAccessor`)."""
+    def __init__(self, kernel):
+        self.kernel = kernel
+
+    def __repr__(self):
+        return f"<compiled kernel {getattr(self.kernel, 'name', '?')}>"
+
+
+class _MojoCompileFunctionCall:
+    """`ctx.compile_function[kernel](...)` — the call arms the bracketed
+    kernel, answering a `_MojoCompiledKernel` token. Any call arguments are
+    accepted and ignored: on a real device they would name launch metadata,
+    which a CPU-simulated launch has no use for."""
+    def __init__(self, kernel):
+        self.kernel = kernel
+
+    def __call__(self, *args, **kwargs):
+        return _MojoCompiledKernel(self.kernel)
+
+
+class _MojoCompileFunctionAccessor:
+    def __getitem__(self, item):
+        # `ctx.compile_function[kernel]` or `[kernel, extra_type_param, ...]`
+        # — the kernel function is always the first element when subscripted
+        # with more than one (the `_MojoEnqueueFunctionAccessor` rule).
+        kernel = item[0] if isinstance(item, tuple) else item
+        return _MojoCompileFunctionCall(kernel)
 
 
 class _MojoDeviceContext:
@@ -5217,6 +5256,10 @@ class _MojoDeviceContext:
     def enqueue_create_buffer(self):
         return _MojoCreateBufferAccessor()
 
+    @property
+    def compile_function(self):
+        return _MojoCompileFunctionAccessor()
+
     def enqueue_copy(self, dst, src):
         if isinstance(src, _MojoPointer):
             src.enqueue_copy_to(dst)
@@ -5227,6 +5270,12 @@ class _MojoDeviceContext:
     def enqueue_memset(self, dst, value):
         for i in range(len(dst.buffer) - dst.offset):
             dst[i] = value
+
+    def enqueue_fill(self, dst, value):
+        """`ctx.enqueue_fill(buffer, value)` — the fill spelling Modular's
+        offload cases use. On this CPU-simulated context a fill and a memset
+        are the same serial buffer write, so both names share the loop."""
+        self.enqueue_memset(dst, value)
 
 
 class _MojoGPUTarget:

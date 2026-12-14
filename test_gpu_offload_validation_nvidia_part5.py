@@ -89,6 +89,35 @@ def main():
     print("ran-host")
 """
 
+# The exact-file MAX surface beyond the probes above (round 6): Modular's
+# `end_to_end_thunk_with_direct_compile.mojo` spellings in one program --
+# `with DeviceContext() as ctx`, `enqueue_fill`, a `Pointer[...]` kernel
+# parameter, and the kernel reached both directly
+# (`enqueue_function[kern]`) and through the compiled value a thunk carries
+# (`compile_function[kern]()` then `enqueue_function[compiled]`). The kernel
+# increments its output slot so each launch is separately observable
+# interpreted: fill writes 0.0, the direct launch makes 1.0, the
+# compiled-value launch makes 2.0.
+EXACT_SHAPE_SRC = """\
+from std.gpu.host import DeviceContext
+
+
+def kern(out: Pointer[Float32, MutAnyOrigin], n: Int):
+    out[0] = out[0] + 1.0
+
+
+def main():
+    with DeviceContext() as ctx:
+        var buf = ctx.enqueue_create_buffer[DType.float32](1)
+        ctx.enqueue_fill(buf, 0.0)
+        print(buf[0])
+        var compiled = ctx.compile_function[kern]()
+        ctx.enqueue_function[kern](buf, 1, grid_dim=1, block_dim=1)
+        print(buf[0])
+        ctx.enqueue_function[compiled](buf, 1, grid_dim=1, block_dim=1)
+        print(buf[0])
+"""
+
 ENTRY = re.compile(r"\.entry kern\(")
 # A DEFINITION (a body follows), not the preamble prototype of the same name.
 ENTRY_POINT_DEF = r"int64_t _mojo_gpu_kernel_count\(void\)\s*\{"
@@ -159,6 +188,33 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
         run = run_captured([str(binary)])
         self.assertEqual(run.returncode, 0, msg=run.stderr)
         self.assertIn("ran-host", run.stdout)
+
+    def test_exact_shape_nvidia_sidecar_has_exactly_one_entry(self) -> None:
+        g = _generate(self.tmp, "exact", EXACT_SHAPE_SRC, "nvidia")
+        self.assertEqual(g["entry"], 1, msg=g)
+        self.assertEqual(g["count_defs"], 1, msg=g)
+
+    def test_exact_shape_interpreter_runs_the_max_surface(self) -> None:
+        # In-process (the part 7 helper's shape): the `with` block, the
+        # fill, the direct launch and the launch through the
+        # `compile_function` value each take effect in order. Before this
+        # round `enqueue_fill` and `compile_function` were missing members
+        # of the interpreter's `_MojoDeviceContext` (AttributeError).
+        import contextlib
+        import io
+
+        from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
+        from myinterpreter import Interpreter
+
+        interp = Interpreter(filename="<test>", argv=["prog"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            stmts = Parser(py_tokenize(EXACT_SHAPE_SRC)).with_filename(
+                "<test>").parse_module()
+            for stmt in stmts:
+                interp.execute(stmt)
+            interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
+        self.assertEqual(buf.getvalue(), "0.0\n1.0\n2.0\n")
 
     def test_host_build_of_the_probe_still_runs(self) -> None:
         r, binary = _build(self.tmp, "host", DIRECT_AND_THUNK_SRC, [])
