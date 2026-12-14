@@ -35,7 +35,7 @@ import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put
+from mojo.middle.types import _elem_name, _elem_put, _var_spelling
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -10071,7 +10071,7 @@ def _bare_list_is_single_pass(gen, name) -> bool:
     (the `KeyError: cursor` the stage-2 dump of myinterpreter.py hit)."""
     if name not in itc.single_pass_names(getattr(gen, '_cur_func_body', None)):
         return False
-    _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')),
+    _at = gen._get_actual_type(_var_spelling(gen, name, 'int64_t'),
                                gen._cname(name))
     return gimple_ctypes.TypeLattice.is_list(_at)
 
@@ -11441,7 +11441,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             # struct FIELD lives in _field_dict_val_types, not the local
             # _dict_val_types map keyed by var/temp name.
             _fsn = gimple_exprtypes._struct_name_of(
-                _elem_name(gen.var_types.get(arg0.func.obj.obj.name, '')))
+                _var_spelling(gen, arg0.func.obj.obj.name, ''))
             if _fsn:
                 _siv = gen._field_dict_val_types.get(_fsn, {}).get(arg0.func.obj.member)
         # 'mixed' is the store-side join of a dict whose values disagree: it is
@@ -13953,13 +13953,13 @@ def _env_field_value(gen, name: str, field_ctype: str,
         _boxed = _boxed_capture_source(gen, name, _ft)
         return gen._coerce_to_type(_boxed[0], _ft, _boxed[1])
     if gimple_ctypes.TypeLattice.ends_in_star(_ft):
-        _local_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
+        _local_t = _as_str(_var_spelling(gen, name, 'int64_t'))
         if gimple_ctypes.TypeLattice.ends_in_star(_local_t):
             return gen._coerce_to_type(_local_t, _ft, name)
         box = gen._new_temp(_ft)
         build.assign(gen, f'{box}', f'({_ft}) &{name}')
         return box
-    _src_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
+    _src_t = _as_str(_var_spelling(gen, name, 'int64_t'))
     if _src_t == _ft:
         return name
     return gen._coerce_to_type(_src_t, _ft, name)
@@ -14439,7 +14439,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # builder.
     _capture_types = []
     for _cn in _captured:
-        _ct = _elem_name(gen.var_types.get(_cn, 'int64_t'))
+        _ct = _var_spelling(gen, _cn, 'int64_t')
         if (gimple_ctypes.TypeLattice.is_number_scalar(_ct)
                 or gimple_ctypes.TypeLattice.is_char(_ct)
                 or gimple_ctypes.TypeLattice.ends_in_star(_ct)):
@@ -18578,7 +18578,11 @@ def _free_fresh_args_of_local_call(gen, fname_raw: str, fname, node, arg_pairs) 
     _nodes = (getattr(gen, '_local_def_overloads', None) or {}).get(fname_raw)
     if not _nodes:
         return
-    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs)
+    # Every parameter passed: a module-attribute call in the self-hosted
+    # binary does not pad omitted defaults, so `methods` and `callee_in_unit`
+    # held whatever the registers carried, `methods` read as a non-None
+    # method table, and the fresh list argument was never freed (flow/09).
+    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs, None, True)
 
 
 def _imported_overload_home_module(gen, fname_raw: str) -> str:

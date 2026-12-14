@@ -35,7 +35,7 @@ from mojo.middle.types import (  # underscore names: `import *` won't carry thes
     _body_builds_struct_tuple, _BUILTIN_SCALAR_RET_CTYPES,
 )
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
+from mojo.middle.types import _elem_name, _var_spelling
 from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -982,7 +982,7 @@ def _quick_type_raw(gen, node) -> str:
         # answered, not only plain identifiers already in var_types.
         _sot = ''
         if isinstance(node.func.obj, gimple_ctypes.IdentExpr):
-            _sot = _elem_name(gen.var_types.get(node.func.obj.name, ''))
+            _sot = _var_spelling(gen, node.func.obj.name, '')
         if not (_sot and gimple_ctypes.TypeLattice.ends_in_star(_sot)):
             _sot = gen._quick_type(node.func.obj)
         if (not (isinstance(_sot, str) and gimple_ctypes.TypeLattice.ends_in_star(_sot))

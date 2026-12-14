@@ -42,7 +42,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put
+from mojo.middle.types import _elem_name, _elem_put, _var_spelling
 import mojo.middle.lambdareduce as gimple_lambdareduce
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -11378,7 +11378,7 @@ def _compr_dict_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     gen._emit_label(bb_body)
     key_tmp = gen._rt_call('const char *', 'mojo_dict_iter_key', [iter_t])
     tgt = gen0.target
-    vt = _elem_name(gen.var_types.get(tgt, 'char *'))
+    vt = _var_spelling(gen, tgt, 'char *')
     tgt_c = gen._cname(tgt)
     if (gimple_ctypes.TypeLattice.is_word(vt) or gimple_ctypes.TypeLattice.is_c_int(vt) or gimple_ctypes.TypeLattice.is_i32(vt)):
         vp = gen._cast('void *', key_tmp)

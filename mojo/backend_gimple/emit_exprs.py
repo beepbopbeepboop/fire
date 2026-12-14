@@ -12744,7 +12744,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             if gimple_ctypes.TypeLattice.is_list(et) and ev in gen._elem_types:
                 # Don't overwrite _elem_types[t] - it correctly says t contains MojoList*
                 # Instead, track what those lists contain in _nested_elem_types
-                gen._nested_elem_types[t] = gen._elem_types[ev]
+                gen._nested_elem_types[t] = _elem_name(gen._elem_types[ev])
             continue
         # A BOX-HOLDING word (a mixed-kind local, a tagged value, or a
         # PARAMETER whose annotation the body contradicts) is appended under

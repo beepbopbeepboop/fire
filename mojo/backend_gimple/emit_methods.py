@@ -35,7 +35,7 @@ import mojo.backend_gimple.emit_funcs as _ggf
 from fire_compiler import _as_set
 from fire_compiler import _as_list
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
+from mojo.middle.types import _elem_name, _var_spelling
 from mojo.middle.types import _elem_put
 from mojo.middle.module_shared import bare_global_read_plan
 import mojo.ir.build as build
@@ -9688,7 +9688,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # of mojo_word_subscript).  Without this, grid.append([1.0, 2.0]) leaves
             # grid[0][0] reading through the int accessor and returning raw int bits.
             if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
-                gen._nested_elem_types[ov] = gen._elem_types[av]
+                gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
             # Per-slot tuple types of the appended element (see
             # `_elem_tuple_slots` in gimple_codegen.py): recorded when every
             # append so far agrees, dropped on disagreement.
@@ -9723,7 +9723,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 actual_elem = gen._actual_types.get(_gmm_as_str(av), at)
                 _refine_list_elem(gen, ov, actual_elem, recv_global)
                 if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
-                    gen._nested_elem_types[ov] = gen._elem_types[av]
+                    gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
                 _ets = gen._tuple_slot_types.get(av)
                 if _ets:
                     _prev_ets = gen._elem_tuple_slots.get(ov)
@@ -10812,7 +10812,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             av = gen._new_val(at, f'{av}')
         loaded_args.append(av)
     arg_vals = loaded_args
-    stored_type = _elem_name(gen.var_types.get(ov, 'char *'))
+    stored_type = _var_spelling(gen, ov, 'char *')
     if (gimple_ctypes.TypeLattice.is_word(stored_type)
             or (gimple_ctypes.TypeLattice.is_pointer(stored_type)
                 and not gimple_ctypes.TypeLattice.is_cstr(stored_type))):
@@ -12509,7 +12509,7 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
         callee = row.get(_gmm_as_str(method))
         if callee is None:
             return
-        ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row)
+        ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row, True)
         return
     # Not one of this unit's own structs: an IMPORTED struct's method is the
     # same static binding, and its table is read off the struct's own

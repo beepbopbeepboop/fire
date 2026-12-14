@@ -213,6 +213,23 @@ def _elem_name(elem) -> str:
     return _as_str(elem)
 
 
+def _var_spelling(gen, name: str, default: str) -> str:
+    """The C spelling of `gen.var_types[name]`, or `default` when `name` has no
+    entry.
+
+    Written as a membership test and an index, never as
+    `_elem_name(gen.var_types.get(name, default))`: `var_types` holds `Type`
+    objects and `default` is a `str`, so the compiled compiler gives the `.get`
+    expression a tagged-word type, a recorded `Type` comes back inside a box,
+    `_elem_name`'s `Type` test fails on the box, and the spelling is the box's
+    bytes (an empty cast `()x` on `for i in range(-2, 4): d[i] = i * i`,
+    containers/15). The index of a name known to be present keeps the table's
+    own value type."""
+    if name in gen.var_types:
+        return _elem_name(gen.var_types[name])
+    return default
+
+
 def _declared_as_other(gen, name: str, ctype) -> bool:
     """True iff `name` is already declared in `gen.var_types` as a C type other
     than `ctype` -- a rebind that needs a fresh C variable (`force=`).

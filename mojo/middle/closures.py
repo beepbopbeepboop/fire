@@ -30,7 +30,7 @@ from fire_compiler import (
     for_target_names, _ann_absent,
 )
 from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
-from mojo.middle.types import _elem_name
+from mojo.middle.types import _elem_name, _var_spelling
 from mojo.middle.types import captures_dict
 from mojo.middle.types import _var_put, _var_update
 from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
@@ -357,7 +357,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                             and isinstance(bstmt.value.obj, IdentExpr)
                             and is_bound_method_value(
                                 ctx, bstmt.value,
-                                _elem_name(ctx.var_types.get(bstmt.value.obj.name, '')))):
+                                _var_spelling(ctx, bstmt.value.obj.name, ''))):
                         t = 'MojoBoundMethod *'
                     if TypeLattice.is_void(t):
                         t = 'int64_t'

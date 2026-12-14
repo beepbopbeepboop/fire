@@ -41,7 +41,7 @@ from fire_compiler import (for_target_is_tuple, for_target_single_name,
                            for_target_tree, target_slots)
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put
+from mojo.middle.types import _elem_name, _elem_put, _var_spelling
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 
@@ -2076,7 +2076,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
     if (isinstance(node.target, gimple_ctypes.MemberExpr)
             and isinstance(node.target.obj, gimple_ctypes.IdentExpr)
             and getattr(node, 'value', None) is not None):
-        _sp_t = _elem_name(gen.var_types.get(node.target.obj.name, ''))
+        _sp_t = _var_spelling(gen, node.target.obj.name, '')
         if not gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
             _sp_t = gen.lower_expr(node.target.obj)[0]
         if gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
@@ -5096,7 +5096,13 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
                 or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
-            gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]
+            # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
+            # `dict[str, str]` of SPELLINGS. Storing the `Type` object itself
+            # put a non-str into a str-valued table, which the self-hosted
+            # binary read back as a box, so every call site recorded a
+            # garbage element type for the call result and `print(f(0))`
+            # took the generic `_mojo_repr_list` (containers/01).
+            gen._return_elem_types[gen.current_func_name] = _elem_name(gen._elem_types[v])
             # A list of CONTAINERS (a list of tuples, `[(k, v) for ...]`, or a
             # generator expression materialised as one) also has its inner
             # element type recorded on the returned value. Carry it with the
@@ -7679,7 +7685,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # never actually invoking the captured function at all. See
         # _lower_call's own identical guard a few hundred lines up for
         # the same fix already proven correct there.
-        _var_ctype = _elem_name(gen.var_types.get(raw_name, ''))
+        _var_ctype = _var_spelling(gen, raw_name, '')
         # Statement-level twin of _lower_named_call's builtin-container
         # bound-method guard (`append = l.append; append(x)` with the
         # value discarded) — must precede the fnptr guard below for the

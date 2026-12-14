@@ -61,7 +61,7 @@ def _type_of(gen, name: str) -> str:
         return boxed[name]
     # `var_types` stores the `Type` (stage 4 W2); this is the C-type SPELLING
     # view every expression-type consumer still needs.
-    return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
+    return gimple_ctypes._var_spelling(gen, name, 'int64_t')
 
 def _is_stdlib_source(gen) -> bool:
     """True when the module being compiled is a file under STDLIB_PATH (the
