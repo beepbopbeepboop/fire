@@ -77,6 +77,43 @@ class TestGirBuildOperands(unittest.TestCase):
         self.assertNotIn('(int64_t)-', ci)
         self.assertNotIn('(int)-', ci)
 
+    def test_second_sibling_subclass_emits_inherited_base_methods(self):
+        # The emit_nvidia `_f8_*` shape (bugs/CODEGEN_selfhost_build_gcc_
+        # failures, locus 1): TWO sibling modules each define a subclass of
+        # one shared base in a third module. The first sibling compiled
+        # grafted the base's methods and emitted them under the subclass
+        # name; the second sibling's import reconciliation lacked the
+        # base's stmts (already-compiled direct imports were skipped and
+        # the shared transitive list had been cleared by the first
+        # sibling), so the merge found no base and emitted NO inherited
+        # bodies while the subclass's own call sites named them — gcc
+        # implicit declarations in the whole-closure self-host build.
+        # Both subclasses must emit a definition AND a prototype for the
+        # inherited method.
+        ci = dump_full({
+            'base.py': ('class Base:\n'
+                        '    def _bmeth(self):\n'
+                        '        self.x = {}\n'
+                        '        return self.x\n'),
+            'suba.py': ('from base import Base\n'
+                        'class SubA(Base):\n'
+                        '    def __init__(self):\n'
+                        '        self._bmeth()\n'),
+            'subb.py': ('from base import Base\n'
+                        'class SubB(Base):\n'
+                        '    def __init__(self):\n'
+                        '        self._bmeth()\n'),
+            'agg.py': ('import suba as _sa\n'
+                       'import subb as _sb\n'
+                       'def use():\n'
+                       '    a = _sa.SubA()\n'
+                       '    b = _sb.SubB()\n'
+                       '    return 0\n'),
+            'main.py': 'from agg import use\nprint(use())\n'}, 'main.py')
+        self.assertIn('suba_SubA__bmeth (SubA * self)', ci)
+        self.assertIn('subb_SubB__bmeth (SubB * self)', ci)
+        self.assertIn('subb_SubB__bmeth (SubB *);', ci)
+
     def test_function_scoped_class_cell_fields_reach_imported_typedef(self):
         ci = dump_full({
             'm.py': ('class Interp:\n    def __init__(self):\n'

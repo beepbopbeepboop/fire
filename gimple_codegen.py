@@ -882,11 +882,24 @@ def _merge_struct_inheritance(all_struct_defs: list,
             return
         merged_fields = []
         merged_methods = {}
+        # True when some base is absent from THIS call's by-name map (or a
+        # base's own merge is incomplete): the graft below would bake in a
+        # partial view, and setting `_inheritance_merged` would make that
+        # partial view permanent — every later call whose map DOES carry
+        # the base would early-return above and never graft it (measured:
+        # the second of two sibling modules sharing one base class, whose
+        # import reconciliation lacked the base's stmts, poisoned the
+        # shared StructDef for the whole unit). An incomplete merge leaves
+        # the node unmutated and unflagged, so a later, fuller call
+        # completes it; a base that no call ever carries simply re-derives
+        # the same no-graft answer each time.
+        _incomplete = False
         # Parallel to `bases`; entry i is base i AS SPELLED (`enum.Enum`).
         _quals = getattr(sdef, 'base_qualifiers', None) or []
         for _bi, base_name in enumerate(_bases):
             base = by_name.get(_as_str(base_name))
             if base is None:
+                _incomplete = True
                 continue
             # A base whose SPELLING says it is not this module's local class.
             # Two shapes, both measured on `Tools/c-analyzer/c_parser/info.py`:
@@ -927,9 +940,14 @@ def _merge_struct_inheritance(all_struct_defs: list,
                     continue
             base = _as_structdef_node(base)
             resolve(base)
+            if (getattr(base, 'bases', None) or ()) and not getattr(
+                    base, '_inheritance_merged', False):
+                _incomplete = True
             merged_fields.extend(base.fields)
             for m in base.methods:
                 merged_methods[_as_str(_as_funcdef_node(m).name)] = m
+        if _incomplete:
+            return
         own_names = set()
         for m in sdef.methods:
             own_names.add(_as_str(_as_funcdef_node(m).name))

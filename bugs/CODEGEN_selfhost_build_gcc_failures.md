@@ -196,3 +196,115 @@ single-TU closure, (2) the `(void *)value` double conversion in
 `_declared_conversion`'s callers, (3) re-run the probe build; delete this
 doc only when a from-tree build produces `mojo_selfhost`, the ladder passes
 and a GIR probe reports `identical`.
+
+## Status — 2026-12-14 (lane a20n237-codegen-selfhost-build-gcc-fai, branch `work/a20n237-codegen-selfhost-build-gcc-fai`, base `d24dc96e6`): locus (1) emit_nvidia `_f8_*` FIXED + measured in whole-closure probe build; one unmasked sibling locus (funcs_shared ClosureLoader typing) named below; loci (2)/(3) unchanged
+
+Real partial fix landed in `c07ef39f6`: the `_f8_*` implicit-declaration
+family is gone from the from-tree probe build (below). The build is still
+gcc-red on locus (2), the cpp-unit locus (3), and two newly-unmasked
+diagnostics this round's fuller import reconciliation exposed, so this doc
+stays open and no binary verdict is claimed.
+
+Mechanism (measured on a miniature two-sibling repro — a shared base
+module, two subclass modules, an aggregator importing both — with module
+contents and import order swapped to prove the trigger is position in
+compile order, not identity): `_gmp_compile_imports`
+(`mojo/backend_gimple/module_gen.py`) skips already-compiled modules in its
+direct loop and relied on the shared `_all_transitive_stmts_ordered`
+reconciliation (same loop, tail) to put their stmts into
+`imported_stmts`. But that list is **cleared at the end of every module's
+own reconciliation** (per-module AST lifetime), and a compiled module's
+stmts are re-appended to it only on its own `_compile_imported_module`
+success — which a skipped re-import never re-runs. So the SECOND sibling
+importing a shared base generated with an `imported_stmts` lacking the
+base's StructDefs (instrumented merge trace: first sibling's by-name map
+carried `Base`, second's did not, the root's did not either).
+`_merge_struct_inheritance` (`gimple_codegen.py`) then found no base,
+grafted nothing, and still set `_inheritance_merged=True` — poisoning the
+shared StructDef for the rest of the unit. Net effect in the TU: the
+first-compiled subclass (`MetalEmitter`) emitted its inherited `_f8_*`
+bodies; the second (`NvidiaEmitter`, compiled after it via
+`module_gen.py`'s import order) emitted calls to
+`..._emit_nvidia_NvidiaEmitter__f8_*` with no prototype and no definition.
+Precisely why the family was new since a20n196: `device_float8` landed
+after that measurement, adding the second sibling pair.
+
+Fix (`c07ef39f6`, two sites):
+
+1. `module_gen._gmp_compile_imports` (operative): the already-compiled
+   branch of the direct loop now joins that module's stmts from the shared
+   `_module_stmts` map into `imported_stmts`, id-deduped against what the
+   loop already added (`_imported_stmt_ids`, module_gen.py:12979). Direct
+   imports only (`_collect_import_modules` collects this module's own
+   imports, not transitive-through-others), so this restores the loop's
+   own contract rather than widening the analysis universe.
+2. `gimple_codegen._merge_struct_inheritance` (guard): a base absent from
+   this call's by-name map, or transitively incomplete (a base with bases
+   whose own merge did not complete), now aborts the graft unmutated and
+   unflagged (`_incomplete`, gimple_codegen.py:879/932) instead of baking
+   in a partial view under `_inheritance_merged`. A later, fuller call
+   completes it; a base no call carries re-derives the same no-graft
+   answer. The intentional dotted / defined-later skips still flag merged
+   (unit-checked directly, plus the existing dotted-base pin behaviour).
+
+Measurements:
+
+- Miniature repro: pre-fix the second-compiled subclass had 0 inherited
+  definitions/prototypes (first had 4/4); post-fix both have 4/4, and
+  `gcc-mp-15 -fgimple -I runtime -c` on the generated `.ci` exits 0.
+  Swapping which subclass lands in which module filename moves the
+  failure with compile order, confirming the mechanism.
+- Pin landed: `test_gir_build_gimple_operands.py` gains
+  `test_second_sibling_subclass_emits_inherited_base_methods` (asserts a
+  definition and a prototype for BOTH subclasses); file passes 6/6.
+- Neighbours pass: `test_dict_spread_tagged_default.py` (24/24),
+  `test_dict_spread_method_call.py` (12/12),
+  `test_default_literal_param_ctype_erased.py`,
+  `test_gir_tuple_spread_none_bool.py`,
+  `test_gir_spread_fixed_default_star_extra.py`,
+  `test_gir_stmt_spread_expansion.py`,
+  `test_gpu_offload_validation_nvidia_part4.py` (9/9),
+  `test_nvidia_ptx_emitter.py` (16/16), `test_metal_codegen.py` (119/119).
+  Merge unit checks run directly: dotted-skip still flags, imported
+  dotted base still grafts, incomplete-then-complete grafts on the later
+  call with no duplicates, external base stable across repeated calls,
+  transitive incomplete-then-complete correct.
+- `python3 tools/suite.py stdlib-syntax`: 1 passed, exit 0, peak 4.5 GB
+  (same peak as round 2).
+- From-tree probe build post-fix (`tools/memslot.py --gb 30 --minutes 60
+  -- tools/selfhost_probe.py build <abs-out>`, peak 16.5 GB): still
+  `build failed`, exit 1, NO `mojo_selfhost` — but the emit_nvidia `_f8_*`
+  family is entirely absent: zero `_f8_` implicit-declaration lines and
+  no `:1389` unexpected-RHS line in the gcc output (round 2 had both).
+  Real remaining `.ci` diagnostics (8 lines): locus (2) unchanged —
+  `myinterpreter.py:9237` (x3), `:9288`, `:11983` (x2) "invalid types in
+  conversion to integer" — plus TWO NEW lines this round exposed (below).
+  The cpp-unit locus (3) is unchanged: `link_inline_module.cpp:376`
+  `__mgco_contextlib__run_word_Awaiter` not declared (was :374 in round
+  2's note; the line drifted, the symbol did not).
+
+Newly unmasked (this round, disclosed, not fixed here): with direct
+imports' stmts now reliably in `imported_stmts`, `mojo/middle/funcs_shared.py`
+generates `ClosureLoader`'s `gen` field as `struct GimpleGen *` (usage
+inference from `self.gen._module_candidate_paths_from(...)` at
+funcs_shared.py:4060, with `GimpleGen` now visible in that gen) while the
+`__init__` parameter/temps stay `int64_t` (`self.gen: object = gen`,
+funcs_shared.py:4041, unannotated param) — gcc: `:4050` non-trivial
+conversion in `var_decl` (`self->gen = _t1`) and `:4066` in
+`component_ref` (`_t2 = self->gen`). Absent from round 2's 13 lines
+because the same missing-imported-stmts defect kept `GimpleGen` out of
+that gen and the field consistently `int64_t` (wrong-typed but
+gcc-green). Net `.ci` error lines: 13 → 8. The fix for this one is a
+field/param typing decision (declared `: object` vs usage-inferred
+`GimpleGen *` precedence in the field scan, or typing `ClosureLoader`'s
+surface) — solver territory, deliberately not hacked in this slice.
+
+Not done: still no `mojo_selfhost`, so the `print(1)` ladder and GIR
+probe were not run. Next round order: (1b) `ClosureLoader.gen`
+field/param type agreement at funcs_shared.py:4030-4066 (the two lines
+above; entangled with this round's fuller reconciliation, so first),
+(2) the `(void *)value` double conversion in `_declared_conversion`'s
+callers (myinterpreter.py:9237/9288/11983), (3) the link-inline cpp
+`__mgco_contextlib__run_word_Awaiter` declaration, (4) re-run the probe
+build; delete this doc only when a from-tree build produces
+`mojo_selfhost`, the ladder passes and a GIR probe reports `identical`.
