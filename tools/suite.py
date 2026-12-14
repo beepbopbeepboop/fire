@@ -3193,53 +3193,34 @@ test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
             'debt, not a fact -- see ' + MEM_DEBT_DOC,
      artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + [RUNTIME_SRC, RUNTIME_HDR],
      desc='build the one managed native compiler (-O2 -g0)')
-# The A/B native campaign is past: its bug doc (`CODEGEN_ab_native_fails`) was
-# deleted with the work, and the `expect=` marker that watched `match_stmt`'s
-# divergence went with it (2026-11-13). The job keeps its registration, class
-# and memwhy for the day the corpus is run again; a marker with no live subject
-# is a red line in every gate, and this one had none left.
-# `program` (55 GB), UP from `module` (24) — the one job the ratchet moves up,
+# The A/B native corpus (`test_ab_native.py`) is ENABLED: registered with no
+# `disabled=` and no `expect=`, in the `native` and `gate` buckets, and run in
+# every gate that reaches it. Its marker went on 2026-11-13, when the campaign's
+# bug doc (`CODEGEN_ab_native_fails`) was deleted with the work; a marker with no
+# live subject is a red line in every gate.
+#
+# `program` (55 GB), UP from `module` (24) -- the one job the ratchet moves up,
 # and the measurement is why: registered at `small` (8 GB) it was killed by its
 # own ceiling on 2026-09-29 at a peak of 9.4 GB (a RESOURCE verdict, which is
-# not a verdict on anything, on a test already marked expect=), and at `module`
-# (24) the 2026-09-30 measurement is 20.5 GB — 85% of the ceiling, one more
-# corpus file from a guaranteed kill. The ratchet asks for 1.5x, which is
-# 30.75 GB, and the smallest class covering that is `program`.
+# not a verdict on anything), and at `module` (24) the 2026-09-30 measurement is
+# 20.5 GB -- 85% of the ceiling, one more corpus file from a guaranteed kill. The
+# ratchet asks for 1.5x, which is 30.75 GB, and the smallest class covering that
+# is `program`. The 20.5 GB is MEASURED_PEAK_GB; it is not refreshed here.
 #
-# DISABLED, not `expect=` (was SELFHOST_TOKENIZE_BLOWUP, 2026-09-30), and the
-# distinction is the whole point of the change. With `expect=` this job ran in
-# full every gate: 20.5 GB measured, a `program` class reserving 55 of the
-# machine's 96 GB, and `excl=True` so nothing else in the run started while it
-# did — to be told the thing the marker already said, since its corpus was
-# 30/30 byte-identical on 2026-09-21 and the divergence since then is
-# downstream of the same pre-pass blowup. That is a known outcome bought at a
-# machine-sized price, on the one heavy consumer's time, and everything queued
-# behind it paid for the answer too.
+# `excl`: the job's scratch output and the shared artifacts it links against
+# (`./mojoc`, `fire.ci`) are not safe to share with another job in the run, so
+# nothing else starts while it runs. The reservation is the class, like every
+# other job's (see `reserved_gb`).
 #
-# What it was, and what it is now, and nothing else changes: still registered,
-# still in the `native` and `gate` buckets, still `excl`, still carrying its
-# measured peak (MEASURED_PEAK_GB, 20.5 GB) and the class the ratchet assigns
-# that peak (memwhy, `program`) so that the day it is turned back on the
-# numbers are already sized and the artifact is still protected; not run, so no
-# process, no ceiling, no reservation, no wall time. `reserved_gb` returns 0
-# for it, which is the mechanism, and `tools/suite.py --dry-run native` prints
-# the 0.
-#
-# The bug doc IS the switch: CODEGEN_ab_native_fails is what the test
-# is waiting on, the repo's rule is that a fixed bug's doc is DELETED, and
-# `disabled_problems` refuses to load this registry the moment that doc is
-# gone — naming the job and saying to turn the test back on. So the test cannot
-# stay off forever and a fix cannot land without re-enabling it. The
-# alternative marker (`expect=`) is still right for the cheap ones; see
-# CLAUDE.md, "Known-failing tests".
+# The bug doc is no longer the switch for this job: it is enabled, and the
+# test is what a regression in the native path would turn red on.
 test('ab-native', [PY, 'test_ab_native.py'], driver='mem', mem='program',
      memwhy='measured 20.5 GB when it last ran: the self-hosting bootstrap '
             'pre-pass this corpus legitimately triggers (see '
             'CODEGEN_ab_native_fails), and 1.5x is 30.75 GB, so '
-            '`module` (24) was 85% of what it uses. Recorded, not charged: the '
-            'job is disabled, so this class is what it will cost the day it is '
-            'turned back on, and it reserves 0 meanwhile. Over the 4 GB line '
-            'because the workload is — see ' + MEM_DEBT_DOC,
+            '`module` (24) was 85% of what it uses. Reserved in full on every '
+            'run that includes it. Over the 4 GB line '
+            'because the workload is -- see ' + MEM_DEBT_DOC,
      deps=['mojoc'], excl=True, cache=True, extra=['test_ab_native.py'],
      desc='python vs native codegen, byte-for-byte, over the A/B corpus')
 # NOT switched, deliberately, and the reason is per job rather than per
@@ -7755,8 +7736,8 @@ _TAG = {PASS: 'ok', FAIL: 'FAIL', SKIP: 'skip', RESOURCE: 'RESOURCE',
 # one test silently stops work that has nothing to do with it. It runs on its
 # own merits. The case where that is wrong — a dependent that needs an artifact
 # only a disabled step builds — is a registration error, not a scheduling one,
-# and no such case exists in the registry (the one disabled job, `ab-native`,
-# is a leaf that nothing depends on).
+# and no such case exists in the registry (`ab-native`, the last job disabled
+# this way, is a leaf that nothing depends on).
 def is_disabled(spec) -> bool:
     """Is this spec registered but not to be run? One definition, read by the
     planner, the ledger, `--list`, `--dry-run` and the estate check, so "is it
