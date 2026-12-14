@@ -486,92 +486,6 @@ def test_a_bare_call_binds_the_declared_annotation_not_int(tmpdir):
         check(got == want, f"`x: {ann}` bound T to {got!r}, expected {want!r}")
 
 
-def test_a_bare_call_to_a_simd_template_binds_the_element_dtype(tmpdir):
-    """Step-22 row 31 (`isnan(value)`, `value: Scalar[dtype]` in
-    `_format_float.mojo`): the SIMD branch of `_bind_from_annotations` bound
-    the ELEMENT parameter to the argument's WHOLE annotation, so a concrete
-    `x: Scalar[DType.float32]` inferred `dtype := Scalar[DType.float32]` (and
-    width `1` even for `SIMD[DType.float32, 4]`) -- a tuple `instantiate`
-    could only refuse, so the declared-type inference the refusal message
-    promises inferred nothing for the isnan shape. It now decomposes the
-    annotation. The GENERIC caller (`Scalar[dtype]` with the caller's own
-    `dtype`) must still infer nothing: that binding is the enclosing
-    template's own parameter, which `_inferred_binding_ok` rejects -- now
-    also in its bracketed spelling, which used to slip past the exact-match
-    check and die inside `instantiate` instead."""
-    import formal.monomorph as MM
-    import fire_compiler as F
-    from fire_compiler import py_tokenize, Parser
-    from formal import model as M
-    lib = ("def isnan[dtype: DType, width: Int, //]"
-           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
-
-    def infer(prog):
-        stmts = Parser(py_tokenize(prog)).parse_module()
-        encl = stmts[0]
-        call = [n for n in M.iter_nodes(encl)
-                if isinstance(n, F.CallExpr)][-1]
-        return MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN,
-                                  None, prog)
-
-    got = infer("def main():\n"
-                "    var x: Scalar[DType.float32] = 1.0\n"
-                "    var y = isnan(x)\n")
-    check(got == ("DType.float32", "1"),
-          f"`x: Scalar[DType.float32]` bound {got!r}, expected "
-          f"('DType.float32', '1'): the whole annotation was bound as the dtype")
-    got = infer("def main():\n"
-                "    var x: SIMD[DType.float32, 4] = 1.0\n"
-                "    var y = isnan(x)\n")
-    check(got == ("DType.float32", "4"),
-          f"`x: SIMD[DType.float32, 4]` bound {got!r}, expected "
-          f"('DType.float32', '4'): the width was not read off the annotation")
-    got = infer("def f[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
-                "    return isnan(value)\n")
-    check(got is None,
-          f"a generic caller bound the enclosing template's own `dtype` "
-          f"({got!r}): that is not an instantiation this path can mangle")
-    got = infer("def f[dtype: DType, w: Int](value: SIMD[dtype, w]) -> Bool:\n"
-                "    return isnan(value)\n")
-    check(got is None,
-          f"a generic SIMD caller bound the enclosing template's own "
-          f"parameters ({got!r}), expected no inference at all")
-
-
-def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
-    """Step-22 row 31's inference branch, decision level. The isnan-shaped
-    template here carries a TYPE parameter over a SIMD parameter
-    (`[T: AnyType](v: SIMD[T, _])`), so the inferred tuple is a demand
-    `instantiate` admits and the bare call builds and runs on both
-    architectures. The real `isnan[dtype: DType, width: Int, //]` does not
-    reach this arm end to end -- its parameters are comptime VALUES, so
-    `instantiate` refuses it as a boundary symbol by design (the local
-    specialization machinery owns the BRACKETED call; a bare call has no
-    bracket to read), and `_write_float`'s own `dtype` is in any case the
-    enclosing template's parameter. What landed for row 31 is the inference
-    READER below (`test_a_bare_call_to_a_simd_template_binds_the_element_
-    dtype`); the bracket rewrite for value-parameter functions is the
-    remaining programme step, measured in the row's Status."""
-    lib = ("def probe_first[T: AnyType](v: SIMD[T, _]) -> Int:\n"
-           "    return 7\n")
-    prog = ("from nanlib import probe_first\n"
-            "\n"
-            "def main():\n"
-            "    var x: SIMD[Int, 2] = 3\n"
-            "    print(probe_first(x))\n")
-    cpython = ("def probe_first(v):\n"
-               "    return 7\n"
-               "\n"
-               "def main():\n"
-               "    x = 3\n"
-               "    print(probe_first(x))\n")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_bare_simd", lib, prog,
-                            cpython, libname="nanlib.mojo")
-        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
-
-
 def test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct(tmpdir):
     """16e (Q2, B2 for a concrete declared struct): `greet_it(d)` with
     `d: Dog` binds `T := Dog` and `Dog` conforms to `T: Greet`."""
@@ -4919,10 +4833,6 @@ TESTS = [
      test_a_callees_own_parameter_is_not_an_inference),
     ("a bare call binds the declared annotation, not Int",
      test_a_bare_call_binds_the_declared_annotation_not_int),
-    ("a bare call to a SIMD template binds the element dtype (step-22 row 31)",
-     test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
-    ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
-     test_a_bare_simd_template_call_builds_and_runs),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

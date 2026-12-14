@@ -1451,14 +1451,8 @@ def _declared_type_of_expr(expr, scope) -> str | None:
 
 
 #: `SIMD[T]` / `SIMD[T, w]` as a parameter annotation: the element type binds
-#: to the element argument of the argument's own SIMD/Scalar application and
-#: the width to its width (`1` for a scalar) -- step-22 row 31.
+#: to the argument's annotation and the width to `1` (a scalar's lane count).
 _SIMD_PARAM_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
-
-#: `Scalar[T]` as either side of the same binding (step-22 row 31): a scalar
-#: IS `SIMD[T, 1]`, so it decomposes exactly like the SIMD spelling with the
-#: width settled to `1`.
-_SCALAR_PARAM_RE = re.compile(r'^Scalar\[\s*([^\[\],]+)\s*\]$')
 
 
 def _default_text_is_type_spelling(default: str) -> bool:
@@ -1504,16 +1498,7 @@ def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
         vs = v.strip()
         if vs in enclosing_tparams:
             return False
-        # A binding that merely CONTAINS the enclosing parameter
-        # (`Scalar[dtype]` bound for `dtype`, step-22 row 31) is the same
-        # non-answer with brackets around it, and rejecting only the exact
-        # spelling let it through to `instantiate`, which refused it for
-        # the wrong reason. Word-boundary matching keeps `DType.float32`
-        # and `Tuple[Int]` unaffected by a parameter spelled `dtype`/`T`.
-        if any(re.search(r'\b' + re.escape(tp) + r'\b', vs)
-               for tp in enclosing_tparams):
-            return False
-        if vs.startswith("Self.") or "Self." in vs:
+        if vs.startswith("Self."):
             return False
         # An existential (`Some[Writer]`) is not a concrete type: binding the
         # template's parameter to it would invent an instantiation (16e, Q2 B1).
@@ -1608,37 +1593,9 @@ def _bind_from_annotations(call, declared, tmpl, params) -> dict:
             if m:
                 tp = m.group(1).strip()
                 if tp in params:
-                    # Bind the ELEMENT parameter to the element argument of
-                    # the argument's own SIMD/Scalar application, and the
-                    # width parameter to its width (`1` for a Scalar) --
-                    # step-22 row 31 (`isnan(value)`, `value: Scalar[dtype]`).
-                    # Binding the whole annotation (`Scalar[DType.float32]`)
-                    # as the dtype produced a tuple `instantiate` could only
-                    # refuse, so a CONCRETE declared argument inferred
-                    # nothing. An annotation that is not a SIMD/Scalar
-                    # application names no element dtype this way and binds
-                    # nothing here. An element/width that is the ENCLOSING
-                    # template's own parameter is rejected downstream by
-                    # `_inferred_binding_ok`, now including the bracketed
-                    # spelling this decomposition used to produce.
-                    am = _SIMD_PARAM_RE.match(arg_ann)
-                    if am:
-                        binding[tp] = am.group(1).strip()
-                        if m.group(2) and m.group(2).strip() in params:
-                            w = am.group(2).strip() if am.group(2) else '1'
-                            binding[m.group(2).strip()] = w
-                    else:
-                        am = _SCALAR_PARAM_RE.match(arg_ann)
-                        if am:
-                            binding[tp] = am.group(1).strip()
-                            if m.group(2) and m.group(2).strip() in params:
-                                binding[m.group(2).strip()] = '1'
-                    continue
-            sm = _SCALAR_PARAM_RE.match(pann_s)
-            if sm and sm.group(1).strip() in params:
-                am = _SCALAR_PARAM_RE.match(arg_ann)
-                if am:
-                    binding[sm.group(1).strip()] = am.group(1).strip()
+                    binding[tp] = arg_ann
+                    if m.group(2) and m.group(2).strip() in params:
+                        binding[m.group(2).strip()] = '1'
                     continue
             for tp in params:
                 if re.search(r'\b' + re.escape(tp) + r'\b', pann_s):

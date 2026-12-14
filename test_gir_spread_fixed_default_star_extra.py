@@ -13,6 +13,7 @@ because `mojo_args_extend_word` stripped the bool box to its bare word.
 Expected stdout is CPython's, checked 2026-12-11.
 """
 
+import subprocess
 import sys
 from pathlib import Path
 

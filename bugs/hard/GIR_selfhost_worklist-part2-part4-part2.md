@@ -1,8 +1,6 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part2-part1, GIR_selfhost_worklist-part2-part4-part2-part2
-
 # GIR self-host worklist part 2 part 4 part 2: binder literal-`*` expansion for `**dict` spreads
 
-Split from `GIR_selfhost_worklist-part2-part4` (hard). The `**dict` spread family in `funcs/28` crashes the self-hosted compiler. The binder `_try_lower_call_with_dict_spreads` (`mojo/backend_gimple/emit_calls.py:456`) handles a `*` spread of a LITERAL (list/tuple) beside the `**` spread by expanding its elements into positional argument NODES at compile time (expansion block now at lines 511-525). This part owns that literal-`*` expansion logic.
+Split from `GIR_selfhost_worklist-part2-part4` (hard). The `**dict` spread family in `funcs/28` crashes the self-hosted compiler. The binder `_try_lower_call_with_dict_spreads` (`mojo/backend_gimple/emit_calls.py:384`) handles a `*` spread of a LITERAL (list/tuple) beside the `**` spread by expanding its elements into positional argument NODES at compile time (lines 436-450). This part owns that literal-`*` expansion logic.
 
 Three shapes in `funcs/28` have a literal `*` spread:
 - `add3(*[], **kwargs)` — empty list literal `*` + dict variable
@@ -297,40 +295,3 @@ section; step numbers are that section's):
    `--dump-full` C for the three shapes reference-before vs
    reference-after (patch is CPython-semantics-preserving; any C diff
    is a finding).
-
-## Status (2026-12-13, replan round: split into two easy parts, reference-side decision measured)
-
-No compiler source changed. This round splits the doc because hard has no pool slot; the two parts
-carry the work and are listed in its SPLIT line. Everything below was measured in this worktree at
-`a13c39616`, on the reference path only — no `mojo_selfhost` was built, so this round still makes no
-claim about the binary.
-
-- **`GIR_selfhost_worklist-part2-part4-part2-part1`** (easy, no binary): pins the arm the binder's
-  literal-`*` expansion takes on the reference for the three shapes plus the tuple-literal arm, and the
-  two decline arms (non-literal operand; nested spread in the literal). Its markers
-  (`mojo_dict_pop_*` = binder; `mojo_dict_get_*` + `mojo_args_extend_word` = fallback) are the
-  per-shape discriminator part 2 needs. Measured here, per shape: the three shapes and
-  `label(*("a", "-"), **{"tail": ""})` all show `pop>0, get=0, extend=0` (binder taken);
-  `add3(*args, **kwargs)` shows `pop=0, get=3, extend=1`; `add3(*[*args], **kwargs)` shows
-  `pop=0, get=3, extend=0`. All six are stdout+rc identical to CPython under `python3 fire.py run`.
-- **`GIR_selfhost_worklist-part2-part4-part2-part2`** (needs a built binary from the integrator): the
-  self-hosted verdict for the three shapes, plus the decision rule and the drafted expansion-only
-  patch if the binary's `.ci` shows the decline (`pop` absent, `get` present). It writes a
-  selfhost-only test so it is not gated on the existing test's compiler half.
-- **This doc's own `## Done when` (the existing `test_gir_selfhost_worklist_part2_part4_part2.py`) is
-  split between the two parts** in effect: its reference half is superseded by part 1's marker pin, its
-  compiler half is blocked on master by
-  `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md` (the pre-existing
-  `_mojo_cb_..._expand_help_colorize undeclared` stdlib-dylib defect, which makes every `fire.py
-  build` fail before the three shapes are reached), and its self-hosted half is part 2's test. Do not
-  weaken the existing test to get past the dylib defect.
-- **The PARKED leading hypothesis on `isinstance(x, (A, B))` has lost its stated premise at HEAD.**
-  The compiled path no longer stubs it to 0: `_lower_builtin_isinstance` (`emit_calls.py:9582-9606`)
-  ORs a per-alternative check for a `TupleExpr` type argument ("Previously stubbed to always-False"),
-  so the `doc/BUGS-AST.md` BUG-028 text describes an older codegen. Whether that OR chain evaluates
-  correctly inside a self-hosted binary is unmeasured. The second half (`_as_str(_el.op) in ('*',
-  '**')` at `:519`) also remains unmeasured; its cited precedent is the `any(...)` generator form in
-  `_call_has_star_spread`, not tuple membership.
-- `record_binary_shapes.py`, cited below as landed in `648986aea`, is **not on master** (that commit is
-  on the parked `work/a20n83` branch); do not cite it as a tool in this tree. Its marker scheme is the
-  one part 1 pins.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression: Python 3.15 `frozendict` builtin type (interpreter)."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
