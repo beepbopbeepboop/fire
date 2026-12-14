@@ -5766,6 +5766,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part9_funcs32.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_part2_ladder.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part3.py': _GIR_WORKLIST_PART_REASON,
     # The QA_formal_postcheckin lane's peak-row pin (2026-12-13 replan): the
     # `formal-doc-truth` row of MEASURED_PEAK_GB must carry a post-fix

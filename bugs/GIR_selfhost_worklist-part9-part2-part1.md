@@ -47,3 +47,53 @@ A worker does not run that build (it exceeds the light-worker memory rule).
   dereference, using the same guard style as `_fwg_is_scalar` in `mojo/backend_gimple/emit_exprs.py`.
 - Do not reopen parameter-chain steps 1-4; the chain is already measured identical.
 - The parent doc and its test stay in place until part 2 lands.
+
+## Status
+
+- 2026-12-13 (quick-close lane, branch
+  `work/a20n202-gir-selfhost-worklist-part9-pa`, base `964904cf3`):
+  partial forward progress -- the Done-when ladder test now exists, and the
+  reference half is re-verified fresh; the binary half is still blocked by the
+  fleet-wide gcc-red self-host build. Ancestor state: `133ac4b3b` (the
+  `_fwg_is_scalar` walker guard) is an ancestor of base, and the split commit
+  `2aac4c635` filed both this part (part1) and its sibling part2
+  (`GIR_selfhost_worklist-part9-part2-part2.md`, which depends on this part).
+  Reference runs at base: `test_gir_selfhost_worklist_part9_part2` (3 tests:
+  `digits.acc` and `first_negative.items` are `MojoList *`, negative control
+  rejects `int64_t`) plus `test_gir_selfhost_worklist_part9_part1` (7 tests)
+  PASS (10 ran, OK); `test_fw_walker_scalar_entries.py` PASS (exit 0);
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/32_recursion_accumulator.py`
+  -> `1 programs: OK 1`, exit 0 (matches CPython); the existing
+  `test_gir_selfhost_worklist_part9_funcs32` without `SELFHOST_OUT` FAILs only
+  naming the unset variable, by design. New this round:
+  `test_gir_selfhost_worklist_part9_part2_ladder.py` (the ladder from
+  Acceptance, run through `--dump-full`; reference half always runnable,
+  binary half fails naming `SELFHOST_OUT` when unset, same pattern as
+  funcs32) plus its `_GIR_WORKLIST_PART_REASON` entry in `test_suite.py`'s
+  `UNREGISTERED` table (verified the reason table loads). Its reference half
+  PASSes (all five shapes exit 0 twice, `print(zzz)` exits 1 with
+  `use of unknown declaration 'zzz'`); with `SELFHOST_OUT` unset the binary
+  half FAILs only for the unset variable. One fresh gb30 self-host build
+  attempt (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): exit 1, memcap peak 18.6 GB under the 30 GB ceiling, no
+  `mojo_selfhost` produced, so neither the ladder binary half nor the
+  `chain` acceptance check was run (no sibling/CAS binary used). First gcc
+  errors verbatim (paths made relative), the known fleet family tracked by
+  `CODEGEN_selfhost_build_gcc_failures` (claim a20n196): `fire_compiler.py:10841`,
+  `:10843`, `:10967`, `:11104` `expected expression before '(' token`,
+  `fire_compiler.py:11241` `invalid argument to gimple call`,
+  `gimple_codegen.py:5696` `expected expression before '-' token`,
+  `gimple_codegen.py:5697` `non-trivial conversion in 'integer_cst'`,
+  `myinterpreter.py:1504-1507` `_clscell_*` members missing, `:2608`, `:2634`
+  likewise, plus `myinterpreter.py:9041`, `:9050`, `:9429`, `:9439`, `:9440`,
+  `:9442`, `:12047` `expected expression before '(' token` sites and an
+  additional generated-inline site, `link_inline_module.cpp:374`
+  `'__mgco_contextlib__run_word_Awaiter' was not declared in this scope`.
+  Remaining unchanged: a gcc-green self-hosted build from this tree is still
+  owed fleet-wide; then
+  `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_part2_ladder`
+  expecting both halves green, the `chain digits:acc flatten:acc flatten:items sum_to:acc`
+  check identical, and the Acceptance `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`
+  run (still owed; no compiled-path code changed this round). On green,
+  delete this doc and the ladder test's `UNREGISTERED` entry in the same
+  commit and run the dangling-refs ratchet. Doc retained.
