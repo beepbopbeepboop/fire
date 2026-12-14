@@ -262,3 +262,79 @@ from `test_gir_selfhost_worklist_part7.py` (26+41),
 `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute
 the exact closing sequence steps 1–5 above, with that commit message
 naming all three verdicts.
+
+## Status 2026-12-14 (a20n401 lane, round 4 — gb30 build GREEN from this tree; probes: 42 `identical`, 26/41/43 `DIFFERENT`; nothing deleted)
+
+Branch `work/a20n401-gir-selfhost-worklist-part7-pa`, base `737c2f682`
+(containing fleet-green close `3169f082c`). This part's Done-when still
+binds: only funcs/42 recorded `identical`, so the six-doc deletion above
+does NOT run. Per the split-gap note above, a `DIFFERENT` funcs/43 verdict
+means this part does not close either — recorded here and stopped, with
+no retry loop and no sibling/CAS binary substituted.
+
+Measured fresh on this tree today (all under `tools/memslot.py`, no
+nested memcap):
+
+- Reference pydiff vs CPython, funcs/26, 41, 42, 43 under an 8 GB memslot:
+  `4 programs: OK 4`, peak 1.1 GB, exit 0.
+- Structural pins with `SELFHOST_OUT` unset: `test_gir_selfhost_worklist_part7_part1.py`
+  PASS, exit 0. The probe-bearing pins pass their structural halves and
+  FAIL only on `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by design, not
+  evidence about the binary): `test_gir_selfhost_worklist_part7_part2.py`
+  (1 `kw_name` normalisation before the `'file'` comparison; funcs/42
+  registered), `test_gir_selfhost_worklist_part7_part1_part2.py`
+  (defaults-dict build + lookup by `ggc._ggc_as_str`; funcs/43 registered
+  and matching CPython), and `test_gir_selfhost_worklist_part7.py` likewise.
+- Current loci: `emit_stmts.py:7882/7888` (kwarg keys), `:7997`
+  (defaults-dict build), `:8028` (padding LOOKUP name), `:8039`
+  (defaults lookup), all `ggc._ggc_as_str`; `emit_infra.py:13889`
+  (`kw_name` in `_gen_print`).
+- `python3 tools/dangling_doc_refs.py --ratchet` at base `737c2f682`:
+  exit 0 (540 `bugs/`-prefixed citations across 131 files, 90 bare across
+  46 files, all at or below baseline). This round adds zero new citations.
+
+One build attempt (the only one this round; reference was green first):
+`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py build <out_dir>`
+(no nested memcap) — GREEN: `build failed` does not appear, child exit 0,
+memcap peak 16.8 GB under the 30 GB ceiling, `mojo_selfhost` produced from
+this tree. This is the first from-tree gb30 green for this chain since
+the fleet close in `3169f082c`; the earlier rounds above were red or
+60-minute TIMEOUTs at their bases.
+
+Probe verdicts against that binary (each under an 8 GB memslot, requiring
+`identical`):
+
+- funcs/42: `identical` (0 diff lines), exit 0 — the `_gen_print`
+  `file=sys.stderr` half is proven on the self-hosted binary.
+- funcs/26: `DIFFERENT` (721 diff lines). First diff lines verbatim:
+  `-  MojoDict * _t2;` / `+  MojoList * _t2;`, then the `_gimple_main`
+  declaration block renumbers (`int64_t _t4; char * _t5; ... MojoDict * _t8;`
+  in the reference vs `MojoDict * _t4; ...` in the self-hosted output)
+  for the rest of the hunk — a temp-type/numbering divergence cascade,
+  not byte-identical.
+- funcs/41: `DIFFERENT` (8 diff lines). Both hunks verbatim:
+  `-  _t8 = (int64_t)10;` / `+  _t8 = (int64_t)100;` (the `show(1)` call)
+  and `-  _t14 = (int64_t)10;` / `+  _t14 = (int64_t)100;` (the
+  `show(1, c=7)` call). An omitted `b` pads with `c`'s default (100)
+  instead of its own (10) in the self-hosted output, despite the
+  structural pin passing.
+- funcs/43: `DIFFERENT` (27 diff lines). First diff lines verbatim:
+  reference `-static char * _slit_10004 = "bee-default";` (followed by
+  `"mid"`, `"tail-default"`, `"mid-default"` at 10005–10007) vs
+  self-hosted `+static char * _slit_10004 = "mid";` (10005
+  `"tail-default"`, 10006 `"mid-default"`, no `"bee-default"` literal),
+  and `-  _t5 = _slit_10004;` / `+  _t5 = _slit_10003;` for the `show(2)`
+  call — omitted `b` takes `"cee-default"` instead of `"bee-default"`.
+
+Next step: the funcs/41 and funcs/43 mismatches are the same shape — an
+omitted declared parameter pads with the NEXT slot's default on the
+self-hosted compiled path, even though the defaults-dict build and lookup
+both read `ggc._ggc_as_str` structurally. That locus (the by-name padding
+loop's default selection in `_gen_stmt_ExprStmt`, including which slot
+name/default the lookup actually retrieves in the compiled binary) needs
+its own fix round on the compiled path; it is not re-bisected here. Once
+a from-tree gb30 build shows funcs/26, 41 and 43 each `identical`
+(funcs/42 already is), execute the exact closing sequence steps 1–5
+above in `bugs/focus/GIR_selfhost_worklist-part7-part3.md`'s chain, with
+that commit message naming all verdicts. No compiled-path file was
+touched this round, so no stdlib-syntax run was owed; doc retained.
