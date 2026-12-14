@@ -1,7 +1,7 @@
 """Part 8 (fixed): refuse conversion/operation on an unsupported float8 dtype.
 
 Host half of the `op_with_unsupported_type_error.mojo` row in
-`bugs/x86/GPU_offload_validation_modular.md`: a scalar whose dtype has no
+`bugs/hard/GPU_offload_validation_modular.md`: a scalar whose dtype has no
 conversion or arithmetic rule here — the `float8` family the canonical case
 uses (`float8_e3m4`) — must be refused at the point it is used, with the two
 messages Modular prints: `conversion from 'f8e3m4' to 'f32' is not

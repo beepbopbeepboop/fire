@@ -8,15 +8,13 @@ the expected output. This file is the acceptance for it, in two halves:
 1. Everywhere (no toolkit, no device needed). The C for the nvidia target is
    generated in-process by `gimple_codegen.compile_to_gimple`, and the
    embedded device sidecar is checked against the host launcher:
-   * exactly one `.visible .entry shared_kernel_<hash>(` in the sidecar, and
-     no other entry -- the entry's linkage name, not the source name;
+   * exactly one `.entry vec_add(` in the sidecar, and no other entry;
    * its parameter list is the host marshalling order (buffers first, then
      scalars, declaration order) with the declared PTX types
      (`.param .u64` for a pointer, `.param .b32` for an `Int` scalar), and no
      index variable (`__gid`/`__bid`/`__lid`/`__grid`/`__block`) among them;
-   * the `_mg_run("<linkage>", <n_bufs>, ..., <n_scalars>, ...)` call that
-     dispatches it names that same linkage entry and carries the same
-     counts.
+   * the `_mg_run("vec_add", <n_bufs>, ..., <n_scalars>, ...)` call that
+     dispatches it carries the same counts.
 
    The PTX is embedded by `device_glue_nvidia.c_string_literal`, which chunks
    the text at 72 characters into ADJACENT C string literals. The literal
@@ -91,7 +89,7 @@ INDEX_VARIABLES = ("__gid", "__bid", "__lid", "__grid", "__block")
 # escapes it), so this pattern only matches a literal boundary.
 LITERAL_BOUNDARY = re.compile(r'"\s*\n\s*"')
 ENTRY = re.compile(r"\.entry\s+(\w+)\(")
-LAUNCH = re.compile(r'_mg_run\("(\w+)", (\d+), _mg_bufs, _mg_sizes, (\d+), _mg_scalars,')
+LAUNCH = re.compile(r'_mg_run\("vec_add", (\d+), _mg_bufs, _mg_sizes, (\d+), _mg_scalars,')
 
 GENERATE = (
     "import sys, gimple_codegen as g\n"
@@ -171,12 +169,11 @@ class NvidiaSidecarLauncherAgreementTest(unittest.TestCase):
 
     def test_exactly_one_entry_for_the_kernel(self) -> None:
         entries = ENTRY.findall(_joined(self.c))
-        self.assertEqual(len(entries), 1, msg="sidecar entries")
-        self.assertRegex(entries[0], r"\Ashared_kernel_[0-9a-f]{8}\Z")
+        self.assertEqual(entries, ["vec_add"], msg="sidecar entries")
 
     def test_entry_parameters_are_host_order_with_declared_types(self) -> None:
-        m = re.search(r"\.entry \w+\(([^)]*)\)", _joined(self.c))
-        self.assertIsNotNone(m, msg="no `.entry <linkage>(` parameter list")
+        m = re.search(r"\.entry vec_add\(([^)]*)\)", _joined(self.c))
+        self.assertIsNotNone(m, msg="no `.entry vec_add(` parameter list")
         params = [p.strip() for p in m.group(1).split(",")]
         self.assertEqual(params, EXPECTED_PARAMS)
         for index in INDEX_VARIABLES:
@@ -184,12 +181,8 @@ class NvidiaSidecarLauncherAgreementTest(unittest.TestCase):
 
     def test_launch_call_carries_matching_counts(self) -> None:
         m = LAUNCH.search(_joined(self.c))
-        self.assertIsNotNone(m, msg="no `_mg_run(\"<linkage>\", ...)` launch call")
-        # The dispatch name is the entry's linkage name: the emitter and
-        # the host wrapper hash one launch contract through one function,
-        # so the driver is asked for the entry that was emitted.
-        self.assertEqual(m.group(1), ENTRY.findall(_joined(self.c))[0])
-        n_bufs, n_scalars = int(m.group(2)), int(m.group(3))
+        self.assertIsNotNone(m, msg="no `_mg_run(\"vec_add\", ...)` launch call")
+        n_bufs, n_scalars = int(m.group(1)), int(m.group(2))
         self.assertEqual(n_bufs, 3)
         self.assertEqual(n_scalars, 1)
         self.assertEqual(n_bufs + n_scalars, len(EXPECTED_PARAMS))

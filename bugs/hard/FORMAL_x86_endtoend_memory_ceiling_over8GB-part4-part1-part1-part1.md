@@ -1,0 +1,156 @@
+SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1
+
+# FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run)
+
+Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md`
+(see its SPLIT line). Siblings already on disk and NOT repeated here:
+the shared-simp hoist (landed 2026-12-12 as `SIMP_HOIST` in
+`formal/x86_64_endtoend_test.py`, its doc deleted with the fix; it was gated
+on the peak missing the fit line) and
+`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` (the fit
+decision: `PROOF_MEMORY_MB` entry or gap record).
+
+## Goal
+
+The split text of `wide_expr` (`CHAIN_BLOCK = {"wide_expr": 16}`, 525225 chars) has
+never been measured. Its only remaining step is the Lean peak run, and the code for
+it is already committed. Commit a fresh `wide_expr` record in
+`formal/proof_memory_peaks.json` that carries the split text's `text_sha256`.
+
+This part is NOT a light-worker part. The run is about 2 hours wall at 8 GB under
+`tools/memslot.py`, and a worker must not start it (CLAUDE.md, verification policy).
+The worker's job is to stop with `CONTROL-STATUS: PARTIAL` and name the run under
+`NOT DONE`, so the integrator runs it alone. The worker may also run the cheap
+freshness test below to show the current state.
+
+## Acceptance
+
+- `formal/proof_memory_peaks.json` has a `wide_expr` record written by
+  `python3 tools/measure_proof_peaks.py wide_expr` on the current tree, with
+  `peak_rss_mb`, `returncode`, `wall_s`, `ran_at` and `text_sha256` all from that run.
+- The run started on a tree whose emitter produces the split text (the commits
+  `253aeeff2` and `554be63ef` and everything after them). Check the text fingerprint
+  before the run: `text_sha256` in the new record must equal the sha256 of the text the
+  current emitter gives for `wide_expr`, which the freshness test computes.
+- The run is alone, under the memslot wrapper (`--minutes 150`), not in a batch.
+- The doc's Status records the peak and `peak - 6554` MB. The fit decision itself
+  belongs to part 3 (`…-part4-part1-part3`), not here.
+- No change to `formal/lean.py` (`PROOF_MEMORY_MB`, `CEILING_MAX_MB`) and no change
+  to `formal/x86_64_endtoend_test.py` in this part.
+
+## Done when
+
+Test: `test_formal_lean_proof_memory_ceiling.py::TestMemoryCeilingTableMatchesRecord::test_wide_expr_record_is_fresh`
+(pure Python, no Lean run, about 3 s for the whole file).
+Command: `python3 test_formal_lean_proof_memory_ceiling.py`
+
+It is red on the current record, which predates the fingerprint field (verified
+2026-12-11). It goes green only when the integrator's record is committed. A record
+that is fresh by `ran_at` alone does not count: the test compares `text_sha256`.
+
+## Status
+
+- Filed 2026-12-11 by the replan of
+  `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md`.
+  The only missing step is the heavy measurement. Everything else (text split,
+  fingerprint field, freshness test) is already committed, so no further code part
+  is needed before the run.
+- Current state (2026-12-11, `python3 test_formal_lean_proof_memory_ceiling.py`):
+  `test_wide_expr_record_is_fresh` fails because the `wide_expr` record has no
+  `text_sha256`. Its peak 7987 MB is the pre-split text and says nothing about the
+  split text. Needed for the fit: peak <= 6554 MB.
+- Exact next step (integrator): `python3 tools/memslot.py --gb 8 --minutes 150 --label
+  wide-expr-split -- python3 tools/measure_proof_peaks.py wide_expr`, alone. Then
+  rerun the freshness test, commit the record, and record the peak here. If the
+  peak is above 6554 MB, part 2 (hoist) runs next; if it fits, part 3 runs.
+- 2026-12-13 (branch `work/a20n214-formal-x86-endtoend-memory-cei`,
+  base `fd4bccb8b`): PLANNING round, PARTIAL. No Lean peak run was
+  started here, no record was hand-written, and no memclass, ceiling
+  (`PROOF_MEMORY_MB`/`CEILING_MAX_MB` in `formal/lean.py`), or emitter
+  (`formal/x86_64_endtoend_test.py`) change was made. The sole
+  remainder is the integrator-owned alone measurement below; this
+  entry supersedes the filed next step and the filed 525225-char
+  figure where they conflict with the reconciliations in the
+  umbrella doc and in `…-part4-part1-part1` (both 2026-12-13), and
+  this doc's locus stays inside that reconciliation: the split-text
+  record only, with the fit decision still belonging to part 3.
+- Ancestor check against this base (prior rounds' pins for this
+  locus): LANDED here -- the Decision B split (`253aeeff2`,
+  `554be63ef`; `CHAIN_BLOCK = {"wide_expr": 16}`), the harness text
+  fingerprint (`b3b57e5f4`) and freshness check (`925df4669`), the
+  shared-simp hoist (`e9c9f0b47`, landed adapted in `0106cfa79`;
+  `SIMP_HOIST = frozenset({"wide_expr"})`), the restored hoisted
+  cost pins (`4054a59d8`), the stale record itself (`110db3d1a`),
+  and the 2026-12-13 reconciliations (`7af3f6cf1` umbrella,
+  `a9c685882` parent). NOT ancestors, not relied on: `ed7ef41d2`
+  (this doc's pin restore, superseded on master by `4054a59d8`),
+  `9b992f100` (pre-hoist preflight; its fingerprint describes text
+  the hoist replaced), and `6cb88fc19` (an attempted peak run that
+  recorded nothing: an outer 150-minute wrap ended it at ~148
+  minutes under fleet load and the hoist changed the text mid-run).
+- Current state re-measured 2026-12-13 (quick tests only, each under
+  `tools/memslot.py --gb 8`; no Lean elaboration): the current
+  emitter's `wide_expr` text through the harness's own `_generate`
+  is 408831 chars (the filed 525225 is the pre-hoist split text),
+  sha256 `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`
+  -- identical to the parent and umbrella probes -- with 62
+  `have hblk` runs. The committed `wide_expr` record is still the
+  stale one (peak 7987 MB, returncode 1, wall 5641.98 s, `ran_at`
+  2026-12-10T11:57:13Z, no `text_sha256`/`error` fields), so it pins
+  nothing about the current text. `PROOF_MEMORY_MB` has no
+  `wide_expr` entry, correctly for this part.
+- Named test verdicts (2026-12-13, under `--gb 8`):
+  `python3 test_formal_lean_proof_memory_ceiling.py`: 21 ran, 6
+  failures -- `test_wide_expr_record_is_fresh` and
+  `test_wide_expr_ceiling_matches_policy` fail on the missing
+  fingerprint exactly as designed (this doc's Done-when), and the
+  other failures are sibling/root conjunctions
+  (`test_list_literal_index_record_is_fresh`,
+  `test_bigbody_record_is_fresh`, and both stems of
+  `test_over8gb_root_both_stems_elaborate_and_fit`), not this
+  part's locus. Cost pins
+  (`test_formal_x86_endtoend_hval_cost_baseline.py`): 2/2 OK, the
+  `wide_expr` pin matching the 408831 chars above. Targeted suite
+  memclass/`--apply-peaks` checks in `test_suite.py` (measured-peak
+  coverage, over-provisioning, `--apply-peaks` trusts only PASSED
+  runs of at least 2 s, debt-line reasons, reservation): 62 pass,
+  0 fail. The suite census still shows the whole-corpus
+  `formal-x86-endtoend` job at 6.10 GB measured -> `module` (24 GB,
+  3.9x); that class stands as measured and is a different
+  measurement from the per-proof peak below -- never re-class it
+  from this part, and never re-class any memclass without a
+  measured peak from a PASSED >=2 s run via `--apply-peaks`.
+- Integrator steps, in order (supersedes the filed step above; the
+  measurement must run ALONE on the box, never in a batch):
+  1. Freeze the emitter. Regenerate the `wide_expr` text and confirm
+     its sha256 still equals the one recorded above; if it differs,
+     stop -- a record written for other text is stale on arrival.
+  2. Run the harness directly (bare invocation is correct: it books
+     its own 8 GB reservation, wraps `lean -M 8192` at `--minutes
+     149`, and carries a 9000 s wall budget):
+     `python3 tools/measure_proof_peaks.py wide_expr`.
+     Do NOT use the filed outer `--minutes 150` memslot wrap: an
+     outer wrap's wall limit kills the run mid-elaboration
+     (`6cb88fc19` is the cautionary case). If fleet accounting
+     requires an outer wrap, its minutes must exceed 149 plus setup
+     (>= 160), never 150.
+  3. The harness writes the `wide_expr` record into
+     `formal/proof_memory_peaks.json` itself (schema-validated). A
+     wall-killed or peak-less run records nothing -- never
+     hand-write a record. On success, note its peak, `peak - 6554`
+     MB, returncode/error, wall time, `ran_at`, and `text_sha256`.
+  4. No ceiling or emitter change in this part: do not edit
+     `PROOF_MEMORY_MB` or raise `CEILING_MAX_MB` (the fit decision
+     is part 3's, on a fresh record only), and do not touch
+     `formal/x86_64_endtoend_test.py`.
+  5. Verify under `tools/memslot.py --gb 8`:
+     `python3 test_formal_lean_proof_memory_ceiling.py` -- the two
+     `wide_expr` failures above turn green in either branch
+     (sibling-stem failures may remain; do not claim the whole file
+     green), and the cost-baseline pins stay 2/2. This part owed
+     no stdlib-compile verification beyond these quick tests (no
+     code changed), and no gate/bootstrap/native/full-check run.
+  6. When step 5 shows both `wide_expr` tests green, delete this
+     doc in the same commit as the record, record the peak here
+     first, and run `python3 tools/dangling_doc_refs.py --ratchet`
+     to zero new citations.

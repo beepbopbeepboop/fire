@@ -4,7 +4,7 @@
 sum call. `mojo_sum` / `mojo_sum_word` / `mojo_sum_double` read the elements
 and keep neither the list nor its slots, but the list temp was never released:
 it leaked on every evaluation -- the containers live set of the 2026-12-08c
-census (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`, design (1),
+census (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`, design (1),
 consumer class `sum(<fresh list>)`).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate

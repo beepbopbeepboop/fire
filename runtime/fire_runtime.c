@@ -2082,77 +2082,22 @@ int64_t mojo_dc_construct_words(int64_t tag, int64_t n,
     return fn(l, (MojoDict *)kw);
 }
 
-/* Plain compiled-struct construction through a bare type-tag word (the
- * class value `register('action', 'help', _HelpAction)` stored and
- * `action_class(**kwargs)` later called in argparse): allocate through
- * the alloc-by-tag registry the home TU loaded, then bind `__init__` by
- * NAME through the bound-method signature registry (positional words
- * first, then the kw dict by parameter name, then the registered
- * default). No `__init__` in the class table: an empty call still
- * constructs (the alloc word is the instance, as a C struct's
- * zero-initialised layout is its default construction); arguments to a
- * class with no `__init__` are CPython's TypeError, mirroring
- * `mojo_classobj_call`. */
-static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth);
-
-int mojo_tag_construct_registered(int64_t tag)
-{
-    for (int i = 0; i < _n_alloc_by_tag; i++)
-        if (_alloc_by_tag_tab[i].tag == tag) return 1;
-    return 0;
-}
-static int64_t _tag_construct_impl(int64_t tag, int64_t n_pos,
-                                   const int64_t *pos, void *kw)
-{
-    int64_t obj = mojo_struct_alloc_by_tag(tag);
-    int64_t init = 0;
-    if (!obj) return 0;
-    if (_class_lookup(tag, "__init__", &init, 0)) {
-        MojoBoundMethod bm;
-        bm.fn = (void *)(intptr_t)init;
-        bm.self = (void *)(intptr_t)obj;
-        bm.boxes = 0;
-        bm.nboxes = 0;
-        mojo_bound_method_call_kw(&bm, kw, n_pos, (int64_t *)pos);
-    } else if (n_pos > 0 || (kw && mojo_dict_len((MojoDict *)kw))) {
-        mojo_raise_type_error((char *)"this class takes no arguments");
-    }
-    return obj;
-}
-int64_t mojo_tag_construct_words(int64_t tag, int64_t n,
-                                 int64_t a0, int64_t a1, int64_t a2, int64_t a3,
-                                 int64_t a4, int64_t a5, int64_t a6, int64_t a7,
-                                 void *kw)
-{
-    int64_t words[8];
-    words[0] = a0; words[1] = a1; words[2] = a2; words[3] = a3;
-    words[4] = a4; words[5] = a5; words[6] = a6; words[7] = a7;
-    return _tag_construct_impl(tag, n, words, kw);
-}
-
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
- * each word-sized global cell in its `_<mod>_globals` struct at load
- * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
- * since the warnings re-export slice, every non-double global, because a
- * re-exporting module's `sys.modules` accessor delegates its from-imported
- * VARIABLE names here: `warnings.filters` is `_py_warnings.filters`' cell),
- * under its full module name and its last component. An importing TU
- * whose mirror struct has no field for the name reads the cell here
- * instead of dispatching on the bare module marker (0), which no
- * dispatcher can answer. Lookup tries the exact module name, then any
- * dotted component of a registered name (`collections` finds
- * `std.collections.counter`'s Counter cell); absent everywhere get
- * answers 0 and set answers 0, and the caller raises the AttributeError
- * CPython raises. `width` is the cell's C width: 4 for a 32-bit `int`
- * field (read sign-extended, written truncated -- a plain `void **`
- * dereference would fold the following field's padding into the value),
- * 8 for every word/pointer/int64 cell (the common case: a plain
- * dereference). Double fields are never registered. */
-typedef struct { const char *mod; const char *name; void **cell; int width; } _ModGlobalReg;
+ * each capitalized global cell in its `_<mod>_globals` struct at load
+ * (classes chiefly -- `argparse.ArgumentParser`), under its full module
+ * name and its last component. An importing TU whose mirror struct has
+ * no field for the name reads the cell here instead of dispatching on
+ * the bare module marker (0), which no dispatcher can answer. Lookup
+ * tries the exact module name, then any dotted component of a
+ * registered name (`collections` finds `std.collections.counter`'s
+ * Counter cell); absent everywhere it answers 0 and the caller raises
+ * the AttributeError CPython raises. Cells are word-sized in this
+ * codegen's representation, so the read is a plain dereference. */
+typedef struct { const char *mod; const char *name; void **cell; } _ModGlobalReg;
 static _ModGlobalReg *_mod_global_tab;
 static int _n_mod_global, _cap_mod_global;
 
-void mojo_register_module_global(const char *mod, const char *name, void *cell, int64_t width)
+void mojo_register_module_global(const char *mod, const char *name, void *cell)
 {
     if (!mod || !name || !cell) return;
     if (_n_mod_global == _cap_mod_global) {
@@ -2163,19 +2108,7 @@ void mojo_register_module_global(const char *mod, const char *name, void *cell, 
     _mod_global_tab[_n_mod_global].mod = mod;
     _mod_global_tab[_n_mod_global].name = name;
     _mod_global_tab[_n_mod_global].cell = (void **)cell;
-    _mod_global_tab[_n_mod_global].width = width == 4 ? 4 : 8;
     _n_mod_global++;
-}
-static int64_t _mod_global_cell_get(_ModGlobalReg *r)
-{
-    if (r->width == 4) return (int64_t)*(int *)r->cell;
-    return (int64_t)(intptr_t)*r->cell;
-}
-static int _mod_global_cell_set(_ModGlobalReg *r, int64_t v)
-{
-    if (r->width == 4) *(int *)r->cell = (int)v;
-    else *r->cell = (void *)(intptr_t)v;
-    return 1;
 }
 static int _mod_name_matches(const char *reg, const char *want)
 {
@@ -2194,114 +2127,11 @@ int64_t mojo_module_global_try_get(const char *mod, const char *name)
     for (int i = 0; i < _n_mod_global; i++)
         if (strcmp(_mod_global_tab[i].mod, mod) == 0
                 && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_get(&_mod_global_tab[i]);
+            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
     for (int i = 0; i < _n_mod_global; i++)
         if (_mod_name_matches(_mod_global_tab[i].mod, mod)
                 && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_get(&_mod_global_tab[i]);
-    return 0;
-}
-int64_t mojo_module_global_try_set(const char *mod, const char *name, int64_t v)
-{
-    for (int i = 0; i < _n_mod_global; i++)
-        if (strcmp(_mod_global_tab[i].mod, mod) == 0
-                && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_set(&_mod_global_tab[i], v);
-    for (int i = 0; i < _n_mod_global; i++)
-        if (_mod_name_matches(_mod_global_tab[i].mod, mod)
-                && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_set(&_mod_global_tab[i], v);
-    return 0;
-}
-
-/* ── `_thread` locks ──────────────────────────────────────────────────
- *
- * The compiled runtime runs one thread: there is no preemption, so a lock
- * is real when it is USED (a `with lock:` body is entered and left) and
- * uncontended by construction. `_thread.RLock()` / `Lock()` /
- * `allocate_lock()` answer a registered handle, and its methods are bound
- * by `_mojo_builtin_method_attr` exactly like a list's `append`: `acquire`
- * answers True, `release` None, `locked` False, `__enter__` the lock and
- * `__exit__` None. This is what makes Lib/_py_warnings.py's module scope
- * (`_lock = _thread.RLock()`) initialize: without it every dylib-linked
- * binary aborted at load with `module '_thread' is not compiled`.
- *
- * A handle is registered (`_reg_lock`) so it can never be mistaken for a
- * string or a struct instance, the same discipline as the other handles
- * above. The magic is > 0x7fffffff so `mojo_read_type_tag_safe` answers 0. */
-typedef struct { int64_t magic; } MojoLock;
-#define MOJO_LOCK_MAGIC 0x4d4c4f434b31LL         /* "MLOCK1" */
-static _PtrReg _reg_lock;
-
-int64_t mojo_lock_new(void)
-{
-    MojoLock *lk = (MojoLock *)malloc(sizeof *lk);
-    if (!lk) return 0;
-    lk->magic = MOJO_LOCK_MAGIC;
-    _pr_add(&_reg_lock, (uint64_t)(uintptr_t)lk);
-    return (int64_t)(intptr_t)lk;
-}
-
-int mojo_is_lock(int64_t w)
-{
-    if ((uint64_t)w <= 65536) return 0;
-    return _pr_has(&_reg_lock, (uint64_t)w);
-}
-
-int64_t mojo_lock_acquire(void *self) { (void)self; return 1; }
-int64_t mojo_lock_release(void *self) { (void)self; return 0; }
-int64_t mojo_lock_locked(void *self) { (void)self; return 0; }
-int64_t mojo_lock_enter(void *self) { return (int64_t)(intptr_t)self; }
-int64_t mojo_lock_exit(void *self) { (void)self; return 0; }
-
-/* ── `_contextvars.ContextVar` ────────────────────────────────────────
- *
- * One thread and no async tasks here, so a context variable is one live
- * value: `get()` answers it (None/0 before the first `set`), `set(v)`
- * stores it and answers the PREVIOUS value as the reset token, and
- * `reset(token)` stores the token back. That is CPython's observable
- * behaviour for a variable never observed across tasks, which is the only
- * shape a compiled binary can have. Lib/_py_warnings.py constructs
- * `_contextvars.ContextVar('warnings_context')` at module scope, so
- * without this the module (and every dylib-linked binary) aborted at load. */
-typedef struct { int64_t magic; char *name; int64_t value; } MojoContextVar;
-#define MOJO_CONTEXTVAR_MAGIC 0x4d4356415231LL   /* "MCVAR1" */
-static _PtrReg _reg_contextvar;
-
-int64_t mojo_contextvar_new(char *name)
-{
-    MojoContextVar *cv = (MojoContextVar *)calloc(1, sizeof *cv);
-    if (!cv) return 0;
-    cv->magic = MOJO_CONTEXTVAR_MAGIC;
-    cv->name = name ? strdup(name) : 0;
-    _pr_add(&_reg_contextvar, (uint64_t)(uintptr_t)cv);
-    return (int64_t)(intptr_t)cv;
-}
-
-int mojo_is_contextvar(int64_t w)
-{
-    if ((uint64_t)w <= 65536) return 0;
-    return _pr_has(&_reg_contextvar, (uint64_t)w);
-}
-
-int64_t mojo_contextvar_get(void *self)
-{
-    MojoContextVar *cv = (MojoContextVar *)self;
-    return cv ? cv->value : 0;
-}
-
-int64_t mojo_contextvar_set(void *self, int64_t v)
-{
-    MojoContextVar *cv = (MojoContextVar *)self;
-    int64_t old = cv ? cv->value : 0;
-    if (cv) cv->value = v;
-    return old;
-}
-
-int64_t mojo_contextvar_reset(void *self, int64_t token)
-{
-    MojoContextVar *cv = (MojoContextVar *)self;
-    if (cv) cv->value = token;
+            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
     return 0;
 }
 /* Store a backing dict into a by-tag-allocated struct at a word offset --
@@ -3835,16 +3665,6 @@ static char _slot_kind_derive(int64_t w, char prior)
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
     if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) return MOJO_KIND_LIST;
     if ((uint64_t)w <= 0x10000) return 'i';
-    /* A STRUCT INSTANCE is never a str, whatever the list's static element
-     * kind guessed: a `prior` of 'p' (the codegen inferred `xs` as a list of
-     * `char *`, as it did for the compiled compiler's own `part_nodes` in
-     * `gen_print`) would otherwise stamp the first struct slot 'p' when the
-     * second append creates the row. `mojo_list_get_boxed` then handed back a
-     * str BOX for that slot, `isinstance(node, CallExpr)` read the box's
-     * header, and every multi-argument `print(len(x), ...)` took the wrong
-     * lowering arm. A struct pointer appends under 'i' (the bare word), so it
-     * derives as 'i'. */
-    if (prior == 'p' && _mojo_is_struct_word(w)) return 'i';
     return prior;
 }
 
@@ -5454,14 +5274,7 @@ int mojo_boxed_is_str(int64_t v) {
          * string", and a handle is a different answer -- the same reason the
          * containers above are excluded here, stated before the shape test
          * can change its mind about them. */
-        || mojo_is_builtin_type(v)
-        /* A module object (`sys.modules[name]`) names itself too; it is a
-         * registered handle, not text. */
-        || mojo_is_module_object(v)) return 0;
-    /* `_thread` lock handles are registered live blocks; same rule. */
-    if (mojo_is_lock(v)) return 0;
-    /* `_contextvars` handles too. */
-    if (mojo_is_contextvar(v)) return 0;
+        || mojo_is_builtin_type(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`
@@ -5688,27 +5501,8 @@ MojoVarargFn *mojo_vararg_fn_new(void *fn, void *self, int64_t n_fixed, int64_t 
 /* `callable(x)` for a word of unknown kind: a function value is the exact
  * address of a symbol in a loaded image (dladdr's dli_saddr), a vararg-wrapped
  * function or a bound method. A string, a container, a box, an int and a
- * heap pointer are none of those. A bare registered struct TAG is one more:
- * it denotes the class itself, and classes are callable (construction
- * through the alloc-by-tag / dataclass-builder registries `mojo_dyn_call`
- * consults for tag-range words) — argparse's `callable(action_class)` on
- * the `_HelpAction` tag its registry dict stored answered 0 here and
- * raised "unknown action <tag>". The alloc table is populated by load-time
- * constructors, so it answers before any instance of the class exists
- * (the `_reg_struct_tag` note lands only on first allocation). */
+ * heap pointer are none of those. */
 int mojo_is_callable_word(int64_t v) {
-    if (v <= 0) return 0;
-    /* Tag registries first, before the small-value guard below: a
-     * program-mode class tag is a small sequential int (67 in the pin),
-     * and `mojo_dyn_call` already treats tag-range words as classes, so
-     * `callable()` must agree with the call dispatch it guards. The
-     * collision this admits — an int argument exactly equal to a
-     * registered tag answers callable — is the same ambiguity every
-     * tag check in this file already accepts. */
-    if (_pr_has(&_reg_struct_tag, (uint64_t)v)) return 1;
-    for (int i = 0; i < _n_alloc_by_tag; i++)
-        if (_alloc_by_tag_tab[i].tag == v) return 1;
-    if (mojo_dc_construct_registered(v)) return 1;
     if (v < 65536) return 0;
     if (mojo_is_vararg_fn((void *)(intptr_t)v) || mojo_is_bound_method((void *)(intptr_t)v))
         return 1;
@@ -6120,8 +5914,6 @@ int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw
  * see MojoVarargFn) binds the pair itself; a plain function pointer or bound
  * method takes the arguments positionally, and a keyword it cannot bind is a
  * TypeError rather than silently dropped. Arities 0..5. */
-static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth);
-
 int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 {
     /* A compiled class VALUE called through a variable: the word is the
@@ -6133,23 +5925,6 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     if (fn > 0 && fn < (1LL << 31)) {
         int64_t _dc = _dc_construct_by_tag(fn, args, kw);
         if (_dc) return _dc;
-        /* A plain compiled struct tag (no dataclass builder): allocate
-         * through the alloc-by-tag registry the home TU loaded, then bind
-         * `__init__` by NAME through the bound-method signature registry
-         * (`mojo_bound_method_call_kw` — positional words first, then the
-         * kw dict by parameter name, then the registered default).
-         * argparse's `action_class(**kwargs)` reaches here with the
-         * `_HelpAction` tag its registry dict stored; calling the tag as
-         * a function pointer segfaulted at the tag address. A tag with no
-         * alloc registration keeps the dispatch below unchanged. */
-        if (mojo_tag_construct_registered(fn)) {
-            int64_t _n = args ? mojo_list_len(args) : 0;
-            int64_t _pos[24];
-            int64_t _np = _n < 24 ? _n : 24;
-            for (int64_t i = 0; i < _np; i++)
-                _pos[i] = mojo_list_get_int(args, i);
-            return _tag_construct_impl(fn, _np, _pos, kw);
-        }
     }
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
@@ -10672,179 +10447,26 @@ MojoDict *mojo_environ_dict(void) {
     return _mojo_environ_dict;
 }
 
-/* ── Module objects and `sys.modules` ─────────────────────────────────
- *
- * Compiled code has no dict-of-modules: a module is a translation unit
- * whose globals are C fields of its own `_<mod>_globals` struct. But
- * CPython code reads and WRITES module attributes through the module
- * object -- Lib/_py_warnings.py's `_wm = sys.modules[__name__]` then
- * `_wm.filters`, `_wm.showwarning = ...`, deliberately dynamic so that
- * user code reassigning `warnings.filters` is seen by the warning
- * machinery. A COPY of the globals at registration time would make the
- * two diverge, so the handle must read and write the module's LIVE
- * cells; that is why each module registers a getter/setter pair (emitted
- * by module_gen as a name switch over the module's own globals) and the
- * handle only names the module.
- *
- * The handle's magic is deliberately > 0x7fffffff: `mojo_read_type_tag_safe`
- * answers 0 for such a block, so a module handle can never be mistaken for
- * a struct instance whose tag a `_struct_type_id` collision might claim.
- * Identification is the `_reg_moduleobj` registry, the same discipline as
- * `mojo_is_classobj`/`mojo_is_builtin_type` (a bare integer or a function
- * pointer must never look like a handle).
- *
- * `sys.modules` is ONE process-wide dict, the os.environ singleton's
- * sibling. It starts with the three CPython-Lib companion names seeded
- * with the null word -- the earlier stub's shape, kept deliberately: the
- * measured reader needs the KEY PRESENT even for a companion whose TU is
- * not in this link (the driver dylib's `argparse` TU fails before its
- * registration constructor can run), and a registration overwrites its
- * seed with the live handle. User stores (`sys.modules[name] = m`) land
- * in this same dict, so identity and mutation semantics hold. */
-typedef struct { int64_t magic; char *name; } MojoModuleObj;
-#define MOJO_MODULEOBJ_MAGIC 0x4d4d4f4431LL      /* "MMOD1" */
-static _PtrReg _reg_moduleobj;
+/* The `sys.modules` mapping: one process-wide dict, the os.environ
+ * singleton's sibling. Compiled modules are not runtime module objects
+ * in this runtime (there is no module-object heap), so the entries for
+ * the monolithic dylib's CPython-Lib members are seeded with the null
+ * word -- the measured reader (Lib/warnings.py's top-level
+ * `_set_module(sys.modules[__name__])`, whose callee is an
+ * unavailable-in-compiled-mode stub that ignores its argument) needs
+ * the KEY PRESENT, not a real module object. User stores
+ * (`sys.modules[name] = m`) land in this same dict, so identity and
+ * mutation semantics hold for compiled code; a module object read back
+ * is the seeded null word, a recorded residual. */
+static MojoDict *_mojo_sys_modules = NULL;
 
-typedef int (*_MojoModuleAttrGet)(char *, int64_t *);
-typedef int (*_MojoModuleAttrSet)(char *, int64_t);
-
-typedef struct _MojoModuleGetterChain {
-    _MojoModuleAttrGet get;
-    _MojoModuleAttrSet set;
-    struct _MojoModuleGetterChain *next;
-} _MojoModuleGetterChain;
-
-typedef struct _MojoModuleRec {
-    char *name;
-    _MojoModuleAttrGet get;
-    _MojoModuleAttrSet set;
-    MojoModuleObj *handle;
-    /* Earlier registrations of the SAME module name, newest first. The
-     * dylib build names modules by file stem, so a package `__init__`
-     * and its namesake submodule register under one name (`os`:
-     * `std/os/__init__.mojo` carrying the re-export arms, then
-     * `std/os/os.mojo` carrying its own functions) — last-wins would
-     * silently drop the package's arms (`os.stat_result` missed).
-     * The accessor walks newest-to-oldest until one answers. */
-    _MojoModuleGetterChain *chain;
-} _MojoModuleRec;
-static _MojoModuleRec *_mojo_module_tab;
-static int _n_mojo_modules, _cap_mojo_modules;
-static MojoDict *_mojo_sys_modules_dict;
-
-static _MojoModuleRec *_mojo_module_find(const char *name)
-{
-    if (!name) return 0;
-    for (int i = 0; i < _n_mojo_modules; i++)
-        if (_mojo_module_tab[i].name
-                && strcmp(_mojo_module_tab[i].name, name) == 0)
-            return &_mojo_module_tab[i];
-    return 0;
-}
-
-static MojoDict *_mojo_sys_modules_dict_new(void)
-{
-    MojoDict *d = mojo_dict_new();
-    mojo_dict_set_int(d, "warnings", 0);
-    mojo_dict_set_int(d, "_colorize", 0);
-    mojo_dict_set_int(d, "argparse", 0);
-    return d;
-}
-
-/* Idempotent: a module registers from its toplevel constructor AND from
- * the load-time `__attribute__((constructor))` the emitted block carries
- * (the Mach-O aggregator runs a module's toplevel ctor before the
- * registration ctors, so both are needed; the second call only fills in
- * the same function pointers). */
-void mojo_register_module_object(const char *name,
-                                 _MojoModuleAttrGet get,
-                                 _MojoModuleAttrSet set)
-{
-    if (!name) return;
-    _MojoModuleRec *r = _mojo_module_find(name);
-    if (!r) {
-        if (_n_mojo_modules == _cap_mojo_modules) {
-            _cap_mojo_modules = _cap_mojo_modules ? _cap_mojo_modules * 2 : 32;
-            _mojo_module_tab = (_MojoModuleRec *)realloc(
-                (void *)_mojo_module_tab,
-                (size_t)_cap_mojo_modules * sizeof *_mojo_module_tab);
-        }
-        r = &_mojo_module_tab[_n_mojo_modules++];
-        r->name = strdup(name);
-        r->get = 0;
-        r->set = 0;
-        r->chain = 0;
-        r->handle = (MojoModuleObj *)calloc(1, sizeof *r->handle);
-        r->handle->magic = MOJO_MODULEOBJ_MAGIC;
-        r->handle->name = r->name;
-        _pr_add(&_reg_moduleobj, (uint64_t)(uintptr_t)r->handle);
-        if (!_mojo_sys_modules_dict)
-            _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
-        mojo_dict_set_int(_mojo_sys_modules_dict, r->name,
-                          (int64_t)(intptr_t)r->handle);
-    }
-    if ((get && r->get && r->get != get) || (set && r->set && r->set != set)) {
-        _MojoModuleGetterChain *prev =
-            (_MojoModuleGetterChain *)malloc(sizeof(_MojoModuleGetterChain));
-        if (prev) {
-            prev->get = r->get;
-            prev->set = r->set;
-            prev->next = r->chain;
-            r->chain = prev;
-        }
-    }
-    if (get) r->get = get;
-    if (set) r->set = set;
-}
-
-/* `sys.modules`: ONE dict for the process, filled by the registration
- * above (so a module registered after the first read is visible, and a
- * user assignment to `sys.modules[...]` persists, as in CPython). */
-MojoDict *mojo_sys_modules(void)
-{
-    if (!_mojo_sys_modules_dict)
-        _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
-    return _mojo_sys_modules_dict;
-}
-
-int mojo_is_module_object(int64_t w)
-{
-    if ((uint64_t)w <= 65536) return 0;
-    return _pr_has(&_reg_moduleobj, (uint64_t)w);
-}
-
-static _MojoModuleRec *_mojo_module_rec_of(void *obj)
-{
-    int64_t w = (int64_t)(intptr_t)obj;
-    if (!mojo_is_module_object(w)) return 0;
-    return _mojo_module_find(((MojoModuleObj *)obj)->name);
-}
-
-/* Attribute get/set on a module handle. Both answer "not mine" (0) for a
- * word that is not a module object, so `mojo_obj_getattr`/`mojo_setattr`
- * keep their previous answers for everything else. A module that does not
- * declare the name is a genuine `AttributeError`/miss, exactly what the
- * caller's own fallback then reports. */
-int _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out)
-{
-    _MojoModuleRec *r = _mojo_module_rec_of(obj);
-    _MojoModuleGetterChain *c;
-    if (!r) return 0;
-    if (r->get && r->get(attr, out)) return 1;
-    for (c = r->chain; c; c = c->next)
-        if (c->get && c->get(attr, out)) return 1;
-    return 0;
-}
-
-int _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val)
-{
-    _MojoModuleRec *r = _mojo_module_rec_of(obj);
-    _MojoModuleGetterChain *c;
-    if (!r) return 0;
-    if (r->set && r->set(attr, val)) return 1;
-    for (c = r->chain; c; c = c->next)
-        if (c->set && c->set(attr, val)) return 1;
-    return 0;
+MojoDict *mojo_sys_modules(void) {
+    if (_mojo_sys_modules) return _mojo_sys_modules;
+    _mojo_sys_modules = mojo_dict_new();
+    mojo_dict_set_int(_mojo_sys_modules, "warnings", 0);
+    mojo_dict_set_int(_mojo_sys_modules, "_colorize", 0);
+    mojo_dict_set_int(_mojo_sys_modules, "argparse", 0);
+    return _mojo_sys_modules;
 }
 
 /* `sys.warnoptions`: the process-wide list CPython populates from -W
@@ -10872,20 +10494,6 @@ MojoList *mojo_sys_warnoptions(void) {
 __attribute__((weak)) int64_t _py_warnings__set_module_9f63a2(int64_t a) { (void)a; return 0; }
 __attribute__((weak)) int64_t _py_warnings__processoptions_9f63a2(int64_t a) { (void)a; return 0; }
 __attribute__((weak)) int64_t _py_warnings__setup_defaults(void) { return 0; }
-
-/* The `_warnings` C accelerator's lock primitives, which Lib/warnings.py's
- * `_Lock` wrapper (`_lock = _Lock()` in its try-import of `_warnings`) calls
- * from `__enter__`/`__exit__`. There is no `_warnings` C module in the
- * compiled world, so without these the calls took the codegen's weak
- * "unavailable in compiled mode" auto-stubs and PRINTED on every
- * `with _wm._lock:` — `_py_warnings`' filter machinery deadlocks on that lock
- * around every mutation. The runtime is single-threaded and cooperative and
- * its compiled locks (`mojo_lock_new`) are uncontended handles, so the
- * faithful primitive is a no-op pair, defined STRONG here so it overrides
- * the per-TU weak auto-stubs (the same named-dummy pattern as the three
- * entry points above, inverted: these must win, not yield). */
-int64_t _acquire_lock(void) { return 0; }
-int64_t _release_lock(void) { return 0; }
 
 /* Python str truthiness: "" is falsy, NULL is falsy, anything else truthy.
  * Used by _ensure_bool_cond so `if some_char_star:` matches Python semantics
@@ -16285,10 +15893,6 @@ char *mojo_repr_int(int64_t obj) {
 typedef struct MojoClassRec MojoClassRec;
 static MojoClassRec *_class_find(int64_t tag);
 
-/* mojo_cp_is_printable: the code points repr() shows raw (generated by
- * tools/gen_repr_printable.py from str.isprintable()'s categories). */
-#include "fire_repr_printable.inc"
-
 /* CPython's `ascii()` applied to text that is already a `repr()` rendering:
  * every non-ASCII code point becomes `\xNN` / `\uNNNN` / `\UNNNNNNNN`, and
  * every ASCII byte (including the repr's own quotes and control escapes) is
@@ -16384,59 +15988,31 @@ char *mojo_repr_str(char *s) {
         else if (*c == '"') has_dquote = 1;
     }
     char quote = (has_squote && !has_dquote) ? '"' : '\'';
-    int64_t len = (int64_t)strlen(s);
-    /* Worst case per input byte: a 2-byte code point (U+0080..U+07FF) that
-     * escapes as `\uNNNN` is 6 output bytes for 2 input bytes (3 per byte);
-     * a 4-byte one as `\UNNNNNNNN` is 10 for 4 (2.5 per byte); a NUL pair as
-     * `\x00` is 4 for 2. Four output bytes per input byte, plus the quotes,
-     * bounds every case. */
-    char *buf = malloc((size_t)len * 4 + 3);
+    size_t len = strlen(s);
+    /* 4 output bytes per input byte at most: `\xHH`. */
+    char *buf = malloc(len * 4 + 3);
     char *p = buf;
-    static const char hx[] = "0123456789abcdef";
     *p++ = quote;
-    const unsigned char *u = (const unsigned char *)s;
-    for (int64_t i = 0; i < len; ) {
-        unsigned char uc = u[i];
+    for (const char *c = s; *c; c++) {
+        unsigned char uc = (unsigned char)*c;
         /* The NUL character of a str is C0 80 (see mojo_str_put_n): CPython
          * shows it as `\x00`, and the pair is consumed whole. */
-        if (uc == 0xC0 && i + 1 < len && u[i + 1] == 0x80) {
+        if (uc == 0xC0 && (unsigned char)c[1] == 0x80) {
             *p++ = '\\'; *p++ = 'x'; *p++ = '0'; *p++ = '0';
-            i += 2;
-            continue;
+            c++;
         }
-        if (uc >= 0x80) {
-            /* Any other non-ASCII code point: escape it when str.isprintable()
-             * is False (the generated table), else copy its bytes through. */
-            int64_t j = i;
-            uint32_t cp = mojo_utf8_next(u, len, &j);
-            if (mojo_cp_is_printable(cp)) {
-                memcpy(p, s + i, (size_t)(j - i));
-                p += j - i;
-            } else if (cp < 0x100) {
-                *p++ = '\\'; *p++ = 'x';
-                *p++ = hx[cp >> 4]; *p++ = hx[cp & 15];
-            } else if (cp < 0x10000) {
-                *p++ = '\\'; *p++ = 'u';
-                for (int k = 12; k >= 0; k -= 4) *p++ = hx[(cp >> k) & 15];
-            } else {
-                *p++ = '\\'; *p++ = 'U';
-                for (int k = 28; k >= 0; k -= 4) *p++ = hx[(cp >> k) & 15];
-            }
-            i = j;
-            continue;
-        }
-        i++;
-        if (uc == (unsigned char)quote || uc == '\\') { *p++ = '\\'; *p++ = (char)uc; }
-        else if (uc == '\n') { *p++ = '\\'; *p++ = 'n'; }
-        else if (uc == '\r') { *p++ = '\\'; *p++ = 'r'; }
-        else if (uc == '\t') { *p++ = '\\'; *p++ = 't'; }
+        else if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
+        else if (*c == '\n') { *p++ = '\\'; *p++ = 'n'; }
+        else if (*c == '\r') { *p++ = '\\'; *p++ = 'r'; }
+        else if (*c == '\t') { *p++ = '\\'; *p++ = 't'; }
         else if (uc < 0x20 || uc == 0x7f) {
             /* Every other ASCII control character is `\xHH` in CPython's
              * repr, lower-case hex -- the raw byte used to be copied out,
              * so `repr('\x1f')` was an invisible one-character body. */
+            static const char hx[] = "0123456789abcdef";
             *p++ = '\\'; *p++ = 'x'; *p++ = hx[uc >> 4]; *p++ = hx[uc & 15];
         }
-        else *p++ = (char)uc;
+        else *p++ = *c;
     }
     *p++ = quote;
     *p = '\0';
@@ -20319,61 +19895,6 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
     int64_t w = (int64_t)(intptr_t)obj;
     if (!attr || w == 0) return 0;
     w = mojo_box_word(w);
-    if (mojo_is_lock(w)) {
-        /* `_thread` locks are uncontended in this single-threaded runtime;
-         * the methods exist so `with lock:` / `lock.acquire()` are real
-         * calls, not AttributeErrors. See `mojo_lock_new`. */
-        void *recv = (void *)(intptr_t)w;
-        if (strcmp(attr, "acquire") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_lock_acquire, recv);
-            return 1;
-        }
-        if (strcmp(attr, "release") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_lock_release, recv);
-            return 1;
-        }
-        if (strcmp(attr, "locked") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_lock_locked, recv);
-            return 1;
-        }
-        if (strcmp(attr, "__enter__") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_lock_enter, recv);
-            return 1;
-        }
-        if (strcmp(attr, "__exit__") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_lock_exit, recv);
-            return 1;
-        }
-        return 0;
-    }
-    if (mojo_is_contextvar(w)) {
-        /* `ContextVar.get/set/reset`; one live value (see
-         * `mojo_contextvar_new`). Extra arguments (a `get(default)` or a
-         * `set(v, ...)`) are ignored by the C ABI, which is the same
-         * tolerance `mojo_unavailable_callable` documents. */
-        void *recv = (void *)(intptr_t)w;
-        if (strcmp(attr, "get") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_contextvar_get, recv);
-            return 1;
-        }
-        if (strcmp(attr, "set") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_contextvar_set, recv);
-            return 1;
-        }
-        if (strcmp(attr, "reset") == 0) {
-            *out = (int64_t)(intptr_t)mojo_bound_method_new(
-                (void *)mojo_contextvar_reset, recv);
-            return 1;
-        }
-        return 0;
-    }
     if (mojo_is_registered_list(w) && !mojo_is_tuple((MojoList *)(intptr_t)w)) {
         void *recv = (void *)(intptr_t)w;
         if (strcmp(attr, "append") == 0) {
@@ -20390,10 +19911,7 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
     return 0;
 }
 
-static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
-
 int64_t mojo_obj_getattr(void *obj, char *attr) {
-    { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
     { int64_t _rw; if (mojo_re_getattr_ex((int64_t)(intptr_t)obj, attr, &_rw)) return _rw; }
@@ -20410,17 +19928,6 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
     { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
-    /* Cross-TU dispatchers: every compiled unit registers its own
-     * tag-table dispatch (`mojo_register_getattr_dispatch`), but a
-     * TU-local dispatch fallthrough lands HERE, not in
-     * `mojo_getattr_any` — so a struct defined in another TU (the
-     * dylib's `shutil._TerminalSize` read from argparse's TU) missed
-     * every table and raised AttributeError despite its home dispatch
-     * being registered. Consult the registry before raising; the
-     * lookup's reentrancy guard keeps a dispatcher's own fallthrough
-     * back into this function from recursing. */
-    { int _found; int64_t _dw = _getattr_any_lookup(obj, attr, &_found);
-      if (_found) return _dw; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
@@ -26794,7 +26301,6 @@ void *mojo_zip(void *a, void *b) {
  * `cls.__slot_names__ = []`-shaped code compiled but the assignment never
  * actually stuck anywhere, so a later read saw nothing. */
 void mojo_setattr(void *obj, char *attr, int64_t val) {
-    if (_mojo_moduleobj_setattr(obj, attr, val)) return;
     if (mojo_is_classobj((int64_t)(intptr_t)obj)) { mojo_classobj_setattr((int64_t)(intptr_t)obj, attr, val); return; }
     if (!_mojo_dynattr_objects) _mojo_dynattr_objects = mojo_dict_new();
     char key[32];
@@ -27254,197 +26760,6 @@ char mojo_fnptr_retkind_of(void *fp)
     for (int i = 0; i < _fp_retkind_n; i++)
         if (_fp_retkind[i].fp == fp) return _fp_retkind[i].kind;
     return 0;
-}
-
-/* Trailing-default rows for plain function pointers (see fire_runtime.h).
- * The helpers below consult this on EVERY plain indirect call, so the
- * table is a small open-addressing hash keyed by the code address rather
- * than the retkind table's linear scan (`mojo_fpret` already pays one of
- * those per call; a second linear scan over a table that grows with every
- * compiled module's defaulted functions would not stay free). Rows are
- * only ever inserted or replaced at load -- never deleted -- so lookup
- * stops at the first empty slot. */
-typedef struct { void *fn; int64_t n_total; int64_t first; int64_t n_words; int64_t words[8]; } _FnDefaults;
-static _FnDefaults *_fp_defaults_tab = 0;
-static int64_t _fp_defaults_cap = 0;
-static int64_t _fp_defaults_n = 0;
-
-static _FnDefaults *_fp_defaults_slot(void *fp, int64_t cap, _FnDefaults *tab)
-{
-    uintptr_t h = (uintptr_t)fp >> 4;
-    h *= (uintptr_t)0x9E3779B97F4A7C15ULL;
-    int64_t i = (int64_t)(h & (uintptr_t)(cap - 1));
-    while (tab[i].fn && tab[i].fn != fp) i = (i + 1) & (cap - 1);
-    return &tab[i];
-}
-
-static int64_t _fp_defaults_grow(void)
-{
-    int64_t ncap = _fp_defaults_cap ? _fp_defaults_cap * 2 : 1024;
-    _FnDefaults *nt = (_FnDefaults *)calloc((size_t)ncap, sizeof(_FnDefaults));
-    if (!nt) return 0;
-    for (int64_t i = 0; i < _fp_defaults_cap; i++) {
-        if (_fp_defaults_tab[i].fn)
-            *_fp_defaults_slot(_fp_defaults_tab[i].fn, ncap, nt) = _fp_defaults_tab[i];
-    }
-    free(_fp_defaults_tab);
-    _fp_defaults_tab = nt;
-    _fp_defaults_cap = ncap;
-    return 1;
-}
-
-void mojo_fnptr_defaults_register(void *fp, int64_t n_total, int64_t *words, int64_t n_words)
-{
-    if (!fp || n_total <= 0 || n_total > 8 || !words || n_words <= 0) return;
-    if (n_words > 8) n_words = 8;
-    if (!_fp_defaults_tab || (_fp_defaults_n + 1) * 10 > _fp_defaults_cap * 7) {
-        if (!_fp_defaults_grow()) return;
-    }
-    _FnDefaults *e = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
-    if (!e->fn) _fp_defaults_n++;
-    e->fn = fp;
-    e->n_total = n_total;
-    e->n_words = n_words;
-    e->first = n_total - n_words;
-    for (int64_t i = 0; i < n_words; i++) e->words[i] = words[i];
-}
-
-int64_t mojo_fnptr_call_padded(void *fp, int64_t n, int64_t *args)
-{
-    _FnDefaults *e = 0;
-    if (fp && _fp_defaults_tab) {
-        _FnDefaults *s = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
-        if (s->fn == fp) e = s;
-    }
-    int64_t total = n;
-    if (e && e->n_total > total) total = e->n_total;
-    if (total > 8) total = 8;
-    int64_t v[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    for (int64_t i = 0; i < total; i++) {
-        if (i < n) v[i] = args[i];
-        else if (e && i >= e->first && i < e->first + e->n_words) v[i] = e->words[i - e->first];
-    }
-    switch (total) {
-    case 0: return ((int64_t (*)(void))fp)();
-    case 1: return ((int64_t (*)(int64_t))fp)(v[0]);
-    case 2: return ((int64_t (*)(int64_t, int64_t))fp)(v[0], v[1]);
-    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2]);
-    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3]);
-    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4]);
-    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5]);
-    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-    }
-}
-
-/* Bound-method signatures by keyword (see fire_runtime.h): parameter names
- * and default words keyed by the method's C symbol, registered by the
- * defining module at load. Mirrors the _FnDefaults table above (open
- * addressing, rows only inserted/replaced at load, lookup stops at the
- * first empty slot), sized for up to 24 parameters excluding the receiver.
- * The names are COPIED in (the emission spells them as a constructor-local
- * array, whose stack storage dies when the constructor returns); the
- * default words are copied in too. The copies live for the process. */
-typedef struct { void *fn; int64_t n_params; const char **names;
-                 int64_t defaults[24]; int64_t has_default[24]; } _MethodSig;
-static _MethodSig *_method_sig_tab = 0;
-static int64_t _method_sig_cap = 0;
-static int64_t _method_sig_n = 0;
-
-static _MethodSig *_method_sig_slot(void *fn, int64_t cap, _MethodSig *tab)
-{
-    uintptr_t h = (uintptr_t)fn >> 4;
-    h *= (uintptr_t)0x9E3779B97F4A7C15ULL;
-    int64_t i = (int64_t)(h & (uintptr_t)(cap - 1));
-    while (tab[i].fn && tab[i].fn != fn) i = (i + 1) & (cap - 1);
-    return &tab[i];
-}
-
-static int64_t _method_sig_grow(void)
-{
-    int64_t ncap = _method_sig_cap ? _method_sig_cap * 2 : 1024;
-    _MethodSig *nt = (_MethodSig *)calloc((size_t)ncap, sizeof(_MethodSig));
-    if (!nt) return 0;
-    for (int64_t i = 0; i < _method_sig_cap; i++) {
-        if (_method_sig_tab[i].fn)
-            *_method_sig_slot(_method_sig_tab[i].fn, ncap, nt) = _method_sig_tab[i];
-    }
-    free(_method_sig_tab);
-    _method_sig_tab = nt;
-    _method_sig_cap = ncap;
-    return 1;
-}
-
-void mojo_method_sig_register(void *fn, int64_t n_params, const char **names,
-                              int64_t *defaults, int64_t *has_default)
-{
-    if (!fn || n_params <= 0 || n_params > 24 || !names) return;
-    if (!_method_sig_tab || (_method_sig_n + 1) * 10 > _method_sig_cap * 7) {
-        if (!_method_sig_grow()) return;
-    }
-    const char **copy = (const char **)malloc((size_t)n_params * sizeof(const char *));
-    if (!copy) return;
-    for (int64_t i = 0; i < n_params; i++) copy[i] = names[i] ? strdup(names[i]) : 0;
-    _MethodSig *e = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
-    if (!e->fn) _method_sig_n++;
-    e->fn = fn;
-    e->n_params = n_params;
-    e->names = copy;
-    for (int64_t i = 0; i < 24; i++) { e->defaults[i] = 0; e->has_default[i] = 0; }
-    for (int64_t i = 0; i < n_params; i++) {
-        if (defaults) e->defaults[i] = defaults[i];
-        if (has_default) e->has_default[i] = has_default[i];
-    }
-}
-
-int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)
-{
-    void *fn = bm->fn;
-    _MethodSig *e = 0;
-    if (fn && _method_sig_tab) {
-        _MethodSig *s = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
-        if (s->fn == fn) e = s;
-    }
-    int64_t n_params = e ? e->n_params : 0;
-    int64_t total = n_pos > n_params ? n_pos : n_params;
-    if (total > 24) total = 24;
-    int64_t v[25];
-    v[0] = (int64_t)(intptr_t)bm->self;
-    for (int64_t i = 0; i < total; i++) {
-        if (i < n_pos) v[i + 1] = pos[i];
-        else if (e && i < n_params && kw && e->names[i]
-                 && mojo_dict_contains((MojoDict *)kw, (char *)e->names[i]))
-            v[i + 1] = mojo_dict_get_boxed((MojoDict *)kw, (char *)e->names[i]);
-        else if (e && i < n_params && e->has_default[i]) v[i + 1] = e->defaults[i];
-        else v[i + 1] = 0;
-    }
-    switch (total + 1) {
-    case 1: return ((int64_t (*)(int64_t))fn)(v[0]);
-    case 2: return ((int64_t (*)(int64_t, int64_t))fn)(v[0], v[1]);
-    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2]);
-    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3]);
-    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4]);
-    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5]);
-    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-    case 8: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-    case 9: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
-    case 10: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
-    case 11: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
-    case 12: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
-    case 13: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]);
-    case 14: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]);
-    case 15: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14]);
-    case 16: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
-    case 17: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]);
-    case 18: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17]);
-    case 19: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18]);
-    case 20: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19]);
-    case 21: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20]);
-    case 22: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21]);
-    case 23: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22]);
-    case 24: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23]);
-    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23], v[24]);
-    }
 }
 
 int64_t mojo_fnptr_unbox_arg(int64_t w)
@@ -29301,114 +28616,6 @@ void mojo_class_setattr(int64_t tag, char *name, int64_t word)
 {
     mojo_dict_set_int(_class_get(tag)->attrs, name, word);
 }
-/* ── Builtin exception classes in the class table ──────────────────────
- * A builtin exception name read as a VALUE lowers to its `_struct_type_id`
- * tag word (the codegen's `builtin exception class ... as value` arm) — the
- * same word a declared class of that name lower to. No generated code
- * registers those tags (there is no declaring module), so the hierarchy is
- * filed here, lazily, on the first class-word question: `mojo_is_classword`,
- * `mojo_issubclass_rtclass` and `mojo_isinstance_type` all ensure it before
- * answering, which is what makes `isinstance(category, type)` and
- * `issubclass(category, Warning)` — `_py_warnings.filterwarnings`' own
- * validation, with `category` arriving through a parameter — answer True
- * for a warning category instead of raising for every compiled call.
- *
- * The tag hash MUST stay `_struct_type_id`'s (h*31 + ord, masked to 31 bits
- * per step; mojo/middle/exprtypes.py): the compiler stamps that value into
- * the word and this table is keyed by it, across separately compiled
- * modules. The rows mirror `_BUILTIN_EXC_PARENT` (mojo/middle/types.py)
- * plus the two edges that table leaves out: `BaseException` under `object`
- * (so a runtime `issubclass(word, object-tag)` derives through the table
- * like every other pair) and the `IOError` alias under `OSError` (the
- * alias's reverse edge, `issubclass(OSError, IOError)`, is not modelled —
- * one tag per name, as everywhere else in this runtime). */
-static int64_t _builtin_exc_class_tag(const char *name)
-{
-    uint64_t h = 0;
-    for (const unsigned char *p = (const unsigned char *)name; *p; p++)
-        h = (h * 31 + *p) & 0x7fffffffULL;
-    return (int64_t)h;
-}
-static const char *_builtin_exc_rows[][2] = {
-    {"object", 0},
-    {"BaseException", "object"},
-    {"Exception", "BaseException"},
-    {"SystemExit", "BaseException"},
-    {"KeyboardInterrupt", "BaseException"},
-    {"GeneratorExit", "BaseException"},
-    {"StopIteration", "Exception"},
-    {"StopAsyncIteration", "Exception"},
-    {"ArithmeticError", "Exception"},
-    {"AssertionError", "Exception"},
-    {"AttributeError", "Exception"},
-    {"BufferError", "Exception"},
-    {"EOFError", "Exception"},
-    {"ImportError", "Exception"},
-    {"LookupError", "Exception"},
-    {"MemoryError", "Exception"},
-    {"NameError", "Exception"},
-    {"OSError", "Exception"},
-    {"ReferenceError", "Exception"},
-    {"RuntimeError", "Exception"},
-    {"SyntaxError", "Exception"},
-    {"TypeError", "Exception"},
-    {"ValueError", "Exception"},
-    {"Warning", "Exception"},
-    {"FileNotFoundError", "OSError"},
-    {"PermissionError", "OSError"},
-    {"FileExistsError", "OSError"},
-    {"NotADirectoryError", "OSError"},
-    {"IsADirectoryError", "OSError"},
-    {"TimeoutError", "OSError"},
-    {"BlockingIOError", "OSError"},
-    {"InterruptedError", "OSError"},
-    {"ChildProcessError", "OSError"},
-    {"ProcessLookupError", "OSError"},
-    {"ConnectionError", "OSError"},
-    {"IOError", "OSError"},
-    {"BrokenPipeError", "ConnectionError"},
-    {"ConnectionAbortedError", "ConnectionError"},
-    {"ConnectionRefusedError", "ConnectionError"},
-    {"ConnectionResetError", "ConnectionError"},
-    {"KeyError", "LookupError"},
-    {"IndexError", "LookupError"},
-    {"ModuleNotFoundError", "ImportError"},
-    {"UnboundLocalError", "NameError"},
-    {"NotImplementedError", "RuntimeError"},
-    {"RecursionError", "RuntimeError"},
-    {"IndentationError", "SyntaxError"},
-    {"TabError", "IndentationError"},
-    {"UnicodeError", "ValueError"},
-    {"UnicodeEncodeError", "UnicodeError"},
-    {"UnicodeDecodeError", "UnicodeError"},
-    {"UnicodeTranslateError", "UnicodeError"},
-    {"ZeroDivisionError", "ArithmeticError"},
-    {"OverflowError", "ArithmeticError"},
-    {"FloatingPointError", "ArithmeticError"},
-    {"DeprecationWarning", "Warning"},
-    {"PendingDeprecationWarning", "Warning"},
-    {"SyntaxWarning", "Warning"},
-    {"RuntimeWarning", "Warning"},
-    {"UserWarning", "Warning"},
-    {"FutureWarning", "Warning"},
-    {"ImportWarning", "Warning"},
-    {"UnicodeWarning", "Warning"},
-    {"BytesWarning", "Warning"},
-    {"ResourceWarning", "Warning"},
-};
-static int _builtin_exc_ready = 0;
-static void _ensure_builtin_exc_classes(void)
-{
-    if (_builtin_exc_ready) return;
-    _builtin_exc_ready = 1;
-    for (size_t i = 0; i < sizeof _builtin_exc_rows / sizeof *_builtin_exc_rows; i++) {
-        const char *child = _builtin_exc_rows[i][0];
-        const char *parent = _builtin_exc_rows[i][1];
-        mojo_class_register(_builtin_exc_class_tag(child),
-                            parent ? _builtin_exc_class_tag(parent) : 0,
-                            (char *)child);
-    }
-}
 static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 {
     MojoClassRec *c = _class_find(tag);
@@ -29694,29 +28901,17 @@ int mojo_isinstance_rtclass(int64_t obj, int64_t cls)
     if (!mojo_is_instobj(obj)) return 0;
     return _class_derives(((MojoInstObj *)(intptr_t)obj)->tag, mojo_classobj_tag(cls), 0);
 }
-/* `isinstance(x, type)`: every class is one — a class made at run time
- * (a class-object handle), a builtin type (`int`, `str`, ...: the
- * registered builtin-type handles, whose words are constructor addresses),
- * or a static class's type tag filed in the class table (which includes
- * the builtin exception classes, ensured above). Anything else — an
- * instance pointer, a plain integer, a container — is not a class: the
- * tags are 31-bit values or carry bit 62, so no heap pointer or function
- * address in the table's population can read as one. */
+/* `isinstance(x, type)`: every class made at run time is one */
 int mojo_isinstance_type(int64_t w)
 {
-    if (mojo_is_classobj(w)) return 1;
-    if (mojo_is_builtin_type(w)) return 1;
-    _ensure_builtin_exc_classes();
-    return _class_find(w) != 0;
+    return mojo_is_classobj(w);
 }
 /* 1 when `w` names a class: a run-time class handle, or a static class's type
  * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind
  * `issubclass(<word>, object)`, which is True for exactly those words. */
 int mojo_is_classword(int64_t w)
 {
-    if (mojo_is_classobj(w)) return 1;
-    _ensure_builtin_exc_classes();
-    return _class_find(w) != 0;
+    return mojo_is_classobj(w) || _class_find(w) != 0;
 }
 /* `issubclass(a, b)` over the run-time class table. Both operands are class
  * words: a class handle from `mojo_type_new`, or a static class's type tag.
@@ -29729,7 +28924,6 @@ int mojo_is_classword(int64_t w)
 int mojo_issubclass_rtclass(int64_t a, int64_t b)
 {
     int64_t atag, btag;
-    _ensure_builtin_exc_classes();
     if (mojo_is_classobj(a)) atag = ((MojoClassObj *)(intptr_t)a)->tag;
     else if (_class_find(a)) atag = a;
     else return 0;
@@ -29973,24 +29167,16 @@ void mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *))
  * whether any registered unit or the class-object table had `attr`. */
 static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
 {
-    /* Reentrancy guard: a TU dispatcher's fallthrough lands in
-     * `mojo_obj_getattr`, which now consults this lookup too — without
-     * the guard the consult re-enters the iteration already running and
-     * recurses through the same dispatchers forever. */
-    static int _lookup_active = 0;
-    if (_lookup_active) { *found = 0; return 0; }
-    _lookup_active = 1;
-    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _lookup_active = 0; return _cw; } }
+    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; return _cw; } }
     int saved = _mojo_getattr_nothrow;
     _mojo_getattr_nothrow = 1;
     for (int i = 0; i < _n_getattr_dispatchers; i++) {
         _mojo_getattr_missed = 0;
         int64_t r = _getattr_dispatchers[i](obj, attr);
-        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _lookup_active = 0; return r; }
+        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; return r; }
     }
     _mojo_getattr_nothrow = saved;
     *found = 0;
-    _lookup_active = 0;
     return 0;
 }
 int64_t mojo_getattr_any(void *obj, char *attr)

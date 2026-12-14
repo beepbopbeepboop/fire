@@ -42,7 +42,7 @@ import mlir
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set, _ann_absent
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
+from mojo.middle.types import _elem_name, _elem_put
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1928,7 +1928,8 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # the module-scope path uses. The bare no-signature import registration
     # no longer emits for such an alias, so the only thing standing between
     # `A` used as a value and the class-value lowering below is this map.
-    _class_as_value = _struct_import_alias(gen, _as_str(name))
+    _class_as_value = (getattr(gen, '_struct_import_aliases', None)
+                       or {}).get(name, name)
     if _class_as_value in gen._struct_bases and name not in gen.var_types and name not in gen._global_var_types:
         # A static class named as a VALUE is its type tag -- the word the run-time class table
         # files it under (`type('C', (A, B), ns)` / `bases = (A, B)` hand it to
@@ -1936,21 +1937,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         # zero placeholder below, which every class would share.
         t = gen._new_temp('int64_t')
         build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_class_as_value)}LL', f'  /* class {_class_as_value} as value */')
-        return 'int64_t', t
-    # A builtin EXCEPTION class used as a value (`category=DeprecationWarning`,
-    # `chk(Warning)`, a `filterwarnings` default): the same `_struct_type_id`
-    # tag word the arm above gives a declared class. The runtime files every
-    # builtin exception in its class table under this tag (with its CPython
-    # parent edges), which is what makes `isinstance(c, type)` and
-    # `issubclass(c, Warning)` answer for the word — the placeholder 0 below
-    # made `_py_warnings.filterwarnings`' validation raise for every compiled
-    # call. Gates mirror the arms around this one: a local binding shadows,
-    # and a module global this module owns (`bare_global_read_plan` wins)
-    # shadows the builtin; a sibling module's same-named global does not.
-    if (name in gen._KNOWN_EXCEPTION_NAMES and name not in gen.var_types
-            and not bare_global_read_plan(gen, name)[0]):
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(name))}LL', f'  /* builtin exception class {name} as value */')
         return 'int64_t', t
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES)
             and name not in gen.var_types and name not in gen._global_var_types):
@@ -3385,16 +3371,6 @@ def _lower_super_value(gen, node):
     return None
 
 
-_SYS_FLAGS_INT_FIELDS = (
-    'debug', 'inspect', 'interactive', 'optimize', 'dont_write_bytecode',
-    'no_user_site', 'no_site', 'ignore_environment', 'verbose',
-    'bytes_warning', 'quiet', 'hash_randomization', 'isolated', 'dev_mode',
-    'utf8_mode', 'safe_path', 'int_max_str_digits', 'gil',
-    'context_aware_warnings', 'thread_inherit_context',
-    'warn_default_encoding',
-)
-
-
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # `type(x).__name__` first: it must lower its ARGUMENT, not the
     # `type(...)` result, or the value that decides the answer is gone (see
@@ -3443,27 +3419,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         if _log_canon == 'logging' and node.member in _LOGGING_CONSTANTS:
             return 'int64_t', gen._new_val(
                 'int64_t', str(_LOGGING_CONSTANTS[node.member]))
-    # `sys.flags.<flag>`: the interpreter's command-line flags. A compiled
-    # binary parses none of them (its argv is read whole by `mojo_get_argv`),
-    # so every integer flag is 0 -- CPython's values for a plain run with no
-    # options, and the only reading a compiled process can truthfully report.
-    # Without this the chain fell to `_mojo_dispatch_getattr(<sys marker>,
-    # "flags")` and raised a fatal `AttributeError: flags` at load: the stdlib
-    # `_py_warnings` TU reads `sys.flags.context_aware_warnings` at module
-    # scope. See `_SYS_FLAGS_INT_FIELDS` for the flag names.
-    if (isinstance(node.obj, gimple_ctypes.MemberExpr)
-            and _as_str(node.obj.member) == 'flags'
-            and isinstance(node.obj.obj, gimple_ctypes.IdentExpr)):
-        _sfm = _as_str(node.obj.obj.name)
-        _sfb = gen.imported_symbols.get(_sfm)
-        if _sfb and _sfb.get('module'):
-            _sfm = _as_str(_sfb.get('module'))
-        if (_sfm == 'sys' and _as_str(node.member) in _SYS_FLAGS_INT_FIELDS
-                and not gen._locally_binds_name(_as_str(node.obj.obj.name))):
-            t = gen._new_val('int64_t', '0')
-            build.comment(gen, '/* sys.flags.' + _as_str(node.member)
-                          + ': compiled binaries consume no interpreter flags */')
-            return 'int64_t', t
     # Attributes of a Python-level frame word (`sys._getframe(n)`), in a module that uses
     # frames. The names are specific to frame/code objects, and nothing is lowered here
     # unless a module of this compile mentions `_getframe`.
@@ -4232,7 +4187,8 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # `_KIND.TYPEDEF` and every `Tools/c-analyzer` consumer of an imported
         # enum class. Same resolution `_lower_IdentExpr`'s class-as-value
         # branch already applies to the bare name.
-        _cls_name = _struct_import_alias(gen, _as_str(module_name))
+        _cls_name = ((getattr(gen, '_struct_import_aliases', None) or {})
+                     .get(module_name, module_name))
         if _cls_name in gen.struct_field_types and module_name not in gen.var_types:
             # `comptime NAME: Type = value` struct member (e.g. IfStmt.KIND)
             # accessed directly on the type name, not through an instance —
@@ -4871,20 +4827,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         gen._asdict_dispatch_needed.add(1)
         return 'MojoDict *', gen._call_expr(
             'MojoDict *', '_mojo_dispatch_asdict', [(ot, ov)])
-    # A nested class of this struct (`self._Section` where
-    # `class _Section` is declared in the class body): the class VALUE
-    # is its type tag, exactly what a bare class name lowers to. Without
-    # this arm the read fell through to the phantom presence-checked
-    # FIELD the self-reads mint created for the name and raised
-    # AttributeError on the never-set slot (the mint now skips nested
-    # names; the hoisted struct is registered like any module struct).
-    if (getattr(gen, '_nested_struct_parent', None) or {}).get(node.member) == struct_name:
-        gen._struct_allocs_needed.add(_as_str(node.member))
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}',
-                     f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
-                     f'  /* nested class {struct_name}.{node.member} as value */')
-        return 'int64_t', t
     # Span/StringSlice's `mut` bracket-parameter isn't a real field of the
     # erased fat-pointer struct (see struct_field_types['Span'] and
     # _param_ctype's _span_mut_params bookkeeping) — resolve it from the
@@ -4964,35 +4906,16 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # access (`'C' has no member named 'b'` from the C compiler; see
     # CODEGEN_bound_method_as_value_not_resolved). Recognize the
     # method case first and produce a real bound-method value instead.
-    # The defining-struct resolution is the value-read twin of the one
-    # `_lower_struct_method_call` does for a CALL (`_lmc_defining_struct`):
-    # when the receiver's struct does not itself define the method but a
-    # base in its MRO does (the unmerged subclass — argparse's
-    # `add_group = self.add_argument_group` inside
-    # `ArgumentParser.__init__`, defined on `_ActionsContainer`), the
-    # own-struct criteria below either miss entirely (the read fell to the
-    # generic dispatch and raised AttributeError) or answer on a phantom
-    # subclass key return-type inference registered for a body never
-    # emitted under the subclass name (`Child_record` declared nowhere —
-    # the funcptr static then failed gcc as undeclared). Binding to the
-    # defining struct names the symbol that exists; an override still
-    # wins, because the MRO walk stops at the receiver. When no defining
-    # struct is known the receiver name stands, exactly as before.
-    _bm_defining = ''
-    if struct_name in gen.struct_field_types:
-        _bm_defining = gmp._lmc_defining_struct(gen, struct_name, node.member) or struct_name
-    if _bm_defining and (
-            f"{_bm_defining}_{node.member}" in gen.func_return_types
-            or _sms_key(_bm_defining, node.member) in gen._struct_method_signatures
-            or (_bm_defining != struct_name
-                and node.member in gen._struct_property_names.get(_bm_defining, ()))):
+    if struct_name in gen.struct_field_types and (
+            f"{struct_name}_{node.member}" in gen.func_return_types
+            or _sms_key(struct_name, node.member) in gen._struct_method_signatures):
         # A `@property` read is the getter's RESULT, not the method as a value:
         # `print(s.val)` printed the bound-method pointer and `s.val == o.val`
         # compared two such pointers (False for equal values), at exit 0.
-        if node.member in gen._struct_property_names.get(_bm_defining, ()):
+        if node.member in gen._struct_property_names.get(struct_name, ()):
             return gen.lower_expr(gimple_ctypes.CallExpr(
                 func=node, args=[], line=node.line, col=node.col))
-        return gen._lower_bound_method_value(_bm_defining, node.member, ot, ov)
+        return gen._lower_bound_method_value(struct_name, node.member, ot, ov)
     # A BUILTIN-container method referenced as a plain VALUE (`append =
     # l.append`) — the container twin of the user-struct case just above.
     # MojoList*/MojoDict*/MojoSet* have no per-method C symbol for a
@@ -9083,40 +9006,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
-    # A struct FIELD with a recorded `None` store (`self._cached_formatter
-    # = None` in `ArgumentParser.__init__`): its None is the shared BOX
-    # (a non-refs field's None store boxes it), whatever its other stores
-    # classify as ('unknown' there: None + a call-result instance), and
-    # the read temp carries no mark for that — `field_value_class` says
-    # 'unknown', so neither the mixed nor the refs arm marked it, and
-    # `_lbt_identity`'s asymmetric compare (`field == box_word(none)`,
-    # i.e. `== 0`) answered "not None" for the box. Ask the store
-    # classes directly. Refs fields are excluded: their None is the bare
-    # 0 by rule 1, which the word compare already answers.
-    if isinstance(_other_node, gimple_ctypes.MemberExpr):
-        _recv_name_sb = (_as_str(_other_node.obj.name)
-                         if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
-        _sn_sb = ''
-        if _recv_name_sb == 'self':
-            _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
-        elif _recv_name_sb:
-            _vt_sb = (getattr(gen, 'var_types', {}) or {}).get(_recv_name_sb)
-            if _vt_sb:
-                _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
-        if _sn_sb:
-            _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb)
-            if _sst_sb is not None:
-                try:
-                    _classes_sb = ginf._field_store_classes(
-                        gen, _sst_sb, _as_str(_other_node.member), 0)
-                except Exception:
-                    _classes_sb = []
-                for _cls_sb in _classes_sb:
-                    if _cls_sb == 'none':
-                        if ginf.field_value_class(
-                                gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
-                            _maybe_none = True
-                        break
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
@@ -9300,54 +9189,6 @@ def _lower_list_repeat(gen, left_node, lv: str, rv: str) -> tuple[str, str]:
     if lv in gen._dict_val_types:
         gen._dict_val_types[t] = gen._dict_val_types[lv]
     return 'MojoList *', t
-
-
-def _lbt_bytes_mixed_concat(gen, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str]:
-    """The mixed bytes/non-bytes '+' arm of _lower_binary_tail: coerce the non-bytes side, concat, and release the fresh operand temps.
-
-    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
-    # Explicit `str` param annotations: an unannotated closure param
-    # used only in an f-string default-typed to int64_t self-hosted,
-    # so `cv` (a proper `_tNN` variable-reference string) got boxed
-    # and read back as its raw pointer bits -- confirmed by hand:
-    # `b'...' + x.encode()` emitted `mojo_bytes_from_cstr
-    # (39775495952)` (a heap address, non-deterministic run to run)
-    # self-hosted instead of `mojo_bytes_from_cstr (_t4)`, while the
-    # shim (CPython) produced the correct form from the identical
-    # source. Matches this codebase's established "hoisted closures
-    # need explicit param annotations self-hosted" pattern.
-    def _as_bytes(ct: str, cv: str):
-        if gimple_ctypes.TypeLattice.is_bytes(ct):
-            return cv
-        if gimple_ctypes.TypeLattice.is_cstr(ct):
-            _bt = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [cv])
-            ginf.note_fresh_result(gen, _bt)
-            return _bt
-        if gimple_ctypes.TypeLattice.is_memoryview(ct):
-            _bt = gen._rt_call('MojoBytes *', 'mojo_memoryview_tobytes', [cv])
-            ginf.note_fresh_result(gen, _bt)
-            return _bt
-        return gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(ct, cv))
-    _lv2 = _as_bytes(lt, lv)
-    _rv2 = _as_bytes(rt, rv)
-    _bres = gen._call_expr(
-        'MojoBytes *', 'mojo_bytes_concat',
-        [('MojoBytes *', _lv2), ('MojoBytes *', _rv2)])
-    ginf.note_fresh_result(gen, _bres)
-    # Behind the concat copy: the operand temps themselves (a fresh
-    # bytes operand on one side, a fresh char* the from_cstr copy read
-    # on the other) and the built intermediates `_as_bytes` allocated
-    # for this concat alone. Each temp is freed at most once: the
-    # predicate and the membership guard both key on `_fresh_vals`,
-    # and a side `_as_bytes` passed through unchanged (`_lv2 == lv`)
-    # is freed only by the predicate arm.
-    ginf.free_fresh_read_operand(gen, left_node, lt, lv)
-    ginf.free_fresh_read_operand(gen, right_node, rt, rv)
-    if _lv2 != lv and _lv2 in gen._fresh_vals:
-        ginf.free_fresh_container(gen, _lv2, 'MojoBytes *')
-    if _rv2 != rv and _rv2 in gen._fresh_vals:
-        ginf.free_fresh_container(gen, _rv2, 'MojoBytes *')
-    return 'MojoBytes *', _bres
 
 
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
@@ -10154,7 +9995,48 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # pointer or int64 handle (real: zipfile `_write_end_record`'s
     # `struct.pack(...) + extra_data`).
     if op == '+' and (gimple_ctypes.TypeLattice.is_bytes(lt)) != (gimple_ctypes.TypeLattice.is_bytes(rt)):
-        return _lbt_bytes_mixed_concat(gen, left_node, lt, lv, right_node, rt, rv)
+        # Explicit `str` param annotations: an unannotated closure param
+        # used only in an f-string default-typed to int64_t self-hosted,
+        # so `cv` (a proper `_tNN` variable-reference string) got boxed
+        # and read back as its raw pointer bits -- confirmed by hand:
+        # `b'...' + x.encode()` emitted `mojo_bytes_from_cstr
+        # (39775495952)` (a heap address, non-deterministic run to run)
+        # self-hosted instead of `mojo_bytes_from_cstr (_t4)`, while the
+        # shim (CPython) produced the correct form from the identical
+        # source. Matches this codebase's established "hoisted closures
+        # need explicit param annotations self-hosted" pattern.
+        def _as_bytes(ct: str, cv: str):
+            if gimple_ctypes.TypeLattice.is_bytes(ct):
+                return cv
+            if gimple_ctypes.TypeLattice.is_cstr(ct):
+                _bt = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [cv])
+                ginf.note_fresh_result(gen, _bt)
+                return _bt
+            if gimple_ctypes.TypeLattice.is_memoryview(ct):
+                _bt = gen._rt_call('MojoBytes *', 'mojo_memoryview_tobytes', [cv])
+                ginf.note_fresh_result(gen, _bt)
+                return _bt
+            return gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(ct, cv))
+        _lv2 = _as_bytes(lt, lv)
+        _rv2 = _as_bytes(rt, rv)
+        _bres = gen._call_expr(
+            'MojoBytes *', 'mojo_bytes_concat',
+            [('MojoBytes *', _lv2), ('MojoBytes *', _rv2)])
+        ginf.note_fresh_result(gen, _bres)
+        # Behind the concat copy: the operand temps themselves (a fresh
+        # bytes operand on one side, a fresh char* the from_cstr copy read
+        # on the other) and the built intermediates `_as_bytes` allocated
+        # for this concat alone. Each temp is freed at most once: the
+        # predicate and the membership guard both key on `_fresh_vals`,
+        # and a side `_as_bytes` passed through unchanged (`_lv2 == lv`)
+        # is freed only by the predicate arm.
+        ginf.free_fresh_read_operand(gen, left_node, lt, lv)
+        ginf.free_fresh_read_operand(gen, right_node, rt, rv)
+        if _lv2 != lv and _lv2 in gen._fresh_vals:
+            ginf.free_fresh_container(gen, _lv2, 'MojoBytes *')
+        if _rv2 != rv and _rv2 in gen._fresh_vals:
+            ginf.free_fresh_container(gen, _rv2, 'MojoBytes *')
+        return 'MojoBytes *', _bres
 
     # MojoStr == / != → mojo_str_eq
     if op in ('==', '!=') and gimple_ctypes.TypeLattice.is_str(lt) and gimple_ctypes.TypeLattice.is_str(rt):
@@ -12824,7 +12706,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             if gimple_ctypes.TypeLattice.is_list(et) and ev in gen._elem_types:
                 # Don't overwrite _elem_types[t] - it correctly says t contains MojoList*
                 # Instead, track what those lists contain in _nested_elem_types
-                gen._nested_elem_types[t] = _elem_name(gen._elem_types[ev])
+                gen._nested_elem_types[t] = gen._elem_types[ev]
             continue
         # A BOX-HOLDING word (a mixed-kind local, a tagged value, or a
         # PARAMETER whose annotation the body contradicts) is appended under
@@ -13039,21 +12921,12 @@ def none_bound_locals(gen) -> set:
     return out
 
 
-def _ex_target_names(target) -> set:
+def _target_names(target) -> set:
     """Every identifier a binding target names. A target may be a bare name,
     a str (a `for`/comprehension/comptime target), or a tuple/list/member/
     subscript/starred expression; for the last group every identifier inside
     it is taken, which over-approximates (`obj.x = ...` names `obj`) and so
-    only ever makes a name LESS trusted.
-
-    Named uniquely on purpose (gate-ab-native class B): `fire_compiler`
-    and `mojo/middle/literal_bindings` each define a TWO-argument
-    `_target_names(target, out)`, and in the compiled closure a one-arg
-    call to this function reached one of those definitions (`_target_names()
-    missing 1 required positional argument: 'out'` on the native side of
-    the A/B corpus). A bare name shared across the closure is a collision
-    the compiled compiler resolves by name alone, so this one-arg helper
-    carries a name no other definition in the closure shares."""
+    only ever makes a name LESS trusted."""
     if target is None:
         return set()
     if isinstance(target, str):
@@ -13082,19 +12955,19 @@ def _names_bound_by(node: object) -> set:
     if isinstance(node, AssignStmt):
         if _is_none_literal(node.value) and isinstance(node.target, IdentExpr):
             return out
-        out |= _ex_target_names(node.target)
+        out |= _target_names(node.target)
     elif isinstance(node, AugAssignStmt):
-        out |= _ex_target_names(node.target)
+        out |= _target_names(node.target)
     elif isinstance(node, MultiAssignStmt):
         for t in node.targets:
-            out |= _ex_target_names(t)
+            out |= _target_names(t)
     elif isinstance(node, VarDecl):
         if node.value is None or not _is_none_literal(node.value):
             out.add(_as_str(node.name))
     elif isinstance(node, (ForStmt, Generator, ComptimeForStmt)):
-        out |= _ex_target_names(node.target)
+        out |= _target_names(node.target)
     elif isinstance(node, WithItem):
-        out |= _ex_target_names(node.alias)
+        out |= _target_names(node.alias)
     elif isinstance(node, ExceptHandler):
         if node.name:
             out.add(_as_str(node.name))
@@ -13122,7 +12995,7 @@ def _names_bound_by(node: object) -> set:
         out |= {_as_str(n) for n in node.names}
     elif isinstance(node, DelStmt):
         for t in node.targets:
-            out |= _ex_target_names(t)
+            out |= _target_names(t)
     return out
 
 
@@ -13302,7 +13175,7 @@ def refs_only_locals(gen) -> set:
                             if isinstance(_e, gimple_ctypes.IdentExpr):
                                 note(_e.name, n.value.elements[_i])
                             else:
-                                bad |= _ex_target_names(_e)
+                                bad |= _target_names(_e)
                     else:
                         bad |= _names_bound_by(n)
                 elif isinstance(n, MultiAssignStmt):
@@ -13310,7 +13183,7 @@ def refs_only_locals(gen) -> set:
                         if isinstance(_t, gimple_ctypes.IdentExpr):
                             note(_t.name, n.value)
                         else:
-                            bad |= _ex_target_names(_t)
+                            bad |= _target_names(_t)
                 elif isinstance(n, VarDecl):
                     if (isinstance(n.name, str) and ',' not in n.name
                             and getattr(n, 'type_ann', None) is None

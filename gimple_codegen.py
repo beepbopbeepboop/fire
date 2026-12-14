@@ -899,27 +899,7 @@ def _merge_struct_inheritance(all_struct_defs: list,
         for _bi, base_name in enumerate(_bases):
             base = by_name.get(_as_str(base_name))
             if base is None:
-                # A recognized builtin terminal base is NEVER in by_name:
-                # it has no StructDef and contributes no method bodies of
-                # its own (the builtin-subclass backing-store machinery
-                # synthesizes `_data` instead). These are the same names
-                # gen_module_impl recognizes as terminal in
-                # `_BUILTIN_DICT_BASES`/`_BUILTIN_BYTES_BASES`
-                # (mojo/backend_gimple/module_gen.py), matched by trailing
-                # base name exactly as there. Their absence is the normal
-                # COMPLETE view, not a partial one: counting it incomplete
-                # left `class Bag(dict)` unflagged forever, and the
-                # propagation check below then poisoned every subclass's
-                # merge upward (`Sub(Bag)` aborted too), so Sub never
-                # grafted Bag's `keys` override and the call site named a
-                # phantom `Sub_keys` nothing emitted (the two-level
-                # dict-subclass inherited-method regression). A genuinely
-                # absent LOCAL base still marks the merge incomplete above.
-                _base_nm = _as_str(base_name)
-                if not (_base_nm == 'dict' or _base_nm == 'OrderedDict'
-                        or _base_nm == 'defaultdict'
-                        or _base_nm == 'Counter' or _base_nm == 'bytes'):
-                    _incomplete = True
+                _incomplete = True
                 continue
             # A base whose SPELLING says it is not this module's local class.
             # Two shapes, both measured on `Tools/c-analyzer/c_parser/info.py`:
@@ -1107,8 +1087,7 @@ class GimpleGen:
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None,
-                 emit_registration_functions: bool = None):
+                 gpu_target: str = 'metal', arch: str = None):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1119,10 +1098,6 @@ class GimpleGen:
         self._extra_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
-        # Whether to emit registration functions (constructors for class/struct
-        # registration). Defaults to emit_struct_defs, but can be disabled
-        # for generic instances which don't need their own registration.
-        self.emit_registration_functions: bool = emit_struct_defs if emit_registration_functions is None else emit_registration_functions
         # The TARGET architecture of this compile (None = the host). Purely
         # compile-side: it never changes the C this generator emits, but every
         # `elaborate.Elaborator` constructed from this instance is given it, so
@@ -2276,24 +2251,6 @@ class GimpleGen:
         # writer for BOTH the module-scope (`_register_sym`) and the
         # function-scoped (`_gen_stmt_FromImportStmt`) spelling.
         self._struct_import_aliases: dict[str, str] = {}
-        # A class declared inside a function body is hoisted to module scope; one
-        # whose bare name collided is renamed and recorded here, keyed by
-        # `_pair_key(enclosing function, bare name)` (`_gmi_hoist_nested_structs`).
-        # Declared up front, not created by a `getattr(..., None)` probe on first
-        # use: an attribute the class never declares reads as the erased word in
-        # the compiled compiler, and `... or {}` on it handed `.get` a non-dict.
-        self._nested_struct_names: dict[str, str] = {}
-        # Struct-nested classes (`class _Section` inside
-        # `class HelpFormatter`, retained by the parser on
-        # `StructDef.nested_structs` and hoisted like function-nested
-        # ones): final nested name -> enclosing struct name, so
-        # `self.<Nested>(...)` / `self.<Nested>` reads resolve to the
-        # nested class's tag instead of a phantom minted field
-        # (a20n427). Declared up front for the same reason as above.
-        self._nested_struct_parent: dict[str, str] = {}
-        # Final names of those classes (class attributes of one are per EXECUTION
-        # of its `class` statement, see `_gmi_hoist_nested_structs`).
-        self._fn_scoped_structs: set = set()
         # Names of user structs that subclass the builtin `dict` (directly
         # or transitively) — populated by gen_module_impl. Such a struct
         # gets a synthesized `_data: MojoDict *` backing field, and
@@ -4128,7 +4085,7 @@ class GimpleGen:
         # `_home_def_return_types`, last-wins (re-emission of the same symbol
         # is the same signature; a later refinement is an improvement).
         self._emitted_sym_sigs: dict = {}
-        # The whole-closure type solver (bugs/focus/GIR_type_solver.md, S1). `_tsolve` is
+        # The whole-closure type solver (bugs/hard/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
         # `_analyzed_paths` holds the modules whose return-type passes have finished;
@@ -4340,25 +4297,6 @@ class GimpleGen:
         'StopAsyncIteration', 'GeneratorExit', 'SystemExit',
         'ArithmeticError', 'LookupError', 'OSError', 'IOError',
         'UnicodeDecodeError', 'UnicodeEncodeError', 'AssertionError',
-        # The rest of CPython's builtin hierarchy (keys and values of
-        # `_BUILTIN_EXC_PARENT` in mojo/middle/types.py, mirrored in the
-        # runtime's `_builtin_exc_rows`). The Warning family was absent:
-        # `DeprecationWarning` read as a VALUE fell to the placeholder
-        # word 0, so `_py_warnings.filterwarnings`' category validation
-        # (`isinstance(category, type)` / `issubclass(category, Warning)`)
-        # raised for every compiled call.
-        'Warning', 'DeprecationWarning', 'PendingDeprecationWarning',
-        'SyntaxWarning', 'RuntimeWarning', 'UserWarning', 'FutureWarning',
-        'ImportWarning', 'UnicodeWarning', 'BytesWarning',
-        'ResourceWarning', 'FloatingPointError', 'BufferError',
-        'MemoryError', 'ReferenceError', 'RecursionError',
-        'UnboundLocalError', 'IndentationError', 'TabError',
-        'UnicodeError', 'UnicodeTranslateError', 'PermissionError',
-        'FileExistsError', 'NotADirectoryError', 'IsADirectoryError',
-        'TimeoutError', 'BlockingIOError', 'InterruptedError',
-        'ChildProcessError', 'ProcessLookupError', 'ConnectionError',
-        'BrokenPipeError', 'ConnectionAbortedError',
-        'ConnectionRefusedError', 'ConnectionResetError',
         # A standard Python builtin exception, missing from this table:
         # `raise SyntaxError` (test_deque.py's own `fail()` generator)
         # was NOT recognized as an exception class at all — the ordinary
@@ -4394,15 +4332,6 @@ class GimpleGen:
         'mojo_bound_method_call_6': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_bound_method_call_7': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_bound_method_call_8': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_0': ('int64_t', ['MojoBoundMethod *', 'void *']),
-        'mojo_bound_method_call_kw_1': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t']),
-        'mojo_bound_method_call_kw_2': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_3': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_4': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_5': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_6': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_7': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_8': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         # Variadic callables (see runtime/fire_runtime.h's "Variadic
         # callables" comment): a value whose real callee wants its
         # arguments packed into a MojoList/MojoDict rather than passed
@@ -7779,7 +7708,7 @@ def _is_c_container(ctype: str) -> bool:
 
 
 def _solve_import_closure(gen, filename: str, stmts: list):
-    """The whole-closure type solution for this compile (bugs/focus/GIR_type_solver.md,
+    """The whole-closure type solution for this compile (bugs/hard/GIR_type_solver.md,
     S1). It runs once, before any code generation, over the same import closure
     the compile walks, and reads each module through the compile's own lookup."""
     from mojo.tsolve import solve_closure

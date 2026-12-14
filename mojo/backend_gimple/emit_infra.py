@@ -42,7 +42,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.middle.lambdareduce as gimple_lambdareduce
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -2804,14 +2804,14 @@ def imported_struct_method_table(gen, sn: str):
     return struct_method_table(sd)
 
 
-def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict,
-                                     is_method: bool, callee_in_unit: bool) -> None:
+def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None,
+                                     callee_in_unit: bool = True) -> None:
     """Free the fresh container/string arguments of a call to ONE local
     definition whose matching parameter provably does not escape the callee.
 
     `callee` is the unit's single top-level `FunctionDef` the call resolves to
     (the caller checks that; anything else passes None and frees nothing).
-    `is_method` is False for a plain function call (`methods` is then an empty dict, ignored). For a METHOD call
+    `methods` is None for a plain function call. For a METHOD call
     (`obj.m(s[1:4])`) the caller passes `callee` = the method's `FunctionDef`
     and `methods` = the module's `_analysis_structs` row for the receiver's
     struct; the receiver is `callee.params[0]`, so argument `i` maps to
@@ -2845,7 +2845,7 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict
     if len(node.kwargs) != 0 or len(callee.kwonly) != 0 or len(callee.comptime_params) != 0:
         return
     # `self` is parameter 0 of a method; argument i is parameter i + offset.
-    offset = 1 if is_method else 0
+    offset = 0 if methods is None else 1
     if len(arg_pairs) != len(node.args) or len(arg_pairs) + offset > len(callee.params):
         return
     if offset == 1 and len(callee.params) == 0:
@@ -2862,7 +2862,7 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict
         funcs, structs = gen._analysis_funcs, gen._analysis_structs
     else:
         funcs, structs = {}, None
-    if not is_method:
+    if methods is None:
         names = ownership_destruct._summarize_params(
             callee, funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
     else:
@@ -5647,11 +5647,10 @@ def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
     return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
 
 
-def tagged_mixed_name(gen, name, _seen=frozenset()) -> bool:
+def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
     (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    a copy of a tagged-MIXED name (this rule on the source), `next(g)` over
-    a tagged generator, a call to a mixed-return function
+    `next(g)` over a tagged generator, a call to a mixed-return function
     whose result is the tagged word, a copy / `iter(x)` of an unannotated
     `= None`-default parameter whose reads `_reset_func` seeds bind-tagged,
     or a ternary `_lower_TernaryExpr` marks bind-tagged)
@@ -5681,22 +5680,7 @@ def tagged_mixed_name(gen, name, _seen=frozenset()) -> bool:
     bind-tagged and `iter()`'s identity lowering (`_lc_iter` returns the
     argument's own temp) carries that fact to the store, which met the
     container-vs-tagged refusal against the `MojoList *` the tuple binding
-    declared. A bare copy of such a parameter is the same store shape.
-
-    The copy-of-a-tagged-mixed shape is the self-host closure's
-    `_lower_outer_closure_call` / `_lower_closure_call` pair (in
-    `emit_calls.py`): `arg_pairs` is tagged-mixed (bound beside a list
-    literal to a mixed-return call's result through `_star_pairs`), so
-    its reads are bind-tagged, and `full_arg_pairs = arg_pairs` in the
-    no-env arm stored that tagged read into the `MojoList *` the
-    env-arm binding (`[...] + arg_pairs`) declared -- refused, and the
-    whole self-host build fell back to a stub module. A copy of a
-    tagged-mixed source is a tagged binding of the target by the same
-    read-fact rule as a copy of a purely tagged one, so the Ident arm
-    below asks this rule on the source too (`_seen` breaks a copy
-    cycle `x = y; y = x`)."""
-    if _as_str(name) in _seen:
-        return False
+    declared. A bare copy of such a parameter is the same store shape."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
     # generator (no `mixed_slots` API), no mixed-return callee
@@ -5725,15 +5709,11 @@ def tagged_mixed_name(gen, name, _seen=frozenset()) -> bool:
             if (v.name != name and
                     (_as_str(v.name) in _dn_params
                      or tagged_for_target_name(gen, v.name)
-                     or tagged_next_bind_name(gen, v.name)
-                     or tagged_mixed_name(gen, v.name,
-                                          _seen | {_as_str(name)}))):
+                     or tagged_next_bind_name(gen, v.name))):
                 # A copy of an unannotated `= None`-default parameter: its
                 # read temp is seeded bind-tagged by `_reset_func`, so the
                 # copy store is a tagged bind exactly as a copy of a tagged
-                # loop target is. A copy of a tagged-MIXED name is the same
-                # store: that source's reads are bind-tagged because the
-                # source keeps the box (docstring above).
+                # loop target is.
                 tagged = True
         elif (isinstance(v, gimple_ctypes.CallExpr)
               and isinstance(v.func, gimple_ctypes.IdentExpr)
@@ -5742,13 +5722,11 @@ def tagged_mixed_name(gen, name, _seen=frozenset()) -> bool:
               and isinstance(v.args[0], gimple_ctypes.IdentExpr)
               and (_as_str(v.args[0].name) in _dn_params
                    or tagged_for_target_name(gen, v.args[0].name)
-                   or tagged_next_bind_name(gen, v.args[0].name)
-                   or tagged_mixed_name(gen, v.args[0].name,
-                                        _seen | {_as_str(name)}))):
+                   or tagged_next_bind_name(gen, v.args[0].name))):
             # `iter(x)` is the identity on its argument (`_lc_iter`), so the
             # result temp carries the argument's bind facts: a bind-tagged
-            # parameter (or a purely or mixed tagged name) read through
-            # `iter()` is still a tagged binding of THIS name.
+            # parameter (or a purely tagged name) read through `iter()` is
+            # still a tagged binding of THIS name.
             tagged = True
         elif isinstance(v, gimple_ctypes.TernaryExpr):
             # A ternary whose result `_lower_TernaryExpr` marks bind-tagged:
@@ -11378,7 +11356,7 @@ def _compr_dict_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     gen._emit_label(bb_body)
     key_tmp = gen._rt_call('const char *', 'mojo_dict_iter_key', [iter_t])
     tgt = gen0.target
-    vt = _var_spelling(gen, tgt, 'char *')
+    vt = _elem_name(gen.var_types.get(tgt, 'char *'))
     tgt_c = gen._cname(tgt)
     if (gimple_ctypes.TypeLattice.is_word(vt) or gimple_ctypes.TypeLattice.is_c_int(vt) or gimple_ctypes.TypeLattice.is_i32(vt)):
         vp = gen._cast('void *', key_tmp)
@@ -13481,33 +13459,12 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _dm = _dflt_map or {}
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
-            # A spread binder already put a TAGGED word in this slot
-            # (`mojo_dict_pop_tagged`'s result, marked by
-            # `_pop_spread_param`): the word IS the box the callee
-            # reads -- value or default, by kind -- so boxing it again
-            # by the default node double-boxes it (a False box's
-            # pointer is nonzero, so it read back True; params/30's
-            # `verbose=False` under `**{"x": 1}`).
-            if gen._word_is_tagged(_av):
-                gen._tagged_call_arg_vals.add(_as_str(_av))
-                out.append((_at, _av))
-                continue
             if _has_pdef:
                 if (_as_str(callee) + '\x1f' + _pn) in _as_dict(gen._param_none_defaults):
                     _bv = gen._call_expr('int64_t', 'mojo_box_none', [])
                     _bt = 'int64_t'
                 else:
-                    # A kind-tested integer default (`param_default_int_tested_names`:
-                    # `lineno=0` validated by `isinstance(lineno, int)`) pads a
-                    # kind-'v' box, not `mojo_box_int`'s bare word: box_int hands
-                    # the 0 back unchanged, and the bare 0 is the None word the
-                    # body's kind test must not read it as. The explicit-argument
-                    # arm below already kind-boxes by the same `_param_kind_names`
-                    # membership; the pad was the one arm that did not.
-                    _kind_names = (getattr(gen, '_param_kind_names', None) or {}).get(
-                        _as_str(callee)) or ()
-                    _bv, _bt = box_word_value(gen, _pdef, _at, _av,
-                                              kind_word=(_pn in _kind_names))
+                    _bv, _bt = box_word_value(gen, _pdef, _at, _av)
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
@@ -16139,7 +16096,8 @@ def _vetted_struct_ctor_name(gen, value) -> str:
     (`expected ';' before '_owned_storage2_node'`)."""
     if not (isinstance(value, CallExpr) and isinstance(value.func, IdentExpr)):
         return ''
-    sname = _struct_import_alias(gen, _as_str(value.func.name))
+    sname = (getattr(gen, '_struct_import_aliases', None) or {}).get(
+        _as_str(value.func.name), _as_str(value.func.name))
     if sname in gen._analysis_structs and sname in gen.struct_field_types \
             and sname not in gen._dict_subclass_structs:
         return sname

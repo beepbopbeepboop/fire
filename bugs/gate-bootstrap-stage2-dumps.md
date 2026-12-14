@@ -72,7 +72,7 @@ vararg call-packing errors in the same log, since fixed upstream (f1955324f).
 
 ## Status 2026-12-13 (stage1 closure stub-free and stage2-cc links; two fanout items still fail in the compiled binary)
 
-Landed in the a20bv round (see `bugs/focus/GATE_red_recover-land_2026-11-02-part5-part2.md`):
+Landed in the a20bv round (see `bugs/xhard/GATE_red_recover-land_2026-11-02-part5-part2.md`):
 
 - `bootstrap-stage1-transitive` is green again and its marker/doc are gone:
   the Python `--dump-full` closure of `fire.py` completes with no weak stub

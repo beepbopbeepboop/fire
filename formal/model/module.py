@@ -2065,13 +2065,8 @@ def _generic_inference_tail(name: str) -> str:
         f"inferrable.md. So write the operation in this module, or call a "
         f"public function that does it -- which is the same program with a "
         f"definition this image can bind. Spelling it `{name}[<a type>](...)` "
-        f"will carry the instantiation when the bracket names types -- a "
-        f"workaround for this gap rather than a correction to your code -- "
-        f"but not when the template's parameters are comptime values: a "
-        f"bracket naming values of an imported function template is refused "
-        f"on this path (the comptime-specialization machinery answers such a "
-        f"call only in the module that defines the template), so for those "
-        f"the bracket is no workaround either")
+        f"will carry the instantiation, and is a workaround for this gap rather "
+        f"than a correction to your code")
 
 
 def imported_callee_refusal(name: str, sym, fn_name: str,
@@ -2170,17 +2165,6 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     points at the measured 123 files and the inference's shape
     (`bugs/FORMAL_a_bare_call_to_a_template_whose_type_arguments_are_inferrable.md`),
     and says the bracket is a WORKAROUND rather than the fix.
-
-    **The workaround clause is qualified to TYPES, measured (step-22 row 31).**
-    Unqualified, it promised the bracket would carry the instantiation for a
-    template like `isnan[dtype: DType, width: Int, //]`, whose parameters are
-    comptime VALUES: spelled `isnan[DType.float32, 1](x)` across a module
-    boundary the call is refused (a tuple index here, the brackets' own
-    sentence for `widen[3](5)` in `test_formal_specialization.py`), because the
-    comptime-specialization machinery answers a value bracket only where the
-    template is defined. Telling that reader the bracket is a workaround is
-    the same defect one level down, so the sentence now says which brackets
-    carry and which do not.
     """
     who = f"{fn_name}: " if fn_name else ""
     mod = getattr(sym, "module", None)
@@ -2245,14 +2229,8 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
                     f"module, or call a public function that does it -- which is "
                     f"the same program with a definition this image can bind. "
                     f"Spelling it `{name}[<a type>](...)` will carry the "
-                    f"instantiation when the bracket names types -- a "
-                    f"workaround for this gap rather than a correction to "
-                    f"your code -- but not when the template's parameters "
-                    f"are comptime values: a bracket naming values of an "
-                    f"imported function template is refused on this path "
-                    f"(the comptime-specialization machinery answers such a "
-                    f"call only in the module that defines the template), "
-                    f"so for those the bracket is no workaround either")
+                    f"instantiation, and is a workaround for this gap rather "
+                    f"than a correction to your code")
         return (f"{who}`{name}` is called, and it is imported from `{mod}`, so "
                 f"the call has to bind a symbol `{mod}` exports. That module "
                 f"does not export it, and the reason is `doc/ABI.md`'s export "

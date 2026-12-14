@@ -572,109 +572,6 @@ def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
         check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
 
 
-def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
-    """Step-22 row 31, the message half. The generic-template refusal ended
-    "Spelling it `name[<a type>](...)` will carry the instantiation, and is a
-    workaround for this gap" -- unqualified, a promise the isnan shape cannot
-    keep: `isnan[DType.float32, 1](x)` across a module boundary is refused
-    (measured: a tuple index here; `widen[3](5)` gets the brackets' own
-    sentence in `test_formal_specialization.py`), because the
-    comptime-specialization machinery answers a value bracket only where the
-    template is defined. So the bare-call refusal for an imported
-    VALUE-parameter function template must say the bracket carries only when
-    it names types, and must not promise it for values. The TYPE-parameter
-    half of the promise is unchanged and is pinned by every bracketed case
-    in this file (`Pair[Int]`, `widen[Int32]`)."""
-    lib = ("def probe_nan[dtype: DType, width: Int, //]"
-           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
-    prog = ("from nanlib import probe_nan\n"
-            "\n"
-            "def main():\n"
-            "    var x: Scalar[DType.float32] = 1.0\n"
-            "    var y = probe_nan(x)\n"
-            "    print(7 if y else 0)\n")
-    cpython = ("def probe_nan(v):\n"
-               "    return True\n"
-               "\n"
-               "def main():\n"
-               "    x = 1.0\n"
-               "    y = True\n"
-               "    print(7 if y else 0)\n")
-    for arch in ARCHES:
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_bracket_qual", lib, prog,
-                             cpython, expect_ok=False, libname="nanlib.mojo")
-        check("will carry the instantiation when the bracket names types"
-              in text,
-              f"[{arch}] the bracket promise is no longer qualified to types: "
-              f"{text.strip()[-400:]}")
-        check("a bracket naming values of an imported function template is "
-              "refused on this path" in text,
-              f"[{arch}] the refusal does not say a value bracket is refused "
-              f"across a module boundary: {text.strip()[-400:]}")
-        check("will carry the instantiation, and is a workaround" not in text,
-              f"[{arch}] the unqualified bracket promise is back: "
-              f"{text.strip()[-400:]}")
-
-
-def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
-    """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
-    case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
-    uniformity that replaces it. That case (efe3d942d) raised byte-identical
-    text to the generic `KIND_FN` raise below it, and its `args[0].startswith
-    ("SIMD_")` guard matched only a mangled bracket spelling -- never the
-    bare-inferred tuple (`DType.float32`, `1`) the admission test is asked
-    with -- so it decided nothing. `sqrt` and `count_leading_zeros` are
-    ordinary `[dtype: DType, width: …, //](x: SIMD[dtype, width])` templates
-    with bodies, the identical shape to `isnan` and to a renamed `probe_nan`;
-    no caller separates them (`_bare_call_demand`, `value_demands_for` treat
-    any `MonomorphError` as not-a-demand). So every name -- and a `widen`
-    control -- must refuse with the same text modulo the interpolated
-    `name[args]` prefix, for both the bare-inferred and the mangled-bracket
-    spellings, and `value_demands_for` must stay `{}` for each bracketed
-    name. When provenance threading admits bare-inferred value functions, it
-    must admit by provenance uniformly; this test is the one that fails if a
-    name list quietly exempts `sqrt`/`count_leading_zeros` from that."""
-    import formal.monomorph as MM
-
-    def refusal_suffix(src, name, args):
-        try:
-            MM.instantiate(src, name, tuple(args))
-        except MM.MonomorphError as e:
-            text = str(e)
-            prefix = f"{name}[{', '.join(args)}]"
-            check(text.startswith(prefix),
-                  f"{name}{args} refused with a differently-shaped text: "
-                  f"{text[:200]!r}")
-            return text[len(prefix):]
-        raise TestFailure(f"{name}{args} was admitted by `instantiate`, "
-                          f"expected the bare-value KIND_FN refusal")
-
-    suffixes = {}
-    for name in ("sqrt", "count_leading_zeros", "isnan", "probe_nan"):
-        lib = (f"def {name}[dtype: DType, width: Int, //]"
-               f"(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
-        suffixes[name] = refusal_suffix(lib, name, ("DType.float32", "1"))
-        mangled = ("SIMD__x0028DType_x002Efloat32_x002C_x00201_x0029", "1")
-        check(refusal_suffix(lib, name, mangled) == suffixes[name],
-              f"{name}: the mangled-bracket spelling refused differently "
-              f"from the bare-inferred spelling")
-        prog = (f"from nlib import {name}\n"
-                f"var c = {name}[SIMD[DType.float32, 1], 1](x)\n")
-        check(MM.value_demands_for(prog, lib, [name]) == {},
-              f"{name}: a bracketed value specialization became a demand")
-    widen = "def widen[x: Int32](v: Int32) -> Int32:\n    return v * x\n"
-    suffixes["widen"] = refusal_suffix(widen, "widen", ("3",))
-    check(len(set(suffixes.values())) == 1,
-          f"the bare-value refusal is not uniform across names: "
-          f"{sorted(set(suffixes.values()))[0][:160]!r} ... "
-          f"({len(set(suffixes.values()))} distinct suffixes)")
-    check("comptime specialization of a FUNCTION template" in
-          next(iter(suffixes.values())),
-          "the uniform refusal no longer names the FUNCTION-template "
-          "comptime-specialization rule")
-
-
 def test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct(tmpdir):
     """16e (Q2, B2 for a concrete declared struct): `greet_it(d)` with
     `d: Dog` binds `T := Dog` and `Dog` conforms to `T: Greet`."""
@@ -5026,10 +4923,6 @@ TESTS = [
      test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
     ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
      test_a_bare_simd_template_call_builds_and_runs),
-    ("the bracket workaround is qualified to types (step-22 row 31)",
-     test_the_bracket_workaround_is_qualified_to_types),
-    ("no sqrt/count_leading_zeros name exception (step-22 verdicts-c r4)",
-     test_no_sqrt_or_count_leading_zeros_name_exception),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

@@ -2,7 +2,7 @@
 """GATE_recover_land_remainder-part2: the two doc-refs jobs stay registered and ON.
 
 The recover-land OFF entry in `tools/gates.json` (owned by
-`bugs/focus/GATE_recover_land_remainder.md`) turned `doc-refs` and
+`bugs/hard/GATE_recover_land_remainder.md`) turned `doc-refs` and
 `doc-refs-stale-verdicts` OFF for a backlog. Both are cheap (tiny class, 1.4 s
 and 0.9 s measured) and green on the HEAD where part 2 was triaged, so the entry
 must no longer match either name.

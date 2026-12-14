@@ -2893,43 +2893,6 @@ class MojoFunction:
         # can branch to the coroutine-construction path without needing
         # the original FunctionDef node around at call time.
         self.is_async = is_async
-        # The `__doc__` default: CPython's attribute-less function answers
-        # None, and the compiled path answers the same from its noted-word
-        # table (`_note_func_value` in emit_exprs.py). It cannot live in
-        # `__getattr__` below: normal lookup finds this class's OWN
-        # docstring first, so `f.__doc__` would leak "Represents a
-        # function defined in Mojo code." instead. An instance-dict entry
-        # shadows the class docstring for instance reads while
-        # `MojoFunction.__doc__` (the class) keeps it, and an explicit
-        # `f.__doc__ = "..."` assignment overwrites this entry -- the
-        # same default-vs-assigned split as `__name__` below.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # CPython functions carry their source name as `__name__` (the
-        # compiled path answers the same default from its `mojo_func_note`
-        # table -- see `_note_func_value` in
-        # mojo/backend_gimple/emit_exprs.py), and kernel code reads it
-        # (`kern.__name__` in the GPU offload cases). `MojoClass` answers
-        # the same way in its `__getattr__`; a MojoFunction had no
-        # `__getattr__` at all, so the read refused with "'MojoFunction'
-        # object has no attribute '__name__'" and Python-level
-        # `getattr(f, "__name__")` missed too. An explicit
-        # `f.__name__ = "..."` assignment lands in the instance dict, which
-        # normal lookup finds first, so this arm only ever answers the
-        # declared name. Every other missing name keeps raising
-        # AttributeError, so `getattr(f, attr, default)` probes (the
-        # conditional `_pd` read in `_invoke`) are unchanged.
-        # `__qualname__` answers the same source name, as the compiled
-        # path's noted-word table does (a top-level function's qualname
-        # IS its name; Mojo has no nested-scope qualname spelling to
-        # mirror -- the interpreter records only the declared name).
-        # `__doc__` is not answered here: `__getattr__` is never
-        # consulted for it (the class docstring wins normal lookup), so
-        # its None default lives in the instance dict -- see __init__.
-        if name == '__name__' or name == '__qualname__':
-            return self.name
-        raise AttributeError(f"'MojoFunction' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         # The interpreter used to be a REQUIRED first positional argument, so
@@ -4062,22 +4025,6 @@ class _MojoBoundComptimeFunction:
     def __init__(self, func, comptime_bindings):
         self.func = func
         self.comptime_bindings = comptime_bindings
-        # The `__doc__` None default -- see MojoFunction.__init__ for why
-        # it lives in the instance dict and not in `__getattr__` below.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(wrapper, "__name__"/"__qualname__")`:
-        # the member spelling is answered by `_eval_member_of` from the
-        # one unwrap, this answers the plain builtin spelling. Every
-        # other missing name keeps raising, so `getattr(..., default)`
-        # probes are unchanged.
-        if name == '__name__' or name == '__qualname__':
-            _found, _value = _mojo_function_value_attr(self, name)
-            if _found:
-                return _value
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         # `f[DType](x)` curried into a callable is handed to builtins as an
@@ -4140,17 +4087,6 @@ class MojoOverloadSet:
         # a `key=`/callback argument invokes it directly, with no interpreter
         # to thread through.
         self._interp = interpreter
-        # The `__doc__` None default -- see MojoFunction.__init__.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(overloads, "__name__"/"__qualname__")`
-        # (see _MojoBoundComptimeFunction.__getattr__); the set carries
-        # its declared name directly, no unwrap needed.
-        if name == '__name__' or name == '__qualname__':
-            return self.name
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def add(self, func, required, optional, kwonly, has_var_kwargs):
         self.candidates.append((func, required, optional, kwonly, has_var_kwargs))
@@ -4384,18 +4320,6 @@ class BoundMethod:
         self.bound_func = bound_func
         self.instance = instance
         self.interpreter = interpreter
-        # The `__doc__` None default -- see MojoFunction.__init__.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(bound, "__name__"/"__qualname__")` --
-        # see _MojoBoundComptimeFunction.__getattr__.
-        if name == '__name__' or name == '__qualname__':
-            _found, _value = _mojo_function_value_attr(self, name)
-            if _found:
-                return _value
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return self._invoke_bound({}, args, kwargs)
@@ -4482,18 +4406,6 @@ class _MojoBoundComptimeReceiver:
     def __init__(self, receiver, comptime_bindings):
         self.receiver = receiver
         self.comptime_bindings = comptime_bindings
-        # The `__doc__` None default -- see MojoFunction.__init__.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(wrapper, "__name__"/"__qualname__")` --
-        # see _MojoBoundComptimeFunction.__getattr__.
-        if name == '__name__' or name == '__qualname__':
-            _found, _value = _mojo_function_value_attr(self, name)
-            if _found:
-                return _value
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return self.receiver._invoke_bound(self.comptime_bindings, args, kwargs)
@@ -4524,18 +4436,6 @@ class BoundClassMethod:
         self.bound_func = bound_func
         self.cls = cls
         self.interpreter = interpreter
-        # The `__doc__` None default -- see MojoFunction.__init__.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(bound, "__name__"/"__qualname__")` --
-        # see _MojoBoundComptimeFunction.__getattr__.
-        if name == '__name__' or name == '__qualname__':
-            _found, _value = _mojo_function_value_attr(self, name)
-            if _found:
-                return _value
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return self._invoke_bound({}, args, kwargs)
@@ -5258,13 +5158,8 @@ class _MojoEnqueueFunctionAccessor:
     def __getitem__(self, item):
         # `ctx.enqueue_function[kernel]` or `[kernel, extra_type_param, ...]`
         # — the kernel function is always the first element when subscripted
-        # with more than one. A `_MojoCompiledKernel` token from
-        # `compile_function[kernel]()` unwraps to the kernel it wraps, so a
-        # launch through the compiled value runs (and is argument-checked
-        # by `_mojo_check_enqueue_arguments`) exactly like the direct one.
+        # with more than one.
         kernel = item[0] if isinstance(item, tuple) else item
-        if isinstance(kernel, _MojoCompiledKernel):
-            kernel = kernel.kernel
         return _MojoEnqueueFunctionCall(kernel, self.interpreter)
 
 
@@ -5280,127 +5175,6 @@ class _MojoCreateBufferCall:
 class _MojoCreateBufferAccessor:
     def __getitem__(self, dtype):
         return _MojoCreateBufferCall(dtype)
-
-
-class _MojoCompiledKernel:
-    """The value `ctx.compile_function[kernel]()` answers: a compiled-kernel
-    token wrapping the kernel it was compiled from. There is no device code
-    to hand to a driver here, so the token carries the kernel itself;
-    `ctx.enqueue_function[token](...)` unwraps it back to that kernel (see
-    `_MojoEnqueueFunctionAccessor`)."""
-    def __init__(self, kernel):
-        self.kernel = kernel
-        # The `__doc__` None default -- see MojoFunction.__init__.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(token, "__name__"/"__qualname__")` --
-        # see _MojoBoundComptimeFunction.__getattr__.
-        if name == '__name__' or name == '__qualname__':
-            _found, _value = _mojo_function_value_attr(self, name)
-            if _found:
-                return _value
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
-
-    def __repr__(self):
-        return f"<compiled kernel {getattr(self.kernel, 'name', '?')}>"
-
-
-class _MojoCompileFunctionCall:
-    """`ctx.compile_function[kernel](...)` — the call arms the bracketed
-    kernel, answering a `_MojoCompiledKernel` token. Any call arguments are
-    accepted and ignored: on a real device they would name launch metadata,
-    which a CPU-simulated launch has no use for."""
-    def __init__(self, kernel):
-        self.kernel = kernel
-        # The `__doc__` None default -- see MojoFunction.__init__.
-        self.__dict__['__doc__'] = None
-
-    def __getattr__(self, name):
-        # Python-level `getattr(call, "__name__"/"__qualname__")` --
-        # see _MojoBoundComptimeFunction.__getattr__.
-        if name == '__name__' or name == '__qualname__':
-            _found, _value = _mojo_function_value_attr(self, name)
-            if _found:
-                return _value
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute '{name}'")
-
-    def __call__(self, *args, **kwargs):
-        return _MojoCompiledKernel(self.kernel)
-
-
-class _MojoCompileFunctionAccessor:
-    def __getitem__(self, item):
-        # `ctx.compile_function[kernel]` or `[kernel, extra_type_param, ...]`
-        # — the kernel function is always the first element when subscripted
-        # with more than one (the `_MojoEnqueueFunctionAccessor` rule).
-        kernel = item[0] if isinstance(item, tuple) else item
-        return _MojoCompileFunctionCall(kernel)
-
-
-def _mojo_function_value_name(obj):
-    """The source name a function VALUE answers for `__name__`, or None.
-
-    One unwrap for every representation the interpreter hands a Mojo
-    program as a callable value: a plain `MojoFunction` and an overload
-    set (both carry `name`), a comptime-bound function (`f[T]`, whose
-    `func` is the declared function), a bound method/classmethod (whose
-    `bound_func` may itself be an overload set), a comptime-bound
-    receiver (`obj.m[T]`), and the `compile_function[kernel]()` pair
-    (the call wrapper and the token it answers, both carrying the
-    `kernel` that was compiled). `_eval_member_of` uses it for the
-    `f.__name__` spelling; `MojoFunction.__getattr__` answers the plain
-    case for Python-level `getattr(f, "__name__")`, and each wrapper
-    value's own `__getattr__` answers the same spelling through
-    `_mojo_function_value_attr` below, so the two spellings agree on
-    every representation."""
-    if isinstance(obj, (MojoFunction, MojoOverloadSet)):
-        return obj.name
-    if isinstance(obj, _MojoBoundComptimeFunction):
-        return _mojo_function_value_name(obj.func)
-    if isinstance(obj, (BoundMethod, BoundClassMethod)):
-        return _mojo_function_value_name(obj.bound_func)
-    if isinstance(obj, _MojoBoundComptimeReceiver):
-        return _mojo_function_value_name(obj.receiver)
-    if isinstance(obj, (_MojoCompiledKernel, _MojoCompileFunctionCall)):
-        return _mojo_function_value_name(obj.kernel)
-    return None
-
-
-def _mojo_function_value_attr(obj, attr):
-    """The `(found, default)` pair for a function value's introspection
-    attributes: `__name__` and `__qualname__` answer the unwrapped
-    source name, `__doc__` answers None -- CPython's defaults for an
-    attribute-less function, and the compiled path's noted-word
-    defaults (`_note_func_value` in emit_exprs.py: `__doc__`/`__module__`
-    None, `__name__`/`__qualname__` the noted name). `(False, None)` for
-    any other attribute or a non-function value, so callers keep their
-    refusal/default behaviour. `__doc__` needs the pair (not a bare
-    None) precisely because None IS its answer.
-
-    Consumers, one per spelling: `_eval_member_of` answers
-    `f.__qualname__`/`f.__doc__` where its `not hasattr` branch is
-    reached (the engines whose dispatch does not consult the wrapper
-    `__getattr__`s or the instance-dict `__doc__` entry); each wrapper
-    class's `__getattr__` answers Python-level
-    `getattr(wrapper, "__name__"/"__qualname__")`; and a plain
-    `MojoFunction`'s `__doc__`/`__name__`/`__qualname__` reads never
-    reach here in the CPython engine (its `__getattr__` and the
-    instance-dict entry set in `__init__` answer them first). An
-    explicit assignment is an instance-dict entry in every engine this
-    runs on, so normal lookup finds it before any of these defaults --
-    the assignment stays authoritative, exactly as for `__name__`."""
-    if attr == '__doc__':
-        if _mojo_function_value_name(obj) is not None:
-            return (True, None)
-        return (False, None)
-    if attr == '__name__' or attr == '__qualname__':
-        fn_name = _mojo_function_value_name(obj)
-        if fn_name is not None:
-            return (True, fn_name)
-    return (False, None)
 
 
 class _MojoDeviceContext:
@@ -5443,10 +5217,6 @@ class _MojoDeviceContext:
     def enqueue_create_buffer(self):
         return _MojoCreateBufferAccessor()
 
-    @property
-    def compile_function(self):
-        return _MojoCompileFunctionAccessor()
-
     def enqueue_copy(self, dst, src):
         if isinstance(src, _MojoPointer):
             src.enqueue_copy_to(dst)
@@ -5457,12 +5227,6 @@ class _MojoDeviceContext:
     def enqueue_memset(self, dst, value):
         for i in range(len(dst.buffer) - dst.offset):
             dst[i] = value
-
-    def enqueue_fill(self, dst, value):
-        """`ctx.enqueue_fill(buffer, value)` — the fill spelling Modular's
-        offload cases use. On this CPU-simulated context a fill and a memset
-        are the same serial buffer write, so both names share the loop."""
-        self.enqueue_memset(dst, value)
 
 
 class _MojoGPUTarget:
@@ -11876,62 +11640,6 @@ class Interpreter:
             count = 1
         return _MojoThinAllocation([self._alloc_zero_fill(elem_node)] * count)
 
-    def _try_builtin_dealloc_thin_allocation_call(self, expr):
-        """`dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(...))`
-        with NO binding of `dealloc` in any enclosing scope: free the block
-        `p` points at. Returns True when the call was handled (the caller
-        answers None, as `free()` does), False -- the generic dispatch
-        runs -- for every other shape.
-
-        The shape is exactly the compiled backend's
-        `_lower_dealloc_thin_allocation` (mojo/backend_gimple/emit_calls.py),
-        the other half of `_lower_alloc_single_leak`: a bare `dealloc`
-        callee, one positional argument, no call kwargs; that argument a
-        `.unsafe_with_layout(...)` call (its own args are never evaluated
-        here, the compiled arm ignores them too -- evaluating a
-        `Layout[...]` argument would lose it or NameError on the type
-        name the interpreter erases); its object a bare-name
-        `ThinAllocation` call with no positional args and exactly one
-        `unsafe_owned_ptr` keyword. A bound `dealloc` (the user's own
-        function, a local, a parameter) keeps the generic dispatch, like
-        the bare-`argv()` and typed-`alloc` arms. Freeing is
-        `_MojoPointer.free()` -- a no-op here, Python's GC owns the
-        buffer, the same answer the interpreter already gives `p.free()`.
-        A non-pointer `unsafe_owned_ptr` value refuses with TypeError
-        once the shape has matched (the compiled arm's refusal to lower
-        a non-pointer is the same refusal, as the typed-`alloc` count
-        TypeError above)."""
-        func_node = expr.func
-        if not (isinstance(func_node, N.IdentExpr)
-                and func_node.name == 'dealloc'):
-            return False
-        if self.scope.has('dealloc'):
-            return False
-        if len(getattr(expr, 'args', None) or []) != 1:
-            return False
-        if getattr(expr, 'kwargs', None):
-            return False
-        wl = expr.args[0]
-        if not (isinstance(wl, N.CallExpr)
-                and isinstance(wl.func, N.MemberExpr)
-                and wl.func.member == 'unsafe_with_layout'
-                and isinstance(wl.func.obj, N.CallExpr)):
-            return False
-        ta = wl.func.obj
-        kw = list(getattr(ta, 'kwargs', None) or [])
-        if not (isinstance(ta.func, N.IdentExpr)
-                and ta.func.name == 'ThinAllocation' and not ta.args
-                and len(kw) == 1 and kw[0][0] == 'unsafe_owned_ptr'):
-            return False
-        ptr = self.eval_expr(kw[0][1])
-        if not isinstance(ptr, _MojoPointer):
-            raise TypeError(
-                f"{self._loc(expr)}dealloc(ThinAllocation(...)) "
-                f"unsafe_owned_ptr must be a pointer, "
-                f"got {type(ptr).__name__}")
-        ptr.free()
-        return True
-
     def eval_CallExpr(self, expr):
         """Evaluate function call."""
         func_node = expr.func
@@ -11969,14 +11677,6 @@ class Interpreter:
         _alloc_token = self._eval_builtin_alloc_call(expr)
         if _alloc_token is not None:
             return _alloc_token
-        # The freeing half of that spelling, likewise with no `dealloc`
-        # binding in scope: `dealloc(ThinAllocation(unsafe_owned_ptr=p)
-        # .unsafe_with_layout(...))` frees `p` (see
-        # `_try_builtin_dealloc_thin_allocation_call`). Evaluating the
-        # inner calls would NameError on both names, so the shape is
-        # read from the AST and only the pointer is evaluated.
-        if self._try_builtin_dealloc_thin_allocation_call(expr):
-            return None
         func = self.eval_expr(expr.func)
         # Call-site unpacking: `g(*args)` / `g(**opts)`. fire_compiler.py's
         # LPAREN arg-list parser lets `_parse_unary` wrap a starred argument
@@ -11989,7 +11689,6 @@ class Interpreter:
         # the mapping's items) into the flat args/kwargs actually passed.
         args = []
         kwargs = {}
-        _spread_keys = []
         for arg in expr.args:
             if isinstance(arg, N.UnaryOp) and arg.op == '*':
                 args.extend(self.eval_expr(arg.operand))
@@ -12010,7 +11709,6 @@ class Interpreter:
                     if _sk in kwargs:
                         raise TypeError(
                             f"got multiple values for keyword argument '{_sk}'")
-                    _spread_keys.append(_sk)
                 kwargs.update(_spread)
             else:
                 args.append(self.eval_expr(arg))
@@ -12024,20 +11722,7 @@ class Interpreter:
         # They JOIN what a `**mapping` spread already put in `kwargs`; assigning
         # replaced it, so `f(named=6, **rest)` lost every key of `rest`.
         if getattr(expr, 'kwargs', None):
-            for _ekw_name, _ekw_node in expr.kwargs:
-                _ekw_val = self.eval_expr(_ekw_node)
-                # A spread key the explicit keyword also names is a second
-                # binding of that name: CPython raises "multiple values for
-                # keyword argument" whichever spelling came first in the
-                # source (the parser has already separated the two). Without
-                # this the update silently kept the explicit value, so
-                # `f(a=1, **{"a": 2})` printed 1. A positional collision is
-                # not seen here (positionals never enter `kwargs`) and keeps
-                # the callee binder's "multiple values for argument".
-                if _ekw_name in _spread_keys:
-                    raise TypeError(
-                        f"got multiple values for keyword argument '{_ekw_name}'")
-                kwargs[_ekw_name] = _ekw_val
+            kwargs.update({k: self.eval_expr(v) for k, v in expr.kwargs})
 
         # The bound spellings of the Mojo callable `argv()`: `from sys
         # import argv` binds the `_SysProxy` list itself, and `sys.argv()`
@@ -12132,27 +11817,6 @@ class Interpreter:
                 and expr.member in _MOJO_STRING_ONLY_MEMBERS):
             return getattr(MojoString(obj), expr.member)
         if not hasattr(obj, expr.member):
-            # `f.__name__`/`f.__qualname__`/`f.__doc__` on a function
-            # value: a MojoFunction answers `__name__`/`__qualname__`
-            # through its own `__getattr__` above this check in the
-            # Python-interpreted engine (and `__doc__` from the
-            # instance-dict entry its `__init__` seeds), but the
-            # self-hosted engine's dispatch need not consult either --
-            # so the declared defaults are answered here, for every
-            # representation, from the one unwrap. The `__doc__` arm
-            # is reached only where `hasattr` misses it; where the
-            # instance entry is visible the plain `getattr` below
-            # answers it (None, unless assigned). Sitting inside the
-            # `not hasattr` branch is what keeps an explicit
-            # `f.__name__ = "..."` assignment authoritative: `setattr`
-            # puts it in the instance dict, this check then finds it,
-            # and the plain `getattr` below answers it -- the same
-            # default-vs-assigned split the compiled path makes between
-            # its noted function name and its per-word attribute table.
-            _fn_found, _fn_default = _mojo_function_value_attr(
-                obj, expr.member)
-            if _fn_found:
-                return _fn_default
             raise _tag_attribute_error(
                 AttributeError(f"{self._loc(expr)}'{type(obj).__name__}' object has no attribute '{expr.member}'"),
                 obj, expr.member, _frame_self(self))

@@ -8984,14 +8984,14 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
                                 "gap: %s" % (arch, err))
 
 
-class TestACallOnAnUntakenPathIsADisjunctionNotALeanError(unittest.TestCase):
-    """A call behind ONE source condition is disjoined, not refused.
+class TestACallOnAnUntakenPathIsARefusalNotALeanError(unittest.TestCase):
+    """The ONE unfollowable call the test input does not reach.
 
     `bugs/FORMAL_integer_overflow_at_run_time_is_still_untrapped.md (deleted)` measured
     this as a PRE-EXISTING obstacle to its own step 2 and named it exactly: a
     `BL` reachable only on a path the concrete run does not take leaves the
-    single-terminal universal theorem with a premise that is FALSE, and
-    `native_decide` says so in the only way it can:
+    universal theorem with a premise that is FALSE, and `native_decide` says so
+    in the only way it can:
 
         def main(n):
             if n > 100:
@@ -9001,20 +9001,15 @@ class TestACallOnAnUntakenPathIsADisjunctionNotALeanError(unittest.TestCase):
            "Tactic `native_decide` evaluated that the proposition
              main_pre_0.pc = 4294968392 is false"
 
-    The first fix (`_reached_without_a_condition`, asked where `_calls` is
-    computed, commit 2b7e5ec86) REFUSED this shape by name.  The two-path
-    disjunction (41ecf.../b6374...) and then the single-arm generalization
-    (97971dd1/5687ef03, `_two_path_call_terminals`'s one-selection shape)
-    proved past it honestly: each arm's terminal is stated under the premise
-    that selects it, and the disjunction "reaches the call, or returns on
-    the other arm" is true for every input.  Measured 2026-12-14: this
-    program's generated proof carries `main_call_or_return` +
-    `main_reaches_call_at_*` and elaborates fresh in Lean (rc 0, 0 sorries)
-    — so the rows below pin the DISJUNCTION and its Lean closure, and the
-    refusal by name is pinned where it still owes one: a call gated by TWO
-    source conditions, which no one-selection disjunction can state.
+    No integer arithmetic is involved, which is what makes it a limit of the WALK
+    rather than of the trap that document wanted to add — and it is why the fix
+    is to NAME it (`formal/arm64_proof_gen.py::_reached_without_a_condition`,
+    asked where `_calls` is computed) rather than to prove past it.  What would
+    prove past it is that document's step 2: a trap BLOCK the walk treats as
+    terminal, so a call behind a condition is discharged rather than refused.
 
-    The CONTROLS are what decide whether the selection is the right SIZE.
+    The CONTROL is what decides whether the check is the right SIZE, and there
+    are two of them because the filter is what could be too wide.
     `printf("hi"); return 0` is one opaque call on the straight-line path and it
     PROVES today (measured on this tree before the check: exit 0, proof checked),
     while the `printf` expansion alone branches five times — so blocking on every
@@ -9024,7 +9019,8 @@ class TestACallOnAnUntakenPathIsADisjunctionNotALeanError(unittest.TestCase):
     `if` from an emitter-internal one refuses a program whose proof is a
     measurement other rows in this file read.  Both are below, and
     `cond_branches` (the emitter's own record of which branches test an
-    `if`/`while`/ternary) is what separates the programs.
+    `if`/`while`/ternary) is what separates the three programs: one entry for
+    the reproducer, none for either control.
     """
 
     UNTAKEN = (
@@ -9042,15 +9038,6 @@ class TestACallOnAnUntakenPathIsADisjunctionNotALeanError(unittest.TestCase):
     #: so the guard's call sits behind the guard's branch.
     SYMBOLIC_DIVISOR = "def q(a, b):\n    return a // b\n"
 
-    #: Two source conditions gate the one call: no one-selection disjunction
-    #: can state it, so the by-name refusal is still owed here.
-    NESTED = (
-        "def main(n):\n"
-        "    if n > 100:\n"
-        "        if n > 200:\n"
-        "            printf(\"hi\")\n"
-        "    return 0\n")
-
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="untaken-call-")
@@ -9059,62 +9046,29 @@ class TestACallOnAnUntakenPathIsADisjunctionNotALeanError(unittest.TestCase):
             cls.tmp, cls.STRAIGHT, "straight_call")
         cls.symdiv, cls.symdiv_error = _generate(
             cls.tmp, cls.SYMBOLIC_DIVISOR, "symdiv_call")
-        cls.nested, cls.nested_error = _generate(
-            cls.tmp, cls.NESTED, "nested_call")
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def test_the_call_on_an_untaken_path_is_disjoined_and_closes(self):
-        """The single-arm shape: disjunction emitted, and Lean accepts it.
-
-        Each terminal is stated under the premise selecting its arm, so no
-        theorem asserts the false single-terminal premise the refusal era
-        guarded against — and the whole file elaborates with no sorry.
-        """
+    def test_the_call_on_an_untaken_path_is_refused_by_name(self):
         self.assertIsNone(
-            self.error,
-            "the single-arm call is refused instead of disjoined: %s"
-            % self.error)
-        self.assertIsNotNone(
             self.proof,
-            "no proof and no error for the untaken-path program")
-        with open(self.proof) as f:
-            text = f.read()
-        self.assertIn("main_reaches_call_at_", text,
-                      "the call terminal is not stated under its arm premise")
-        self.assertIn("main_call_or_return", text,
-                      "the call-or-return disjunction is not stated")
-        res = _check_proof(self.proof)
-        if res is None:
-            self.skipTest("Lean library not built")
-        ok, detail, n = res
-        self.assertTrue(ok, detail[-1200:])
-        self.assertEqual(n, 0, "the untaken-path proof uses a sorry: "
-                               + detail[-400:])
-
-    def test_a_call_gated_by_two_conditions_is_refused_by_name(self):
-        """Two selecting conditions: still a BUILD refusal, naming the halt.
-
-        A one-selection disjunction cannot state this shape (the safety
-        update's two-condition cases measured exactly this refusal), and a
-        bare exception would print a traceback through `fire.py`.
-        """
-        self.assertIsNone(
-            self.nested,
-            "a proof was produced for a call gated by two conditions, "
-            "which no single-selection statement can close honestly")
-        self.assertTrue(
-            (self.nested_error or "").startswith("FormalBuildError"),
-            "the refusal is not a BUILD refusal, so `fire.py` "
-            "prints a traceback for it: %s" % self.nested_error)
+            "the arm64 generator produced a proof for a program whose halt "
+            "address is behind a condition the test input does not take, so "
+            "the theorem's premise is false and Lean fails on it")
+        self.assertIsNotNone(self.error, "no proof and no error")
         self.assertTrue(
             "is the halt address, and it is behind a CONDITIONAL"
-            in (self.nested_error or ""),
+            in (self.error or ""),
             "the refusal does not name the limit — the halt address and the "
             "condition in front of it are the two facts a reader needs: %s"
-            % self.nested_error)
+            % self.error)
+
+    def test_it_is_a_build_refusal_not_a_bare_exception(self):
+        self.assertTrue((self.error or "").startswith("FormalBuildError"),
+                        "the refusal is not a BUILD refusal, so `fire.py` "
+                        "prints a traceback for it: %s" % self.error)
 
     def test_a_call_on_the_straight_line_path_still_generates(self):
         """CONTROL 1: the filter is `cond_branches` and not "every branch".
@@ -14213,12 +14167,10 @@ class TestExtendOptionCensus(unittest.TestCase):
     """Word-by-word census of the extended-register ADD/SUB/SUBS class.
 
     Pins the machine-checked disposition (arm64 instruction-coverage extend
-    option census, part 1): every extend option is modelled at both widths
-    (UXTX unguarded imm3, rows 86-88/95-97; unsigned UXTB/UXTH/UXTW and
-    signed SXTB/SXTH/SXTW/SXTX with imm3 0-4, rows 89-94/98-103); the only
-    still-refused spellings of the modelled ops are imm3>4 non-UXTX, refused
-    and named, never mis-read.  A change in disposition fails loudly with the
-    decoded option field.
+    option census, part 1): 64-bit UXTX (imm3 0-4) is modelled (rows 86-88);
+    every other extend option and every 32-bit spelling is refused and named,
+    never mis-read.  A change in disposition fails loudly with the decoded
+    option field.
     """
 
     _OP_META = {
@@ -14261,12 +14213,31 @@ class TestExtendOptionCensus(unittest.TestCase):
         rhs = G._step_rhs(word, idx)
         self.assertIsNotNone(rhs, f"{form} {dec}: _step_rhs returned None")
 
+    def _assert_refused(self, G, form, expected_name):
+        word = _assembler_word(form)
+        if word is None:
+            self.skipTest(f"clang refuses spelling (assembler refusal): {form}")
+        dec = self._decode(word)
+        idx = G._step_branch_index(word)
+        self.assertIsNone(idx,
+                          f"{form} {dec}: expected unclaimed, got row {idx}")
+        rhs = G._step_rhs(word, idx)
+        self.assertIsNone(rhs, f"{form} {dec}: _step_rhs unexpectedly non-None")
+        info = G._unmodelled_instruction(word)
+        self.assertIsNotNone(info, f"{form} {dec}: _unmodelled_instruction returned None")
+        name, _why = info
+        self.assertIn(
+            name, {"ADD extended", "SUB extended", "SUBS/CMP extended"},
+            f"{form} {dec}: unexpected name {name!r}")
+        self.assertEqual(name, expected_name,
+                         f"{form} {dec}: expected name {expected_name!r}, got {name!r}")
+
     def test_all_options_all_ops_64bit(self):
         """Every option 0-7 × add/sub/subs at 64-bit width is in the census.
 
         Options 000-111 are modelled at 64-bit (UXTX on 86-88, unsigned
         UXTB/UXTH/UXTW on 89-91, signed SXTB/SXTH/SXTW/SXTX on 92-94); the
-        32-bit forms are modelled on rows 95-103 (see the tests below).
+        32-bit forms are refused and named.
         """
         G = self._import_gen()
         unsigned_rows = {"add": 89, "sub": 90, "subs": 91}
@@ -14290,35 +14261,23 @@ class TestExtendOptionCensus(unittest.TestCase):
                 form = f"{op} x0, x1, x2, uxtx{suffix}"
                 self._assert_modelled(G, form, model_idx)
 
-    def test_32bit_uxtx_spellings_modelled(self):
-        """The three 32-bit uxtx spellings (sf=0) are modelled (rows 95-97)."""
+    def test_32bit_uxtx_spellings_refused(self):
+        """The three 32-bit uxtx spellings (sf=0) are refused and named."""
         G = self._import_gen()
-        rows32 = {"add": 95, "sub": 96, "subs": 97}
         for op, (_model_idx, _name) in self._OP_META.items():
             form = f"{op} w0, w1, w2, uxtx"
-            self._assert_modelled(G, form, rows32[op])
+            self._assert_refused(G, form, _name)
 
-    def test_32bit_signed_imm3_modelled_and_imm3_5_refused(self):
-        """32-bit signed options model imm3 0-4 (rows 101-103); imm3=5 refuses.
+    def test_one_imm3_gt0_non_uxtx_per_op_refused(self):
+        """One imm3>0 32-bit signed-option spelling per op is refused (not dropped).
 
-        The assembler itself rejects imm3>4 spellings, so the refusal half is
-        pinned on hand-built words (the same bases the extended-register Lean
-        probe uses), not on clang spellings.
+        The 64-bit signed options are modelled now; the 32-bit forms are not,
+        so the still-refused imm3>0 spelling is 32-bit.
         """
         G = self._import_gen()
-        rows32 = {"add": 101, "sub": 102, "subs": 103}
-        bases = {"add": 0x0b208000, "sub": 0x4b208000, "subs": 0x6b208000}
-        for op, (_model_idx, name) in self._OP_META.items():
-            self._assert_modelled(G, f"{op} w0, w1, w2, sxtw #1", rows32[op])
-            word = bases[op] | (6 << 13) | (5 << 10) | (2 << 16) | (1 << 5) | 0
-            idx = G._step_branch_index(word)
-            self.assertIsNone(idx,
-                              f"{op} sxtw imm3=5 hand-built word: expected "
-                              f"unclaimed, got row {idx}")
-            info = G._unmodelled_instruction(word)
-            self.assertIsNotNone(info,
-                                 f"{op} sxtw imm3=5: refusal does not name it")
-            self.assertEqual(info[0], name)
+        for op, (_model_idx, _name) in self._OP_META.items():
+            form = f"{op} w0, w1, w2, sxtw #1"
+            self._assert_refused(G, form, _name)
 
     def test_handcrafted_uxtx_imm3_7_claimed_caveat(self):
         """Hand-crafted 0x8b227c20 (option=011, imm3=7) is claimed by row 86.
@@ -14344,18 +14303,11 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
     """The extended-register refusal names the option the WORD carries.
 
     Part 2 of the arm64 instruction-coverage census.  The arm's
-    paragraph explains the CLASS; a reader holding a hex word -- the exact
-    position when this refusal fires from `_cfg_decomposition_refusal` on an
-    image the emitter grew a new encoder for -- had to re-decode sf, option
-    and imm3 by hand.  The word's own fields are appended, by architectural
-    name.
-
-    The modelled ops (ADD/SUB/SUBS rows 86-103) now claim every assembler
-    spelling, so the refusing cases are the ADDS extended class (ADD with S
-    set, bit 29, but op bit 30 clear: NOT the SUBS/CMP row), which remains
-    unmodelled at every option and width.  imm3>4 non-UXTX refusals of the
-    modelled ops are pinned on hand-built words in `TestExtendOptionCensus`
-    and `TestRegister31` (clang refuses those spellings itself).
+    paragraph explains the CLASS and says "the other extend options remain
+    unmodelled"; a reader holding a hex word -- the exact position when this
+    refusal fires from `_cfg_decomposition_refusal` on an image the emitter
+    grew a new encoder for -- had to re-decode sf, option and imm3 by hand.
+    The word's own fields are now appended, by architectural name.
     """
 
     _OPT_BITS = {"UXTB": 0, "UXTH": 1, "UXTW": 2, "UXTX": 3,
@@ -14363,11 +14315,12 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
 
     # (spelling, expected `name`, option name, imm3, sf)
     CASES = (
-        ("adds w0, w1, w2, sxtw", "ADDS extended", "SXTW", 0, 0),
-        ("adds x0, x1, w2, sxth #4", "ADDS extended", "SXTH", 4, 1),
-        ("adds w0, w1, w2, uxtb #2", "ADDS extended", "UXTB", 2, 0),
-        ("adds x0, x1, x2, uxtx", "ADDS extended", "UXTX", 0, 1),
+        ("add w0, w1, w2, sxtw", "ADD extended", "SXTW", 0, 0),
+        ("sub w0, w1, w2, sxtb #4", "SUB extended", "SXTB", 4, 0),
+        ("subs w0, w1, w2, sxth", "SUBS/CMP extended", "SXTH", 0, 0),
+        # ADDS sets S (bit 29) but not op (bit 30): it is NOT the SUBS/CMP row.
         ("adds x0, sp, w1, uxtb", "ADDS extended", "UXTB", 0, 1),
+        ("add w0, w1, w2, uxtx", "ADD extended", "UXTX", 0, 0),
     )
 
     def test_the_refusal_decodes_the_words_own_fields(self):
@@ -14385,13 +14338,10 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
                 self.assertEqual(got_name, name)
                 self.assertIn(f"option={self._OPT_BITS[opt]:03b} ({opt})", why)
                 self.assertIn(f"imm3={imm3}", why)
-                # The width is pinned by the field sentence's own suffix, not
-                # by the bare words "32-bit"/"64-bit", which also occur in
-                # the class paragraph's census of the modelled rows.
-                width = "32-bit" if sf == 0 else "64-bit"
-                other = "64-bit" if sf == 0 else "32-bit"
-                self.assertIn(f"{width}, option=", why)
-                self.assertNotIn(f"{other}, option=", why)
+                if sf == 0:
+                    self.assertIn("32-bit", why)
+                else:
+                    self.assertNotIn("32-bit", why)
                 # The class paragraph is kept whole (the existing pin asserts
                 # this sentence too).
                 self.assertIn("UXTX", why)

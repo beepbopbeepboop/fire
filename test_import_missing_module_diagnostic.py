@@ -107,7 +107,7 @@ def test_platform_only_module_is_not_a_typo():
     it after their own resolution fails, so "this host's build does not carry
     it" stays a run-time ImportError instead of a compile-time refusal. The
     compiler-side wiring is the next step in
-    bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+    bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
     (2026-12-02 entry); this pins the table itself so it cannot drift into
     "every name this compiler cannot resolve", which would silence real typos.
     """

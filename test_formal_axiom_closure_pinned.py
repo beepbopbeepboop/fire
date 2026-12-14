@@ -11,10 +11,6 @@ def test_axiom_closure_is_pinned_not_stale():
     # no Extern row at all); it is synced so that running it means something.
     # 2026-12-10: X86 175->176 asked/clean with the PEP 750 part-2 merge's
     # `template_new_returns_x86` (a kernel-checked projection, no decide site).
-    # 2026-12-14: ProofLibSteps8 6->24 asked, 5->23 reaches (`#print axioms`
-    # over the freshly elaborated shard): the 18 `work_step_*_ext_*`
-    # extended-register lemmas (rows 86-103), each reaching its own
-    # `bv_decide` axioms; closure_only (`cbnz_not_taken`) unchanged.
     # If any module's counts drift, this fails — the table must be
     # re-measured, not widened.
     assert AXIOM_CLOSURE["Contracts"] == (9, 0, 9, 0, 0, 0)
@@ -34,7 +30,7 @@ def test_axiom_closure_is_pinned_not_stale():
     assert AXIOM_CLOSURE["ProofLibSteps5"] == (4, 4, 0, 0, 0, 0)
     assert AXIOM_CLOSURE["ProofLibSteps6"] == (4, 4, 0, 0, 0, 0)
     assert AXIOM_CLOSURE["ProofLibSteps7"] == (6, 6, 0, 0, 0, 0)
-    assert AXIOM_CLOSURE["ProofLibSteps8"] == (24, 23, 0, 0, 1, 0)
+    assert AXIOM_CLOSURE["ProofLibSteps8"] == (6, 5, 0, 0, 1, 0)
     assert AXIOM_CLOSURE["ProofLibSteps"] == (0, 0, 0, 0, 0, 0)
     # Partition check: asked == reaches + clean + text_only + closure_only
     for mod, (asked, reaches, clean, text_only, closure_only, ofrb) in AXIOM_CLOSURE.items():

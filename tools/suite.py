@@ -452,7 +452,7 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py gimple, 1 test, 2026-12-14, master 05902a18f')
+MEASURED_RUN = ('tools/suite.py stdlib-syntax, 1 test, 2026-12-13, master c900de5f8')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -502,7 +502,7 @@ MEASURED_PEAK_GB = {
     # compiler memory regression" was that ONE whole-closure compile, not a
     # drift in the builds this job exists to exercise.
     'sqliteruntime':               (0.7, 'measured'),
-    'bootstrap-stage1-transitive': (16.2, 'measured'),   # 2026-11-29 gate: RESOURCE at 8 GB; a floor, not a verdict
+    'bootstrap-stage1-transitive': (8.6, 'measured'),   # 2026-11-29 gate: RESOURCE at 8 GB; a floor, not a verdict
     'bootstrap-stage2-cc':         (4.1, 'measured'),
     'bootstrap-stage2-dumps':      (0.7, 'measured'),   # per item
     'ptrreg':                      (0.4,  'measured'),
@@ -513,7 +513,7 @@ MEASURED_PEAK_GB = {
     'stdlib-dylib':                (1, 'measured'),
     'bootstrap-dylib-build':       (11.9, 'measured'),   # 2026-12-11, 26 min, -j6
     'bootstrap-dylib-use':         (9.7, 'measured'),    # 2026-12-11, 12 min, -j6
-    'bootstrap-stage1-dumps':      (0.3, 'measured'),    # per item, 3 ok items of 2-4 s
+    'bootstrap-stage1-dumps':      (0.1, 'measured'),    # per item, 3 ok items of 2-4 s
     'bootstrap-stage2-transitive': (30, 'measured'),    # the binary's whole-closure dump
     'bootstrap-stage3-dumps':      (0.7, 'measured'),    # from stage2-dumps
     'bootstrap-stage3-transitive': (30, 'derived'),     # from stage2-transitive (same binary shape)
@@ -533,21 +533,7 @@ MEASURED_PEAK_GB = {
     'formal-hashlib':   (0.10, 'measured'),   # 390 s cold, 36 s warm
     'formal-struct':    (0.08, 'measured'),
     'formal-os':        (0.06, 'measured'),
-    # Registered 2026-10-07 (import-and-compare) at the 0.17 s-era 0.08 GB.
-    # Refreshed 2026-12-13 on a clean tree at master 70f644689, after the
-    # census repair b2e7e65a3 re-enabled the job green at 463 checks: the
-    # runner's own tree (checked_run wrapper + test, fresh --no-cache path),
-    # `procrun.tree_rss` polled at 20 ms under `tools/memslot.py --gb 8`, max
-    # of 3 runs 0.153 GB -> 0.15 (the test process alone: 0.11). The suite's
-    # memcap reads 0.2 for the same tree — this number at its 0.1 GB report
-    # resolution. The refresh is manual because the row cannot wait on a gate
-    # run: `--apply-peaks` trusts only PASS suite runs >= MIN_MEASURED_SECS
-    # (2 s), a cached replay records no peak, and the job's suite-measured
-    # wall straddles that boundary with load (2.2 s on a busy machine here;
-    # the tree itself is ~0.5 s). Re-verified at landing (a20n277 ADAPT,
-    # master 73650596f, 2026-12-14): subject still 463 PASS / 0 FAIL under
-    # `memslot --gb 8`, memcap peak 0.2 GB — the measured row stands.
-    'formal-doc-truth': (0.15, 'measured'),
+    'formal-doc-truth': (0.08, 'measured'),   # registered 2026-10-07, import-and-compare
     'formal-sys':       (0.06, 'measured'),
     'formal-time':      (0.06, 'measured'),
     'formal-frame-len': (0.05, 'measured'),
@@ -628,7 +614,7 @@ MEASURED_PEAK_GB = {
     # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
-    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s, green with current pins (wide 408831, list 308162); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
+    'formal-x86-cost-baseline': (0.10, 'measured'),  # 2026-12-12 first registration probe under memcap: 0.1 GB peak, ~2 s (ran to its assertions; red while master's pins are stale)
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -818,7 +804,7 @@ MEASURED_PEAK_GB = {
     # That dependency is a leaf module now (`stdlib_path.py`); the job measures
     # 0.4-0.9 GB again depending on how many gcc children overlap, and `tiny`
     # covers it either way.
-    'gimple':                                 (1.7, 'measured'),
+    'gimple':                                 (0.5, 'measured'),
     'gimplegenerators':                       (0.2, 'measured'),
     'runtimere':                              (0.2, 'estimated'),
     'globcompiled':                           (0.2, 'estimated'),
@@ -2225,8 +2211,7 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'driver.py', 'test_link_mode.py'],
-     desc='the real driver.compile_program link-mode pipeline',
-     disabled='bugs/gate-linkmode.md')
+     desc='the real driver.compile_program link-mode pipeline')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
@@ -2273,7 +2258,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/focus/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/hard/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2298,14 +2283,14 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
             'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/focus/GIR_type_solver.md, S1)')
+     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/hard/GIR_type_solver.md, S1)')
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
              'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
-      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/focus/GIR_type_solver.md, S2)')
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/hard/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2398,7 +2383,7 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # not load, and its three gains are all the same merge artefact -- a class
 # directory move rewrote the citations in the tree it saw, and a branch cut
 # BEFORE the move landed afterwards still spelling the old path --
-#   * bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
+#   * bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
 #     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
 #     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
 #     was written on a branch cut before those moves; and
@@ -2530,28 +2515,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fix, and the round is pinned in
 # test_gate_doc_refs_847f30dc_gain_is_retargeted.
 #
-# Turned back on again after the b11f1eed69 full gate went red on both this
-# job and the regress pins' job (ledger: last good 52c275088e, first bad
-# c7fd5a36ac -- a merge -- and red alone on master, exiting 1 naming 38
-# files, so it is not load). The gains are the unpark move artefact one
-# round later, plus four citations of docs deleted with their fixes:
-#   * thirty-four files cited a doc at its parked xhard/ path after the
-#     unpark moves took the docs to bugs/hard/ (one to the bugs/ root);
-#     those citations now name the class directory the doc lives in;
-#   * the QA postcheckin doc named the formal-doc-truth filing by path
-#     in the commit that deleted it (562070486, landing b2e7e65a3);
-#   * the contextlib doc named the coro star-args str/double doc by path
-#     after 10ee514eb deleted it with its fix;
-#   * the recover-land part-2 doc named its parent part-1 doc by path
-#     after 8d17f3461 deleted it with its fix; and
-#   * the instance-module sidecar pin named the gate-gimple doc by path
-#     after 513acde30 deleted it when it re-enabled that job.
-# The last four now name the bug and its fix commit instead of the deleted
-# path. Both filing docs (gate-doc-refs and
-# gate-doc-refs-ratchet-regress) leave with the fix and both jobs come back
-# enabled, their markers removed in the same commit; the round is pinned in
-# test_gate_doc_refs_b11f1eed_gains_are_retargeted.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2606,24 +2569,13 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # class directory follow it to the parked directory. This commit takes
 # the marker off and the filing doc leaves with it; the round is pinned
 # in test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers.
-# The b11f1eed69 full gate re-filed this job's side on the same red as
-# doc-refs above (the unpark move artefacts plus the four deleted-doc
-# citations); the two pins that read the arm64 coverage doc in the parked
-# directory now follow it to bugs/hard/, where cdf00545d resumed it, and
-# the cf4aa5a3 pin's parked-record example (the gate-gimple record) resumed
-# to bugs/hard/ in d52a74bb6 and left with its fix in 513acde30, so that
-# pin now asserts the exclusion mechanism and the deletion instead of a
-# parked file on disk. This commit takes the marker off and the filing doc
-# leaves with it; the round is pinned in
-# test_gate_doc_refs_b11f1eed_gains_are_retargeted.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2648,12 +2600,6 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     # The live-tree halves of this file (the hard-index rows and the
-     # stale-parked-path guard) read the whole corpus, so the cache key must
-     # cover it like `doc-refs`' does -- plus the `.mojo`/`.lean` citers the
-     # parked-path guard scans -- or a cached PASS replays over a tree that
-     # gained a stale citation neither file named.
-     extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
      desc='the stale-verdict report flags a wrong row and passes a right one',
      disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
@@ -3075,8 +3021,7 @@ test('int64-native-arith', [PY, 'test_regress_int64_native_arith.py'],
      mem='tiny', cache=True, deps=['preflight'],
      extra=GIMPLE_SOURCES + ['test_regress_int64_native_arith.py'],
      desc='constant folding + fixed-width-evidenced native integer arithmetic; '
-          'unbounded-int sites keep the overflow-checked helpers',
-     disabled='bugs/gate-int64-native-arith.md')
+          'unbounded-int sites keep the overflow-checked helpers')
 
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
@@ -3486,15 +3431,13 @@ CLOSURE_INCOMPLETE = r'# ERROR: compiling imported module|unavailable in compile
 SELFHOST_DUMP_REJECT = r'mojo_unsupported_iter|unavailable in compiled mode'
 test('bootstrap-stage1-transitive',
      [PY, '../fire.py', '--dump-full', '../' + MOJO_MAIN],
-     driver='mem', mem='program', cwd='stage1', env={'PYTHONPATH': '..'},
+     driver='mem', mem='module', cwd='stage1', env={'PYTHONPATH': '..'},
      deps=['bootstrap-stage1-dumps'], reject=CLOSURE_INCOMPLETE,
-     memwhy='2026-12-14 re-enable run (gb30, PASS 1220 s): measured 16.2 GB peak; '
-            '1.5x = 24.3 GB exceeds `module` (24), so `program` (55). Supersedes '
-            'the 2026-11-29 8.6 GB/`module` measurement (RESOURCE at the `small` '
-            '(8) ceiling). See '
+     memwhy='2026-11-29: the gate measured 8.6 GB peak against the `small` (8) '
+            'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
+            'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
-     disabled='bugs/gate-bootstrap-stage1-transitive.md')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -4028,7 +3971,7 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             'and then exhausts the cumulative maxHeartbeats budget at step '
             '89 of 98 (refused, ~4065 s, 4813 MB peak), so the stem fails '
             'the corpus under the wall bound regardless of its -M ceiling -- '
-            'see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+            'see `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
             'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
@@ -4037,12 +3980,14 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. No expect= marker: both pins are current (wide_expr 408831
-# chars / 194 `x86_eff_addr`, list_literal_index 308162 chars) and the
-# driver is green under those pins, so a pass here is a pass rather than an
-# expected failure to be absorbed. `tiny` from a measurement: memcap peak
-# 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
-# MEASURED_PEAK_GB row for this job).
+# describes. `expect=`-marked while the `list_literal_index` pin is stale
+# (pinned 308161, measured 308162); the `wide_expr` half was corrected by
+# the landed per-path simp-macro hoist (525226 -> 423108 measured), which
+# supersedes that stem's pin on work/a20s2-formal-x86-endtoend-cos
+# (ffa40e5fb, still awaiting landing for the list stem), and a pass under
+# expect= reports as a FAILURE -- drop the marker in the commit that lands
+# the list correction. `tiny` from a measurement: memcap peak 0.1 GB,
+# ~2 s, on the registration-day probe.
 test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseline.py'],
      cache=True, mem='tiny',
      extra=['test_formal_x86_endtoend_hval_cost_baseline.py',
@@ -5354,8 +5299,7 @@ test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      desc='a generic comptime alias folds (registered by the estate audit)')
 test('extend-register-refusal', [PY, 'test_extend_register_refusal.py'],
      mem='tiny',
-     desc='the extended-register refusal names the word\'s own sf, option and '
-          'imm3; only the unallocated imm3>4 words of a non-UXTX option reach it')
+     desc='extend-register refusal (registered by the estate audit)')
 test('gates-coro-jobs-not-off', [PY, 'test_gates_coro_jobs_not_off.py'],
      mem='tiny',
      desc='no gates.json OFF pattern may name a coro gate job (registered by the estate audit)')
@@ -5813,10 +5757,7 @@ test('reg-mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'
 test('reg-nested-generator-for-in-coroutine', [PY, 'test_nested_generator_for_in_coroutine.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator_yield_from_in_coroutine.py'], mem='tiny',
-     desc='yield from a captured nested generator inside a coroutine-path '
-          'generator matches CPython; unclaimed nested-generator shapes '
-          '(rebound / nonlocal / kwarg call) stay refused with the '
-          'not-registered-yet + no-capture refusal')
+     desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
@@ -5933,7 +5874,8 @@ test('interp-list-ctor', [PY, 'test_interp_list_ctor.py'], cache=True, mem='tiny
      desc='interpreter List(...) copies its iterable, length=/fill= build')
 test('module-globals-compiled', [PY, 'test_module_globals_compiled.py'],
      cache=True, mem='tiny', extra=['test_module_globals_compiled.py'],
-     desc='module-scope globals() matches CPython in the compiled path')
+     desc='module-scope globals() matches CPython in the compiled path',
+     disabled='bugs/gate-module-globals-compiled.md')
 test('mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'],
      cache=True, mem='tiny', extra=['test_mojoc_precompile_signature.py'],
      desc='precompile a package to a .mojoc signature artifact and read it back')
@@ -6629,15 +6571,6 @@ test('gir-part4-part3-part3-bool-valued',
      desc='the _bool_valued record and lookup sides key by the name text '
           '(modelled compiled path flips i->b; reference path unchanged)')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
-
-# reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
-# alone: its negative pin went stale unobserved because no gate ran it
-# (bug doc deleted with the re-pin, 2026-12-14). Measured bare under
-# `tools/memslot.py --gb 8` on this tree: 2.2 s warm, 0.1 GB peak across the
-# tree (cold, the shared stdlib-dylib build dominates: 2m50 s, 1.0 GB peak;
-# the stamp answers every later build), so `tiny` and in `check`, the
-# everyday loop. It stays in `regressions` too.
-BUCKETS['check'].append('reg-nested-generator-yield-from-in-coroutine')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

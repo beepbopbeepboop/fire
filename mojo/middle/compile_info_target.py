@@ -168,18 +168,19 @@ def _assert_message(stmt):
     return msg.value if isinstance(msg, N.StringLiteral) else None
 
 
-def _nvidia_compile_info_wanted(stmts):
-    """`(wanted, kernels)`: the module-level kernel names a
-    `compile_info[kern, ..., target=<NVIDIA descriptor>]` anywhere in the
-    module names, and the module's own `{name: FunctionDef}` table those
-    names resolve against. One computation for both consumers -- the
-    refusals below and :func:`nvidia_compile_info_kernels` -- so the two
-    can never disagree about which kernels an NVIDIA compile request
-    names."""
+def nvidia_compile_info_refusals(stmts):
+    """The refusals for every kernel the module compiles for an NVIDIA target,
+    as a list of `(kernel_name, line, col, text)` sorted by kernel name and then
+    by position. `text` is `constraint failed: <message>` (or `constraint
+    failed` when the assert carries no literal message).
+
+    A kernel is one a `compile_info[kern, ..., target=<NVIDIA descriptor>]`
+    anywhere in the module names, and is resolved to a module-level `def`. Only
+    the kernel body's top-level `comptime assert` statements are evaluated."""
     imported = _descriptor_imports(stmts)
-    kernels = {st.name: st for st in stmts if isinstance(st, N.FunctionDef)}
     if not imported:
-        return set(), kernels
+        return []
+    kernels = {st.name: st for st in stmts if isinstance(st, N.FunctionDef)}
     wanted = set()
     for node in _walk(stmts):
         if not isinstance(node, N.SubscriptExpr):
@@ -199,35 +200,6 @@ def _nvidia_compile_info_wanted(stmts):
         name = _kernel_name(pairs)
         if name is not None and name in kernels:
             wanted.add(name)
-    return wanted, kernels
-
-
-def nvidia_compile_info_kernels(stmts):
-    """The names of the module-level kernels a
-    `compile_info[kern, ..., target=<NVIDIA descriptor>]` names -- the same
-    set :func:`nvidia_compile_info_refusals` evaluates asserts for, good
-    kernels included. The NVIDIA cross-compile path (`fire.py build --emit
-    asm --target-accelerator nvidia:...`) routes exactly these to PTX
-    emission: naming a kernel in a `compile_info` NVIDIA request IS the
-    request to compile it for that target (the
-    `compile_offload_bundle_order.mojo` shape), whether or not `@gpu` or a
-    registrar also names it. Target-specific by construction -- it reads
-    the descriptor's vendor -- so it lives here rather than in the
-    target-agnostic `device_select.classify_functions`."""
-    wanted, _kernels = _nvidia_compile_info_wanted(stmts)
-    return wanted
-
-
-def nvidia_compile_info_refusals(stmts):
-    """The refusals for every kernel the module compiles for an NVIDIA target,
-    as a list of `(kernel_name, line, col, text)` sorted by kernel name and then
-    by position. `text` is `constraint failed: <message>` (or `constraint
-    failed` when the assert carries no literal message).
-
-    A kernel is one a `compile_info[kern, ..., target=<NVIDIA descriptor>]`
-    anywhere in the module names, and is resolved to a module-level `def`. Only
-    the kernel body's top-level `comptime assert` statements are evaluated."""
-    wanted, kernels = _nvidia_compile_info_wanted(stmts)
     out = []
     for name in sorted(wanted):
         for st in kernels[name].body:

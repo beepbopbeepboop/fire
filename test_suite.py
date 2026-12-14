@@ -3037,14 +3037,10 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # and myinterpreter.py items still fail in the compiled binary; the
     # a20bv eligibility-refusal/companion mechanism composes with the
     # dyn-call construction -- see part5-part2 Status).
-    # `gimple` leaves it the same way on 2026-12-14 (a20n385): the suite
-    # job and a direct test_gimple.py run are both green (501 passed,
-    # 0 failed), its gate doc deleted with the re-enable, so the census
-    # is ten.
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
+        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled: the real registry has no job that is not run',
@@ -3264,12 +3260,10 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # `bootstrap-stage1-transitive` leaves it the same way on 2026-12-13
     # (eleven names): the stage1 closure is stub-free and its gate doc is
     # deleted with the re-enable (see the `disabled:` census above).
-    # `gimple` leaves it the same way on 2026-12-14 (a20n385, ten names):
-    # test_gimple.py green 501/0, gate doc deleted with the re-enable.
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
+        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled markers: the state the section is written for is stated, '
@@ -5588,7 +5582,7 @@ UNREGISTERED = {
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
     # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/focus/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
+    # bugs/xhard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
     # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
     # parameter, the bare-statement twin's expansion, and module-scope tuple
     # facts. Each is red on exactly its part's shapes today, so none can be a
@@ -5647,17 +5641,10 @@ UNREGISTERED = {
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_explicit_kw_beside_spread.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_duplicate_binding.py': (
-        'A compiled-path pin of the `**`-spread binder\'s collision rule: '
-        'a spread key colliding with a positional or an explicit keyword '
-        'raises CPython\'s multiple-values TypeError on CPython, '
-        '`fire.py run` and `fire.py --jit`. Run by hand '
-        '(`python3 test_dict_spread_duplicate_binding.py`); no gate bucket.'),
     'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_nonstring_keys.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_multi_missing_required.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_nested_closure.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
     'test_elaborate_arch_plumb.py': _STANDALONE_TEST_REASON,
     'test_elf_arches.py': _STANDALONE_TEST_REASON,
@@ -5749,7 +5736,6 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part1_part2_part4.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2_part2.py': _GIR_WORKLIST_PART_REASON,
@@ -5776,7 +5762,6 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part7_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_stmt_dstar.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7_hasvararg.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8_part2.py': _GIR_WORKLIST_PART_REASON,

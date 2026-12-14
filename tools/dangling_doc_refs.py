@@ -152,14 +152,9 @@ def existing_docs(root=None):
     return out
 
 
-def candidates(suffixes=SUFFIXES):
+def candidates():
     """Every `.md`/`.py` in the repo that could cite a doc, as root-relative
     paths, with the derived directories dropped.
-
-    `suffixes` widens the tracked set for a caller whose question includes
-    files the dangling walk does not scan (the parked-path guard's `.mojo`
-    and `.lean` citers, `stale_parked_citations`); the default keeps every
-    existing caller's corpus identical.
 
     TRACKED files, which is `git ls-files` rather than a directory walk, and the
     reason is portability of the ratchet below. This tree is worked in from
@@ -208,7 +203,7 @@ def candidates(suffixes=SUFFIXES):
             # `git add`ed) is listed once per index stage, and a file is one
             # citer however the index describes it — see the regression test
             # `UnmergedPathIsCandidateOnce`.
-            names = {n for n in ls.stdout.split('\0') if n.endswith(suffixes)}
+            names = {n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)}
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
                     and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
@@ -228,7 +223,7 @@ def candidates(suffixes=SUFFIXES):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d))
         for name in sorted(filenames):
-            if name.endswith(suffixes):
+            if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 rel = rel.replace(os.sep, '/')
                 if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS \
@@ -533,88 +528,6 @@ FIXTURE_EXEMPTS = frozenset({'tools/test_swarm_rescue.py'})
 # `test_dangling_doc_refs.py` pins both halves, so removing the prefix
 # fails there rather than silently re-reddening the ratchet.
 PARKED_CITER_PREFIX = 'bugs/xhard/'
-
-# A citation AT a doc's parked path, and the citers the parked-path guard
-# scans. `REF` extracts this spelling as part of the generic `bugs/` class,
-# but the question here is a different one (see `stale_parked_citations`), so
-# it gets its own regex rather than a substring test over `REF`'s matches.
-PARKED_REF = re.compile(r'bugs/xhard/([A-Za-z0-9_][A-Za-z0-9_./+:-]*\.md)')
-
-# `SUFFIXES` plus the compiled-source comment languages. The dangling walk's
-# `.md`/`.py` set is what `--ratchet` bounds, and widening IT would re-ceiling
-# the corpus; this guard's question ("did a citer survive a resume?") is
-# asked of every file that carries prose pointers, which includes the
-# docstring/comment prose of `.mojo` and `.lean` sources. Measured
-# 2026-12-14: the one live stale parked-path citation in the tracked tree
-# sat in a formal hostmod `.mojo`, invisible to `find()` for exactly this
-# reason.
-PARKED_GUARD_SUFFIXES = SUFFIXES + ('.mojo', '.lean')
-
-
-def stale_parked_citations(root=None, citers=None, have=None,
-                           suffixes=PARKED_GUARD_SUFFIXES):
-    """[(citer, lineno, cited_name, live_path)] — a live file citing a doc at
-    its PARKED path when that doc is no longer parked.
-
-    A doc is parked by moving it under `bugs/xhard/` and resumes by moving
-    back to a class directory; a hand move rewrites no citer on the way back
-    (`tools/swarm.py`'s `apply_moves` rewrites citers for ITS moves but
-    excludes parked docs from its candidates). The sanctioned resume is
-    `tools/control.py unpark`, which delegates to `tools/swarm.py`'s
-    `unpark_doc` (move, live-citer rewrite and hard-index sync in one
-    commit, classified by this very function against the simulated
-    post-move tree); this guard is what catches a resume that bypassed it,
-    so a hand resume leaves every parked-path citation pointing at a file
-    that is no longer there until its citers are retargeted here. For a `.md`/`.py` citer `--ratchet`
-    also goes red on that (the citation becomes dangling); for a `.mojo` or
-    `.lean` citer `find()` never scans the file at all, which is where the
-    measured live case sat.
-
-    Three classifications, and only the third is reported:
-
-    - the cited path still exists (the doc is still parked): fine — dozens
-      of live files legitimately cite parked docs this way;
-    - the name exists NOWHERE under `bugs/`: a deleted-doc citation, which
-      is `find()`'s case and the ratchet's ledger, not this guard's — this
-      guard answers only "the doc resumed and the citer did not";
-    - the name exists under `bugs/` but NOT at the parked path: stale. The
-      live path is reported so the fix is a retarget, not a search.
-
-    Parked records themselves are not citers (`PARKED_CITER_PREFIX`, pruned
-    in `candidates()` and again here for an explicitly passed `citers`):
-    they are frozen snapshots and re-enter the walk only by resuming.
-
-    `root` defaults to this tree and must be the tree `citers` was drawn
-    from; with the default `citers`, that is `candidates(suffixes)` against
-    the module `ROOT`. The guard's gate half is
-    `test_dangling_doc_refs.StaleParkedPathCitations`, which fails on any
-    row this returns for the live tree.
-    """
-    root = ROOT if root is None else root
-    have = existing_docs(root) if have is None else have
-    if citers is None:
-        citers = candidates(suffixes)
-    by_name = {}
-    for path in have:
-        by_name.setdefault(path.rsplit('/', 1)[-1], []).append(path)
-    out = []
-    for rel in citers:
-        if rel.startswith(PARKED_CITER_PREFIX):
-            continue                        # a frozen parked record, not a live citer
-        try:
-            text = open(os.path.join(root, rel), encoding='utf-8',
-                        errors='replace').read()
-        except OSError:
-            continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            for name in PARKED_REF.findall(line):
-                if 'bugs/xhard/' + name in have:
-                    continue                # still parked: the citation resolves
-                live = by_name.get(name.rsplit('/', 1)[-1])
-                if not live:
-                    continue                # nowhere: `find()`'s gone-doc case
-                out.append((rel, lineno, name, sorted(live)[0]))
-    return sorted(out)
 
 
 def load_baseline(key: str = 'BASELINE'):

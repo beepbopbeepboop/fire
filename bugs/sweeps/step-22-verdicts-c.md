@@ -1,0 +1,218 @@
+# step-22 verdicts (chunk c)
+
+| # | file | verdict | message (first 100 chars) | reason / fix | commit |
+|---|------|---------|---------------------------|-------------|--------|
+| 23 | test_relaxed_imports.mojo | T | '+' on two strings is refused on this path. A string here is a bare `char *`, so `+` is integer arit | string `+` has no buffer on this path; the file concatenates strings (cmd: fire.py build --formal --no-prove, same message as the sweep) |  |
+| 24 | tmpe7tqx39y.mojo | T | main: os.O_RDWR reads 'O_RDWR' out of the imported module `os`, and a module is not a value this pat | `os.O_RDWR`/`O_CREAT` are deliberately absent from `formal/hostmods/os/__init__.mojo` (documented NOT PROVIDED, step 23d): no writable-descriptor producer exists, so the flags would be unreachable stubs |  |
+| 25 | tools/test_swarm_class_refresh.py | T | parse error: /Users/mrs/net/chatgpt/claude/mojo-reference2/tools/test_swarm_class_refresh.py:106:61: | not Mojo source (a Python file swept as Mojo; the parse error is at a Python annotation) |  |
+| 26 | unescape_c.py | M | __module_body__: sys.stdin reads 'stdin' out of the imported module `sys`, and a module is not a val | message fixed: it cited a deleted doc followed by twelve repeated `(deleted)` tags (a doc rewriter's leftover); collapsed to one tag in the producers (`formal/model/calls.py`, `module.py`, `frames.py`, `build.py`, `macho_linker.py`) and in the tests that quote it; `sys.stdin` itself is a true limit (`sys` deliberately does not declare `stdin`, its hostmod docstring says why) | 0efcafd25 |
+| 27 | ../new-modular/Mojo/stdlib/std/algorithm/backend/tile.mojo | C | tile: 'tile_size_list' has no home: this module declares no module-level name by that spelling, and  | `comptime for tile_size in tile_size_list` (line 79) iterates a comptime `List[Int]` struct parameter; the path binds no comptime parameter values. Needs comptime-parameter iteration. Size L |  |
+| 28 | ../new-modular/Mojo/stdlib/std/benchmark/compiler.mojo | T | inlined_assembly['', NoneType, 'r,~{memory}', True] is a subscript whose index is a tuple. A value h | `inlined_assembly[...]` is MLIR inline assembly spelled as a tuple-index subscript; there is no MLIR on this path |  |
+| 29 | ../new-modular/Mojo/stdlib/std/benchmark/quick_bench.mojo | C | QuickBench.run: `keep` is called, and it is imported from `.compiler`, so the call has to bind a sym | bare call `keep(x)` where `keep[T: AnyType, origin: Origin, //](ref[origin] value: T)` (compiler.mojo:29) needs `T` AND an origin parameter inferred from a `ref` argument; 16d infers only declared types, not origins. Needs origin inference. Size M |  |
+| 30 | ../new-modular/Mojo/stdlib/std/builtin/builtin_slice.mojo | T | Slice.write_to: `FormatStruct` is called, and it is imported from `std.format._utils`, so the call h | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: an existential, never bound (16e Q2, B1); true until the caller is monomorphised |  |
+| 31 | ../new-modular/Mojo/stdlib/std/builtin/_format_float.mojo | C | _write_float: `isnan` is called, and it is imported from `std.utils.numerics`, so the call has to bi | bare call `isnan(x)` to a generic in `std.utils.numerics` (numerics.mojo:531) from a context whose argument type is not written; needs the caller's value type (16d reads declared types only). Size M |  |
+| 32 | ../new-modular/Mojo/stdlib/std/builtin/len.mojo | T | a `...` stands where this path needs instructions to emit, and there are none: a formal image is a c | `len.mojo` declares functions whose body is `...` (the language's no-implementation marker); a formal image needs bodies, and the message says it is refused whether or not it is called |  |
+| 33 | ../new-modular/Mojo/stdlib/std/builtin/none.mojo | C | writer.write_string() is a method on a Writer — a multi-field struct, so on this path the receiver i | `writer.write_string()` where `writer` is a multi-field `Writer` struct passed by reference: the by-reference frame receiver work (steps 18a-d). Size L |  |
+
+T=6 M=1 S=0 C=4
+
+## 2026-12-13: re-measured on current master; row 27's sweep classification fixed (partial)
+
+Lane `a20n04-step-22-verdicts-c` re-ran every row that still exists on this
+tree (branch `work/a20n04-step-22-verdicts-c`). All seven stdlib rows
+(27–33) still refuse with the documented reasons, now in expanded wording;
+rows 23–26 were re-checked with minimal repros:
+
+- **23 (`test_relaxed_imports.mojo`, T — unchanged in substance).** The file
+  itself no longer exists. A literal `"a" + "b"` now folds and runs (`ab`),
+  but variable + variable still refuses with the row's message ("`+` on two
+  strings is refused on this path… `LENGTH_DEPENDENT_METHODS`"): runtime
+  concatenation needs a buffer sized by both operands and this path has no
+  heap for one. True limit; the fix is the string-buffer programme, not a
+  row-local change.
+- **24 (`tmpe7tqx39y.mojo`, T — unchanged, by design).** `os.O_RDWR` is still
+  refused ("'O_RDWR' is imported from `os`, and it is a module-level name of
+  another module"), and it is still deliberately absent from
+  `formal/hostmods/os/__init__.mojo` (the NOT PROVIDED table: no writable
+  descriptor producer exists, so the flags would be unreachable stubs).
+- **25 (`tools/test_swarm_class_refresh.py`, T — message changed, verdict
+  stands).** No longer a parse error at an annotation: `fire.py build
+  --formal` now refuses it as a host-import case (`control` is not a stdlib
+  or sibling module from the sweep's root; `unittest` requires a host
+  process). It is a Python orchestration test, not a formal target; the
+  sweep premise question recorded in chunk a applies to the wording, not
+  to this row's disposition.
+- **26 (`unescape_c.py`, M — now passes).** The message fix landed in
+  `0efcafd25`. The file has since been adapted to the path it claimed not
+  to support: it calls `sys.stdin_get()` and the `sys.stdin.read()` line is
+  commented out, so `tools/formal_sweep.py` on `unescape_c.py` reports PASS
+  (1/1, 2026-12-13). `sys.stdin` itself remains a true limit, as the row
+  already said.
+- **28, 30, 32 (T — unchanged).** `inlined_assembly[...]` tuple subscript
+  (MLIR inline asm; no MLIR on this path), `FormatStruct(writer, …)` with an
+  existential `Some[Writer]` receiver, and `len.mojo`'s `...` bodies all
+  still refuse with the documented messages.
+- **29, 31 (C, size M — unchanged).** Both are the bare-call-to-a-template
+  gap the messages themselves now name (the bare-call-to-a-template
+  inference doc those messages cite):
+  `keep(x)` needs an `Origin` inferred for `ref[origin]` (`compiler.mojo:29`
+  `keep[T: AnyType, origin: Origin, //]`), and `isnan(value)` needs
+  `dtype`/`width` read off `value: Scalar[dtype]` (`numerics.mojo:531`
+  `isnan[dtype, width](val: SIMD[dtype, width])`, called at
+  `_format_float.mojo:130`). The inference reads declared types only; that
+  is the shared programme both rows wait on, not two row-local fixes.
+- **33 (C, size L — unchanged).** `writer.write_string("None")`
+  (`none.mojo:54`) on a multi-field `Writer` passed by reference is still
+  refused: the by-reference frame-receiver work.
+
+### What landed for row 27 (the tile row, C size L)
+
+Row 27's own gap is unchanged — `comptime for tile_size in tile_size_list`
+(`tile.mojo:79`) iterates a comptime parameter list
+(`*tile_size_list: Int` on `tile(...)`), and this path binds no comptime
+parameter values, so the name has no home. That needs comptime-parameter
+iteration; it is a programme, not this round's fix.
+
+What this round fixed is the sweep's handling of that refusal, which the
+2026-12-13 re-sweep caught directly: `tile: 'tile_size_list' has no home: …`
+fell to **"other refusal"** with a LOUD unclassified-shape finding, because
+`tools/formal_sweep_causes.py` had a cause row keyed on `has no home` and
+`tools/formal_sweep.py`'s `_REFUSAL_FAMILIES` had no family row — both
+tables must name a shape (the export-rule row's 2026-10-05 lesson). Landed:
+
+- `tools/formal_sweep.py`: family row `("has no home", "a name has no home
+  on this path")`, placed after the module-global-storage row. The label
+  is deliberately neutral about what the unplaced name is (the causes
+  table's reason: the printed line does not carry it, so `DType.bool` and
+  tile's parameter list are one shape here and different causes there).
+- `test_refusal_taxonomy.py`: a SAMPLES entry for the new family, built
+  from `formal/model/module.py::unresolved_name_refusal` (not hand-copied),
+  so a reword of the producer empties the sample and fails loudly.
+
+Verification: `test_refusal_taxonomy.py` (the taxonomy pin for both
+tables); a re-sweep of `tile.mojo` shows it filed under the new family with
+no LOUD other-refusal finding for its shape; `test_formal_sweep.py` for the
+sweep's own classifiers.
+
+### Remaining, in order
+
+1. Rows 29 + 31 together: the bare-template-call inference programme
+   (origin inference for 29; `Scalar[dtype]`-style comptime-parameter
+   inference for 31) — one fix in the demand/inference pipeline, two rows
+   and the 123-file census the messages cite move with it.
+2. Row 27: comptime-parameter iteration — bind `*tile_size_list`-style
+   variadic comptime parameters so `comptime for` over them unrolls.
+3. Row 33: by-reference frame receivers for multi-field structs.
+4. Rows 23, 24, 25, 28, 30, 32 are true limits as documented; they close
+   only with their named programmes (string buffer, writable descriptors,
+   MLIR, existential monomorphisation, `...` bodies). Proving test for
+   each: `python3 tools/formal_sweep.py <file>` reporting `pass`, plus the
+   row's minimal repro building and running under `fire.py build --formal`.
+
+## 2026-12-13 (round 2): row 31's inference reader fixed; rows 29/31 end-to-end measured as two named programme steps (partial)
+
+Lane `a20n187-step-22-verdicts-c` (branch
+`work/a20n187-step-22-verdicts-c`, base `1c1b478ff`). All seven stdlib rows
+(27–33) were re-swept on current master before any change: all seven still
+refuse CODEGEN with the documented reasons, every shape classified (no
+"other refusal" finding).
+
+### What landed (row 31, the `_format_float`/`isnan` row — inference half)
+
+The bare-call inference reader never believed its own message for the isnan
+shape. In `formal/monomorph.py::_bind_from_annotations`, the `SIMD[dtype,
+width]` parameter branch bound the element parameter to the argument's
+WHOLE annotation and the width to `1` unconditionally, measured:
+
+- `x: Scalar[DType.float32]` → `('Scalar[DType.float32]', '1')`
+- `x: SIMD[DType.float32, 4]` → `('SIMD[DType.float32,4]', '1')`
+
+— tuples `instantiate` could only refuse, so a concrete declared argument
+inferred nothing. And for the generic caller (`value: Scalar[dtype]`),
+`_inferred_binding_ok` rejected only the exact spelling, so
+`('Scalar[dtype]', '1')` slipped past the enclosing-parameter guard and
+died inside `instantiate` for the wrong reason.
+
+Fix, all in `formal/monomorph.py`: the SIMD branch now decomposes the
+argument's own `Scalar[X]`/`SIMD[X, w]` annotation (element → element
+parameter, width → width parameter, `1` for a Scalar; a non-SIMD/Scalar
+annotation binds nothing here), a `Scalar[tp]` parameter annotation
+decomposes the same way, and `_inferred_binding_ok` rejects any binding
+that contains an enclosing parameter as a word (`Scalar[dtype]`) or a
+`Self.` anywhere in the spelling. Measured after: concrete
+`Scalar[DType.float32]` → `('DType.float32', '1')`, concrete
+`SIMD[DType.float32, 4]` → `('DType.float32', '4')`, generic
+`Scalar[dtype]` and `SIMD[dtype, w]` → `None` (correctly).
+
+Pins (`test_formal_monomorph.py`, both registered): the unit pin above
+(`test_a_bare_call_to_a_simd_template_binds_the_element_dtype`) and a
+decision-level build-and-run of the same inference branch through a
+TYPE-parameter SIMD template (`test_a_bare_simd_template_call_builds_and_runs`,
+both architectures, CPython differential).
+
+Verification: the two new pins plus six neighbouring bare-call cases PASS;
+`test_formal_monomorph.py` in full: PASS=73 FAIL=3, and all three failures
+(a package re-export demand, the non-conforming-struct refusal wording, a
+constants-only module) reproduce identically on a clean tree at base
+`1c1b478ff` — pre-existing, not this change. `test_refusal_taxonomy.py`:
+366/366. Re-sweep of rows 29/31/33 after the fix: unchanged CODEGEN
+refusals, no regression against the sweep baseline, no other-refusal
+shape. No compiled-path file was touched (`formal/monomorph.py` is
+formal-path tooling; `gimple_codegen.py`'s `monomorphize` is a different
+module), so no stdlib compile is owed for this slice.
+
+### Why row 31's file still refuses (measured; the remaining programme)
+
+Two independent reasons, both now pinned rather than conjectured:
+
+1. `_write_float` is itself generic: `value: Scalar[dtype]` where `dtype`
+   is `_write_float`'s own parameter. Inference correctly returns `None`;
+   the file needs a concrete instantiation of `_write_float` from a caller.
+2. `isnan[dtype: DType, width: Int, //]` (`numerics.mojo:531`) has
+   comptime-VALUE parameters. `instantiate` refuses a bare-literal argument
+   (the inferred width `1`) for a FUNCTION template as a boundary-symbol
+   demand, by design: the local machinery
+   (`mojo/middle/comptime.specialization_args`) owns the BRACKETED call.
+   Measured: `instantiate(..., ('DType.float32', '1'))` raises that
+   refusal and `demands(...)` for a bare `probe_nan(x)` is `{}`. So even
+   the concrete case needs the rewrite step: when inference succeeds but
+   `instantiate` refuses as a comptime specialization, rewrite the call
+   to the bracketed spelling (`probe_nan[DType.float32, 1](x)`) in
+   `rewrite_instantiation_uses`'s bare-call arm and let the specialization
+   machinery bind it. Proving test when built: the value-parameter
+   `probe_nan` shape above builds and runs bare, the explicit-bracket form
+   is unchanged, and the generic caller (`Scalar[dtype]`) still refuses.
+
+### Row 29 (`keep`), measured for the same programme
+
+`infer_bare_call` for `keep` with a concrete `x: Int` still returns `None`:
+the `origin` parameter of `keep[T: AnyType, origin: Origin, //]` has no
+source in declared types. At the real site it is worse: in
+`quick_bench.mojo` `x = func()` where `func: def() thin -> T_out` — `T`
+itself is the enclosing `run` template's parameter, read through a
+function-typed parameter this reader does not dereference. First bounded
+step when this programme resumes: a concrete-caller pin
+(`var x: Int = 3; keep(x)` in `main`) deciding the origin spelling for an
+owned local, then the function-typed-parameter return-type read, then the
+bracket rewrite above (keep is also a value-parameterised function
+template in its second parameter).
+
+### Rows 27 and 33, re-measured
+
+Row 27 unchanged: `tile_size_list` still has no home; comptime-parameter
+iteration remains the named programme. Row 33 unchanged, with the producer
+now named: the refusal is the writer-method table in
+`formal/model/methods.py` (the `write_string` row), and `none.mojo` stacks
+two gaps — `mut writer: Some[Writer]` is an existential AND a by-reference
+multi-field receiver (steps 18a–d) — so neither half alone closes it.
+
+### Remaining, in order
+
+1. The bracket rewrite for value-parameter function templates (above):
+   completes row 31's concrete case and is the landing step row 29 also
+   needs. Inference for both is now correct where a concrete declared type
+   exists.
+2. Origin inference + function-typed-parameter return reading for row 29.
+3. Row 27: comptime-parameter iteration.
+4. Row 33: by-reference frame receivers, then existential monomorphisation.
+5. Rows 23, 24, 25, 28, 30, 32: true limits as before.

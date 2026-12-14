@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """GIR self-host worklist part 8: `*extra` must not be padded with a zero.
 
-Done-when test for the `*extra` slot padded with 0 bug (GIR self-host worklist
-part 8; closed 2026-12-14, a20n421 lane, on a from-tree gb30 build whose probe
-verdict for params/30 was `identical`). It needs a self-hosted
+Done-when test from bugs/hard/GIR_selfhost_worklist-part8.md. It needs a self-hosted
 binary, which is a ~15 minute, ~10 GB build, so it is deliberately NOT registered
 in tools/suite.py and is run by the integrator with the build's directory:
 
