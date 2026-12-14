@@ -13661,7 +13661,12 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # The SUBSET of each callee's boxed parameters that is boxed because the
     # body only asks the value's KIND (`param_kind_test_names`): an int
     # argument for one of these must become a kind-'v' box even when it is 0,
-    # which `box_word_value`'s default int arm leaves bare (funcs/17).
+    # which `box_word_value`'s default int arm leaves bare (funcs/17). An
+    # integer-default parameter the body validates with `isinstance(p, int)`
+    # (`param_default_int_tested_names`, `lineno=0`) joins the subset for
+    # the same reason at its call sites -- explicit int argument and omitted
+    # default pad alike -- while still being read as a VALUE in the body
+    # through the tagged-word machinery.
     self._param_kind_names: dict[str, set] = {}
     self._method_param_names: dict[str, list] = {}
     self._full_param_names: dict[str, list] = {}
@@ -13731,7 +13736,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     for s, _fs_pb in _pb_free:
         _fk_pb = _as_str(s.name)
         self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
-            self, _fs_pb)
+            self, _fs_pb) | ginf.param_default_int_tested_names(
+            self, _fs_pb, _fk_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
         ginf.record_none_defaults(self, _fk_pb, _fs_pb,
@@ -13745,7 +13751,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._param_box_names[_pbk] = ginf.param_boxed_names(
                     self, _pm_pb, _pbk)
                 self._param_kind_names[_pbk] = ginf.param_kind_test_names(
-                    self, _pm_pb)
+                    self, _pm_pb) | ginf.param_default_int_tested_names(
+                    self, _pm_pb, _pbk)
                 # The positional parameter names a CALL of this method binds
                 # (the receiver excluded), for `_box_param_call_args`. A method
                 # call has no `_func_param_names` row: that table is the free
@@ -13780,6 +13787,49 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
                 ginf.record_none_defaults(self, _pbk, _pm_pb,
                                           self._param_box_defaults[_pbk])
+    # Re-apply the int-default kind-tested rows for IMPORTED callees already
+    # registered (`funcs_shared.register_imported_symbol` records them under
+    # the bare from-import name and the module-qualified C symbol alike,
+    # from the definer's parsed FunctionDef): the reset at this function's
+    # head wipes rows an early link-import registration wrote, and a bare
+    # `f(...)` call then padded the bare word where the definer's
+    # `isinstance(p, int)` reads None. `imported_symbols` persists across
+    # both of this function's invocations, so the sweep is idempotent;
+    # scoped to the `fn_node` evidence those registrations carry.
+    for _imp_name, _imp_info in list(
+            (getattr(self, 'imported_symbols', None) or {}).items()):
+        try:
+            _imp_fn = _imp_info.get('fn_node') \
+                if isinstance(_imp_info, dict) else None
+        except Exception:
+            _imp_fn = None
+        if _imp_fn is None:
+            continue
+        try:
+            _imp_tested = ginf.param_default_int_tested_names(
+                self, _imp_fn, _as_str(_imp_name))
+        except Exception:
+            _imp_tested = set()
+        if not _imp_tested:
+            continue
+        self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_tested)
+        self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_tested)
+        self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
+            ginf.param_tagged_defaults(_imp_fn, _imp_tested))
+        # The slot alignment `_box_param_call_args` reads the parameter
+        # NAME from: an imported bare name has no `_func_param_names` row
+        # (the module-qualified symbol gets one in
+        # `register_module_member_value`, during body lowering, after this
+        # pass), so without it every slot's name answers None here and the
+        # pad above never matches. An existing row (this unit's own def of
+        # the same name) wins.
+        _fpn_tbl = getattr(self, '_func_param_names', None)
+        if _fpn_tbl is not None and _as_str(_imp_name) not in _fpn_tbl:
+            _fpn_tbl[_as_str(_imp_name)] = [
+                _as_str(_pn) for _pn, _pt in (_imp_fn.params or [])
+                if not _as_str(_pn).startswith('*')]
     # The DECLARATION half of the same rule, applied to the table every
     # signature reader consults. `funcs_shared._param_ctype` overrides a
     # flagged parameter to the tagged word for its OWN readers, but the

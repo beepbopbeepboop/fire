@@ -2293,6 +2293,100 @@ def param_default_is_bool(func, pname: str) -> bool:
     return isinstance(_d, BoolLiteral)
 
 
+def param_default_is_int(func, pname: str) -> bool:
+    """Is `pname`'s declared default an integer literal (`lineno=0`,
+    `depth=-1`)? A bool literal is not: `BoolLiteral` is its own node, and
+    the bool-default evidence above already owns that shape."""
+    _d = (getattr(func, 'param_defaults', None) or {}).get(_as_str(pname).lstrip('*'))
+    if isinstance(_d, IntLiteral):
+        return True
+    return isinstance(_d, UnaryOp) and _as_str(_d.op) == '-' \
+        and isinstance(getattr(_d, 'operand', None), IntLiteral)
+
+
+def _body_isinstance_tests_int(body, pname: str) -> bool:
+    """Does `body` ask `isinstance(pname, int)` (or a tuple containing
+    `int`) anywhere? The question's answer for the bare word 0 is False
+    (`mojo_isinstance_p`'s int arm: 0 is also the None/NULL word), so a
+    body that validates its parameter this way needs the kind of the word
+    carried by the value itself -- see `param_default_int_tested_names`."""
+    for _n in gimple_exprtypes._walk_ast(list(body or [])):
+        if not isinstance(_n, CallExpr):
+            continue
+        _cn = _as_callexpr_node(_n)
+        if not isinstance(_cn.func, IdentExpr) \
+                or _as_str(_cn.func.name) != 'isinstance':
+            continue
+        _args = list(getattr(_cn, 'args', None) or [])
+        if len(_args) < 2 or not isinstance(_args[0], IdentExpr) \
+                or _as_str(_args[0].name) != _as_str(pname):
+            continue
+        _targ = _args[1]
+        if isinstance(_targ, IdentExpr) and _as_str(_targ.name) == 'int':
+            return True
+        if isinstance(_targ, TupleExpr):
+            for _el in (getattr(_targ, 'elements', None) or []):
+                if isinstance(_el, IdentExpr) and _as_str(_el.name) == 'int':
+                    return True
+    return False
+
+
+def param_default_int_tested_names(gen, func, func_key: str = None) -> set:
+    """UNANNOTATED parameters with an INTEGER-LITERAL default whose body
+    validates them with `isinstance(p, int)` (`_py_warnings.simplefilter`'s
+    `lineno=0`): the tagged-word parameters of
+    `param_default_none_names`' int twin.
+
+    The omitted argument pads the bare word 0, and an explicit `f(0)` passes
+    the same bits -- both read as None to the runtime kind test
+    (`mojo_isinstance_p` answers word-0 False for `int`, deliberately: an
+    absent optional is the commoner bare 0 in an untyped slot), so the
+    definer's own validation raised its TypeError on its own default. The
+    sound fix is the ABI, not a static answer: the parameter holds the
+    tagged word, call sites box an integer argument as a kind-'v' box
+    (`_param_kind_names` membership, `box_word_value`'s `kind_word` arm) and
+    box the omitted default the same way, the body's value reads unbox
+    through the tagged-word machinery, and a wrong-kind argument still
+    arrives boxed by ITS kind -- so `isinstance` keeps answering False for
+    it and the validation still raises, as CPython does.
+
+    Gated like the bool-default source it mirrors: ordinary functions only
+    (a generator/async body's slots belong to the coro ABI), the plain
+    `int64_t` word slot (`_plain_word_slot` -- a slot usage inference typed
+    as a pointer/container keeps that type), and an actual
+    `isinstance(p, int)` in this body: an int default nobody kind-tests
+    keeps its bare word and its arithmetic."""
+    out: set = set()
+    if bool(getattr(func, 'is_generator', False)
+            or getattr(func, 'is_async', False)):
+        return out
+    _key = _as_str(func_key) if func_key is not None else _as_str(
+        getattr(func, 'name', ''))
+    _body = list(getattr(func, 'body', None) or [])
+    if not _body:
+        return out
+    for _p in _as_list(getattr(func, 'params', None) or []):
+        _p = _as_list(_p)
+        _pn = _as_str(_p[0]) if _p else ''
+        if not _pn or _pn.startswith('*'):
+            continue
+        _ann = _p[1] if len(_p) > 1 else None
+        if _ann is not None and not _ann_absent(_ann) \
+                and _as_str(_ann).strip() != 'object':
+            continue
+        if not param_default_is_int(func, _pn):
+            continue
+        if not _body_isinstance_tests_int(_body, _pn):
+            continue
+        try:
+            if not _plain_word_slot(gen, func, _key, _pn):
+                continue
+        except Exception:
+            continue
+        out.add(_pn)
+    return out
+
+
 def _is_bool_or_none_literal(expr) -> bool:
     """A call argument whose value is a bool or None literal: the two kinds
     the `int64_t` word cannot carry (True is 1, None is 0)."""
@@ -2424,9 +2518,13 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
         the bare 0/1 and `str()` of it prints the integer;
       * a call site in the module passes a bool or None LITERAL for it
         (`callsite_tagged_literal_params`): `g(True)` must reach the body
-        as a True, not as the 1 that `str()` would print.
+        as a True, not as the 1 that `str()` would print;
+      * declared an integer literal AND validated with `isinstance(p, int)`
+        (`param_default_int_tested_names`, `lineno=0`): the omitted pad and
+        an explicit `f(0)` are the bare word 0, which the runtime kind test
+        answers as None, so the body's own validation rejected its default.
 
-    The two later sources apply only to ordinary functions: a generator or
+    The later sources apply only to ordinary functions: a generator or
     async def has a coroutine ABI whose slots the coro tables own.
 
     Excluded when the parameter resolved to a declared C type that already has
@@ -2455,8 +2553,16 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     _calls: set = set()
     if _key in _cst:
         _calls = _as_set(_cst[_key])
+    # The int-default kind-tested source (`param_default_int_tested_names`
+    # carries its own plain-slot and ordinary-function gates, so its members
+    # enter directly): computed once per call, shared by its callers in
+    # `param_boxed_names` (through this set) and module_gen's kind table.
+    _int_tested: set = param_default_int_tested_names(gen, func, func_key)
     for _pn in _ann_has:
         if _ann_has[_pn] or _as_str(_pn).startswith('*'):
+            continue
+        if _as_str(_pn) in _int_tested:
+            out.add(_as_str(_pn))
             continue
         _none = param_default_is_none(func, _pn)
         if not _none:

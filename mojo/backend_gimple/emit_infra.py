@@ -13497,7 +13497,17 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                     _bv = gen._call_expr('int64_t', 'mojo_box_none', [])
                     _bt = 'int64_t'
                 else:
-                    _bv, _bt = box_word_value(gen, _pdef, _at, _av)
+                    # A kind-tested integer default (`param_default_int_tested_names`:
+                    # `lineno=0` validated by `isinstance(lineno, int)`) pads a
+                    # kind-'v' box, not `mojo_box_int`'s bare word: box_int hands
+                    # the 0 back unchanged, and the bare 0 is the None word the
+                    # body's kind test must not read it as. The explicit-argument
+                    # arm below already kind-boxes by the same `_param_kind_names`
+                    # membership; the pad was the one arm that did not.
+                    _kind_names = (getattr(gen, '_param_kind_names', None) or {}).get(
+                        _as_str(callee)) or ()
+                    _bv, _bt = box_word_value(gen, _pdef, _at, _av,
+                                              kind_word=(_pn in _kind_names))
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
