@@ -248,7 +248,7 @@ def _plain_target_name(target):
     return None
 
 
-def _target_names(target) -> list:
+def _ts_target_names(target) -> list:
     """Every name a for/comprehension target binds, or None when it is not names or tuples
     of names (the GIR type solver precision fix, 4.2i: nested and starred targets included)."""
     plain = _plain_target_name(target)
@@ -443,7 +443,7 @@ def _assigned_names(stmts: list, out: dict) -> None:
         elif isinstance(st, N.VarDecl):
             _add_ann(out, st.name, st.type_ann)
         elif isinstance(st, N.ForStmt):
-            names = _target_names(st.target)
+            names = _ts_target_names(st.target)
             if names is not None:
                 for n in names:
                     _add_ann(out, n, None)
