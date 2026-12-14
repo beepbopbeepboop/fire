@@ -35,3 +35,47 @@ itself is seconds once the binary exists.
   anything. The chain is the first place to look, and the parameter steps are not the suspects.
 - The parent `test_gir_selfhost_worklist_part9.py` covers `params/21` too. It stays until
   `bugs/GIR_selfhost_worklist-part9-part3.md` also lands.
+
+## Status
+
+- 2026-12-13 (a20n199; branch `work/a20n199-gir-selfhost-worklist-part9-pa`; base
+  `773783934`): reference half fresh green; binary half unrun — blocked by
+  `bugs/CODEGEN_selfhost_build_gcc_failures.md`, whose fix a20n196 owns. No compiler
+  code changed this round (docs-only), so no stdlib/test_gimple verdict is owed.
+  - Ancestor state: master split the old part9-part2 into part1/part2 at `d6de6f11e`;
+    this doc is part2. The part1 ladder test named in the part1 doc
+    (`test_gir_selfhost_worklist_part9_part2_ladder.py`) does not exist yet, and the
+    parent hard doc is still present (it is deleted only when this part lands).
+  - Reference half: `fire.py run` on `funcs/32_recursion_accumulator.py` matches
+    CPython stdout byte-for-byte, both exit 0 with no stderr; two consecutive
+    `fire.py --dump-full` runs of the same program are `cmp`-identical (91,455 bytes).
+    The part1 ladder shapes on the reference path also match CPython (exit codes and
+    stdout): `n % 10`, `n // 10`, `acc.append(n % 10)`, `x = 1`, `print(1)`; and
+    `print(zzz)` exits 1 with `use of unknown declaration 'zzz'` on both.
+  - The named test run without `SELFHOST_OUT` fails naming that variable, as designed:
+    that is the binary half not run, not a reference failure.
+  - One permitted gb30 build attempt from this tree
+    (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <absolute out dir>`)
+    failed: exit 1, peak 18.0 GB, no `mojo_selfhost` produced. First diagnostics are the
+    same family as the CODEGEN gcc doc, sites drifted: `expected expression before '(' token`
+    at `fire_compiler.py:10841,10843,10967,11104` and `myinterpreter.py:9041,9050,9429,9439,9440,9442,12047`;
+    paired `invalid argument to gimple call` at `fire_compiler.py:11241` (x4) and
+    `myinterpreter.py:5266,9043,9052,12048` and `9366` (x4); `gimple_codegen.py:5696-5697`;
+    missing `_clscell_*` members at `myinterpreter.py:1504-1507,2608,2634`. One extra
+    diagnostic was first in this run's log: `__mgco_contextlib__run_word_Awaiter` not
+    declared, in the generated `link_inline_module.cpp:374` — for a20n196 to confirm as
+    same family or a new site; not bisected here (single-attempt scope spent).
+  - Exact next steps once a20n196 lands, in order: (1) build a fresh from-tree binary
+    with the gb30 memslot command above into a new absolute out dir (never a
+    sibling/CAS binary); (2) part1 first — add the part2 ladder test per the part1
+    doc's Done-when (same `SELFHOST_OUT` pattern as the funcs32 test), run the ladder
+    twice, and run the four-pair `chain` (digits:acc, flatten:acc, flatten:items,
+    sum_to:acc) all identical; (3) then this part —
+    `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_funcs32`
+    passes, `probe` on funcs/32 reports `identical`, `chain <dir> digits:acc` shows all
+    four steps equal; (4) delete this doc and the parent hard doc in the same commit and
+    run `python3 tools/dangling_doc_refs.py --ratchet`. Resolve before that commit the
+    doc's own contradiction: Goal says the parent test is removed with this part, Notes
+    say it stays until part3 lands — Notes also say it still covers `params/21`, so keep
+    the test file until part3 unless the landing round decides otherwise explicitly.
+  - Not run, by lane scope: gate / bootstrap / native / full check.

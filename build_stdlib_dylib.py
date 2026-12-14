@@ -2367,10 +2367,32 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
+        # The CPython companions (`CPYTHON_DYLIB_MODULES`) exist only so the
+        # `argparse` TU's value references to them bind inside this link. When
+        # `argparse` itself did not compile there is nothing to bind: linking
+        # the companions anyway would run their module-scope code in a
+        # load-time constructor of EVERY program for no consumer, and a
+        # construct the compiled path cannot yet run there (3.15's
+        # `_colorize`: `ANSIColors.__dict__.items()` at module scope) then
+        # aborts every binary at load. They are left out, visibly.
+        _cpy_paths = {}
+        for _m in CPYTHON_DYLIB_MODULES:
+            _mp = _cpython_lib_module_path(_m)
+            if _mp:
+                _cpy_paths[os.path.realpath(_mp)] = _m
+        _anchor_failed = any(
+            _row[4] is not None and _cpy_paths.get(os.path.realpath(_row[0])) == CPYTHON_DYLIB_MODULES[0]
+            for _row in results)
+        _companions_left_out = 0
         for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
                 skipped += 1
+                continue
+            if (_anchor_failed
+                    and _cpy_paths.get(os.path.realpath(path), CPYTHON_DYLIB_MODULES[0])
+                    != CPYTHON_DYLIB_MODULES[0]):
+                _companions_left_out += 1
                 continue
             defs = _defined_symbols(gcc, ofile)
             clash = defs & seen_syms
@@ -2420,6 +2442,9 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 objs.append(_io)
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
+        if _companions_left_out:
+            print(f"  ({_companions_left_out} CPython companion modules left out: "
+                  f"{CPYTHON_DYLIB_MODULES[0]} did not compile)", file=sys.stderr)
         if excluded:
             print(f"  ({excluded} modules excluded for symbol collisions)", file=sys.stderr)
         if _inst_dropped:

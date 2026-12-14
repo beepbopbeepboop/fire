@@ -152,6 +152,101 @@ def make(c):
     print(c)
 """
 
+# Step-22 row 4 shape (`formal/x86_64_decode.py::_modrm_fields`): an early
+# `if` without an `else` returns, later `if`/`elif`/`else` arms only assign,
+# and a final `return` covers every fall-through path.  Every path returns,
+# so `returns_on_every_path` must say yes even though the FIRST `if` does
+# not guarantee a return on its own -- the paths it lets through reach the
+# final return.
+EARLY_RETURN_THEN_LATER_RETURN = """\
+class Point:
+    def __init__(self):
+        self.x = 7
+        self.y = 9
+
+def make(c):
+    p = Point()
+    if c == 3:
+        return p
+    if c:
+        x = 1
+    elif c == 2:
+        x = 2
+    else:
+        x = 3
+    print(x)
+    return p
+"""
+
+# The same fall-through one level down: the `then` branch itself contains a
+# non-returning `if` followed by a `return`.
+NESTED_FALLTHROUGH_THEN_RETURN = """\
+class Point:
+    def __init__(self):
+        self.x = 7
+        self.y = 9
+
+def make(c, d):
+    p = Point()
+    if c:
+        if d:
+            print(d)
+        return p
+    return p
+"""
+
+# Every branch returns (the trailing statement is unreachable), so yes.
+ALL_BRANCHES_RETURN = """\
+class Point:
+    def __init__(self):
+        self.x = 7
+        self.y = 9
+
+def make(c):
+    p = Point()
+    if c:
+        return p
+    else:
+        return p
+    print(c)
+"""
+
+# `decode_one`'s own shape: the early `if` returns, and the body ends in a
+# `raise` rather than a `return`.  A raise leaves the function just as a
+# return does -- the sibling walk has always counted the two together --
+# so every path leaves, and yes.
+EARLY_RETURN_THEN_RAISE = """\
+class Point:
+    def __init__(self):
+        self.x = 7
+        self.y = 9
+
+def make(c):
+    p = Point()
+    if c == 3:
+        return p
+    if c:
+        print(c)
+    raise ValueError(1)
+"""
+
+# An `else` that falls through with no later return: one path ends the body,
+# so no -- the fall-through rule must not turn a genuine fall-off-end into a
+# guarantee merely because a return exists somewhere in the body.
+ELSE_FALLS_OFF_END = """\
+class Point:
+    def __init__(self):
+        self.x = 7
+        self.y = 9
+
+def make(c):
+    p = Point()
+    if c:
+        return p
+    else:
+        print(c)
+"""
+
 
 def _returns(callee_names, struct_by_name):
     """A `returns_frame` predicate over the callees that return a frame.
@@ -391,6 +486,26 @@ def main(argv):
     check('an_if_without_else_can_fall_off_the_end',
           M.returns_on_every_path(make_fn.body) is False,
           'the `if` has no else, so one path ends the body')
+
+    # 10b. A non-returning `if` falls through to a LATER return (row 4): the
+    #      end of the list falls off, not the first `if`.  Each shape is
+    #      parsed fresh, because reusing `funcs_of` over the previous parse
+    #      would answer about `MIXED_RETURN`'s `make`.
+    for _name, _src, _want in (
+            ('early_if_return_then_later_return',
+             EARLY_RETURN_THEN_LATER_RETURN, True),
+            ('nested_fallthrough_then_return_in_branch',
+             NESTED_FALLTHROUGH_THEN_RETURN, True),
+            ('all_branches_return',
+             ALL_BRANCHES_RETURN, True),
+            ('early_if_return_then_raise_at_end',
+             EARLY_RETURN_THEN_RAISE, True),
+            ('else_falls_off_the_end',
+             ELSE_FALLS_OFF_END, False)):
+        _fn = [f for f in funcs_of(parse(_src)) if f.name == 'make'][0]
+        check(_name,
+              M.returns_on_every_path(_fn.body) is _want,
+              f'body {[type(s).__name__ for s in _fn.body]}')
 
     # 11. The PROOF-SIDE half, which was the last thing standing between this
     #     file and an end-to-end claim: the callee contract for a callee that

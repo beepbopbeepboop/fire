@@ -8963,7 +8963,11 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
                     # self-hosted, so the typedef came out `int 0;` (the field's
                     # NAME and TYPE printed as their own addresses) for every
                     # struct whose fields are only known from the registry.
-                    _sd_fields = _as_dict(self.struct_field_types[sd.name])
+                    # `_struct_typedef_fields`, not the bare registry: the typedef
+                    # also carries the hidden `_clscell_<attr>` cell pointers of a
+                    # function-scoped class's attributes (the allocator and every
+                    # read site name them), exactly as the primary typedef does.
+                    _sd_fields = _as_dict(_struct_typedef_fields(self, sd.name))
                     for _fkey in _sd_fields:
                         field_name = _as_str(_fkey)
                         field_type = _as_str(_sd_fields[field_name])
@@ -17920,6 +17924,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'col': 'int64_t',
             'type_ann': 'int64_t',
             'is_alias': '_Bool',
+            'is_type_stmt': '_Bool',
         }
         self.struct_field_types['AugAssignStmt'] = {
             'target': 'int64_t',
