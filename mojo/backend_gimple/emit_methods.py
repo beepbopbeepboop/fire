@@ -12383,7 +12383,19 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             'cases': cases,
             'default_callee': base_csym,
         }
-    return [helper, base_ret]
+        # Store the helper's return type in func_return_types so call sites
+        # can look it up. For boxed word types (MojoBoundMethod *, etc.),
+        # the ABI uses int64_t (the erased word), so store int64_t there.
+        _boxed_word_types = {
+            'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+            'MojoTStrTemplate *', 'MojoExc *',
+        }
+        _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
+        gen.func_return_types[helper] = _helper_ret
+    # Return the helper's ACTUAL return type (int64_t for boxed word types)
+    # so call sites use the correct type. The plan stores base_ret in 'ret'
+    # for the definition emission.
+    return [helper, _helper_ret]
 
 
 def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, arg_pairs) -> None:
