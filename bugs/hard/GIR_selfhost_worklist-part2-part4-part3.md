@@ -378,3 +378,54 @@ Exact integrator steps remaining (in order):
    the same commit, run `python3 tools/dangling_doc_refs.py --ratchet`
    until clean (zero-NEW), and remove `record_binary_shapes.py` in
    that commit.
+
+## Status (2026-12-13, lane a20n209 part1: reference classification is now a checked test)
+
+Branch `work/a20n209-gir-selfhost-worklist-part2-pa`, base
+`6f57a5122`. **Reference-side classification only; no binary verdict
+is recorded and no shape is claimed `identical` on the binary.**
+
+- New test `test_gir_selfhost_worklist_part2_part4_part3_part1.py`
+  (the part1 doc's Done-when test) classifies all 28 shapes from the
+  reference compiler's `python3 fire.py --dump-full` `.ci` and asserts
+  the table below. Run under gb8 memslot: exit 0, peak 0.1 GB.
+  `record_binary_shapes.py` deleted in the same commit; the older
+  steps above that name it are superseded by the part1/part2 split
+  (part2 doc: use part1's classification, not the recorder).
+- Fresh pydiff: part3 `reference_half` (six `funcs/28` shapes,
+  `fire.py run` vs CPython) PASS 6/6.
+- Marker rule, measured: the discriminator is pop-vs-get
+  (`mojo_dict_pop_` = binder fill; `mojo_dict_contains` +
+  `mojo_dict_get_*` with no pop = decline `_kwp` read).
+  `mojo_args_extend_word` is positional packing, present only when a
+  `*` packs, and absent on the four pure-`**` declines -- the
+  scratch recorder's extend-required rule read those AMBIG. Both
+  pop and get together would be AMBIG (none measured).
+
+Per-shape reference classification (28 shapes, base `6f57a5122`):
+
+- BINDER (9): `spread_dict_var`, `empty_star_literal_plus_dict_var`,
+  `dict_literal_only`, `positional_plus_dict_literal`,
+  `literal_star_plus_dict_literal`,
+  `positional_literal_star_dict_literal` (the six `funcs/28` shapes);
+  `binder_bound_1param_pure`, `binder_bound_dict_param`,
+  `binder_bound_coincide_counts` (the binder guards).
+- DECLINE (17): `nonlit_star_dstar_var`, `nonlit_star_dstar_lit`,
+  `pos_nonlit_star_dstar`, `nonlit_star_two_dstar`,
+  `nonlit_star_dstar_str`, `forward_wrap`, `double_pure_dstar`,
+  `double_pos_pure_dstar`, `double_nonlit_star_dstar`,
+  `stmt_nonlit_star_dstar`, `stmt_double_pure_dstar`, `dstar_reused`,
+  `nonmap_list_operand_declines_raises`, `word_nonmap_double_raises`,
+  `dup_key_across_decline_spreads`,
+  `nonlit_star_dstar_missing_default`, `str_kwonly_decline`.
+- NEITHER (2): `star_only_nonlit` (no `**` operand; extend only);
+  `surplus_pure_dstar_raises` (dict built, then "takes 3 positional
+  arguments but 4 were given" TypeError raise before any fill --
+  verified in its `.ci`). Neither pop nor get is emitted.
+
+Still open, unchanged from the sections above: the self-hosted
+binary verdict (steps 1-5 above, now blocked fleet-wide by
+`bugs/CODEGEN_selfhost_build_gcc_failures.md`, which on master at
+base `6f57a5122` has no landed fix). When that fix lands, classify
+the binary `.ci` files with part1's `classify_ci` / EXPECTED table
+and record rc + `identical`/`DIFFERENT` per shape here.
