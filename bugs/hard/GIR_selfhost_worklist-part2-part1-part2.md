@@ -1,4 +1,6 @@
-SPLIT: GIR_selfhost_worklist-part2-part1-part2-part1, GIR_selfhost_worklist-part2-part1-part2-part2
+SPLIT: GIR_selfhost_worklist-part2-part1-part2-part1 (the binder_bound
+delegating-wrapper gcc locus split off here is closed: fix `fcd1628a9`,
+pinned by `test_gir_selfhost_stage1_binder_bound_gcc.py`)
 
 # GIR self-host worklist part 2 part 1 part 2: measure the unknown-arity pair's construction and read sites
 
