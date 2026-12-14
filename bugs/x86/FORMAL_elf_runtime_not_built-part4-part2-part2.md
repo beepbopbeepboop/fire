@@ -81,7 +81,7 @@ The controller must route this part to a Linux runner.
   (contingency: exec refusal at the segment table), `...-part2-part2-part2-part3.md`
   (contingency: wrong exit value in return handling) — then this doc, then
   `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2.md`, then
-  `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` only once its part1 subtree is also gone;
+  `bugs/x86/FORMAL_elf_runtime_not_built-part4.md` only once its part1 subtree is also gone;
   the umbrella doc is deleted last overall, in the commit that deletes the last surviving
   descendant of the whole family.
 
@@ -133,7 +133,7 @@ The controller must route this part to a Linux runner.
   `...-part2-part2-part2-part2.md` (contingency: exec refusal at the segment table),
   `...-part2-part2-part2-part3.md` (contingency: wrong exit value); then this doc; then
   `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2.md`; then
-  `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` only once its part1 subtree is also gone;
+  `bugs/x86/FORMAL_elf_runtime_not_built-part4.md` only once its part1 subtree is also gone;
   umbrella `bugs/x86/FORMAL_elf_runtime_not_built.md` last overall.
   Exact Linux steps (Linux x86_64 host with working `gcc`/`g++`, not arm64):
   1. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`

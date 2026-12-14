@@ -2,7 +2,7 @@ SPLIT: FORMAL_elf_runtime_not_built-part4-part1-part1, FORMAL_elf_runtime_not_bu
 
 # FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host)
 
-Part 1 of bugs/hard/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
+Part 1 of bugs/x86/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
 Prerequisites on master: the ELF runtime library on the ELF link line (part2 `704e9d578`,
 part3 `f240fbe91` of FORMAL_elf_runtime_not_built).
 
@@ -43,7 +43,7 @@ the part being done; the run must happen on a Linux runner.
 
 ## Status
 
-- Split from bugs/hard/FORMAL_elf_runtime_not_built-part4.md on 2026-12-10. Nothing landed yet.
+- Split from bugs/x86/FORMAL_elf_runtime_not_built-part4.md on 2026-12-10. Nothing landed yet.
 - 2026-12-10: landed `test_formal_elf_runtime_bind.py` (the Done-when test, as specified:
   compile with `fmt="elf"`, no `FormalBuildError`, `mojo_strlen` in `runtime_calls`, runtime
   library on the link line, `DT_NEEDED` read back via `formal/elf.py` helpers). On darwin it

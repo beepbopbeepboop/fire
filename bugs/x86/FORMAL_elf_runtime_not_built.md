@@ -72,7 +72,7 @@ Named by: `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3)
 
 ### Still open: the part4 descendant chain (8 docs survive, all Linux-only leaves)
 
-`bugs/hard/FORMAL_elf_runtime_not_built-part4.md` and its descendants listed in
+`bugs/x86/FORMAL_elf_runtime_not_built-part4.md` and its descendants listed in
 `bugs/OPEN_WORK.md` are still present; their host-independent halves (in-tree
 tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
 `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status

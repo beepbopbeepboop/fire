@@ -2,7 +2,7 @@ SPLIT: the exit-status-convention part (landed as `test_formal_elf_exit_status.p
 
 # FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value
 
-Part 2 of bugs/hard/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
+Part 2 of bugs/x86/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
 Depends on bugs/x86/FORMAL_elf_runtime_not_built-part4-part1.md (the build and bind of the same program).
 
 ## Goal
@@ -36,7 +36,7 @@ part being done; the run must happen on a Linux runner.
 
 ## Status
 
-- Split from bugs/hard/FORMAL_elf_runtime_not_built-part4.md on 2026-12-10. Nothing landed yet.
+- Split from bugs/x86/FORMAL_elf_runtime_not_built-part4.md on 2026-12-10. Nothing landed yet.
 - 2026-12-10 (worker bug-formal-elf-runtime-not-built-part4-p-2): BLOCKED, planning output, nothing code-changed.
   - Measured: the part2/part3 prerequisites are on master (`704e9d578` runtime export manifest,
     `f240fbe91` runtime library on the ELF link line). The cross-host refusal is still in place:
@@ -153,7 +153,7 @@ part being done; the run must happen on a Linux runner.
     contingency docs are void and are deleted, not worked, if the first Linux
     run is green; if red they activate per their own Acceptance), then
     `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2.md`, then THIS
-    doc, then `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` only once its
+    doc, then `bugs/x86/FORMAL_elf_runtime_not_built-part4.md` only once its
     part1 subtree is also gone; the umbrella doc is deleted last overall, in
     the commit that deletes the last surviving descendant. When the Linux
     command in step 2 passes: delete those leaves and each parent as it empties
