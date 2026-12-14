@@ -4587,7 +4587,7 @@ def _module_class_attr_global_stores(gen, cls):
     stores = []
     # A class declared inside a function is not module scope: its attributes
     # are per-execution cells / captures, stored by its own `class` statement.
-    if cls.name in getattr(gen, '_fn_scoped_structs', ()):
+    if cls.name in gen._fn_scoped_structs:
         return stores
     _cattrs = gen._class_attrs.get(cls.name, {})
     _fl = _as_list(cls.fields)
@@ -5383,7 +5383,7 @@ def _cattr_value_is_cell(gen, cls_name: str, v) -> bool:
     it), so every spelling of a per-execution attribute lowers identically,
     the way CPython's class namespace treats them.
     """
-    return (cls_name in getattr(gen, '_fn_scoped_structs', ())
+    return (cls_name in gen._fn_scoped_structs
             and v is not None and not _cattr_value_is_constant(v))
 
 
@@ -5495,20 +5495,14 @@ def _gmi_hoist_nested_structs(self, stmts: list) -> list:
     _gmi_nested_struct_defs(stmts, '', found, True)
     if not found:
         return stmts
-    _nested_names: dict = getattr(self, '_nested_struct_names', None)
-    if _nested_names is None:
-        _nested_names = {}
-        self._nested_struct_names = _nested_names
+    _nested_names: dict = self._nested_struct_names
     # The FINAL name of every class that was written inside a function body.
     # A class-level attribute of one of these is per EXECUTION of its `class`
     # statement (see bugs/CODEGEN_nested_class_attr_reads_enclosing_local_
     # silently_zero.md), whereas a module-scope class has one value for the
     # whole program. Recorded here, where the set is known, rather than
     # inferred later from `_class_attrs`, which both kinds share.
-    _fn_scoped: set = getattr(self, '_fn_scoped_structs', None)
-    if _fn_scoped is None:
-        _fn_scoped = set()
-        self._fn_scoped_structs = _fn_scoped
+    _fn_scoped: set = self._fn_scoped_structs
     out = list(stmts)
     renamed_from: list = []
     renamed_to: list = []

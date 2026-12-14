@@ -213,6 +213,32 @@ def _elem_name(elem) -> str:
     return _as_str(elem)
 
 
+def _struct_import_alias(gen, name: str) -> str:
+    """`name` resolved through `gen._struct_import_aliases` (`from m import C as D`
+    makes `D` denote `C`), or `name` itself when it is no alias.
+
+    A membership test and an index on the DECLARED table, not
+    `(getattr(gen, '_struct_import_aliases', None) or {}).get(name, name)`: the
+    compiled compiler lowers that expression to untyped boxed-dict calls whose
+    miss answer is the box sentinel (`"\\x01"`), so a constructor call's name was
+    replaced by it and the lookup crashed inside the dict (every program that
+    builds a class instance)."""
+    aliases: dict = gen._struct_import_aliases
+    if name in aliases:
+        return _as_str(aliases[name])
+    return name
+
+
+def _struct_c_rename(gen, name: str) -> str:
+    """`name` through `gen._c_kw_struct_renames` (a class whose name is a C
+    keyword was renamed), or itself. Same typed-read reasoning as
+    `_struct_import_alias`."""
+    renames: dict = gen._c_kw_struct_renames
+    if name in renames:
+        return _as_str(renames[name])
+    return name
+
+
 def _var_spelling(gen, name: str, default: str) -> str:
     """The C spelling of `gen.var_types[name]`, or `default` when `name` has no
     entry.

@@ -2276,6 +2276,16 @@ class GimpleGen:
         # writer for BOTH the module-scope (`_register_sym`) and the
         # function-scoped (`_gen_stmt_FromImportStmt`) spelling.
         self._struct_import_aliases: dict[str, str] = {}
+        # A class declared inside a function body is hoisted to module scope; one
+        # whose bare name collided is renamed and recorded here, keyed by
+        # `_pair_key(enclosing function, bare name)` (`_gmi_hoist_nested_structs`).
+        # Declared up front, not created by a `getattr(..., None)` probe on first
+        # use: an attribute the class never declares reads as the erased word in
+        # the compiled compiler, and `... or {}` on it handed `.get` a non-dict.
+        self._nested_struct_names: dict[str, str] = {}
+        # Final names of those classes (class attributes of one are per EXECUTION
+        # of its `class` statement, see `_gmi_hoist_nested_structs`).
+        self._fn_scoped_structs: set = set()
         # Names of user structs that subclass the builtin `dict` (directly
         # or transitively) — populated by gen_module_impl. Such a struct
         # gets a synthesized `_data: MojoDict *` backing field, and

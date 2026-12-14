@@ -35,7 +35,7 @@ import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling
+from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias, _struct_c_rename
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -8939,7 +8939,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     # Struct constructors. Map a C-keyword struct name (`auto()`) to its
     # renamed registration (`_kw_auto`) so the constructor resolves.
-    _fname_ctor = gen._c_kw_struct_renames.get(fname_raw, fname_raw)
+    _fname_ctor: str = _struct_c_rename(gen, _as_str(fname_raw))
     # ...and an IMPORT ALIAS to the struct's own bare name (`from M import
     # Dialog as ADialog; ADialog(...)`). `struct_field_types` is keyed by
     # the name as written in the DEFINING module, so without this the alias
@@ -8949,10 +8949,10 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # (“OPEN: `from mod import Class as Alias”).
     # Applied AFTER the keyword rename because `_struct_import_aliases`
     # already records the renamed name (see `_note_struct_import_alias`).
-    _aliases_ctor = getattr(gen, '_struct_import_aliases', None) or {}
+    _aliases_ctor: dict = gen._struct_import_aliases
     _ctor_was_aliased = _fname_ctor in _aliases_ctor
     if _ctor_was_aliased:
-        _fname_ctor = _aliases_ctor[_fname_ctor]
+        _fname_ctor = _as_str(_aliases_ctor[_fname_ctor])
     # ...and a class declared INSIDE a function body, which is hoisted to
     # module scope so the struct pipeline will give it a layout at all. A
     # hoisted name that collided with an existing struct is renamed, and the
@@ -9889,7 +9889,7 @@ def _issubclass_class_name(gen, node) -> str:
             return ''
         # `from M import Class as Alias`: the alias's identity is the class's
         # defining name (the same map emit_exprs' class-as-value arm uses).
-        tn = (getattr(gen, '_struct_import_aliases', None) or {}).get(tn, tn)
+        tn = _struct_import_alias(gen, _as_str(tn))
         if tn in (getattr(gen, '_struct_bases', None) or {}):
             return tn
         return ''
@@ -18582,7 +18582,7 @@ def _free_fresh_args_of_local_call(gen, fname_raw: str, fname, node, arg_pairs) 
     # binary does not pad omitted defaults, so `methods` and `callee_in_unit`
     # held whatever the registers carried, `methods` read as a non-None
     # method table, and the fresh list argument was never freed (flow/09).
-    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs, None, True)
+    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs, {}, False, True)
 
 
 def _imported_overload_home_module(gen, fname_raw: str) -> str:

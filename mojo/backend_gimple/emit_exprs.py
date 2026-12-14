@@ -42,7 +42,7 @@ import mlir
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set, _ann_absent
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put
+from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1928,8 +1928,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # the module-scope path uses. The bare no-signature import registration
     # no longer emits for such an alias, so the only thing standing between
     # `A` used as a value and the class-value lowering below is this map.
-    _class_as_value = (getattr(gen, '_struct_import_aliases', None)
-                       or {}).get(name, name)
+    _class_as_value = _struct_import_alias(gen, _as_str(name))
     if _class_as_value in gen._struct_bases and name not in gen.var_types and name not in gen._global_var_types:
         # A static class named as a VALUE is its type tag -- the word the run-time class table
         # files it under (`type('C', (A, B), ns)` / `bases = (A, B)` hand it to
@@ -4218,8 +4217,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # `_KIND.TYPEDEF` and every `Tools/c-analyzer` consumer of an imported
         # enum class. Same resolution `_lower_IdentExpr`'s class-as-value
         # branch already applies to the bare name.
-        _cls_name = ((getattr(gen, '_struct_import_aliases', None) or {})
-                     .get(module_name, module_name))
+        _cls_name = _struct_import_alias(gen, _as_str(module_name))
         if _cls_name in gen.struct_field_types and module_name not in gen.var_types:
             # `comptime NAME: Type = value` struct member (e.g. IfStmt.KIND)
             # accessed directly on the type name, not through an instance —

@@ -35,7 +35,7 @@ import mojo.backend_gimple.emit_funcs as _ggf
 from fire_compiler import _as_set
 from fire_compiler import _as_list
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name, _var_spelling
+from mojo.middle.types import _elem_name, _var_spelling, _struct_import_alias
 from mojo.middle.types import _elem_put
 from mojo.middle.module_shared import bare_global_read_plan
 import mojo.ir.build as build
@@ -333,10 +333,11 @@ def _resolve_fn_scoped_struct_name(gen, bare_name):
 
     A name with no recorded rename is returned unchanged.
     """
-    _renamed = getattr(gen, '_nested_struct_names', None) or {}
-    return _renamed.get(
-        _pair_key(_as_str(getattr(gen, 'current_func_name', '') or ''), bare_name),
-        bare_name)
+    _renamed: dict = gen._nested_struct_names
+    _key = _pair_key(_as_str(gen.current_func_name), _as_str(bare_name))
+    if _key in _renamed:
+        return _as_str(_renamed[_key])
+    return bare_name
 
 
 def _cattr_read(gen, gname, gtype):
@@ -3800,8 +3801,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     # The call symbol and `_classmethod_names`/`func_return_types` keys are the
     # DEFINING class's, so an import alias (`from M import C as _C`) resolves
     # here exactly as the gate above resolved it.
-    struct_name = ((getattr(gen, '_struct_import_aliases', None) or {})
-                   .get(func.obj.name, func.obj.name))
+    struct_name = _struct_import_alias(gen, _as_str(func.obj.name))
     # Inherited method reached through a subclass name (`Sub.no_colors()`
     # where `no_colors` is defined on `Sub`'s base): the keys below are
     # the DEFINING class's (see the comment above), so resolve through
@@ -7629,8 +7629,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # answered the class tag.
     _cm_cls = None
     if isinstance(func.obj, gimple_ctypes.IdentExpr):
-        _cm_cls = ((getattr(gen, '_struct_import_aliases', None) or {})
-                   .get(func.obj.name, func.obj.name))
+        _cm_cls = _struct_import_alias(gen, _as_str(func.obj.name))
     if (isinstance(func.obj, gimple_ctypes.IdentExpr)
             and func.obj.name not in gen.var_types
             and func.obj.name not in gen._compiled_modules
@@ -12509,7 +12508,7 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
         callee = row.get(_gmm_as_str(method))
         if callee is None:
             return
-        ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row, True)
+        ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row, True, True)
         return
     # Not one of this unit's own structs: an IMPORTED struct's method is the
     # same static binding, and its table is read off the struct's own
@@ -12522,7 +12521,7 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
     if callee is None:
         return
     ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row,
-                                          callee_in_unit=False)
+                                          True, False)
 
 
 def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
