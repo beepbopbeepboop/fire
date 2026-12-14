@@ -128,3 +128,59 @@ report PARTIAL with this exact command.
    `bugs/xhard/GIR_selfhost_worklist-part2-part4.md`, and
    `bugs/hard/GIR_selfhost_worklist-part4-part2.md:134` — the way that doc's own closing step
    describes) and run `python3 tools/dangling_doc_refs.py --ratchet` clean.
+
+## Status — 2026-12-14 (lane a20n246-gir-selfhost-worklist-part2-pa, branch `work/a20n246-gir-selfhost-worklist-part2-pa`, base `2843da910`): test landed; binary half still blocked on the gcc-red self-host build (PARTIAL)
+
+This doc stays open. The Done-when test is written and landed, but no
+self-hosted binary verdict has been observed, so — per the Done-when's own
+rule — a lane without a binary is not done.
+
+Landed this round (commit `96ee969fd`):
+`test_gir_selfhost_worklist_part2_part4_part2_selfhost.py` (NEW), exactly as
+the Done-when specifies: it imports `PROGRAMS` from
+`test_gir_selfhost_worklist_part2_part4_part2.py`, adds the tuple-literal
+sibling `label(*("a", "-"), **{"tail": ""})`, copies all four into a scratch
+directory, runs `tools/selfhost_probe.py probe <SELFHOST_OUT> <the four
+files>`, and requires rc=0 and verdict `identical` for every line (plus probe
+rc=0). It FAILS (exit 1, no skip) when `SELFHOST_OUT` is unset and when
+`<SELFHOST_OUT>/mojo_selfhost` is missing — both verified fresh this round,
+including against a real (empty) build out-dir. No compiler source was
+touched, so the Acceptance byte-identical/stdlib conditions for an
+`emit_calls.py` change do not arise.
+
+Reference half, re-measured fresh this round on all four shapes:
+`fire.py run` equals CPython (stdout and rc) on each; `--dump-full` takes
+the binder arm on each — `mojo_dict_pop_*` present (counts 3/1/1/1 in table
+order), `mojo_dict_get_*` absent (0), `mojo_args_extend_word` absent (0).
+This re-derives part 1's pin for the three list shapes and extends it to the
+tuple sibling; it says nothing about the binary.
+
+Build attempt (the one gb30 attempt this lane is owed): `python3
+tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py
+build <abs-out-dir>` — peak 18.5 GB, exit 1, `build failed`, no
+`mojo_selfhost` produced. First gcc errors verbatim (relative loci):
+
+    link_inline_module.cpp:376:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope
+    mojo/backend_gimple/emit_nvidia.py:110:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_init'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_nvidia.py:452:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_finish'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_nvidia.py:1389:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_note_param'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__compare'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_nvidia.py:1389:97: error: unexpected RHS for assignment before ';' token
+    myinterpreter.py:9285:1: error: invalid types in conversion to integer
+
+These are the same remaining families recorded in
+`bugs/CODEGEN_selfhost_build_gcc_failures.md`'s latest Status (lane a20n221:
+the link-inline cpp `__mgco_contextlib__run_word_Awaiter` note, the
+`emit_nvidia` `_f8_*` implicit declarations, and the `myinterpreter`
+`(void *)` conversion) — this build is blocked by that doc, not by this
+part's expansion. No sibling/CAS binary was substituted.
+
+Not done: no shape has a binary verdict, and no per-shape arm classification
+from a binary `.ci` exists. Next round, once that blocker lands: build with
+the command above, then run
+
+    SELFHOST_OUT=<abs-out-dir> python3 test_gir_selfhost_worklist_part2_part4_part2_selfhost.py
+
+before touching `emit_calls.py`; classify each binary `.ci` in
+`<abs-out-dir>/probe/` with part 1's markers and follow Notes steps 2–5 (only
+patch the decline site a marker/temporary print actually names). Close this
+doc and its parent only when all four lines report `identical`, rc=0.
