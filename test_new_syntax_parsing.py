@@ -878,6 +878,46 @@ def test_bracket_param_default_is_captured():
           repr(getattr(fd4, 'comptime_param_defaults', None)))
 
 
+def test_bracket_param_string_default_terminates():
+    """A bracketed default that ends in a STRING must parse, not spin.
+
+    `_parse_bracket_param_default` re-parses a default from its own token
+    span. That span had no EOF token, and `Parser._advance` never steps past
+    the last token, so the implicit-concatenation loop in `_parse_primary`
+    kept appending to a list forever when the default ended in a STRING
+    (35 GB footprint at ~1-2 GB RSS on the real stdlib). The parse runs in a
+    child process with a wall-clock timeout and an address-space cap, so a
+    recurrence fails fast here instead of eating the machine's memory.
+    """
+    import subprocess
+    probe = (
+        "import fire_compiler as N\n"
+        "mod = N.Parser(N.py_tokenize("
+        "'def s[T: Int, S = \"x\"](n: Int) -> Int:\\n    return n\\n'"
+        ")).parse_module()\n"
+        "fd = [s for s in mod if isinstance(s, N.FunctionDef)][0]\n"
+        "print(type((fd.comptime_param_defaults or {}).get('S')).__name__)\n"
+    )
+
+    def _cap():
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+        except (ImportError, ValueError, OSError):
+            pass
+
+    try:
+        r = subprocess.run([sys.executable, "-c", probe], capture_output=True,
+                           text=True, timeout=10, preexec_fn=_cap)
+        check("bracket_string_default_parses_and_terminates",
+              r.returncode == 0, (r.stderr or "")[-400:])
+        check("bracket_string_default_is_a_string_literal",
+              r.stdout.strip() == "StringLiteral", repr(r.stdout))
+    except subprocess.TimeoutExpired:
+        check("bracket_string_default_parses_and_terminates", False,
+              "parse did not return within 10 s (runaway sub-stream)")
+
+
 # ── 12. A MISPARSE is a refusal; a FUNCTION TYPE survives as a signature ────
 def test_comptime_rhs_misparse_is_refused():
     """The two fates of a `comptime` right-hand side must be DISTINGUISHABLE.
@@ -1076,6 +1116,7 @@ def run_tests():
                test_used_idents_covers_new_syntax,
                test_bracket_mixing_keyword_and_positional,
                test_bracket_param_default_is_captured,
+               test_bracket_param_string_default_terminates,
                test_comptime_rhs_misparse_is_refused,
                test_pep765_finally_loop_nesting,
                test_pep765_recovery_does_not_leak_finally_context,
