@@ -978,3 +978,91 @@ unchanged — no `identical` verdict exists for funcs/26, funcs/41 or funcs/42
    7's closure.
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three
    verdicts are `identical`.
+
+## Status (2026-12-14, twelfth round): the record's four remaining CONSUMER sites no longer re-read the entry — the mutation half of the eleventh round's principle, fixed and pinned
+
+Round output: a real partial fix — the mutation re-read class at the four
+consumer sites the eleventh round's escape fix did not cover, measured at the
+reference level and fixed with the SAME principle ("use the word the read
+already produced instead of re-reading the entry"). The closure precondition is
+unchanged — no `identical` verdict exists for funcs/26, funcs/41 or funcs/42 —
+so the three docs stay and nothing is deleted.
+
+### Measured (reference-compiled vs CPython, this worktree, 2026-12-14)
+
+- The consumers of `_dict_read_src` / `_dict_slot_reads` all RE-READ the dict
+  entry through the recorded (dict, key) pair instead of using the word the
+  read produced, so a mutation between the read and the consumption answered the
+  entry's CURRENT value. Each measured WRONG:
+  - truthiness (`_ensure_bool_cond`, and the `not` arm that delegates to it):
+    `x = d["f"]; d["f"] = True; if x:` printed truthy for the stored False;
+    `not x` printed false.
+  - None-identity (`_lbt_boxed_none_compare`): `n = d["n"]; d["n"] = 5;
+    if n is None:` printed no for the stored None; `repr(n)` printed 5.
+  - `==`-double: `xb = d4["x"]; d4["x"] = 9.0; xb == 1.5` printed false for
+    the stored 1.5 (and `xb == 9.0` printed true).
+  - repr / stringify: `i = d5["i"]; d5["i"] = 99; repr(i)` / `str(i)` printed
+    99 for the stored 3 (an int-domain read is not dyn-marked, so the repr kind
+    arm did not fire and the slot re-read fallback did); `s = d["s"];
+    d["s"] = "zz"; str(s)` / `f"{s}"` printed zz for the stored "ab".
+- The no-mutation and direct-shape guards were correct before and after (the
+  re-read agrees with the word when the entry is unchanged); the repr of a
+  dyn-marked bound name was already correct (the kind arm fires before the
+  re-read fallback), which is why the gap hid behind a correct `print(x)`.
+
+### Landed (this branch)
+
+- Every consumer now answers off the read's OWN word, which carries the value's
+  kind (the boxed subscript accessor answers a kind-1/3/4 slot with its box and
+  an int/str slot with its bare word): `_ensure_bool_cond`'s truthiness arm ->
+  `mojo_truthy_word(val)`; `_lbt_boxed_none_compare`'s None-identity arm ->
+  `mojo_word_is_none(_other)`; the `==`-double arm -> `mojo_box_eq(<word>,
+  double box)`; `_stringify_value`'s slot arm -> `mojo_repr_boxed(ev)`; the
+  repr fallback -> `mojo_repr_word(rav)`. The record is still the GATE that says
+  the word is a `d[k]` read; only the re-read is gone. The now-dead
+  `_tagged_dict_reread` helper (emit_calls.py) is deleted, and the
+  `_record_dict_read_src` / `_note_dict_read_src` docstrings updated to the
+  gate-and-word mechanism.
+- Pin: test 20 in `test_dict_read_source_propagation.py` (`SRC_MUTATION` /
+  `EXPECT_MUTATION`) — bool/None/str/mixed-double/int-domain reads each mutated
+  after the read, every consumer, plus the no-mutation and direct-shape guards.
+  Measured by reverse-applying the source patch: FAILS with the answers above;
+  passes after (peak 0.2 GB under `tools/memslot.py --gb 8`). Not registered in
+  `tools/suite.py`, like the other area pins.
+- Verified: `test_dict_read_source_propagation.py` 20/20;
+  `test_dict_slot_read_regression.py` all pass; `test_gir_selfhost_worklist_part7_part3.py`
+  all 6 PASS; `test_match_comptime_fastpath.py` all pass;
+  `test_match_class_pattern_positional.py` 4/4; `tools/pydiff.py` over the FULL
+  corpus (containers 42, funcs 42, classes 41, flow 43, min 47, params 41,
+  strings 40 = 296 programs) -> 293 OK, the one CRASH (classes/13) and the two
+  WRONG (classes/25, min/str_split_max) confirmed PRE-EXISTING by reverse-
+  applying the patch and re-running those three (identical failures) — the same
+  verdict set the eleventh round recorded, so the blast radius changes the
+  buggy shapes only.
+
+### Filed (not fixed here — measured in this round, separate read-side mechanism)
+
+- `bugs/CODEGEN_global_dict_read_truthiness_box_address.md` — a MODULE-LEVEL
+  global bound from a dict read (`xA = d["f"]` at toplevel) answers truthiness
+  / `is None` off the box's address: the store propagates the record to the
+  NAME, but a global read presents a fresh temp (`_root_globals.xA` -> `_t30`)
+  and the word-keyed consumers query the temp only (no name second stage), so
+  they miss and fall to a plain `!= 0`. The repr/stringify path's name
+  second-stage finds the record, so `print(xA)` is correct and hides the gap.
+  Distinct from the consumer re-read fixed above (there the record reached the
+  consumer; here it never reaches the word-keyed consumer). Not part of part
+  7's closure (the chain's funcs/26 shape is a function, not a module global).
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry: build,
+   then both probe tests; funcs/26, funcs/41 and funcs/42 each `identical`).
+   This round's fix rides along in the same binary.
+2. The binary's OWN compiled resolution of the rebind, match-capture,
+   redirect, comptime-match, bool-capture and mutation-consumer shapes — same
+   probe.
+3. The filed docs: the global dict-read truthiness gap above, the eleventh
+   round's dict-read-None-arg identity, and the tenth round's two (global bool
+   evidence; capture declaration join). None is part of part 7's closure.
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three
+   verdicts are `identical`.
