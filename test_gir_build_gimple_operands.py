@@ -56,6 +56,27 @@ class TestGirBuildOperands(unittest.TestCase):
             'print(G().w(1))\n')}, 't.py')
         self.assertNotIn('(int64_t)-', ci)
 
+    def test_negative_default_padding_module_call_has_no_cast_text(self):
+        # The gimple_codegen.py:5696 shape (bugs/CODEGEN_selfhost_build_gcc_
+        # failures): a delegating wrapper method calls an IMPORTED module
+        # function, omitting `hint_names=None` / `hint_star=-2` and writing
+        # only the trailing `binder_bound` keyword. The free-function padding
+        # path must materialize -2 as a magnitude temp plus a negation, never
+        # `(int64_t)-2` / `(int)-2` cast text -- gcc's whole-closure self-host
+        # build rejected the cast spelling with "expected expression before
+        # '-' token" at the wrapper's call line.
+        ci = dump_full({
+            'mod.py': ('def expand(a, b, c, hint_names=None, hint_star=-2, '
+                       'binder_bound=False):\n'
+                       '    return hint_star\n'),
+            't.py': ('import mod as ggc\n'
+                     'class W:\n'
+                     '    def w(self, a, binder_bound=False):\n'
+                     '        return ggc.expand(self, a, a, binder_bound=binder_bound)\n'
+                     'print(W().w(1, True))\n')}, 't.py')
+        self.assertNotIn('(int64_t)-', ci)
+        self.assertNotIn('(int)-', ci)
+
     def test_function_scoped_class_cell_fields_reach_imported_typedef(self):
         ci = dump_full({
             'm.py': ('class Interp:\n    def __init__(self):\n'
