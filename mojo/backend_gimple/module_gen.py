@@ -2791,14 +2791,33 @@ def _ctor_sym(self, base: str) -> str:
             # Use the first mangled name as the unique suffix
             _cands.append(_as_str(sorted(_extra_nm)[0]))
     _fn = _as_str(getattr(self, '_current_filename', '') or '')
+    _stem = ''
     if _fn != '':
-        _cands.append(os.path.splitext(os.path.basename(_fn))[0])
+        _stem = os.path.splitext(os.path.basename(_fn))[0]
+        _cands.append(_stem)
+    # MOJO_DEBUG diagnostic (gate-ab-native class A): in the compiled
+    # binary these three reads (`module_name`, the first `_extra_no_mangle`
+    # entry, `_current_filename` and its derived stem) are the ones that
+    # arrive corrupted — all-dots, punctuation-only or empty — while the
+    # reference reads them clean. Logging the candidates as read, and the
+    # suffix actually chosen, is what isolates the generating locus from
+    # the arm that merely survives it.
+    if os.environ.get('MOJO_DEBUG'):
+        _debug_note('_ctor_sym candidates',
+                    f'mn={_mn!r} fn={_fn!r} stem={_as_str(_stem)!r} '
+                    f'cands={_cands!r}')
     # A candidate that sanitizes to nothing (all dots) is no suffix at all:
     # fall through to the next candidate instead of emitting the bare name
-    # plus a trailing underscore, which every such module would share.
+    # plus a trailing underscore, which every such module would share. A
+    # candidate that sanitizes to underscores ONLY is the same nothing —
+    # punctuation (or a stray control byte, the compiled binary's measured
+    # garbage shape) becomes '_' under the substitution below, so it must
+    # fall through too instead of winning as a '__' suffix.
     for _c in _cands:
         _sfx = re.sub(r'[^a-zA-Z0-9_]', '_', _as_str(_c).lstrip('.'))
-        if _sfx != '':
+        if _sfx.strip('_') != '':
+            if os.environ.get('MOJO_DEBUG'):
+                _debug_note('_ctor_sym chosen', f'{base!r} sfx={_sfx!r}')
             return base + '_' + _sfx
     return base
 

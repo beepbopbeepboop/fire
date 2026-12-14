@@ -327,3 +327,109 @@ Exact closing sequence for the next round (one rebuild per hypothesis batch,
    `test_default_literal_param_ctype_erased.py`,
    `test_erased_param_annotation_gates.py`,
    `test_signature_ctypes_blank_evidence.py` (all green this round).
+
+## Status 2026-12-14 (round 2, branch work/a20n379-gate-ab-native, base 7252a80dd) — classes A and B fixed in ONE rebuild: 0/30 -> 13 passed, 17 failed (direct inner loop); classes C, D, E sequenced below
+
+Step 1 of the closing sequence above was executed as planned: `_ctor_sym`
+instrumentation and the emit_exprs `_target_names` rename landed in one
+change set, rebuilt once through the suite `mojoc` dep from this tree
+(PASS, 1806 s, peak 17.0 GB measured, 0 replayed from cache), and measured
+with the direct `python3 test_ab_native.py` loop. Result: **13 passed,
+17 failed** (the 2026-12-14 closure run was 0 passed, 30 failed). The
+`ab-native` suite job itself was not run: with the direct loop red it
+would only re-confirm, and its Done-when run belongs to closure below.
+
+Class A — isolated and fixed at the generating locus. The instrumented
+binary (the `_ctor_sym` candidates note is `MOJO_DEBUG`-gated via
+`_debug_note`, kept permanently behind the env flag at the
+`MOJO_TRACE_PARAM_ELEM` site precedent) logs, on a corpus-shaped case:
+`mn=''` and the full `_current_filename` and its stem all read correctly
+in the compiled binary — the post-construction `_current_filename`
+assignment hypothesis is eliminated. The corruption is the
+`_extra_no_mangle` candidate: it arrives as `None` in the compiled
+binary, so the candidate list is `[None, <stem>]` where the reference
+reads `['', <stem>]`-equivalent (no extra candidate). The fall-through
+landed in `b6011b290` already skips a candidate that sanitizes to empty,
+so the stem now wins and every `__mojo_register_*` name matches — no
+class-A first-diff remains in any of the 30 cases. One limit of that
+fall-through was found and fixed in this change set: a candidate that
+sanitizes to underscores ONLY (punctuation, or a stray control byte —
+the compiled binary's measured garbage shape) previously won as a `__`
+suffix; it now falls through like the all-dots case
+(`_sfx.strip('_') != ''` test in `_ctor_sym`). Red before, at the
+reference level: candidates `'/'`, `'\x01'`, `'_'` produced
+`__mojo_register_getattr__`; green after, all fall through to the file
+stem. Pin: `test_ctor_sym_suffix_falls_through_past_empty_candidates`
+in `test_gimple.py`, extended with the punctuation cases. The `None`
+candidate itself is still unexplained (compiled `_extra_no_mangle`
+object-graph read) but is no longer divergence-causing here: it
+sanitizes to empty and falls through on both paths.
+
+Class B — fixed. `emit_exprs._target_names` (one-arg, returns a set) is
+renamed `_exprs_bound_target_names` — definition, its eight internal
+call sites, and the cross-module call in
+`emit_resolve._bare_name_target_names` (`gex._exprs_bound_target_names`).
+No `_target_names() missing 'out'` error remains: all eight former
+class-B cases now produce a native `.ci`, and `aug_assign` is
+byte-identical. The other seven fail only on class-E first-diffs (below).
+Pin: `test_exprs_bound_target_names_unique_and_wired` in `test_gimple.py`
+(exercises every `_names_bound_by` arm, the direct helper,
+`_bare_name_target_names` including its non-rebinding subscript arm, and
+asserts exactly one definition of the new name across
+`mojo/backend_gimple` + `mojo/middle`).
+
+Classes C and D — unchanged signatures, still missing `.ci`:
+- C (4 cases: `class_methods` + the three `--dump-full` siblings):
+  `FileNotFoundError: '<worktree>/\x01/fire_compiler.py'` (class_methods
+  via the `compile_to_gimple failed` variant; siblings unhandled from
+  `GimpleGen_gen_module`). A path component has become a single 0x01
+  byte. Next round: instrument the path construction feeding it
+  (the candidates from the entry above stand: scratch-dir
+  `dirname`/`join` lowering in the compiled compiler and the `_selfhost_*`
+  seed passes) — one rebuild, logging the joined path's components.
+- D (1 case: `match_stmt`): `compile_to_gimple failed:
+  match_pattern_kind` — the bare name is still not reachable from
+  emit_exprs' match lowering in the compiled closure. Next round:
+  locate every definition/reference of `match_pattern_kind` in the
+  closure and qualify or rename it the same way class B was fixed;
+  verify with the direct loop's `match_stmt` case only.
+
+Class E — now the first-diff for every remaining inline case (12 gated:
+`list_ops`, `struct_def`, `dict_ops`, `fstring`, `break_continue`,
+`tuple_ops`, `comprehension`, `closure`, `list_of_strings`,
+`nested_loops`, `list_append`, `dict_iterate`). Measured shape: a
+container/string/bound-method local is typed `int64_t` (native) where
+the reference types it `MojoList *` / `MojoDict *` / `char *` /
+`MojoBoundMethod *`, and every following temp renumbers; `struct_def`
+additionally emits classattr globals where the reference has the
+element-repr forward declarations; `nested_loops` carries a cast whose
+type character is corrupt in the native output; `dict_iterate` emits a
+much larger body (2156 vs 1531 lines). Next round (after C and D):
+instrument the local-typing evidence for container-literal locals on
+the compiled path (where the local's `var_types`/ctype is seeded) and
+compare against the reference's, one case (`list_ops`) at a time.
+
+Verification this round: `test_gimple.py` failure-set identical to
+baseline (detached temp worktree at the base commit: 500 passed /
+0 failed; changed tree: 501 passed / 0 failed, the +1 being the class-B
+pin), both under `tools/memslot.py --gb 8`; `python3 tools/suite.py
+stdlib-syntax` PASS (exit 0, 89 s, peak 4.4 GB, 0 replayed); the four
+regression pins (`test_default_literal_param_ctype_erased.py`,
+`test_erased_param_annotation_gates.py`,
+`test_signature_ctypes_blank_evidence.py`,
+`test_ab_native_registration.py`) all PASS under `--gb 8`. Peak
+bookkeeping deliberately deferred to closure: this run's `mojoc` job
+PASSED at a measured 17.0 GB against a registered 9.5 GB, and
+`--apply-peaks --dry-run` on that log names the `mojoc` peak update plus
+a `module` -> `program` re-class; both belong with the closure run's
+peaks, not this partial.
+
+Exact sequence for the next round: (1) class C instrumentation/rebuild,
+direct loop; (2) class D name fix, batched into the same rebuild if the
+site is isolated first; (3) class E temp-typing isolation on `list_ops`;
+(4) closure unchanged from step 4 above — `python3 tools/suite.py
+ab-native` green on master, delete this doc and its
+`bugs/hard/README.md` index line in the same commit, ratchet clean,
+fix the stale CLAUDE.md EXPECTED-table row for `ab-native`, and
+`--apply-peaks` from the PASSED closure run (including the `mojoc`
+17.0 GB measurement above if still current).

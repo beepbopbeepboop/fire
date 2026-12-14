@@ -12964,7 +12964,16 @@ def _ex_target_names(target) -> set:
     a str (a `for`/comprehension/comptime target), or a tuple/list/member/
     subscript/starred expression; for the last group every identifier inside
     it is taken, which over-approximates (`obj.x = ...` names `obj`) and so
-    only ever makes a name LESS trusted."""
+    only ever makes a name LESS trusted.
+
+    Named uniquely on purpose (gate-ab-native class B): `fire_compiler`
+    and `mojo/middle/literal_bindings` each define a TWO-argument
+    `_target_names(target, out)`, and in the compiled closure a one-arg
+    call to this function reached one of those definitions (`_target_names()
+    missing 1 required positional argument: 'out'` on the native side of
+    the A/B corpus). A bare name shared across the closure is a collision
+    the compiled compiler resolves by name alone, so this one-arg helper
+    carries a name no other definition in the closure shares."""
     if target is None:
         return set()
     if isinstance(target, str):
