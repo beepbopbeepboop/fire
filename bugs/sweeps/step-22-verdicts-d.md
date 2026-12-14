@@ -9,7 +9,7 @@
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`, argument type unwritten). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a bare comptime name from the builtin origin module that this image cannot resolve. Needs builtin origin aliases. Size M |  |
-| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word |  |
+| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
 
 T=5 M=1 S=0 C=2
 
@@ -175,3 +175,76 @@ and `sys/arg.mojo` unchanged, `philox.mojo` unchanged and identical on a
 pristine HEAD worktree (its `std.math`/`fma` re-export refusal predates
 this change). No compiled-path file was touched
 (`formal/monomorph.py` + its test only), so no stdlib-suite run was owed.
+
+## 2026-12-14 (round 3): PARTIAL -- row 41's element classification fixed (d37f7d208, branch work/a20n307-step-22-verdicts-d); all rows re-measured, row 39 assessed not small
+
+**All eight rows re-measured** on this tree with `fire.py build
+--formal --no-prove --backend=arm64` (memslot gb8). No row builds that
+did not build before; every first-construct reading is identical to
+round 2 except row 41's message text (below), confirmed by a
+baseline-compare of all eight refusal lines before/after this round's
+change: only row 41's line differs, rows 34-40 byte-identical.
+
+**Row 41 (landed, message classification).** Before, the refusal called
+element 1 `serialize_fn` "a bare name this image cannot resolve to a
+declaration" and appended the two-shapes clause (a TYPE, or a `comptime`
+ALIAS whose initializer does not fold) -- both false: `serialize_fn` is
+declared outright as the generic's own comptime parameter with a
+function type (`serialize_fn: def[T: Writable](elem: T) capturing[_] ->
+None`, in `_serialize_elements` and in the enclosing `_serialize`).
+Fix, in `formal/model/layout.py` only: `_comptime_param_element_kind`
+gains a `'function-param'` kind, backed by the callee's declaration
+table (`_function_valued_comptime_params` reads
+`comptime_param_annotations` for `def[`/`def(`/`def (` spellings, fed
+from the `callee_defs` `multi_index_refusal_for` already receives), and
+`_comptime_param_element_sentence` appends `_UNRESOLVABLE_NAME_SHAPES`
+only when a true `'name'` element remains. The refusal now reads
+"element 1 `serialize_fn` is a function-valued comptime parameter of
+`_serialize_elements`, a callable supplied at compile time, not a type
+and not a runtime word; element 2 `True` is a literal that folds". The
+build still refuses -- forwarding a function-valued comptime parameter
+(`_serialize_elements[serialize_fn=serialize_fn, compact=True]` in
+`_serialize`) has no runtime word / comptime-parameter binding on this
+path; that binding, in the monomorph instantiation pipeline, is row
+41's remaining programme.
+
+**Row 39 (assessed, deliberately not taken).** The next construct is
+`isnan(range)` where `var range = max - min` and both operands are
+`Float64` parameters of `random_float64`. The tempting slice -- a
+BinaryOp arm in `_declared_types_in_scope` Pass 2 (`formal/monomorph.py`,
+whose CallExpr arm already resolves `var a = <call>` through the
+callee's declared return type) -- crosses that reader's stated R1
+doctrine in `_declared_type_of_expr`: types are read "from declarations
+only — never from a body". Settling `range` from its initializer needs
+operator-result typing rules (arithmetic over same-typed operands,
+comparison -> `Bool`, mixed widths, transfers) adopted as a decision,
+with positive/negative pins and a sweep baseline over the bare-call
+programme's files. That is a doctrine round, not a classification slice;
+the exact locus and shape are recorded here so that round starts from
+them.
+
+**Rows 34/35/36/37/38/40 (re-measured, unchanged).** 34: `Never` MLIR
+type template at the module-level comptime binding. 35:
+`value.write_repr_to()` on a `T: Writable` receiver -- no trait-bound
+generic receiver in either backend's lowered-method set. 36: stops at
+`_alloc_bytes`'s `abort` with round 1's correct re-export message;
+behind it the `FormatStruct(writer: Some[Writer])` existential. 37:
+`AnyOrigin` MLIR attribute template, the decision that also gates 40.
+38: stops at `_user_home_path`'s `getpwnam` (round 1's re-export
+message); the chain runs `std.pwd` -> `._linux` -> `_DLCallable`'s
+`Pointer` (the `std.memory` re-export), and behind `getpwnam` sits the
+generic `stat[PathLike]` bare call in `os/fstat.mojo:179` -- the same
+bare-call inference programme as row 39. 40: `ImmStaticOrigin`
+unresolved because `std/origin/__init__.mojo` (row 37) does not build;
+builtin origin bindings are that decision.
+
+**Tests run 2026-12-14 (round 3).** New pin
+`test_formal_run.py::sub_multi_index_comptime_params_names_a_function_valued_parameter`:
+PASS (both architectures; `refuse_without:` pins the true classification
+present and "bare name"/"two shapes" absent). Neighbours direct, all
+PASS: the seven other `sub_multi_index_comptime_params*` rows (128
+PASS with the pin vs 127 baseline, memslot gb8);
+`test_refusal_taxonomy.py` PASS (366/366). Live spot-checks: the eight
+`fire.py build --formal` runs above with the before/after line-diff
+described. No compiled-path file was touched (`formal/model/layout.py`
+refusal text + its pin), so no stdlib-suite run was owed.
