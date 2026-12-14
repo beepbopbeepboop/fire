@@ -11,8 +11,8 @@ list:
 
 This part is the binary half: get the self-hosted compiler's verdict on those three shapes and, when it
 is not `identical`, make the expansion take the binder arm there. The reference half (which arm the
-expansion takes, and that it is not a decline) is part 1
-(`GIR_selfhost_worklist-part2-part4-part2-part1.md`) and does not need a binary.
+expansion takes, and that it is not a decline) is pinned by
+`test_gir_selfhost_worklist_part2_part4_part2_part1.py` and does not need a binary.
 
 ## Goal
 
@@ -122,9 +122,10 @@ report PARTIAL with this exact command.
    Rebuild, re-probe, repeat until all four are `identical` rc=0. If the decline persists with the
    explicit form, the print has already told you the site — investigate that one construct, do not
    broaden the patch, and do not change the binding core or the fallback in the same commit.
-5. When all four are `identical` AND part 1 is green: the parent's remaining question is answered.
-   Close `bugs/hard/GIR_selfhost_worklist-part2-part4-part2.md` in that commit (delete it, rewrite its
-   citers — `bugs/GIR_selfhost_worklist-part2-part4-part2-part1.md`'s intro, the SPLIT line of
+5. When all four are `identical` AND part 1's pin is green
+   (`test_gir_selfhost_worklist_part2_part4_part2_part1.py`): the parent's remaining question is
+   answered. Close `bugs/hard/GIR_selfhost_worklist-part2-part4-part2.md` in that commit (delete it,
+   rewrite its citers — the SPLIT line of
    `bugs/xhard/GIR_selfhost_worklist-part2-part4.md`, and
    `bugs/hard/GIR_selfhost_worklist-part4-part2.md:134` — the way that doc's own closing step
    describes) and run `python3 tools/dangling_doc_refs.py --ratchet` clean.

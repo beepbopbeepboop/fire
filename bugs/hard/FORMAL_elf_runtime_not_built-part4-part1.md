@@ -113,3 +113,36 @@ the part being done; the run must happen on a Linux runner.
     `part4-part2` chain is also Linux-passed and deleted; do not delete them
     here, and do not hand-edit `bugs/OPEN_WORK.md` (the landing index
     regenerates it).
+- 2026-12-13 (branch `work/a20n240-formal-elf-runtime-not-built-p`, HEAD =
+  master `cb29f79e2`, 0 ahead / 0 behind; round-2 refresh, doc stays open,
+  no code changed): sole remainder unchanged -- Linux execution of
+  `test_formal_elf_runtime_bind.py`.
+  - Ancestors re-verified vs master: `704e9d578`, `f240fbe91`, `37647af49`
+    (and prior base `1d9182cb0`) are all ancestors of HEAD/master.
+  - Re-measured at HEAD under `python3 tools/memslot.py --gb 8` on this
+    darwin/arm64 worker (no docker/podman/colima/lima/qemu on PATH, no
+    `~/.lima`): bind prints `SKIP host container is 'macho', not ELF`,
+    `0/0 checks passed`, exit 0 -- not done and not claimed as a pass.
+    Neighbours at identical counts to the entry above, all exit 0:
+    `test_formal_elf_runtime_run.py` 10/10 (execution half SKIP),
+    `test_formal_elf_needed_roundtrip.py` 49/49,
+    `test_formal_elf_exit_status.py` 47/47,
+    `test_formal_elf_runtime_bind_wiring.py` 9/9,
+    `test_formal_runtime_manifest_elf.py` 8/8.
+  - Registrations and stage lines re-grepped at HEAD (new check):
+    `tools/suite.py:4555` registers `formal-elf-runtime-bind` (mem `tiny`,
+    desc notes the darwin 0/0 SKIP), with wiring/exit-status/needed/run at
+    `:4541`/`:4546`/`:4550`/`:4560` and all five appended to the `check`
+    bucket at `:6483-6487`. The Stage A-D lines in the entry above are
+    unchanged at HEAD: `formal/build.py:1300,22384,22433,22481,22635`;
+    `formal/elf.py:622,849,1087,1133`; `build_stdlib_dylib.py:2644,2710`.
+    The only diffs to `formal/build.py`/`build_stdlib_dylib.py` since
+    `1d9182cb0` are docstring count bumps, with no line drift.
+  - Linux step unchanged, exact command:
+    `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+    must exit 0 printing `5/5 checks passed` on a Linux host with a working
+    `gcc`/`g++` (host-normalized arch). Cascade unchanged from the entry
+    above: on that pass, delete leaf `part4-part1-part3-part3`, its
+    `part4-part1-part3` parent, and this doc in the same commit with
+    `python3 tools/dangling_doc_refs.py --ratchet` zero-new; the `part4`
+    doc and umbrella wait for the sibling `part4-part2` chain.

@@ -3098,9 +3098,57 @@ class MojoFunction:
                             f"{'' if _pos_i == 1 else 's'} but {len(args)} "
                             f"{'was' if len(args) == 1 else 'were'} given")
                     if _is_kwonly:
+                        # CPython names EVERY required keyword-only
+                        # parameter the call left out, not just this first
+                        # one: `f(**{})` against `def f(*, a, b)` is
+                        # "missing 2 required keyword-only arguments: 'a'
+                        # and 'b'". `param` is the first such parameter
+                        # (earlier ones would have raised already); the
+                        # rest are the later keyword-only parameters, with
+                        # no keyword and no default. (A missing positional
+                        # parameter raises in the arm below before any
+                        # keyword-only one is reached, in declaration
+                        # order, so the positional group already wins here
+                        # exactly as CPython orders it.) Plain loops, per
+                        # the self-hosted note above.
+                        _miss_kw = [param]
+                        _past_param = False
+                        for _mp in self.params:
+                            if _mp == param:
+                                _past_param = True
+                                continue
+                            if not _past_param:
+                                continue
+                            if _mp.startswith('*'):
+                                break
+                            _mp_kw = _seen_star
+                            if not _mp_kw:
+                                for _kon in _kwonly_names:
+                                    if _kon == _mp:
+                                        _mp_kw = True
+                                        break
+                            if not _mp_kw or _mp in kwargs:
+                                continue
+                            _mp_dflt = False
+                            if _pdl is not None:
+                                for _k, _v in _pdl:
+                                    if _k == _mp:
+                                        _mp_dflt = True
+                                        break
+                            if not _mp_dflt:
+                                _miss_kw.append(_mp)
+                        if len(_miss_kw) == 1:
+                            raise TypeError(
+                                f"{self.name}() missing 1 required keyword-only "
+                                f"argument: '{param}'")
+                        _quoted = [f"'{_n}'" for _n in _miss_kw]
+                        if len(_quoted) == 2:
+                            _listed = _quoted[0] + ' and ' + _quoted[1]
+                        else:
+                            _listed = ', '.join(_quoted[:-1]) + ', and ' + _quoted[-1]
                         raise TypeError(
-                            f"{self.name}() missing 1 required keyword-only "
-                            f"argument: '{param}'")
+                            f"{self.name}() missing {len(_miss_kw)} required "
+                            f"keyword-only arguments: {_listed}")
                     # CPython names EVERY required positional the call left
                     # out, not just the first one the binder reached: `f()`
                     # against `def f(a, b)` is "missing 2 required positional
@@ -4821,6 +4869,21 @@ class _MojoPointer:
             other[i] = self[i]
 
 
+class _MojoThinAllocation:
+    """The value of `alloc[T](layout)` with no user `alloc` binding: an
+    owning token for one fresh backing buffer, spelled `ThinAllocation`
+    on the compiled path (`_lower_dealloc_thin_allocation` in
+    mojo/backend_gimple/emit_calls.py). `unsafe_leak()` hands out a
+    `_MojoPointer` over the SAME buffer -- the leak is the point, the
+    caller owns the block -- so writes through the leaked pointer are
+    visible through every other leak of this token, and vice versa."""
+    def __init__(self, buffer):
+        self.buffer = buffer
+
+    def unsafe_leak(self):
+        return _MojoPointer(self.buffer)
+
+
 class _MojoMapToHostCtx:
     def __init__(self, ptr):
         self.ptr = ptr
@@ -4841,6 +4904,13 @@ class _MojoUnsafePointerType:
 
     def __call__(self, to=None, **kwargs):
         return _MojoPointer([to])
+
+    def alloc(self, count=1, *args, **kwargs):
+        # `UnsafePointer[T].alloc(n)`: a fresh n-element backing buffer.
+        # The compiled `_alloc_n_<T>` helper (module_gen.py) callocs
+        # `n < 1 ? 1 : n` elements, so a count under 1 still backs one
+        # slot; the no-arg spelling defaults to 1 there too.
+        return _MojoPointer([None] * max(1, count))
 
 
 class _MojoListType:
@@ -5320,7 +5390,7 @@ class _MojoScalarType:
         self._is_float = is_float
         self._spelling = spelling
 
-    def __call__(self, x=0):
+    def __call__(self, x=0) -> object:
         if self._spelling is not None:
             # A value of an unimplemented float8 dtype carries its spelling,
             # so a later use of it is refused (see _MojoFloat8Value) instead
@@ -9153,7 +9223,7 @@ class Interpreter:
             return getattr(first, 'line', 0), getattr(first, 'col', 0)
         return line, col
 
-    def _coerce_to_declared_type(self, value, type_ann, node=None):
+    def _coerce_to_declared_type(self, value, type_ann, node=None) -> object:
         """Coerce a var's initializer to its declared scalar type, mirroring
         real Mojo's implicit-constructor conversion (e.g. `var x: Int = 84 / 2`
         truncates the Float64 division result to an Int, it doesn't stay a float).
@@ -9209,7 +9279,7 @@ class Interpreter:
             return bool(value)
         return value
 
-    def _declared_conversion(self, value, type_ann, node=None):
+    def _declared_conversion(self, value, type_ann, node=None) -> object:
         """Apply the DECLARED-type conversion of an unimplemented float8 dtype
         at a site whose conversion this engine deliberately does not model
         generally (a parameter binding, a return slot, an assignment to a
@@ -9254,7 +9324,7 @@ class Interpreter:
                 return getattr(f, 'type_ann', None)
         return None
 
-    def execute_VarDecl(self, node):
+    def execute_VarDecl(self, node) -> object:
         """Execute variable declaration."""
         if node.value is None and ',' not in node.name:
             # A `List`/`Dict`/`Set` local with no initializer is an empty
@@ -9286,7 +9356,7 @@ class Interpreter:
         self.scope.define(node.name, value)
         return value
 
-    def execute_AugAssignStmt(self, node):
+    def execute_AugAssignStmt(self, node) -> object:
         """Execute augmented assignment (+=, -=, etc.)."""
         current = self.eval_expr(node.target)
         rhs = self.eval_expr(node.value)
@@ -9294,7 +9364,7 @@ class Interpreter:
         self._assign_target(node.target, new_value, augassign=True)
         return new_value
 
-    def _apply_augassign_op(self, node, current, rhs):
+    def _apply_augassign_op(self, node, current, rhs) -> object:
         """Compute the new value for `target OP= value` given already-
         evaluated `current`/`rhs`. Factored out of execute_AugAssignStmt as
         its own named step for clarity."""
@@ -11449,6 +11519,183 @@ class Interpreter:
             return _proxy.argv
         return self.argv
 
+    @staticmethod
+    def _alloc_zero_fill(elem_node):
+        """The calloc-zero a fresh buffer slot starts with, for the scalar
+        element spellings whose zero this interpreter represents exactly
+        (`_alloc_n_<T>` in module_gen.py callocs, so an unwritten Int
+        slot reads 0 on the compiled path). Any other element -- a
+        struct, a SIMD, a subscripted type -- starts as None, the same
+        uninitialised slot `_MojoListType.alloc` has always handed out;
+        inventing a zero struct here would be a guess, not a reading."""
+        if not isinstance(elem_node, N.IdentExpr):
+            return None
+        if elem_node.name in ('Int', 'Int8', 'Int16', 'Int32', 'Int64',
+                              'Int128', 'UInt8', 'UInt16', 'UInt32',
+                              'UInt64', 'UInt128', 'Index'):
+            return 0
+        if elem_node.name in ('Float16', 'Float32', 'Float64', 'BFloat16'):
+            return 0.0
+        if elem_node.name == 'Bool':
+            return False
+        return None
+
+    def _eval_builtin_alloc_call(self, expr):
+        """`alloc[T](layout)` / `alloc(Layout[S].single())` with NO binding
+        of `alloc` in any enclosing scope: a fresh `_MojoThinAllocation`
+        the caller leaks with `.unsafe_leak()`. Returns None -- the
+        generic dispatch runs -- for every other shape.
+
+        The shapes are exactly the compiled backend's
+        `_alloc_typed_leak_parts` / `_layout_single_elem`
+        (mojo/backend_gimple/emit_calls.py), so both engines accept the
+        same programs: the typed `alloc[T]({length = N})` (the parser
+        keeps the fields on `DictExpr.struct_fields`; evaluating the
+        literal would lose them to `{}`), `alloc[T](Layout[T](length=N))`,
+        `alloc[T](Layout[T].single())`, and the untyped
+        `alloc(Layout[S].single())`. A layout with no `length` returns
+        None rather than guessing a size -- the compiled helpers refuse
+        it the same way. The element type is read from the AST, never
+        evaluated (this interpreter erases types, and a user struct name
+        need not resolve here). A bound `alloc` (the user's own generic
+        `def`, a local, a parameter) keeps the generic dispatch, like
+        the bare-`argv()` arm below."""
+        func_node = expr.func
+        typed = False
+        elem_node = None
+        if (isinstance(func_node, N.SubscriptExpr)
+                and isinstance(func_node.obj, N.IdentExpr)
+                and func_node.obj.name == 'alloc'
+                and not getattr(func_node, 'attrs', None)):
+            typed = True
+            idx = func_node.index
+            if isinstance(idx, N.TupleExpr):
+                elems = list(getattr(idx, 'elements', None) or [])
+            else:
+                elems = [idx]
+            if len(elems) != 1:
+                return None
+            elem_node = elems[0]
+        elif isinstance(func_node, N.IdentExpr) and func_node.name == 'alloc':
+            typed = False
+        else:
+            return None
+        if self.scope.has('alloc'):
+            return None
+        if len(getattr(expr, 'args', None) or []) != 1:
+            return None
+        if getattr(expr, 'kwargs', None):
+            return None
+        lay = expr.args[0]
+        # `Layout[S].single()`: one element, typed or not.
+        if (isinstance(lay, N.CallExpr) and not lay.args
+                and not getattr(lay, 'kwargs', None)
+                and isinstance(lay.func, N.MemberExpr)
+                and lay.func.member == 'single'
+                and isinstance(lay.func.obj, N.SubscriptExpr)
+                and isinstance(lay.func.obj.obj, N.IdentExpr)
+                and lay.func.obj.obj.name == 'Layout'
+                and not getattr(lay.func.obj, 'attrs', None)):
+            if not typed:
+                sidx = lay.func.obj.index
+                if isinstance(sidx, N.TupleExpr):
+                    selems = list(getattr(sidx, 'elements', None) or [])
+                else:
+                    selems = [sidx]
+                if len(selems) != 1:
+                    return None
+                elem_node = selems[0]
+            return _MojoThinAllocation([self._alloc_zero_fill(elem_node)])
+        if not typed:
+            return None
+        count_node = None
+        if isinstance(lay, N.DictExpr):
+            for _nm, _val in getattr(lay, 'struct_fields', None) or []:
+                if _nm == 'length' and _val is not None:
+                    count_node = _val
+                    break
+        elif (isinstance(lay, N.CallExpr) and not lay.args
+                and isinstance(lay.func, N.SubscriptExpr)
+                and isinstance(lay.func.obj, N.IdentExpr)
+                and lay.func.obj.name == 'Layout'
+                and not getattr(lay.func, 'attrs', None)):
+            for _nm, _val in getattr(lay, 'kwargs', None) or []:
+                if _nm == 'length':
+                    count_node = _val
+                    break
+        if count_node is None:
+            return None
+        count = self.eval_expr(count_node)
+        if isinstance(count, bool):
+            raise TypeError(f"{self._loc(expr)}alloc length must be an integer, "
+                            f"got Bool")
+        if isinstance(count, float):
+            # The compiled arm casts a non-word count to int64_t.
+            count = int(count)
+        elif not isinstance(count, int):
+            raise TypeError(f"{self._loc(expr)}alloc length must be an integer, "
+                            f"got {type(count).__name__}")
+        # `_alloc_n_<T>` callocs `n < 1 ? 1 : n` (module_gen.py).
+        if count < 1:
+            count = 1
+        return _MojoThinAllocation([self._alloc_zero_fill(elem_node)] * count)
+
+    def _try_builtin_dealloc_thin_allocation_call(self, expr):
+        """`dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(...))`
+        with NO binding of `dealloc` in any enclosing scope: free the block
+        `p` points at. Returns True when the call was handled (the caller
+        answers None, as `free()` does), False -- the generic dispatch
+        runs -- for every other shape.
+
+        The shape is exactly the compiled backend's
+        `_lower_dealloc_thin_allocation` (mojo/backend_gimple/emit_calls.py),
+        the other half of `_lower_alloc_single_leak`: a bare `dealloc`
+        callee, one positional argument, no call kwargs; that argument a
+        `.unsafe_with_layout(...)` call (its own args are never evaluated
+        here, the compiled arm ignores them too -- evaluating a
+        `Layout[...]` argument would lose it or NameError on the type
+        name the interpreter erases); its object a bare-name
+        `ThinAllocation` call with no positional args and exactly one
+        `unsafe_owned_ptr` keyword. A bound `dealloc` (the user's own
+        function, a local, a parameter) keeps the generic dispatch, like
+        the bare-`argv()` and typed-`alloc` arms. Freeing is
+        `_MojoPointer.free()` -- a no-op here, Python's GC owns the
+        buffer, the same answer the interpreter already gives `p.free()`.
+        A non-pointer `unsafe_owned_ptr` value refuses with TypeError
+        once the shape has matched (the compiled arm's refusal to lower
+        a non-pointer is the same refusal, as the typed-`alloc` count
+        TypeError above)."""
+        func_node = expr.func
+        if not (isinstance(func_node, N.IdentExpr)
+                and func_node.name == 'dealloc'):
+            return False
+        if self.scope.has('dealloc'):
+            return False
+        if len(getattr(expr, 'args', None) or []) != 1:
+            return False
+        if getattr(expr, 'kwargs', None):
+            return False
+        wl = expr.args[0]
+        if not (isinstance(wl, N.CallExpr)
+                and isinstance(wl.func, N.MemberExpr)
+                and wl.func.member == 'unsafe_with_layout'
+                and isinstance(wl.func.obj, N.CallExpr)):
+            return False
+        ta = wl.func.obj
+        kw = list(getattr(ta, 'kwargs', None) or [])
+        if not (isinstance(ta.func, N.IdentExpr)
+                and ta.func.name == 'ThinAllocation' and not ta.args
+                and len(kw) == 1 and kw[0][0] == 'unsafe_owned_ptr'):
+            return False
+        ptr = self.eval_expr(kw[0][1])
+        if not isinstance(ptr, _MojoPointer):
+            raise TypeError(
+                f"{self._loc(expr)}dealloc(ThinAllocation(...)) "
+                f"unsafe_owned_ptr must be a pointer, "
+                f"got {type(ptr).__name__}")
+        ptr.free()
+        return True
+
     def eval_CallExpr(self, expr):
         """Evaluate function call."""
         func_node = expr.func
@@ -11476,6 +11723,24 @@ class Interpreter:
                 and not getattr(expr, 'kwargs', None)
                 and not self.scope.has('argv')):
             return self._current_argv()
+        # The typed memory `alloc[T](layout)` spelling, likewise with no
+        # `alloc` binding in scope: evaluating the callee would NameError
+        # on the name, and evaluating the `{length = N}` layout would
+        # drop the count, so the shape is read from the AST instead (see
+        # `_eval_builtin_alloc_call`). The result is a thin-allocation
+        # token; the chained `.unsafe_leak()` in the Modular spelling is
+        # then an ordinary member call on it.
+        _alloc_token = self._eval_builtin_alloc_call(expr)
+        if _alloc_token is not None:
+            return _alloc_token
+        # The freeing half of that spelling, likewise with no `dealloc`
+        # binding in scope: `dealloc(ThinAllocation(unsafe_owned_ptr=p)
+        # .unsafe_with_layout(...))` frees `p` (see
+        # `_try_builtin_dealloc_thin_allocation_call`). Evaluating the
+        # inner calls would NameError on both names, so the shape is
+        # read from the AST and only the pointer is evaluated.
+        if self._try_builtin_dealloc_thin_allocation_call(expr):
+            return None
         func = self.eval_expr(expr.func)
         # Call-site unpacking: `g(*args)` / `g(**opts)`. fire_compiler.py's
         # LPAREN arg-list parser lets `_parse_unary` wrap a starred argument

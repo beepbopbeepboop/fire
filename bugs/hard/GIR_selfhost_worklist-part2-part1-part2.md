@@ -1,3 +1,9 @@
+SPLIT loci closed: the `return self._parse_funcdef([])` /
+`return self._parse_assert()` stage1 gcc locus and the binder_bound
+delegating-wrapper gcc locus split off here are closed: fix `fcd1628a9`,
+pinned by `test_gir_selfhost_stage1_parse_stmt_gcc.py` and
+`test_gir_selfhost_stage1_binder_bound_gcc.py`
+
 # GIR self-host worklist part 2 part 1 part 2: measure the unknown-arity pair's construction and read sites
 
 Split from `GIR_selfhost_worklist-part2-part1` (hard). The parent names one suspect: the pass-through

@@ -118,19 +118,17 @@ class TestSplitChain(unittest.TestCase):
         step = "x86_exec_go_exit_step"
         self.assertEqual(self.split.count(step), self.plain.count(step))
 
-    def test_steps_cite_a_path_macro_not_a_literal_simp_list(self):
-        # Regression: the split form moved each step's definition names into a
-        # per-path macro (`_step_simp`).  Before that, every step's side
-        # condition spelled `simp [hs, defs...]` literally, so this literal
-        # form is present in the split text exactly when the macro is not.
-        self.assertNotIn(
-            "x86_exec_go_exit_step (by decide) (by simp [", self.split)
-        self.assertRegex(self.split, r'macro "x86_simp0" hs:Lean\.Parser\.Tactic'
-                                     r"\.simpLemma,\+ : tactic =>")
-        self.assertRegex(self.split, r"\(by x86_simp0 hs\d+")
-        # The macro is defined before the theorem that cites it.
-        self.assertLess(self.split.index('macro "x86_simp0"'),
-                        self.split.index("theorem terminates"))
+    def test_steps_cite_the_hoist_bundle_not_a_literal_simp_list(self):
+        # Regression: there is no per-path simp macro any more.  The dead
+        # `_step_simp` machinery was removed; the live hoist
+        # (`_emit_leaf_rw`) shortens every closing step to cite its path's
+        # shared-simp bundle, `(by simp [hsK, hsimp<p>])`.  The bundle
+        # contract itself is pinned by
+        # test_hoist_emits_one_bundle_per_path_and_shortens_every_step;
+        # this test's own job is the macro's absence.
+        self.assertNotIn("x86_simp", self.split)
+        self.assertNotRegex(self.split, r'macro "x86_simp\d+"')
+        self.assertRegex(self.split, r"\(by simp \[hs\d+, hsimp\d+\]\)")
 
     def test_split_chain_elaborates_in_lean(self):
         for block in BLOCKS:

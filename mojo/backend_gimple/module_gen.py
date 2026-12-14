@@ -1107,9 +1107,7 @@ def _list_literal_slot_kinds(gen, node, param_kinds=None) -> list:
     for _el in node.elements:
         if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
             return []
-        if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
-                isinstance(_el, gimple_ctypes.IdentExpr)
-                and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
+        if gimple_exprtypes.is_none_literal_expr(_el):
             # The slot holds the shared None box (stage 5c): a 'none' kind
             # keeps it distinguishable from the integer 0, which folding to
             # 'int' did not (`(None, 1)` destructured/printed as `(0, 1)`).
@@ -1213,9 +1211,7 @@ wrong-static-answer failure the whole table exists to avoid.
         for _el in (node.elements or []):
             if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
                 return False
-            if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
-                    isinstance(_el, gimple_ctypes.IdentExpr)
-                    and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
+            if gimple_exprtypes.is_none_literal_expr(_el):
                 _kind_add(_kinds, 'n')
                 _saw_typed = True
                 continue
@@ -9664,7 +9660,7 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                                 else:
                                     if rv is None or isinstance(rv, NoneLiteral):
                                         continue
-                                    if isinstance(rv, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(rv.name):
+                                    if gimple_exprtypes.is_none_literal_expr(rv):
                                         continue
                                     bad = True
                                     break
@@ -12993,6 +12989,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     for _xf_fld in _xf_pnames[_xfi][1]:
                         _xf_record(_xf_key_base + '::' + _xf_fld, _xfct)
 
+        _imported_stmt_ids = set(id(s) for s in imported_stmts)
         for _mc_iter in sorted(modules_to_compile):
             # FRESH `_mn` local, NOT `module_name = _as_str(module_name)`:
             # reassigning the `for x in sorted(<set of str>)` loop variable
@@ -13046,6 +13043,8 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     imported_code.append('')
                     imported_stmts.extend(module_stmts)
                     for _ms in module_stmts:
+                        _imported_stmt_ids.add(id(_ms))
+                    for _ms in module_stmts:
                         if isinstance(_ms, FunctionDef):
                             self._global_inline_defs.add(_ms.name)
                             # `_imported_func_home` ONLY, and never
@@ -13077,6 +13076,30 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                                 self._global_inline_defs.add(_m.name)
                                 self._global_inline_defs.add(f"{_ms.name}_{_m.name}")
                             self._imported_struct_home.setdefault(_ms.name, _mn)
+            else:
+                # Already compiled by an earlier importer, so the loop above
+                # skips it and nothing extends `imported_stmts` with its
+                # stmts here. That used to be covered by the transitive
+                # reconciliation below, but that list is cleared at the end
+                # of every module's own reconciliation (per-module AST
+                # lifetime), and a compiled module's stmts are re-appended
+                # to it only on its own `_compile_imported_module` success —
+                # which a skipped re-import never re-runs. So the SECOND
+                # sibling importing a shared base module generated with an
+                # `imported_stmts` that lacked the base's StructDefs, the
+                # inheritance merge found no base in its by-name map, and
+                # the subclass's inherited-method bodies were emitted under
+                # no name at all while its call sites named them (measured:
+                # two device emitters sharing `Float8DeviceRefusals` — the
+                # first compiled clean, the second's `_f8_*` calls were
+                # gcc implicit declarations in the self-host build).
+                # The stmts are on the shared `_module_stmts` map from that
+                # first successful compile; join them here, id-deduped
+                # against what this loop already added.
+                for _ms in (getattr(self, '_module_stmts', None) or {}).get(_mn) or []:
+                    if id(_ms) not in _imported_stmt_ids:
+                        imported_stmts.append(_ms)
+                        _imported_stmt_ids.add(id(_ms))
 
         if self.do_imports:
             already_in_stmts = set(id(s) for s in imported_stmts)
@@ -22436,7 +22459,13 @@ def gen_module_impl(self, stmts: list):
     _own_struct_names = {_as_str(_as_structdef_node(_s).name)
                          for _s in _own_struct_stmts
                          if isinstance(_s, StructDef)}
-    _merge_struct_inheritance(all_struct_defs, _own_struct_names)
+    _base_pool: list = []
+    if self.do_imports or self.link_imports:
+        for _bpm in self._module_stmts:
+            for _bps in self._module_stmts[_bpm]:
+                if isinstance(_bps, StructDef):
+                    _base_pool.append(_bps)
+    _merge_struct_inheritance(all_struct_defs, _own_struct_names, _base_pool)
     # Cross-module half of the global-callable proof (contextlib inner
     # part11): `_prepare_analysis_funcs` ran pre-merge over THIS module's
     # stmts only, so a decorator factory inherited from an imported base

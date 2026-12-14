@@ -18604,6 +18604,55 @@ void mojo_raise_too_many_positional(char *fname, int64_t expected, int64_t given
     mojo_raise_type_error(msg);
 }
 
+/* Required parameters a `**dict` spread call left unbound, named as CPython
+ * names them: every still-missing name, in declaration order, joined with
+ * " and " for two and an Oxford comma for three or more, with the noun
+ * agreeing with the count ("missing 1 required positional argument: 'a'",
+ * "missing 2 required keyword-only arguments: 'a' and 'b'"). `required` is
+ * the list of the group's required parameter names the call did not bind
+ * positionally or by explicit keyword; which of them the mapping does not
+ * carry is a run-time fact, so the filtering and the wording live here, in
+ * one place, rather than in a per-call-site subset enumeration. The caller
+ * tests presence first, so at least one name is missing; the no-miss return
+ * is defensive only. */
+void mojo_raise_missing_required(char *fname, char *kind, MojoList *required, MojoDict *d) {
+    int64_t n_req = required ? mojo_list_len(required) : 0;
+    int64_t n_miss = 0;
+    size_t cap = (fname ? strlen(fname) : 0) + (kind ? strlen(kind) : 0) + 64;
+    for (int64_t i = 0; i < n_req; i++) {
+        char *name = mojo_list_get_str(required, i);
+        if (!mojo_dict_contains(d, name)) {
+            n_miss++;
+            cap += strlen(name) + 8;   /* quotes + the widest joiner */
+        }
+    }
+    if (n_miss == 0) return;
+    char *msg = (char *)malloc(cap);
+    if (!msg) {
+        mojo_raise_type_error((char *)"missing a required argument");
+        return;
+    }
+    char *p = msg;
+    p += sprintf(p, "%s() missing %lld required %s argument%s: ",
+                 fname ? fname : "?", (long long)n_miss,
+                 kind ? kind : "positional", n_miss == 1 ? "" : "s");
+    int64_t seen = 0;
+    for (int64_t i = 0; i < n_req; i++) {
+        char *name = mojo_list_get_str(required, i);
+        if (mojo_dict_contains(d, name)) continue;
+        if (seen == 1 && n_miss == 2)
+            p += sprintf(p, " and ");
+        else if (seen > 0 && seen == n_miss - 1)
+            p += sprintf(p, ", and ");
+        else if (seen > 0)
+            p += sprintf(p, ", ");
+        p += sprintf(p, "'%s'", name);
+        seen++;
+    }
+    mojo_raise_type_error(msg);
+    free(msg);
+}
+
 /* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
  * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
  * below. Same sequence and tag derivation as the siblings here. */
@@ -20354,6 +20403,32 @@ MojoList *mojo_dict_keys(MojoDict *d) {
     }
     free(order);
     return out;
+}
+
+/* Does any key of `d` fail CPython's `**`-spread rule ("keywords must be
+ * strings")? The check is on the slot's key DOMAIN, the same identity
+ * `_dict_key_repr` prints from: a slot carrying a key OBJECT (a tuple or a
+ * bytes key), a None key (keykind 3), a bytes-domain slot (keykind 1), or an
+ * integer-domain slot NOT spelled from a str (keykind 2 with `key_from_str`
+ * clear -- an int key, or a bool key, whose text slot shares the domain) is
+ * not a str key. A str key that happens to SPELL a decimal (`{"5": 1}`) takes
+ * the integer slot too but records `key_from_str`, and it IS a str key:
+ * CPython answers it with "unexpected keyword argument '5'", not with this
+ * TypeError. One small predicate beside `mojo_dict_keys`, whose per-slot
+ * kind row records the same domains, so the codegen never walks the dict
+ * itself. Ordinary dict lookups are untouched: a non-str key here is legal
+ * everywhere except as a `**` spread operand. */
+int mojo_dict_has_non_str_key(MojoDict *d) {
+    if (!d) return 0;
+    for (int64_t i = 0; i < d->cap; i++) {
+        _DictSlot *sl = &d->slots[i];
+        if (!sl->key) continue;
+        if (sl->keyobj) return 1;
+        if (sl->keykind == 3) return 1;
+        if (sl->keykind == 1) return 1;
+        if (sl->keykind == 2 && !sl->key_from_str) return 1;
+    }
+    return 0;
 }
 
 MojoList *mojo_dict_values(MojoDict *d) {
