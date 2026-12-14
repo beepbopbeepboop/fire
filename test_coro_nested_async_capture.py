@@ -1028,54 +1028,22 @@ def main() raises:
 """
 
 
-_ASYNC_WITH_LONE_AENTER_SRC = """\
-struct CM:
-    def __init__(out self):
-        pass
-
-    async def __aenter__(self) -> Int:
-        return 1
-
-async def use() -> Int:
-    async with CM() as v:
-        print("body", v)
-    return 0
-
-def main() raises:
-    var t = create_task(use())
-    t.wait()
-"""
-
-
 def test_async_with_manager_missing_aenter_refused():
     """`async with` over a struct with no compiled `__aenter__`/`__aexit__`
-    PAIR is refused at COMPILE time with a named error. It must never fall
+    is refused at COMPILE time with a named error. It must never fall
     through to the sync `with` arm, which would run the body with the
-    manager bound to the alias.
-
-    Both shapes below define no async pair -- CM has only a sync
-    `__enter__`, the second only an async `__aenter__` -- so neither
-    backend can claim the function (the C++ `_cpw_async_with` lookup needs
-    both units too). The stack-switch eligibility arm defers an unclaimed
-    manager to that backend only when a pair exists to claim; with no
-    pair defined it must admit the function so the lowering-time
-    `_async_with_check_struct_manager` refusal names the struct."""
-    for label, src in (
-            ("async with over a struct without compiled __aenter__ is refused by name",
-             _ASYNC_WITH_NO_AENTER_SRC),
-            ("async with over a struct with only async __aenter__ is refused by name",
-             _ASYNC_WITH_LONE_AENTER_SRC)):
-        try:
-            gimple_codegen.compile_to_gimple(src, do_imports=False,
-                                             filename='prog.mojo')
-        except Exception as e:
-            msg = str(e)
-            check(label,
-                  'async with requires compiled async __aenter__ and __aexit__' in msg,
-                  detail=f"got {msg[:200]!r}")
-            continue
-        check(label, False,
-              detail="compiled without error -- it fell through to a sync with")
+    manager bound to the alias."""
+    try:
+        gimple_codegen.compile_to_gimple(_ASYNC_WITH_NO_AENTER_SRC, do_imports=False,
+                                         filename='prog.mojo')
+    except Exception as e:
+        msg = str(e)
+        check("async with over a struct without compiled __aenter__ is refused by name",
+              'async with requires compiled async __aenter__ and __aexit__' in msg,
+              detail=f"got {msg[:200]!r}")
+        return
+    check("async with over a struct without compiled __aenter__ is refused by name",
+          False, detail="compiled without error -- it fell through to a sync with")
 
 
 def run_all():

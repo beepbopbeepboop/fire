@@ -444,13 +444,15 @@ def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw,
         _val = gen._call_expr('int64_t', 'mojo_dict_pop_tagged',
                               [('MojoDict *', dvar), ('char *', _key),
                                ('int64_t', _dcv)])
-        # The pop already answers a TAGGED word (the stored value boxed
-        # by kind, or the already-boxed fallback on a miss): mark it, so
-        # a downstream boxing pass (`_box_param_call_args`'s omitted arm,
-        # `_emit_call`'s unboxer) knows the box is already in place
-        # instead of boxing the box pointer again -- a nonzero pointer
-        # read back as `True`, so `verbose=False` under a `**` spread
-        # printed True (params/30).
+        # The pop answers a tagged word on a hit and the (already boxed)
+        # fallback on a miss, so its temp is a tagged word. Marking it is
+        # what stops `_box_param_call_args`' omitted-argument arm from
+        # boxing it a second time by the default's node: `mojo_box_from_bool`
+        # of a box is nonzero, so an omitted (or dict-supplied) `False`
+        # printed `True` -- the same double-box `_kwonly_slot_from_dict_or_default`
+        # guards by marking its slot. params/30's
+        # `configure("g", *[9, 8], **{"x": 1})` reached this binder since
+        # a20n92 admitted the kwonly-after-pack shape to it.
         gen._word_mark_tagged(_val)
         return ('int64_t', _val)
     if gimple_ctypes.TypeLattice.is_cstr(pct):

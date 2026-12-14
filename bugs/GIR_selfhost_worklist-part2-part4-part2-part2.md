@@ -169,7 +169,7 @@ build <abs-out-dir>` — peak 18.5 GB, exit 1, `build failed`, no
     myinterpreter.py:9285:1: error: invalid types in conversion to integer
 
 These are the same remaining families recorded in
-(the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)'s latest Status (lane a20n221:
+`bugs/CODEGEN_selfhost_build_gcc_failures.md`'s latest Status (lane a20n221:
 the link-inline cpp `__mgco_contextlib__run_word_Awaiter` note, the
 `emit_nvidia` `_f8_*` implicit declarations, and the `myinterpreter`
 `(void *)` conversion) — this build is blocked by that doc, not by this
