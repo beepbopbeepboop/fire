@@ -105,3 +105,55 @@ Still open (the Done-when is not yet proven):
   `_dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))` and its dict build `{_as_str(_dp[0]): ...}`
   still use `_as_str`. The value twin (`emit_calls.py`) also keeps `_as_str` there, so this
   change does not match it. Whether these need the same view is for the self-host probe to decide.
+
+## Status (2026-12-13, lane a20n18-gir-selfhost-worklist-part7-pa): Done-when blocked by the self-host build, not by this loop
+
+Measured on master `40f5fc509` (branch `work/a20n18-gir-selfhost-worklist-part7-pa`), no code
+changed in this lane:
+
+- The landed source half is present and pinned: `emit_stmts.py`'s padding loop reads
+  `_kwn_here = ggc._ggc_as_str(_kwn_names[_pos])`, and
+  `python3 test_gir_selfhost_worklist_part7_part1.py` (under `tools/memslot.py --gb 8`,
+  peak 0.3 GB) PASSES both checks: the single padding lookup uses `ggc._ggc_as_str`, and
+  funcs/41 is registered in `tools/pydiff_ok.txt` and matches CPython (`1 programs: OK 1`).
+- A fresh self-host build from this HEAD does not produce a binary, so the probe cannot run:
+  `python3 tools/memslot.py --gb 30 -- python3 tools/memcap.py --limit-gb 30 -- python3
+  tools/selfhost_probe.py build <dir>` exits 1 with `build failed` — gcc rejects the
+  generated `fire.ci`. Measured peak 17.8 GB against the 30 GB ceiling (a genuine compile
+  failure, not a RESOURCE kill). First errors (repo-relative): `fire_compiler.py:10769`,
+  `:10771`, `:10895`, `:11032` — `error: expected expression before '(' token` at
+  semicolon-joined lines such as `self._advance(); return self._parse_funcdef([])`;
+  further sites in `myinterpreter.py` (same shape, plus `error: invalid argument to gimple
+  call` at `fire_compiler.py:11169`) and `gimple_codegen.py:5696-5697`. None of these is in
+  the statement padding loop this doc owns; they are self-host build blockers in the
+  generated closure, the same class sibling GIR lanes were fixing on 2026-12-13
+  (branch `work/bug-gir-selfhost-worklist-part7-part1-pa`, commits `a1eee3275`/`a36daa727`,
+  is the unlanded defaults-dict half — see below).
+- A probe run against a copied binary from another lane's blocked tree was also measured
+  and is NOT evidence for or against this doc: both programs came back `DIFFERENT` with
+  thousands of diff lines, `KeyError: 'full'` on funcs/26 and non-UTF-8 output on funcs/41 —
+  that binary's own lane records a universal crash. Discard it; only a binary built from
+  the tree under test counts.
+
+Still open, in order:
+
+1. Land the self-host build blockers (the `fire_compiler.py`/`myinterpreter.py`/
+   `gimple_codegen.py` gcc errors above) so `tools/selfhost_probe.py build <dir>` succeeds
+   from master. This is the integrator/fleet step the doc already names; it is a programme
+   of its own, not this part's ~1-hour scope.
+2. Build once, then run `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`
+   (funcs/26 dict-packing half AND funcs/41 by-name padding half). `identical` for both
+   proves this doc; a `DIFFERENT` verdict's first diff lines name the remaining lookup.
+   Note funcs/41 also exercises omitted defaults (`show(1)` -> `1 10 100`), which reach
+   the deferred `_as_str` defaults dict at `emit_stmts.py` (`_dflt_by_pos_s` build and
+   `.get(...)` probe) — that half is split out as
+   `GIR_selfhost_worklist-part7-part1-part2` and its fix exists unlanded on branch
+   `work/bug-gir-selfhost-worklist-part7-part1-pa` (`a1eee3275`, both sites to
+   `ggc._ggc_as_str`); land it, or measure that it is not needed, before judging funcs/41.
+3. Once both probes are `identical`, delete this doc in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` (the chain closure in
+   `GIR_selfhost_worklist-part7-part3` deletes this doc together with part 7 and part 2
+   once funcs/42 also probes `identical`).
+
+No behaviour was changed in this lane (the `_ggc_as_str` lookup fix and funcs/41 corpus
+already landed 2026-12-11); this entry is the measurement and plan the next round needs.
