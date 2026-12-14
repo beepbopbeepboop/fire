@@ -208,3 +208,71 @@ No behaviour was changed in this lane (lookup fix, part-2 defaults fix and funcs
 all landed earlier); this entry records the fresh reference verdicts, that the part-2
 predecessor has landed, and the one build attempt's TIME verdict with the corrected
 next command. No compiled-path code was touched, so no stdlib/test_gimple run is owed.
+
+## Status (2026-12-14, lane a20n331-gir-selfhost-worklist-part7-pa, round 2): reference halves fresh-green, no gb30 (fleet green still unreported, a20n320 in flight), doc stays
+
+Branch `work/a20n331-gir-selfhost-worklist-part7-pa` at base `2a30150fe`.
+No code changed in this lane; the only edit is this Status. The landed
+source half is unchanged and present: all three padding-loop sites in
+`emit_stmts.py` use the one view (`_dflt_by_pos_s` build line 7969,
+`_kwn_here` lookup line 8000, defaults `.get(...)` probe line 8011, all
+`ggc._ggc_as_str`), and the earlier deleted gcc-failures blocker doc's
+fix `0df15425b` is an ancestor of this base (named by hash only; that
+doc's path is not cited here).
+
+Regression check first, per scope: the regressed-build doc's latest
+Status (a20n304 round 1) records the scan fix `b4c7e0669` landed on
+master via `237042a19` (verified an ancestor of this base), the
+per-module `full_arg_pairs` refusal gone, pin/neighbours/`stdlib-syntax`
+green — but the fleet gb30 confirmation still pending, the doc not
+deleted, and no fleet green reported. The sibling confirmation lane
+a20n320's branch sits at that same land commit `237042a19` with no
+confirming commit yet, so its gb30 build is still in flight on this
+base lineage. Per scope the gb30 build is therefore NOT run this
+round (it runs only once the regression doc reports fleet green on
+master; running it now would duplicate the sibling lane's in-flight
+same-base build). No probe verdict is claimed.
+
+For the record, the still-unconfirmed regression's first diagnostic
+verbatim (lane a20n296 measurement at base `828400795`, as filed in
+that doc; not re-measured here because no build was run):
+
+```
+# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+```
+
+Reference halves re-measured fresh on this tree today, unchanged:
+
+- `python3 test_gir_selfhost_worklist_part7_part1.py` under an 8 GB
+  memslot: PASS both checks (`1 padding lookup(s) ... use
+  ggc._ggc_as_str`; funcs/41 registered and matches CPython), peak
+  0.3 GB, child exit 0.
+- `python3 tools/pydiff.py tools/pydiff_corpus/funcs/41_kwargs_statement_fixed_param.py`
+  and the same for `funcs/26_kwargs_sorted_items.py`, each under an
+  8 GB memslot: `1 programs: OK 1`, exit 0, peak 0.2 GB each.
+  CPython on funcs/41 prints `1 20 30`, `1 20 30`, `1 10 100`,
+  `1 20 100`, `1 10 7` (the by-name padding half); funcs/26 stays the
+  `**kwargs` dict-packing half.
+- `python3 test_gir_selfhost_worklist_part7.py` with `SELFHOST_OUT`
+  unset still FAILs naming `SELFHOST_OUT`, exit 1, as designed.
+
+Next step, unchanged and still exactly one build + probe once the
+upstream self-host build is reported fleet green again (fix owned
+outside this doc): rebuild with the fleet gb30 form
+(`python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <abs-out>`,
+no nested `memcap.py` wrapper — nesting caused the a20n286 TIME
+kill), then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`
+requiring `identical` for both funcs/26 and funcs/41. Only on that
+observed verdict: delete this doc in the same commit and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero NEW citations
+(the chain closure in `GIR_selfhost_worklist-part7-part3` deletes
+this doc together with part 7 and part 2 once funcs/42 also probes
+`identical`).
+
+No behaviour was changed in this lane (lookup fix, part-2 defaults
+fix `ed65308ad` and funcs/41 corpus all landed earlier); this entry
+records the fresh reference verdicts and why no gb30 build was run.
+No compiled-path code was touched, so no stdlib/test_gimple run is
+owed.
