@@ -8,8 +8,12 @@ Every generated proof was checked under the single corpus ceiling
 proof (`wide_expr`, `wide_recv`, `list_literal_index`) its own `-M` without
 raising the default for everyone.
 
-The fix: one table `PROOF_MEMORY_MB` (example stem -> MB) plus the ONE resolver
-`proof_memory_mb(proof_path)`, which every `mem_mb is None` path consults.
+The fix: one table `PROOF_MEMORY_MB` (example stem -> MB) plus the ONE lookup,
+`proof_memory_mb_for_stem(stem)`, reached as `proof_memory_mb(proof_path)` for a
+proof FILE and directly by stem for a caller holding proof TEXT (the x86
+end-to-end corpus, prerequisite (b) of
+FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3); every
+`mem_mb is None` path consults it.
 
 The test monkeypatches `formal.lean.run_lean` so NO Lean process is started; it
 records the argv `run_lean` is called with (reconstructed from `lean_flags`).  It
@@ -130,6 +134,23 @@ class TestPerProofMemoryCeiling(unittest.TestCase):
     # ------------------------------------------------------------------
     # (e) the verdict key changes with the ceiling for the same proof bytes
     # ------------------------------------------------------------------
+
+    def test_for_stem_resolver_is_the_one_table_lookup(self):
+        # Prerequisite (b) pin: the corpus holds proof TEXT, not a file, so it
+        # resolves by stem.  Both entry points must be the ONE dict lookup --
+        # a second mapping here is how an entry gets read at one ceiling by
+        # the file path and another by the corpus.
+        L.PROOF_MEMORY_MB["wide_expr"] = 8192
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"), 8192)
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.proof_memory_mb(self.proof_path))
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.proof_memory_mb("some/dir/wide_expr.lean"))
+        L.PROOF_MEMORY_MB.pop("wide_expr", None)
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.LEAN_MEMORY_MB)
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.proof_memory_mb(self.proof_path))
 
     def test_proof_verdict_key_changes_with_ceiling(self):
         # Explicit 6144 vs 8192 on identical proof bytes.
