@@ -382,8 +382,9 @@ LEAN_HEARTBEATS = 200000
 #: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
 #: Policy (2026-12-11, the part-2 decision): an entry is derived from a
 #: record of a run that elaborated the file (`returncode` 0), at exactly
-#: `proof_ceiling_mb(peak_rss_mb)` -- pinned by
-#: `test_formal_lean_proof_memory_ceiling.py`. A refused run's peak is how
+#: `proof_ceiling_mb(peak_rss_mb)` -- read through `entry_ceiling_mb`
+#: below and pinned by `test_formal_lean_proof_memory_ceiling.py`. A
+#: refused run's peak is how
 #: far Lean got before it died, not what the proof costs, so a refused
 #: record backs no entry: `list_literal_index`'s 6656 -- derived from a
 #: refused record's peak -- was removed with that rule, and its fresh
@@ -439,6 +440,39 @@ def proof_ceiling_mb(peak_rss_mb: float | int) -> int | None:
     if ceiling > CEILING_MAX_MB:
         return None
     return ceiling
+
+
+def entry_ceiling_mb(rec: dict) -> int | None:
+    """The `-M` ceiling a measurement RECORD backs for its stem's entry.
+
+    The ONE reading of a `formal/proof_memory_peaks.json` record for an entry
+    decision, so a strict per-stem policy test and the measurement harness's
+    printed registration line cannot decide an entry by different rules.
+    `None` always means "the stem must stay out of `PROOF_MEMORY_MB`"; the
+    caller is what keeps the two ways of getting there apart:
+
+      * an ELABORATED record (`returncode` 0) whose `proof_ceiling_mb(peak)`
+        is not `None` backs that ceiling -- the stem belongs in the table at
+        exactly it;
+      * an elaborated record whose peak needs more than `CEILING_MAX_MB`
+        backs none (the GAP outcome: the proof is too expensive);
+      * a REFUSED record (`returncode` != 0) backs none WHATEVER its peak.
+        Its `peak_rss_mb` is how far Lean got before it died, not what the
+        proof costs, so reading it as a fit is exactly the mistake the
+        part-2 decision (2026-12-11) removed `list_literal_index`'s 6656
+        entry for. A refused run that dies at a low peak is still refused.
+
+    NOT the rule for entries that predate that decision: `wide_recv`'s 8192
+    is grandfathered (its record is refused too) and its own measurement
+    line (`tools/measure_proof_peaks.py::registration_line`) states it
+    unchanged rather than re-deriving it from a refused peak. This is the
+    rule for a stem whose entry is decided by a fresh record.
+    """
+    if rec.get("returncode") != 0:
+        return None
+    return proof_ceiling_mb(rec["peak_rss_mb"])
+
+
 # How often each bound is checked. The wall clock is free, so it is read often;
 # the CPU walk costs one `ps` (~50-100 ms on this platform), so it is not.
 _WALL_POLL_S = 0.25
