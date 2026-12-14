@@ -7,12 +7,12 @@
 | 14 | test_formal_os_backing.py | T | build: test_formal_os_backing.py imports 2 modules this backend cannot build, and every one of them | Was a parser bug (see Status 2026-12-13): parses now; blockers named: `exec_budget` (SKIP_FILES skipped source) and `socket` (host module, unreachable tier). | 96ab5174c |
 | 15 | test_formal_shlex.py | T | build: test_formal_shlex.py imports 2 modules this backend cannot build, and every one of them i | Was a parser bug (see Status 2026-12-13): parses now; both blockers named skipped sources (SKIP_FILES): `exec_budget`, `formal.imports`. | 96ab5174c |
 | 16 | test_formal_str_methods.py | T | build: test_formal_str_methods.py imports 'exec_budget', which is a module whose file (`exec_budget. | Was a parser bug (see Status 2026-12-13): parses now; refusal now names the skipped source (`exec_budget.py`, SKIP_FILES; round 2, see Status). | 96ab5174c |
-| 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-14 on both backends (see Status rounds 5-6; round 6 found no census-visible repetition consumer for the fold-locals slice). | 3484a6f6e |
+| 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-14 on both backends (see Status round 5). | 3484a6f6e |
 | 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: the reading function binds that spelli | Still refused 2026-12-13 round 3, now honestly: `os` is bound only by the function-local `import ast, sys, os`, and the refusal names that local import instead of claiming no local `os` exists (see Status round 3). | 2201eacd9 |
 | 19 | test_regress_callable_ctype_param.py | T | build: test_regress_callable_ctype_param.py imports 'mojo.middle', which is a module whose file (`mo | `middle` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/middle/__init__.py` (round 2, see Status). | 96ab5174c |
 | 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is a | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); refusal now honest (round 4): `sys` publishes `path_get` and no `path_insert`, so no published `path_*` function spells `insert` (see Status round 4). | 4c8bc9e7f |
 | 21 | test_regress_split_coro.py | T | build: test_regress_split_coro.py imports 'mojo.backend_gimple', which is a module whose file (`mojo | `backend_gimple` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/backend_gimple/__init__.py` (round 2, see Status). | 96ab5174c |
-| 22 | test_regress_stale_budget_literal_fix.py | T | build: `isinstance(...)` is not lowered on this path, and the reason is a property of the NAME r | Formal path refuses `isinstance` (a run-time type question) in the Python test body; message true and word-pinned, still refused 2026-12-14 on both backends (see Status rounds 5-6; round 6 found no census-visible `isinstance` consumer, so the fold was not built). | 2c0f32aaf |
+| 22 | test_regress_stale_budget_literal_fix.py | T | build: `isinstance(...)` is not lowered on this path, and the reason is a property of the NAME r | Formal path refuses `isinstance` (a run-time type question) in the Python test body; message true and word-pinned, still refused 2026-12-14 on both backends (see Status round 5). | 2c0f32aaf |
 
 T=11 M=0 S=0 C=0
 
@@ -279,74 +279,4 @@ What remains, unchanged in substance: rows 17 and 22 as planned above.
 Rows 12–16, 18, 19, 20 and 21 are honestly classified refusals but still
 T, and only re-enter any census if root test drivers are re-scoped into
 the sweep, which `e66a345f1` deliberately ended.
-
-## 2026-12-14 round 6: census measured — no consumer for row 22's fold or row 17's fold-locals (planning round)
-
-Branch `work/a20n404-step-22-verdicts-b` at `9578ffd2e`; no code change
-this round (this doc's update rides its own commit on the same branch).
-`bugs/focus/step-22-verdicts-b.md` rows 17 and 22 were rebuilt with
-`fire.py build --formal --no-prove` on 2026-12-14 under
-`tools/memslot.py --gb 8`, arm64 and x86_64 each: both refuse (exit 1),
-byte-identical text across backends, and the table's first-100 messages
-are unchanged. T=11 is unchanged. No `--no-cache` was used anywhere.
-
-Row 22 census (round 5's sequenced first step, now executed):
-`tools/formal_sweep.py`'s `default_roots()` + `find_source_files()`
-enumerate 379 census files (129 repo + 250 stdlib `std/`). Neither row
-file is among them: row 22 is a root `test_*.py` dropped by
-`skip_root_tests`, and row 17's `test_llm/` is in `SKIP_DIRS`. A lexical
-scan for the word `isinstance` over all 379 finds exactly three files —
-`formal/hostmods/ast.mojo:31,43` (its module docstring),
-`formal/hostmods/html.mojo:108` (a comment) and
-`formal/hostmods/types.mojo:11` (a comment) — and the only
-`isinstance(` spellings are the docstring examples at `ast.mojo:31,43`:
-no census file calls it in code. The sweep tool itself over those three
-files (arm64, `-j1`) reports PASS=2 plus one
-`built-with-admitted-contracts` (`types.mojo`, 33 admitted contracts),
-0 codegen and 0 codegen/dependency, exit 0; direct arm64 builds of all
-three also build. Grep of the committed sweep outputs
-(`bugs/sweeps/*.txt`) for "`isinstance(...)` is not lowered" finds zero
-hits. The nearest non-census user, the root test
-`test_regression_bool_isinstance.py` (also out of census), still refuses
-with the same sentence arm64 (fresh, round 6) and additionally calls
-`type(v)`, whose `NOT_LOWERED_BUILTINS` row is likewise not lowered
-(`formal/model/builtins.py:225`), so a receiver fold alone would not
-close it either — and its receiver is a parameter, the shape round 5
-keeps refusing anyway. Conclusion: no census-visible file refuses on
-`isinstance`, so per round 5's sequence the literal-receiver fold is
-NOT built here (it would serve no census row). The sequence is kept
-verbatim: if a census file later refuses on `isinstance`, first slice =
-build-time fold proving the receiver single-valued (annotations,
-literals, constructions) with the type argument a plain builtin name
-resolved at build time, refusing with today's sentence otherwise, pins
-in `test_formal_run.py` (literal-receiver positives build+run both
-architectures; parameter/walk receivers keep the refusal); tree-valued
-`ast` is the later, larger half.
-
-Row 17 census (the precondition round 5 put on fold-locals slice (a)):
-a scan of the same 379 files for `]\s*\*` finds no list-repetition
-code — the hits are subscript multiplies (`a[i][k] * b[k][j]` and the
-like), comments, and the literal-count `[0] * 624` example in a
-`formal/hostmods/random.mojo` comment (lines 57-62) — and every
-"is a REPETITION" hit in the committed sweep outputs is
-`test_llm/dumb_gemm.mojo` itself, which is now in `SKIP_DIRS` and out
-of census. So (a) has no census consumer either and remains, with (b),
-the dynamic-slots programme; no genuinely small slice appeared and
-neither was half-built.
-
-Tests under `tools/memslot.py --gb 8`: `test_formal_run.py` subset
-(`repeat_refuses_a_count_it_cannot_read`,
-`repeat_refuses_two_containers`,
-`byref_refuse_getattr_names_the_builtin`) PASS=123 FAIL=0;
-`test_formal_builtin_refusal_wording.py` 5 tests OK;
-`test_refusal_taxonomy.py` PASS (366/366 checks, 55 families, 73
-causes); `tools/dangling_doc_refs.py --ratchet` exit 0 (see this
-round's commit).
-
-What remains, unchanged in substance: rows 17 and 22 as planned in
-round 5, now with their census preconditions measured and answered
-"no consumer today" for both first slices. Rows 12-16, 18, 19, 20 and
-21 are honestly classified refusals but still T, and only re-enter any
-census if root test drivers are re-scoped into the sweep, which
-`e66a345f1` deliberately ended.
 

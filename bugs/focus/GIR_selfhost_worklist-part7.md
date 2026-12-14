@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part7-part1, GIR_selfhost_worklist-part7-part3
+SPLIT: GIR_selfhost_worklist-part7-part1, GIR_selfhost_worklist-part7-part2, GIR_selfhost_worklist-part7-part3
 
 # GIR self-host worklist part 7: keyword-argument packing for bare-statement calls
 
@@ -281,23 +281,3 @@ stdlib-syntax run was owed.
    binaries are never proof.
 2. On a green probe, `git rm` this doc in the same commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` (zero NEW).
-
-### 2026-12-14 round (a20n400): part 7 part 2 closed — funcs/42 probe `identical`
-
-- The part 7 part 2 doc (the statement-level `print(..., file=sys.stderr)`
-  arm of `_gen_print`, fix `2fc78b771`) is deleted in this commit. A
-  from-tree gb30/240 `tools/selfhost_probe.py build` succeeded (peak
-  17.9 GB, exit 0; fleet green `3169f082c` is an ancestor of this base)
-  and `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py`
-  under an 8 GB memslot printed `42_print_file_stderr ... identical`
-  (structural half PASS, exit 0). Fresh reference half:
-  `tools/pydiff.py` on funcs/42 printed `1 programs: OK 1`, and the
-  reference `.ci` (1,599 lines) emits `mojo_print_stderr` x6 for the two
-  `file=sys.stderr` statements and `mojo_print` x14 for the stdout and
-  sep/end ones, so a missed `'file'` comparison is a `DIFFERENT` verdict,
-  not a silent pass.
-- The SPLIT line above is repaired (part 7 part 2 removed: keyword-name
-  erasure on the self-hosted compiled path is the closed defect), the
-  hard-index row is removed, and the part-3 closing doc's citation is
-  rewritten in the same commit. This parent doc stays open for its own
-  funcs/26 + funcs/41 probe.

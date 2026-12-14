@@ -4386,15 +4386,6 @@ class GimpleGen:
         'mojo_bound_method_call_6': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_bound_method_call_7': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_bound_method_call_8': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_0': ('int64_t', ['MojoBoundMethod *', 'void *']),
-        'mojo_bound_method_call_kw_1': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t']),
-        'mojo_bound_method_call_kw_2': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_3': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_4': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_5': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_6': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_7': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_8': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         # Variadic callables (see runtime/fire_runtime.h's "Variadic
         # callables" comment): a value whose real callee wants its
         # arguments packed into a MojoList/MojoDict rather than passed

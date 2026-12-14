@@ -16,13 +16,9 @@ Delete part 7 and its two parts in one commit once funcs/26, funcs/41 and funcs/
 
 - The three probe verdicts are `identical` and are named in the closing commit message (the
   commands are parts 1 and 2's Done-when lines; do not re-run them without the integrator's binary).
-- `bugs/focus/GIR_selfhost_worklist-part7.md` and
-  `bugs/focus/GIR_selfhost_worklist-part7-part1.md` are `git rm`'d in that same commit — a fully
-  fixed bug's doc is deleted, per `CLAUDE.md` `## Bug docs`, not left with a Status history.
-  (Part 7 part 2 closed separately on 2026-12-14, a20n400 lane: funcs/42 probed `identical`
-  from a from-tree gb30 build, its doc deleted in that commit, and this citation rewritten to
-  name the bug — keyword-name erasure on the self-hosted compiled path — instead of the
-  deleted path.)
+- `bugs/focus/GIR_selfhost_worklist-part7.md`, `bugs/focus/GIR_selfhost_worklist-part7-part1.md` and
+  `bugs/focus/GIR_selfhost_worklist-part7-part2.md` are `git rm`'d in that same commit — a fully fixed
+  bug's doc is deleted, per `CLAUDE.md` `## Bug docs`, not left with a Status history.
 - `bugs/hard/README.md`'s row `` | `GIR_selfhost_worklist-part7.md` | see doc | workers | `` is
   removed, and every other citation of the three paths (`grep -rn
   "GIR_selfhost_worklist-part7" --include=*.py --include=*.md .`) is rewritten to name the bug
@@ -85,7 +81,7 @@ then, each under an 8 GB memslot and requiring `identical`:
 Split gap found this round: the Acceptance above predates the later splits. Two further docs now
 sit in the chain and cite the hard part-1 path — `bugs/focus/GIR_selfhost_worklist-part7-part1-part1.md`
 (lines 3, 50, 53; its Done-when is exactly the 26+41 probe) and
-`bugs/focus/GIR_selfhost_worklist-part7-part1-part2.md` (lines 3, 59; its probe is funcs/43, reference
+`bugs/mid/GIR_selfhost_worklist-part7-part1-part2.md` (lines 3, 59; its probe is funcs/43, reference
 half landed). Deleting only the three hard docs would leave both citing a deleted path, and
 `bugs/hard/README.md` carries three rows for this chain (part7, part7-part2, part7-part1), not the
 one row named above. The closing commit must therefore also close those two sub-docs on the same
@@ -266,101 +262,3 @@ from `test_gir_selfhost_worklist_part7.py` (26+41),
 `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute
 the exact closing sequence steps 1–5 above, with that commit message
 naming all three verdicts.
-
-## Status 2026-12-14 (a20n400 lane — part 7 part 2 prerequisite recorded identical; this part stays open)
-
-Branch `work/a20n400-gir-selfhost-worklist-part7-pa` at base `1863d6031`.
-One prerequisite of this part's chain is now discharged; this part does
-NOT close. Part 7 part 2 (funcs/42, the `print(..., file=sys.stderr)` arm
-of `_gen_print`, fix `2fc78b771`) probed `identical`: a from-tree
-gb30/240 `tools/selfhost_probe.py build` succeeded (peak 17.9 GB, exit
-0; fleet green `3169f082c` is an ancestor of this base), then
-`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py`
-under an 8 GB memslot printed `42_print_file_stderr ... identical`
-(structural half PASS, exit 0). Fresh reference half on this tree:
-`tools/pydiff.py` on funcs/42 printed `1 programs: OK 1`, and the
-reference `.ci` (1,599 lines) emits `mojo_print_stderr` x6 for the two
-`file=sys.stderr` statements and `mojo_print` x14 for the stdout and
-sep/end ones. Part 7 part 2's doc is deleted in this commit, its
-hard-index row removed, the parent doc's SPLIT line repaired, and the
-Acceptance citation above rewritten to name the bug (keyword-name
-erasure on the self-hosted compiled path) instead of the deleted path.
-Still owed before the closing sequence above can run: `identical` for
-funcs/26 + funcs/41, and funcs/43 per the split gap recorded in the
-2026-12-13 round. No verdict for either is claimed here.
-
-## Status 2026-12-14 (a20n401 lane, round 4 — gb30 build GREEN from this tree; probes: 42 `identical`, 26/41/43 `DIFFERENT`; nothing deleted)
-
-Branch `work/a20n401-gir-selfhost-worklist-part7-pa`, base `737c2f682`
-(containing fleet-green close `3169f082c`). This part's Done-when still
-binds: only funcs/42 recorded `identical`, so the six-doc deletion above
-does NOT run. Per the split-gap note above, a `DIFFERENT` funcs/43 verdict
-means this part does not close either — recorded here and stopped, with
-no retry loop and no sibling/CAS binary substituted.
-
-Measured fresh on this tree today (all under `tools/memslot.py`, no
-nested memcap):
-
-- Reference pydiff vs CPython, funcs/26, 41, 42, 43 under an 8 GB memslot:
-  `4 programs: OK 4`, peak 1.1 GB, exit 0.
-- Structural pins with `SELFHOST_OUT` unset: `test_gir_selfhost_worklist_part7_part1.py`
-  PASS, exit 0. The probe-bearing pins pass their structural halves and
-  FAIL only on `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by design, not
-  evidence about the binary): `test_gir_selfhost_worklist_part7_part2.py`
-  (1 `kw_name` normalisation before the `'file'` comparison; funcs/42
-  registered), `test_gir_selfhost_worklist_part7_part1_part2.py`
-  (defaults-dict build + lookup by `ggc._ggc_as_str`; funcs/43 registered
-  and matching CPython), and `test_gir_selfhost_worklist_part7.py` likewise.
-- Current loci: `emit_stmts.py:7882/7888` (kwarg keys), `:7997`
-  (defaults-dict build), `:8028` (padding LOOKUP name), `:8039`
-  (defaults lookup), all `ggc._ggc_as_str`; `emit_infra.py:13889`
-  (`kw_name` in `_gen_print`).
-- `python3 tools/dangling_doc_refs.py --ratchet` at base `737c2f682`:
-  exit 0 (540 `bugs/`-prefixed citations across 131 files, 90 bare across
-  46 files, all at or below baseline). This round adds zero new citations.
-
-One build attempt (the only one this round; reference was green first):
-`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py build <out_dir>`
-(no nested memcap) — GREEN: `build failed` does not appear, child exit 0,
-memcap peak 16.8 GB under the 30 GB ceiling, `mojo_selfhost` produced from
-this tree. This is the first from-tree gb30 green for this chain since
-the fleet close in `3169f082c`; the earlier rounds above were red or
-60-minute TIMEOUTs at their bases.
-
-Probe verdicts against that binary (each under an 8 GB memslot, requiring
-`identical`):
-
-- funcs/42: `identical` (0 diff lines), exit 0 — the `_gen_print`
-  `file=sys.stderr` half is proven on the self-hosted binary.
-- funcs/26: `DIFFERENT` (721 diff lines). First diff lines verbatim:
-  `-  MojoDict * _t2;` / `+  MojoList * _t2;`, then the `_gimple_main`
-  declaration block renumbers (`int64_t _t4; char * _t5; ... MojoDict * _t8;`
-  in the reference vs `MojoDict * _t4; ...` in the self-hosted output)
-  for the rest of the hunk — a temp-type/numbering divergence cascade,
-  not byte-identical.
-- funcs/41: `DIFFERENT` (8 diff lines). Both hunks verbatim:
-  `-  _t8 = (int64_t)10;` / `+  _t8 = (int64_t)100;` (the `show(1)` call)
-  and `-  _t14 = (int64_t)10;` / `+  _t14 = (int64_t)100;` (the
-  `show(1, c=7)` call). An omitted `b` pads with `c`'s default (100)
-  instead of its own (10) in the self-hosted output, despite the
-  structural pin passing.
-- funcs/43: `DIFFERENT` (27 diff lines). First diff lines verbatim:
-  reference `-static char * _slit_10004 = "bee-default";` (followed by
-  `"mid"`, `"tail-default"`, `"mid-default"` at 10005–10007) vs
-  self-hosted `+static char * _slit_10004 = "mid";` (10005
-  `"tail-default"`, 10006 `"mid-default"`, no `"bee-default"` literal),
-  and `-  _t5 = _slit_10004;` / `+  _t5 = _slit_10003;` for the `show(2)`
-  call — omitted `b` takes `"cee-default"` instead of `"bee-default"`.
-
-Next step: the funcs/41 and funcs/43 mismatches are the same shape — an
-omitted declared parameter pads with the NEXT slot's default on the
-self-hosted compiled path, even though the defaults-dict build and lookup
-both read `ggc._ggc_as_str` structurally. That locus (the by-name padding
-loop's default selection in `_gen_stmt_ExprStmt`, including which slot
-name/default the lookup actually retrieves in the compiled binary) needs
-its own fix round on the compiled path; it is not re-bisected here. Once
-a from-tree gb30 build shows funcs/26, 41 and 43 each `identical`
-(funcs/42 already is), execute the exact closing sequence steps 1–5
-above in `bugs/focus/GIR_selfhost_worklist-part7-part3.md`'s chain, with
-that commit message naming all verdicts. No compiled-path file was
-touched this round, so no stdlib-syntax run was owed; doc retained.
