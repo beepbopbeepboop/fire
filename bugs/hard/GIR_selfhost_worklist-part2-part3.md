@@ -268,7 +268,7 @@ Out dir used throughout:
    (no-op or fix) landing, run
    `python3 tools/dangling_doc_refs.py --ratchet` until clean, and
    rewrite the citations that name this doc's path (test_suite.py
-   ~5679 `bugs/xhard/GIR_selfhost_worklist-part2-part3.md` comment;
+   ~5679 comment naming this doc's former xhard path;
    sibling docs part2-part1/part2-part2/part2-part4 headers;
    bugs/hard/README.md row is landing-stack territory — the park
    directive forbade touching it at park time, re-check at deletion).
@@ -306,3 +306,112 @@ Out dir used throughout:
 - Left uncommitted at park time: nothing except gitignored scratch
   (`.tmp/*`, `withopen.ci`, `__pycache__`). `git status` was clean
   apart from the two checkpoint files and this doc move.
+
+## Status (2026-12-13, xhard-resume lane a20n85-gir-selfhost-worklist-part2-pa: planning-grade, build admission blocked)
+
+Branch `work/a20n85-gir-selfhost-worklist-part2-pa`. Unpark move alone:
+`b1d465fd2` (this doc `bugs/xhard/` -> `bugs/hard/`), on base master
+`20af0ee8a`. No code change this round, so no stdlib suite run is owed;
+the doc is NOT deleted: the Done-when self-hosted half is unobserved
+(see below), and a failure with `SELFHOST_OUT` unset is by design, not
+a probe verdict.
+
+### Verified this round (by running; reference path only)
+
+- Named test reference half passes:
+  `test_reference_matches_cpython_on_each_shape ... ok` (1.336 s).
+  The full named test then fails only on
+  `test_selfhosted_codegen_matches_reference_on_each_shape` with
+  `SELFHOST_OUT is unset` (exit 1, by design).
+- `test_selfhost_sig_types_declared.py`: `PASS (3 struct types declared)`,
+  exit 0. This pins the PARKED defect (1) on this HEAD.
+- Both PARKED checkpoint ports are ancestors of this HEAD
+  (`e2217f60c` and `a6ab8d09e`): the `fire.py` async-runtime hoist is
+  at `fire.py:1530` (`'fire_async_runtime.h' in c_code or
+  sibling_cpp_objs`, `cxx_link = True`), and the registered-file
+  dyn-cm special cases are at `runtime/fire_runtime.c:29305`
+  (enter returns the word), `:29323` and `:29345` (exits close it).
+  The build-2 universal with-open blocker in PARKED is therefore
+  addressed in-tree; re-verified on the reference compiled path:
+  `tools/pydiff.py` on an absolute-path `with open(...)` probe that
+  prints `87` under CPython reports `OK 1`. The binary end-to-end
+  smoke (integrator step 3 below) is still unobserved.
+- Reference dumps re-measured (scratch `.tmp/refprobe85/`, gitignored):
+  all three shapes print `6`, exit 0 under both CPython and
+  `fire.py run`; `fire.py --dump-full` shows literal =
+  `mojo_mark_as_tuple` + `mojo_list_get_int(_t1, 0/1)`, in-function
+  variable = `mojo_list_get_int(t, 0/1/2)`, and call-returned =
+  `MojoList * pair(void)` with `mojo_list_get_int(_t1, 0/1)` — a plain
+  list-pointer read in the reference, not the boxed `int64_t` handle.
+  `tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` also
+  matched CPython under `fire.py run` (reference only).
+- Current arm location on this HEAD (supersedes PARKED line refs):
+  `mojo/backend_gimple/emit_calls.py:15129-15137` in
+  `lower_call_arg_pairs` (`_tuple_slot_types.get`, fallback
+  `_annotated_call_slots`, then `gen._tuple_elem_value`);
+  `_annotated_call_slots` at `emit_calls.py:14998-15006`;
+  `_tuple_elem_value` at `mojo/middle/loops_shared.py:41`.
+
+### Build admission (measured queue; no probe verdict exists)
+
+- A gb30 `--minutes 240` build from THIS tree was enqueued under
+  `tools/memslot.py` (label `a20n85-gir-part2p3-build`, ticket 2977,
+  absolute out dir under the session temp dir). `memslot status`
+  showed 6 ahead in strict FIFO — ticket 2506 (gb30, waited
+  ~14664 s), three gb24 tickets of a gate-suite run, and the queued
+  gb30 sibling builds — with system used 105.2–117.0 GB against the
+  120 GB cap and 0 GB of the 96 GB budget reserved, so the head gb30
+  job (which needs system used at or below ~90 GB) could not admit.
+- The queued wrapper was killed by exact pid after `ps`
+  identification (memslot pid first, then its shell wrapper); its
+  ticket is gone and the build log ends `BUILD_EXIT:143` while still
+  queued. No binary was produced this round, and NO self-hosted
+  verdict — identical or DIFFERENT, for any shape — is claimed.
+  Sibling queued builds are not proof for this tree and were not used.
+- A gb8 memslot attempt for the reference test queued the same way
+  (7 ahead, system used 115.5 GB); that wrapper was likewise killed
+  by exact pid and its ticket removed, after which the light
+  reference test above was run directly.
+
+### Exact integrator steps (next round, in order)
+
+1. Check `python3 tools/memslot.py status` until the FIFO head clears
+   (system used at or below ~90 GB and the gb30 tickets ahead gone).
+   Do not jump the queue or raise the cap.
+2. Build from this tree:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label a20n85-gir-part2p3-build -- python3 tools/selfhost_probe.py build <absolute out_dir>`
+   (CAS should be warm; PARKED builds 1–3 spent most of their time
+   queued/running the gcc TU, so keep the 240-minute budget).
+3. Smoke the binary: `<out_dir>/mojo_selfhost --dump-full` on a
+   trivial `print(1)` program must exit 0 and write a `.ci`
+   (the PARKED build-2 universal with-open failure, end-to-end).
+4. Run the named test:
+   `SELFHOST_OUT=<out_dir> python3 test_gir_selfhost_worklist_part2_part3.py`
+   Record per shape identical/DIFFERENT; on DIFFERENT, diff
+   `<out_dir>/probe/<name>.ref` against the self-hosted `.ci` around
+   the `mojo_list_get_int` / `_tuple_elem_value` lines, and record
+   for the call shape whether the binary reads a plain `MojoList *`
+   (the reference answer measured above) or the boxed handle —
+   Acceptance requires this from the binary, not inferred.
+5. Probe `tools/pydiff_corpus/funcs/28_star_double_star_unpack.py`
+   the same way; this part owns only its `add3(*(1, 2), 3)` line.
+6. If a shape is DIFFERENT: fix only in the tuple-slot arm
+   (`emit_calls.py:15129-15137` / `_annotated_call_slots` at 14998)
+   reusing `_tuple_elem_value` (`loops_shared.py:41`) — no second
+   slot reader. Then rebuild (step 2, CAS-warm) and re-probe
+   (steps 4–5). Remaining hypotheses are the PARKED ones: slot
+   evidence keyed differently under the binary (fallback arm,
+   DIFFERENT-but-runnable), or an `_get_actual_type` branch
+   difference for the call shape.
+7. Verification owed for any code change from step 6: the named
+   test (step 4) + targeted tests for the touched path +
+   `python3 tools/suite.py stdlib` exit 0 (compiled-path touch;
+   `MEMLIMIT_GB=8` rerun is acceptable per lane instructions).
+   No gate/bootstrap/native/full check by the lane.
+8. Deletion bar: all three shapes identical under a binary built
+   from this tree (step 4), call-shape reading recorded from the
+   binary, funcs/28 tuple line OK (step 5, sibling arms aside), and
+   reference behaviour unchanged (already verified above). Only
+   then delete this doc in the same commit, run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW, and
+   rewrite citations naming this doc's path (re-check at deletion).
