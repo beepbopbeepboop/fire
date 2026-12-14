@@ -2581,19 +2581,6 @@ def _path_simp(forms, path, extra=()):
 
 
 def _path_simp_defs(forms):
-    """The definition names `_path_simp` adds for a path's `forms`, sorted.
-
-    Depends only on the forms, so every step between two forks of one path gets
-    the same tuple: the per-path macro in `emit_terminates` is keyed on it.
-    """
-    names = set()
-    for form in forms:
-        names.update(n for n in _SIMP_FORMS.get(form, ())
-                     if n not in ("mem_read_bytes", "mem_write_bytes"))
-    return tuple(sorted(names))
-
-
-def _path_simp_defs(forms):
     """The definition half of `_path_simp`'s set, sorted, as a tuple.
 
     The same exclusion (`mem_read_bytes`/`mem_write_bytes`) and the same
@@ -4272,9 +4259,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     # fact (see the walk).  They are top-level, so the theorem sees them.
     for form in _register_only_forms(root):
         out.extend(_mem_fact_lines(form))
-    # Where the per-path simp macros go (see `_step_simp`): they are discovered
-    # by the walk below, and must precede the theorem that cites them.
-    macros_at = len(out)
     out.append("/-- For EVERY input, the model runs this image to one of %d halt\n"
                "    addresses: the exit sentinel, or a `call` that leaves the image.\n"
                "    The path tree is walked once per branch outcome; the holes this\n"
@@ -4332,29 +4316,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     # fork — is in their scope, and the supply holds exactly the triples the
     # emitted `rw`s cite.
     peel_names = {}
-    # The per-path step macros, `{definition tuple: macro name}`, when the split
-    # form is in use (see `_step_simp`); emitted ahead of the theorem below.
-    simp_macros = {}
-
-    def _step_simp(fs_path, hs, cases):
-        """The `simp` proof of one `x86_exec_go_exit_step` side condition.
-
-        Unsplit, it is the literal list `_path_simp` builds: the step's `hs`,
-        the cases, and the path's definitions, repeated at every step.  With a
-        block size (`chain_block`), the definitions are the same for every step
-        between two forks, so they move into one macro per distinct tuple,
-        `macro "x86_simp<n>" hs:simpLemma,+ : tactic => simp [$hs,*, defs]`.
-        Each step then cites `x86_simp<n> hs<k>, hc<j>, ...`: the hypotheses
-        are the caller's locals, so they are macro arguments (a literal local
-        does not reach a macro body under hygiene; a definition name is global,
-        so it stays literal).  Both forms prove the same side condition.
-        """
-        if chain_block is None:
-            return "simp [%s]" % _path_simp(fs_path, (hs,), extra=cases)
-        defs = _path_simp_defs(fs_path)
-        if defs not in simp_macros:
-            simp_macros[defs] = "x86_simp%d" % len(simp_macros)
-        return "%s %s" % (simp_macros[defs], ", ".join([hs] + list(cases)))
 
     def walk(node, state, ind, cases, rules, hs_in=None, hs_path=(),
              fs_path=(), hmem_path=(), mem_path=(), hval_base=None):
@@ -4888,14 +4849,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     if peel_names:
         out[peel_at:peel_at] = ["  " + _peel_fact_line(name, triple)
                                for triple, name in peel_names.items()]
-    # Spliced before the theorem, after the peel facts (which sit past
-    # `macros_at`, so their own index is unaffected).
-    if simp_macros:
-        out[macros_at:macros_at] = [
-            'macro "%s" hs:Lean.Parser.Tactic.simpLemma,+ : tactic =>'
-            " `(tactic| simp [$hs,*%s])"
-            % (name, "".join(", " + n for n in defs))
-            for defs, name in simp_macros.items()] + [""]
     return "\n".join(out) + "\n"
 
 

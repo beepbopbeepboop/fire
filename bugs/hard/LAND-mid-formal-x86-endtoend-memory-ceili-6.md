@@ -1,4 +1,4 @@
-SPLIT: LAND-mid-formal-x86-endtoend-memory-ceili-6-part1, LAND-mid-formal-x86-endtoend-memory-ceili-6-part3 (part 2 landed 2026-12-14 and its doc deleted: suite.py cost-baseline comment/peak corrected to current pins, measured 0.2 GB)
+SPLIT: LAND-mid-formal-x86-endtoend-memory-ceili-6-part3 (part 1 landed 2026-12-14 and its doc deleted: dead `_step_simp` simp-macro machinery removed from `formal/x86_64_endtoend_test.py`, emitted text byte-identical; part 2 landed 2026-12-14 and its doc deleted: suite.py cost-baseline comment/peak corrected to current pins, measured 0.2 GB)
 # Land: should finished branch bug-mid-formal-x86-endtoend-memory-ceili-6 land?
 
 **Branch:** `work/bug-mid-formal-x86-endtoend-memory-ceili-6` (task `bug-mid-formal-x86-endtoend-memory-ceili-6`; its tip is also saved as `refs/archive/work/bug-mid-formal-x86-endtoend-memory-ceili-6`, so dropping it loses nothing).
