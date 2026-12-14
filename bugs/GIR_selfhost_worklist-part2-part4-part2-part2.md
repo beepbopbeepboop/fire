@@ -40,12 +40,18 @@ probed too; it costs one more `probe` line.
   for ...)` generator to an explicit `==` chain because the generator form mis-evaluated self-hosted.
   The remaining `_as_str(_el.op) in ('*', '**')` at `:519` is a tuple-membership test, not that
   generator form; nothing has measured it. The probe decides.
-- **`fire.py build` is red on master for an unrelated, documented reason.** Any `fire.py build`
-  currently fails compiling the stdlib dylib at
+- **`fire.py build` is red on master for an unrelated, documented reason.** `fire.py build` uses the
+  link-mode pipeline and currently fails compiling the stdlib dylib at
   `_mojo_cb_python3_15_argparse_*__expand_help_colorize undeclared`
   (`bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`, pre-existing at its base). That
-  blocks the existing test's COMPILER half, not this part: the probe uses a single-unit build and
-  `--dump-full`. Do not chase it here; do not weaken the existing test to get past it.
+  blocks the existing test's COMPILER half, not this part: `tools/selfhost_probe.py build` goes
+  through `test_selfhost.build` → `fire.build_executable` (`do_imports=True`, one translation unit),
+  not the dylib. Do not chase the dylib here; do not weaken the existing test to get past it.
+- **That one-translation-unit build is itself known to have failed recently, for a separate reason.**
+  On 2026-12-13 at `269636925` it died at the gcc stage with 34 errors in the generated GIMPLE (see
+  `bugs/GIR_selfhost_worklist-part2-part2-part2.md`'s Status). HEAD's state is unmeasured. If the
+  build fails, record that failure and its exact gcc errors as the blocker (it is another lane's
+  bug, not this doc's arm) and report PARTIAL; do not patch the binder to work around a build break.
 
 ## Acceptance
 
