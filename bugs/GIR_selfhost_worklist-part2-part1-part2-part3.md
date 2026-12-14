@@ -28,8 +28,9 @@ Depends on sibling part 1
 (`GIR_selfhost_worklist-part2-part1-part2-part1`): at HEAD the whole-file
 compile errors in `setUpClass` on the `full_arg_pairs` mixed-kind refusal
 (measured 2026-12-14, same refusal as sibling part 2). Coordinate the
-emitted-C patterns with sibling part 2
-(`GIR_selfhost_worklist-part2-part1-part2-part2`): reuse its
+emitted-C patterns with sibling part 2's test
+(`test_gir_selfhost_worklist_part2_part1_part2.py`, whose static re-pin
+landed at the 2026-12-14 HEAD measurement): reuse its
 `consumer_slice` / per-index accessor patterns (import from the sibling test
 module where the registration allows, else mirror them with a cross-reference
 comment) — do not invent a third spelling of the same chain.

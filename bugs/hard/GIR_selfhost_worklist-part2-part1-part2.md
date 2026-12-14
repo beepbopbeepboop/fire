@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1-part2-part1, GIR_selfhost_worklist-part2-part1-part2-part2, GIR_selfhost_worklist-part2-part1-part2-part3, GIR_selfhost_worklist-part2-part1-part2-part4
+SPLIT: GIR_selfhost_worklist-part2-part1-part2-part1, GIR_selfhost_worklist-part2-part1-part2-part3, GIR_selfhost_worklist-part2-part1-part2-part4
 SPLIT loci closed: the `return self._parse_funcdef([])` /
 `return self._parse_assert()` stage1 gcc locus and the binder_bound
 delegating-wrapper gcc locus split off here are closed: fix `fcd1628a9`,
