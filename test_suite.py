@@ -5640,6 +5640,12 @@ UNREGISTERED = {
     'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_duplicate_binding.py': (
+        'A compiled-path pin of the `**`-spread binder\'s collision rule: '
+        'a spread key colliding with a positional or an explicit keyword '
+        'raises CPython\'s multiple-values TypeError on CPython, '
+        '`fire.py run` and `fire.py --jit`. Run by hand '
+        '(`python3 test_dict_spread_duplicate_binding.py`); no gate bucket.'),
     'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,

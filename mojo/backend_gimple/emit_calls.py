@@ -725,6 +725,12 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         pass
     # Bind fixed params by name, collecting extras for **kwargs slot if present.
     bound = [None] * nparams
+    # How each slot was bound, decided by this binder itself: 1 = positional,
+    # 2 = explicit keyword (ints, not strings -- a None-or-string list is the
+    # erased-word shape this file avoids). The fill loop below chooses
+    # CPython's collision phrase from it ("multiple values for argument" for
+    # a positional binding, "... for keyword argument" for an explicit one).
+    bound_kind = [0] * nparams
     # Positionals fill in order, but skip kwslot (if it's a real slot position).
     pos_i = 0
     # Determine which slots are "fixed" user params. kwslot is callee's **kwargs.
@@ -786,9 +792,11 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     _pack_vararg_kinds(gen, _pl, ''.join(_pl_kinds))
             _mark_varargs_pack(gen, _pl)
             bound[_var_slot] = ('MojoList *', _pl)
+            bound_kind[_var_slot] = 1
             pos_i = len(pos_pairs)
             continue
         bound[_i] = pos_pairs[pos_i]
+        bound_kind[_i] = 1
         pos_i += 1
     # If there are leftover positionals and kwslot wasn't consumed in order,
     # try to place remaining before/after carefully.
@@ -809,6 +817,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     f"cannot compile module: multiple values for argument "
                     f"{_k!r} in call to {fname_raw!r}")
             bound[_idx] = _v
+            bound_kind[_idx] = 2
             del kw_pairs[_k]
         else:
             # extra explicit kwarg: only ok if callee has **kwargs slot
@@ -952,6 +961,35 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         if kwslot is not None and _i == kwslot and kwslot >= 0:
             continue
         if bound[_i] is not None:
+            # Already bound (positionally or by an explicit keyword), so a
+            # spread key of the same name is a SECOND binding, not the
+            # fill: CPython raises "got multiple values for argument" (a
+            # positional first binding) or "... for keyword argument" (an
+            # explicit-keyword one). Skipping the slot used to leave the
+            # key in `_dvar`, where the leftover pass reported it as an
+            # unexpected keyword on a callee with no `**kwargs` slot (the
+            # name IS a parameter) and the kwslot merge below silently
+            # absorbed it into `**kw` on one that has. This check runs
+            # before both, and the raise ends this path, so the key never
+            # reaches either. The phrase is chosen here, statically, from
+            # `bound_kind`.
+            _dup_name_s = _as_str(_name)
+            _has_dup = gen._call_expr(
+                'int', 'mojo_dict_contains',
+                [('MojoDict *', _dvar), ('char *', f'"{_dup_name_s}"')])
+            _bb_dup = gen._new_bb()
+            _bb_nodup = gen._new_bb()
+            gen._cond_goto(_has_dup, _bb_dup, _bb_nodup)
+            gen._emit_label(_bb_dup)
+            if bound_kind[_i] == 2:
+                _dup_msg = ("%s() got multiple values for keyword "
+                            "argument '%s'" % (
+                                _as_str(fname_raw), _dup_name_s))
+            else:
+                _dup_msg = ("%s() got multiple values for argument '%s'"
+                            % (_as_str(fname_raw), _dup_name_s))
+            _emit_binding_type_error(gen, _dup_msg)
+            gen._emit_label(_bb_nodup)
             continue
         _name_s = _as_str(_name)
         _pct = expected_params[_i] if _i < len(expected_params) else 'int64_t'
