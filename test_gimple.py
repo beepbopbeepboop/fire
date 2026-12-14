@@ -449,7 +449,8 @@ def test_ctor_sym_suffix_falls_through_past_empty_candidates():
     candidate is no suffix at all, so the next candidate (the mangled
     generic name, else the file stem) must win. Generic instances keep
     their mangled-name suffix: it sanitizes non-empty and is reached
-    first exactly as before."""
+    first exactly as before. A candidate that sanitizes to underscores
+    only (punctuation, a control byte) is likewise no suffix at all."""
     global _PASS, _FAIL
     name = 'ctor_sym_suffix_falls_through_past_empty_candidates'
     import mojo.backend_gimple.module_gen as gmg
@@ -461,6 +462,16 @@ def test_ctor_sym_suffix_falls_through_past_empty_candidates():
         ('', {'foo_int'}, '_foo_int'),
         ('.', set(), '_m1'),
         ('pkg.mod', set(), '_pkg_mod'),
+        # A candidate that is punctuation only (dots are the measured
+        # compiled shape; '/', '_' and a control byte are the same class)
+        # sanitizes to underscores only, which is still no suffix at all:
+        # it must fall through to the file stem, not win as '__'.
+        ('', {'/'}, '_m1'),
+        ('', {'\x01'}, '_m1'),
+        ('', {'...'}, '_m1'),
+        ('/', set(), '_m1'),
+        ('_', set(), '_m1'),
+        ('..', set(), '_m1'),
     ]
     problems = []
     for module_name, extra, want in cases:
@@ -477,6 +488,224 @@ def test_ctor_sym_suffix_falls_through_past_empty_candidates():
     got = gmg._ctor_sym(gen, '__mojo_register_getattr')
     if got != '__mojo_register_getattr':
         problems.append(f'no candidate -> {got!r}, want the bare name')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_ex_target_names_unique_and_wired():
+    """emit_exprs' one-arg target-names helper is wired under a name no
+    other definition in the closure shares (gate-ab-native class B).
+
+    `fire_compiler._target_names(target, out)` and
+    `mojo/middle/literal_bindings._target_names(target, out)` are two-arg;
+    emit_exprs' helper took one arg and returned a set under the same bare
+    name, and in the compiled closure a one-arg call reached a two-arg
+    definition (`_target_names() missing 1 required positional argument:
+    'out'`, eight A/B corpus cases). The helper is now
+    `_ex_target_names`; this pin exercises every `_names_bound_by`
+    arm that calls it (assign / aug-assign / multi-target / for / with /
+    del), the direct helper, and emit_resolve's `_bare_name_target_names`
+    cross-module call, so a missed rename is a NameError here rather than
+    a silent stub on the compiled path."""
+    global _PASS, _FAIL
+    name = 'exprs_bound_target_names_unique_and_wired'
+    import mojo.backend_gimple.emit_exprs as gex
+    import mojo.backend_gimple.emit_resolve as grx
+    problems = []
+
+    def want(cond, what, detail=''):
+        if not cond:
+            problems.append(f'{what}: {detail}' if detail else what)
+
+    want(hasattr(gex, '_ex_target_names'),
+         'emit_exprs defines _ex_target_names')
+    want(not hasattr(gex, '_target_names'),
+         'emit_exprs no longer defines the colliding _target_names')
+    src = ('def f():\n'
+           '    for x in []:\n'
+           '        pass\n'
+           '    x = 1\n'
+           '    x += 2\n'
+           '    y, z = 1, 2\n'
+           '    w = None\n'
+           '    del y\n'
+           '    with open("f") as fh:\n'
+           '        pass\n'
+           '    p[0] = 3\n')
+    mod = fire_compiler.Parser(fire_compiler.py_tokenize(src)).parse_module()
+    body = mod[0].body
+    want(len(body) == 8, 'parsed statement count', f'got {len(body)}')
+    if len(body) == 8:
+        forms = [body[0], body[1], body[2], body[3], body[4], body[5],
+                 body[6].items[0], body[7]]
+        wants = [{'x'}, {'x'}, {'x'}, {'y', 'z'}, set(), {'y'},
+                 {'fh'}, {'p'}]
+        for node, want_set in zip(forms, wants):
+            got = gex._names_bound_by(node)
+            want(got == want_set, f'_names_bound_by({type(node).__name__})',
+                 f'got {got!r}, want {want_set!r}')
+        # Direct helper shapes.
+        want(gex._ex_target_names(None) == set(),
+             'helper(None) is empty')
+        want(gex._ex_target_names('solo') == {'solo'},
+             'helper(str) is the singleton', repr(gex._ex_target_names('solo')))
+        want(gex._ex_target_names(body[1].target) == {'x'},
+             'helper(IdentExpr)', repr(gex._ex_target_names(body[1].target)))
+        # emit_resolve's cross-module call, including the deliberate
+        # non-rebinding arm (a subscript target binds nothing there).
+        want(grx._bare_name_target_names(body[1].target) == {'x'},
+             '_bare_name_target_names(IdentExpr)')
+        want(grx._bare_name_target_names(body[7].target) == set(),
+             '_bare_name_target_names(SubscriptExpr) binds nothing',
+             repr(grx._bare_name_target_names(body[7].target)))
+    # Closure uniqueness, checked on the sources the compiled closure is
+    # built from: exactly one definition of the new name, in emit_exprs.
+    here = os.path.dirname(os.path.abspath(__file__))
+    defs = []
+    for root in ('mojo/backend_gimple', 'mojo/middle'):
+        for fn in sorted(os.listdir(os.path.join(here, root))):
+            if fn.endswith('.py'):
+                p = os.path.join(here, root, fn)
+                with open(p) as fh:
+                    if 'def _ex_target_names(' in fh.read():
+                        defs.append(p)
+    want(defs == [os.path.join(here, 'mojo/backend_gimple/emit_exprs.py')],
+         'exactly one _ex_target_names definition', repr(defs))
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_vardecl_erased_absent_annotation_takes_the_initializer_type():
+    """An unannotated `var items = [...]` declares the initializer's own
+    container type, including when the annotation slot arrives in an
+    erased-absent shape the `is None` gate reads as annotated.
+
+    `_gen_stmt_VarDecl` gated the initializer-type arm on
+    `node.type_ann is None`; on the self-hosted path an absent VarDecl
+    annotation reaches the lowering as an erased word, the gate read it
+    as annotated, and every unannotated container/string local declared
+    `int64_t` where the reference declares `MojoList *`/`char *`
+    (gate-ab-native class E: list_ops/dict_ops/tuple_ops/fstring
+    first-diffs). The gates now use `_ann_absent`, the conversion the
+    parameter-annotation class already carries. The erased shape driven
+    here is the empty string -- the falsy non-None shape reachable
+    through a full reference compile (the compiled binary's word 0
+    crashes the reference's own container scan before it ever reaches
+    this gate, which is itself evidence the slot needs the converted
+    predicate at every gate). Red before: type_ann='' declared
+    `int64_t items`."""
+    global _PASS, _FAIL
+    name = 'vardecl_erased_absent_annotation_takes_the_initializer_type'
+    problems = []
+
+    def _decl_for(type_ann):
+        src = ('def main() -> Int:\n'
+               '    var items = [1, 2, 3]\n'
+               '    return len(items)\n')
+        mod = fire_compiler.Parser(fire_compiler.py_tokenize(src)).parse_module()
+        vd = mod[0].body[0]
+        vd.type_ann = type_ann
+        gen = gimple_codegen.GimpleGen()
+        return gen.gen_module(mod)
+
+    for type_ann, shape in ((None, 'None'), ('', 'erased empty string')):
+        c_src = _decl_for(type_ann)
+        if 'MojoList * items;' not in c_src:
+            problems.append(
+                f'type_ann={shape}: no `MojoList * items;` declaration')
+        if 'int64_t items;' in c_src:
+            problems.append(f'type_ann={shape}: declared `int64_t items;`')
+    # Control: an annotated local still takes its annotation's type.
+    src = ('def main() -> Int:\n'
+           '    var items: Int = 3\n'
+           '    return items\n')
+    if 'int64_t items;' not in gimple_codegen.compile_to_gimple(src):
+        problems.append('annotated `var items: Int` lost its int64_t decl')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_selfhost_parsed_source_missing_file_returns_empty():
+    """`_selfhost_parsed_source` contributes nothing for an unreadable
+    file, its own docstring's contract -- including the getmtime probe.
+
+    The probe sat OUTSIDE the try, so a path in a directory the compiled
+    binary had corrupted (`<tree>/\\x01/fire_compiler.py`,
+    gate-ab-native class C) raised FileNotFoundError out of the whole
+    compile instead of returning []. Red before: the call raised."""
+    global _PASS, _FAIL
+    name = 'selfhost_parsed_source_missing_file_returns_empty'
+    import mojo.middle.funcs_shared as fs
+    problems = []
+    ghost = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         '.tmp', 'no-such-dir-xyz', 'fire_compiler.py')
+    try:
+        got = fs._selfhost_parsed_source(ghost)
+        if got != []:
+            problems.append(f'missing file -> {got!r}, want []')
+    except Exception as e:
+        problems.append(f'missing file raised {type(e).__name__}: {e}')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_emit_stmts_match_classifier_is_the_diagnostics_one():
+    """emit_stmts' match lowering classifies patterns through
+    `formal.diagnostics.match_pattern_kind`, bound at module level.
+
+    The binding was function-local (`from formal import diagnostics`
+    inside the match helpers); in the compiled self-host closure that
+    local import bound a module object without the classifier
+    (`compile_to_gimple failed: match_pattern_kind`, gate-ab-native
+    class D, match_stmt the only corpus case). Top-level binding is the
+    pattern every other cross-module call in the tier uses. Red before:
+    `emit_stmts.formal_model` did not exist."""
+    global _PASS, _FAIL
+    name = 'emit_stmts_match_classifier_is_the_diagnostics_one'
+    import formal.diagnostics as fm
+    import mojo.backend_gimple.emit_stmts as es
+    problems = []
+
+    def want(cond, what, detail=''):
+        if not cond:
+            problems.append(f'{what}: {detail}' if detail else what)
+
+    want(getattr(es, 'formal_model', None) is fm,
+         'emit_stmts.formal_model is formal.diagnostics at module level')
+    if getattr(es, 'formal_model', None) is fm:
+        want(fm.match_pattern_kind(fire_compiler.IntLiteral(1)) == 'value',
+             'literal pattern kind', repr(fm.match_pattern_kind(
+                 fire_compiler.IntLiteral(1))))
+        want(fm.match_pattern_kind(
+            fire_compiler.IdentExpr(name='_')) == 'wildcard',
+            'wildcard pattern kind')
+        want(fm.match_pattern_kind(
+            fire_compiler.IdentExpr(name='y'), {'x'}) == 'capture',
+            'capture pattern kind')
     if problems:
         print(f"FAIL  {name}:")
         for p in problems:
@@ -18783,6 +19012,14 @@ main()
                   'prelude_sort_without_import_runs_the_real_sort')
     _run_isolated(test_ctor_sym_suffix_falls_through_past_empty_candidates,
                   'ctor_sym_suffix_falls_through_past_empty_candidates')
+    _run_isolated(test_ex_target_names_unique_and_wired,
+                  'exprs_bound_target_names_unique_and_wired')
+    _run_isolated(test_vardecl_erased_absent_annotation_takes_the_initializer_type,
+                  'vardecl_erased_absent_annotation_takes_the_initializer_type')
+    _run_isolated(test_selfhost_parsed_source_missing_file_returns_empty,
+                  'selfhost_parsed_source_missing_file_returns_empty')
+    _run_isolated(test_emit_stmts_match_classifier_is_the_diagnostics_one,
+                  'emit_stmts_match_classifier_is_the_diagnostics_one')
     _run_isolated(test_scalar_fill_list_element_type_is_proven,
                   'scalar_fill_list_element_type_is_proven')
     _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,

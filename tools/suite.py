@@ -452,7 +452,7 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py stdlib-syntax, 1 test, 2026-12-13, master c900de5f8')
+MEASURED_RUN = ('tools/suite.py gimple, 1 test, 2026-12-14, master 05902a18f')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -502,7 +502,7 @@ MEASURED_PEAK_GB = {
     # compiler memory regression" was that ONE whole-closure compile, not a
     # drift in the builds this job exists to exercise.
     'sqliteruntime':               (0.7, 'measured'),
-    'bootstrap-stage1-transitive': (8.6, 'measured'),   # 2026-11-29 gate: RESOURCE at 8 GB; a floor, not a verdict
+    'bootstrap-stage1-transitive': (16.2, 'measured'),   # 2026-11-29 gate: RESOURCE at 8 GB; a floor, not a verdict
     'bootstrap-stage2-cc':         (4.1, 'measured'),
     'bootstrap-stage2-dumps':      (0.7, 'measured'),   # per item
     'ptrreg':                      (0.4,  'measured'),
@@ -513,7 +513,7 @@ MEASURED_PEAK_GB = {
     'stdlib-dylib':                (1, 'measured'),
     'bootstrap-dylib-build':       (11.9, 'measured'),   # 2026-12-11, 26 min, -j6
     'bootstrap-dylib-use':         (9.7, 'measured'),    # 2026-12-11, 12 min, -j6
-    'bootstrap-stage1-dumps':      (0.1, 'measured'),    # per item, 3 ok items of 2-4 s
+    'bootstrap-stage1-dumps':      (0.3, 'measured'),    # per item, 3 ok items of 2-4 s
     'bootstrap-stage2-transitive': (30, 'measured'),    # the binary's whole-closure dump
     'bootstrap-stage3-dumps':      (0.7, 'measured'),    # from stage2-dumps
     'bootstrap-stage3-transitive': (30, 'derived'),     # from stage2-transitive (same binary shape)
@@ -818,7 +818,7 @@ MEASURED_PEAK_GB = {
     # That dependency is a leaf module now (`stdlib_path.py`); the job measures
     # 0.4-0.9 GB again depending on how many gcc children overlap, and `tiny`
     # covers it either way.
-    'gimple':                                 (0.5, 'measured'),
+    'gimple':                                 (1.7, 'measured'),
     'gimplegenerators':                       (0.2, 'measured'),
     'runtimere':                              (0.2, 'estimated'),
     'globcompiled':                           (0.2, 'estimated'),
@@ -3482,11 +3482,12 @@ CLOSURE_INCOMPLETE = r'# ERROR: compiling imported module|unavailable in compile
 SELFHOST_DUMP_REJECT = r'mojo_unsupported_iter|unavailable in compiled mode'
 test('bootstrap-stage1-transitive',
      [PY, '../fire.py', '--dump-full', '../' + MOJO_MAIN],
-     driver='mem', mem='module', cwd='stage1', env={'PYTHONPATH': '..'},
+     driver='mem', mem='program', cwd='stage1', env={'PYTHONPATH': '..'},
      deps=['bootstrap-stage1-dumps'], reject=CLOSURE_INCOMPLETE,
-     memwhy='2026-11-29: the gate measured 8.6 GB peak against the `small` (8) '
-            'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
-            'measured on 2026-11-14, so `module` (24) holds it. See '
+     memwhy='2026-12-14 re-enable run (gb30, PASS 1220 s): measured 16.2 GB peak; '
+            '1.5x = 24.3 GB exceeds `module` (24), so `program` (55). Supersedes '
+            'the 2026-11-29 8.6 GB/`module` measurement (RESOURCE at the `small` '
+            '(8) ceiling). See '
             + MEM_DEBT_DOC,
      desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
 

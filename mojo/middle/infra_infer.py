@@ -5079,7 +5079,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                 _val = getattr(n, 'value', None)
 
                 # If this is a VarDecl with a container annotation and a list/set literal value
-                if _ann is not None and isinstance(_val, gimple_ctypes.ListExpr):
+                if not _ann_absent(_ann) and isinstance(_val, gimple_ctypes.ListExpr):
                     # The annotation might be 'list[str]' or just 'str'
                     # We need to extract the inner type if it's a container annotation
                     _ann_str = _as_str(_ann)
@@ -5091,7 +5091,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                             _ct = gen._resolve_type(inner)
                             if _ct and not gimple_ctypes.TypeLattice.is_word(_ct):
                                 elem[_v] = _ct
-                elif _ann is not None and isinstance(_val, gimple_ctypes.SetExpr):
+                elif not _ann_absent(_ann) and isinstance(_val, gimple_ctypes.SetExpr):
                     _ann_str = _as_str(_ann)
                     if '[' in _ann_str:
                         base, rest = _ann_str.split('[', 1)

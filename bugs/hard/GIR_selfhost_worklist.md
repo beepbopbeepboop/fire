@@ -240,7 +240,7 @@ descendants[key]` -> `KeyError: None` on every class program (types.py, typed re
 died reading `<cwd>//fire_compiler.py` (module_loader.py, one-arg get). funcs/28 not diagnosed.
 Not closed: all three gir-fix builds (mojoc140-142, master bc0cf6c9b + these fixes) failed in the gcc client unit
 with funcs_shared.py ClosureLoader `var_decl`/`component_ref` "non-trivial conversion" (upstream a20n237's
-unmasked locus; the `ClosureLoader.gen` diagnosis in CODEGEN_selfhost_build_gcc_failures.md is wrong: renaming the
+unmasked locus; the `ClosureLoader.gen` diagnosis in the selfhost-build gcc-failures doc (deleted at fleet green, `3169f082c`) is wrong: renaming the
 field changed nothing). Last candidate (hoist `_parsed` to module-level `_CLOSURE_PARSED`) is unbuilt. Corpus
 count after fixes: not measured.
 ||||||| 888f4d0bb

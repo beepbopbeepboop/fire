@@ -967,7 +967,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             _saved_vt = dict(ctx.var_types)
             _var_update(ctx, outer_scope)
             for stmt in s.body:
-                if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
+                if isinstance(stmt, VarDecl) and not _ann_absent(stmt.type_ann):
                     t = _mojo_type(stmt.type_ann)
                     outer_scope[stmt.name] = t
                     _var_put(ctx, stmt.name, t)
@@ -1000,7 +1000,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 _saved_vt = dict(ctx.var_types)
                 _var_update(ctx, outer_scope)
                 for stmt in method.body:
-                    if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
+                    if isinstance(stmt, VarDecl) and not _ann_absent(stmt.type_ann):
                         t = _mojo_type(stmt.type_ann)
                         outer_scope[stmt.name] = t
                         _var_put(ctx, stmt.name, t)

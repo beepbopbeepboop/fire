@@ -812,7 +812,7 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1109),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1110),   # --fix writes the live figure
     # 1080 -> 1101 (2026-12-13, the `gate-formal-doc-truth` census repair):
     # TWENTY-ONE net declarations, read off the header by diffing the scan
     # at the 1080 rung (33c2ea2ff) against HEAD -- 21 added, none removed,

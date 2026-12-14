@@ -14539,26 +14539,32 @@ SUBSCRIPT_CASES = [
     # (measured on that tree's `lib/ProofLib.lean`-adjacent `formal/type_vocab.py`:
     # `int64_t` is `{ kgen.int_t<Si> }` for the same reason). The sentence
     # therefore names the two SHAPES a bare name can have, which is the honest
-    # answer: this call cannot distinguish them.
+    # answer for a name no table decides. `ImmStaticOrigin` is no longer one
+    # of those (step-22 row 40, round 4): it is in the closed
+    # `BUILTIN_ORIGIN_ALIASES` table, so the sentence names it as a builtin
+    # origin alias and its `Origin[_mlir_origin=__mlir_attr[...]]()` binding.
     ("sub_multi_index_comptime_params_names_the_unresolvable_element",
      "def pick[type: AnyType, origin: Int]() -> Int:\n"
      "    return 0\n\n"
      "def main(n):\n"
      "    v = pick[Int, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse:element 1 `Int` is a type this image knows; and element 2 "
-     "`ImmStaticOrigin` is a bare name this image cannot resolve to a "
-     "declaration", None),
+     "refuse:element 1 `Int` is a type this image knows; element 2 "
+     "`ImmStaticOrigin` is a builtin origin alias "
+     "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
+     "`Origin[_mlir_origin=__mlir_attr[...]]()`)", None),
     # …and the OTHER case, where NO element resolves. Saying "element 2 is the
     # problem" there would be a guess, so the sentence says the reader has two
     # to resolve instead — and this row exists to pin that it does NOT accuse
     # one of them, which is the direction that could produce a false claim.
     #
     # Both elements are `comptime` origin ALIASES, which is what makes them
-    # unresolvable rather than unlisted: they are the same shapes
-    # `std/sys/arg.mojo:51` has, in a spelling where NEITHER side is a type, so
-    # the all-names branch is still reachable and still pinned. It used to spell
-    # them `StaticString, ImmStaticOrigin`, and `StaticString` is a language
+    # positively classified rather than merely unlisted (step-22 row 40,
+    # round 4): neither side is a type, so the sentence names BOTH as builtin
+    # origin aliases -- `ImmOrigin` to `Origin[mut=False]`, `ImmStaticOrigin`
+    # to its MLIR-attribute binding -- instead of the all-names branch's
+    # "none of its elements resolves". It used to spell them
+    # `StaticString, ImmStaticOrigin`, and `StaticString` is a language
     # builtin that `UNREPRESENTABLE_TYPE_CTORS` now carries — so that spelling
     # reaches the MIXED branch, which is the row three below.
     ("sub_multi_index_comptime_params_with_nothing_resolvable_says_so",
@@ -14567,8 +14573,10 @@ SUBSCRIPT_CASES = [
      "def main(n):\n"
      "    v = pick[ImmOrigin, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse:None of its 2 element(s) names something this image can resolve "
-     "to a declaration (ImmOrigin, ImmStaticOrigin)", None),
+     "refuse:element 1 `ImmOrigin` is a builtin origin alias "
+     "(`std/origin/__init__.mojo` binds `ImmOrigin` to `Origin[mut=False]`)"
+     ", a compile-time origin token this image has no binding for; "
+     "element 2 `ImmStaticOrigin` is a builtin origin alias", None),
     # …and that row's sentence now carries the SAME clause the mixed case does,
     # which is the point of the row: two unresolved names leave the reader with
     # two candidates and the actionable fact is that a bare name has two SHAPES
@@ -14579,16 +14587,23 @@ SUBSCRIPT_CASES = [
     # this unit compiles, nor the 220 structs `formal/imports.py`'s
     # `imported_struct_defs` reaches from that file — so the contrast never fired
     # there and the reader was left to guess which element was the interesting
-    # one. Pinned with the SPELLING as well as the clause, because the sentence
-    # is what names the file and the module whose binding is the actual cause.
+    # one. This row now spells two TRUE bare names (`Foo, Bar`): the origin
+    # aliases above are positively classified (step-22 row 40, round 4), so
+    # they no longer reach this branch, and the two-shapes clause is generic
+    # again -- `refuse_without:` pins that no file-specific example (the old
+    # `std/sys/arg.mojo` measured-on sentence, appended to every bare-name
+    # refusal in the corpus) and no origin-alias claim appears here.
     ("sub_multi_index_comptime_params_with_nothing_resolvable_names_the_two_shapes",
      "def pick[type: AnyType, origin: Int]() -> Int:\n"
      "    return 0\n\n"
      "def main(n):\n"
-     "    v = pick[ImmOrigin, ImmStaticOrigin]\n"
+     "    v = pick[Foo, Bar]\n"
      "    return 0\n",
-     "refuse:a `comptime` ALIAS whose initializer does not fold — measured on "
-     "`std/sys/arg.mojo`'s `Span[StaticString, ImmStaticOrigin]`", None),
+     "refuse_without:None of its 2 element(s) names something this image can "
+     "resolve to a declaration (Foo, Bar), so there is no word to bind for "
+     "any of them. A bare name has two shapes here, and this path cannot "
+     "tell them apart:std/sys/arg.mojo|"
+     "builtin origin alias|builtin-origin gap", None),
     # …and the row that says the CULPRIT is now named for `arg.mojo`'s own
     # spelling, which is what the two rows above could not reach.
     # `StaticString` is a language builtin, so it is in no table of DECLARED
@@ -14608,16 +14623,20 @@ SUBSCRIPT_CASES = [
      "def main(n):\n"
      "    v = pick[StaticString, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse:element 1 `StaticString` is a type this image knows; and element "
-     "2 `ImmStaticOrigin` is a bare name this image cannot resolve to a "
-     "declaration. That is where the missing word is.", None),
+     "refuse:element 1 `StaticString` is a type this image knows; element "
+     "2 `ImmStaticOrigin` is a builtin origin alias "
+     "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
+     "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
+     "token this image has no binding for. That is where the missing word "
+     "is.", None),
     # A BRACKETED type as an element — `List[Int]` — is a type, and it is the
     # case a first version of the classifier got wrong by asking
     # `subscript_is_a_type_application`, which answers about the WHOLE
     # subscript and needs `structs_by_name` for its base. `List` is in
     # `type_constructor_kind`'s table, so the element is a type whoever asks.
-    # Pinned as an element of a list that ALSO has a bare name, because that is
-    # the only arrangement in which the answer is visible in the message.
+    # Pinned as an element of a list that ALSO has a positively classified
+    # origin alias, because that is the only arrangement in which the answer
+    # is visible in the message.
     ("sub_multi_index_comptime_params_names_a_bracketed_type_an_element",
      "def pick[type: AnyType, origin: Int]() -> Int:\n"
      "    return 0\n\n"
@@ -14628,8 +14647,8 @@ SUBSCRIPT_CASES = [
      # renderer for a subscript and it abbreviates the index, which is right
      # for a diagnostic — the reader is being told WHICH element, not asked to
      # re-read the source back. The needle uses what the renderer emits.
-     "refuse:element 1 `List[…]` is a type this image knows; and element 2 "
-     "`ImmStaticOrigin` is a bare name", None),
+     "refuse:element 1 `List[…]` is a type this image knows; element 2 "
+     "`ImmStaticOrigin` is a builtin origin alias", None),
     # …and the case where every element IS bindable, where the sentence must be
     # ABSENT: `size_of[type, target]` is the sentence's own worked example in
     # `formal/model.py`, and adding a note there would be a diagnosis about a
@@ -14663,6 +14682,34 @@ SUBSCRIPT_CASES = [
       "refuse_without:element 1 `cb` is a function-valued comptime "
       "parameter of `pick`, a callable supplied at compile time, not a type "
       "and not a runtime word; element 2 `True` is a literal that folds:"
+      "is a bare name this image cannot resolve|has two shapes here",
+      None),
+     # …and the BUILTIN-ORIGIN shape (step-22 row 40, round 4), the same
+     # defect with the names swapped: `ImmStaticOrigin` in
+     # `Span[StaticString, ImmStaticOrigin]` (`std/sys/arg.mojo:51`) is not an
+     # unresolvable bare name at all -- it is a builtin origin alias
+     # `std/origin/__init__.mojo` binds to
+     # `Origin[_mlir_origin=__mlir_attr[...]]()`, in a module that does not
+     # build here because its own `AnyOrigin` binding is an MLIR attribute
+     # template (row 37). The sentence used to call it a bare name with two
+     # possible shapes, "cannot tell them apart", and then in the same breath
+     # told the reader it was exactly the second shape -- and appended that
+     # `arg.mojo` example to every bare-name refusal in the corpus. It is now
+     # classified from the closed `BUILTIN_ORIGIN_ALIASES` table, the
+     # two-shapes clause is absent because no bare name remains, and the
+     # builtin-origin gap is named as the cause. `refuse_without:` pins both
+     # halves, on `arg.mojo`'s own spelling.
+     ("sub_multi_index_comptime_params_names_a_builtin_origin_alias",
+      "def pick[type: AnyType, origin: Int]() -> Int:\n"
+      "    return 0\n\n"
+      "def main(n):\n"
+      "    v = pick[StaticString, ImmStaticOrigin]\n"
+      "    return 0\n",
+      "refuse_without:element 2 `ImmStaticOrigin` is a builtin origin alias "
+      "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
+      "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
+      "token this image has no binding for. That is where the missing word "
+      "is. That is the builtin-origin gap (step-22 rows 37/40):"
       "is a bare name this image cannot resolve|has two shapes here",
       None),
     # A bracket list NESTED INSIDE another subscript's index, where the outer

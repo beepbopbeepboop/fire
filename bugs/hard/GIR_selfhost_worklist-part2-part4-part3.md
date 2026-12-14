@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part3-part1, GIR_selfhost_worklist-part2-part4-part3-part2
+SPLIT: GIR_selfhost_worklist-part2-part4-part3-part2 (the part3-part1 child closed by probe-identical `f78847ec6` and its doc deleted)
 
 # GIR self-host worklist part 2 part 4 part 3: decline path `_kwp` read for `**dict` spreads
 

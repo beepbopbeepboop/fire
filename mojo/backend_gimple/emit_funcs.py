@@ -5267,7 +5267,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         _gen_body_unannotated = set()
         for _dn in gimple_exprtypes._walk_ast(node.body):
             if (isinstance(_dn, gimple_ctypes.VarDecl)
-                    and _dn.type_ann is None
+                    and _ann_absent(_dn.type_ann)
                     and isinstance(_dn.value, gimple_ctypes.CallExpr)
                     and isinstance(_dn.value.func, gimple_ctypes.IdentExpr)
                     and _as_str(_dn.value.func.name) == '__mojo_gen_arg'):
@@ -6084,7 +6084,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # writeup. `_as_str` is the zero-cost cast this codebase already
         # uses everywhere else for this exact "backend erased a real str
         # to int64_t" shape.
-        _fann = _as_str(f.type_ann).strip() if f.type_ann is not None else ''
+        _fann = _as_str(f.type_ann).strip() if not _ann_absent(f.type_ann) else ''
         _farr_m = gimple_ctypes._FIXED_ARRAY_ANN_RE.match(_fann) if _fann else None
         if _farr_m:
             _felem_nm, _fsize_txt = _farr_m.group(1), _farr_m.group(2)
@@ -6243,7 +6243,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # See `_selfhost_ann_ctype`'s docstring: VarDecl.type_ann is
         # ambiguous boxed int64_t, so `isinstance(f.type_ann, str)` is
         # unconditionally False self-hosted — use `is not None` + `_as_str`.
-        if not isinstance(f, gimple_ctypes.VarDecl) or f.type_ann is None:
+        if not isinstance(f, gimple_ctypes.VarDecl) or _ann_absent(f.type_ann):
             continue
         _ann = _as_str(f.type_ann).strip()
         _elem_name = None
@@ -6279,7 +6279,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     # Annotation-derived static truth — mirrors the seeding just added to
     # gen_module's local StructDef pass (see its BUG-2026-023 comment).
     for f in sdef.fields:
-        if not isinstance(f, gimple_ctypes.VarDecl) or f.type_ann is None:
+        if not isinstance(f, gimple_ctypes.VarDecl) or _ann_absent(f.type_ann):
             continue
         if (not gimple_ctypes.TypeLattice.is_list(fields.get(f.name))):
             continue
