@@ -176,6 +176,35 @@ def main():
     print(asyncio.run(run2(6, 7)))
 """)
 
+    # Nested async def with NO await in its body calling the CAPTURED
+    # callable through a spread (`callback(*args, **kwds)` -- contextlib's
+    # AsyncExitStack.callback `_run` shape): the captured-callable
+    # statement arm used to refuse the spread's non-scalar argument types
+    # although the dyn-call expression path packs them; the emission pin
+    # for this shape under the default backend is
+    # `default_backend_nested_async_noawait` below, this case pins the
+    # run semantics under the C++ backend.
+    test_await_callable_stdout("nested_noawait_captured_spread", """\
+import asyncio
+
+def show(x):
+    print(x * 2)
+
+class S:
+    def callback(self, callback, *args, **kwds):
+        async def _run():
+            callback(*args, **kwds)
+        return _run
+
+async def top(cb):
+    s = S()
+    f = s.callback(cb, 21)
+    await f()
+
+def main():
+    asyncio.run(top(show))
+""")
+
     # ── The awaited callback's return value reaches the awaiting coroutine ──
     test_await_callable_stdout("awaited_value_reaches_caller", """\
 import asyncio

@@ -8848,8 +8848,14 @@ def _cpp_xmod_async_await_ex(gen, api, call_args: str):
             f"word; a float result would need a bitcast)")
     _cpp_record_xmod_async_ref(gen, api)
     _base = gimple_ctypes._as_str(api.get('base') or '')
+    # The Word instantiation: this site's compile-time admission above
+    # (`_cpp_xmod_async_value_ctype_ok`) already refused the floating
+    # kind, so the bool/pointer kinds it admits must also pass the
+    # runtime check -- the plain DynAwaiter's int/void-only guard
+    # refused e.g. a foreign `__aenter__`'s manager-pointer result
+    # although this spelling casts the word straight back to it.
     _inner = _coawait_ex(
-        f"_mojoasync_DynAwaiter{{(void *)(intptr_t){_base}_start({call_args})}}")
+        f"_mojoasync_DynAwaiterWord{{(void *)(intptr_t){_base}_start({call_args})}}")
     _vct = api.get('value_ctype') or 'int64_t'
     if gimple_ctypes.TypeLattice.ends_in_star(_vct):
         _par = Ex('paren')
@@ -10754,7 +10760,19 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # than inventing a second indirect-call convention.
     if (isinstance(s.value, gimple_ctypes.CallExpr) and isinstance(s.value.func, gimple_ctypes.IdentExpr)
             and s.value.func.name not in (getattr(gen, '_cpp_nested_helper_syms', None) or {})
-            and not getattr(s.value, 'kwargs', None)):
+            and not getattr(s.value, 'kwargs', None)
+            # A `*args`/`**kwds` spread is packed at run time by the
+            # dyn-call expression path (`mojo_args_extend_word` /
+            # `mojo_kwargs_merge_word`), never passed to the scalar
+            # fnptr helpers below -- the same deferral the kwargs
+            # guard above already makes. Without it the captured
+            # `callback(*args, **kwds)` shape (contextlib's
+            # AsyncExitStack.callback `_run`) refused the whole unit
+            # although the dyn path admits it (captures are seeded
+            # into `_cpp_param_names`, cpp_async.py).
+            and not any(isinstance(_a, gimple_ctypes.UnaryOp)
+                        and _a.op in ('*', '**')
+                        for _a in (s.value.args or []))):
         # A registered nested sync helper (compiled ahead of this unit by
         # _cpp_compile_nested_sync_helpers) is NOT a captured callable
         # value: its name in `declared` is the seeding return-type slot,
@@ -13176,7 +13194,12 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 f"callee's floating-point result cannot cross modules "
                 f"through the dynamic awaiter")
         _cpp_record_xmod_async_ref(gen, api)
-        return (f"co_await _mojoasync_DynAwaiter"
+        # Word instantiation, same rule as `_cpp_xmod_async_await_ex`:
+        # `__aenter__` returns the manager pointer and `__aexit__` a
+        # bool, both compile-time admitted above and cast back by the
+        # arm spellings -- the plain DynAwaiter's int/void guard
+        # refused them at run time before the body ever printed.
+        return (f"co_await _mojoasync_DynAwaiterWord"
                 f"{{(void *)(intptr_t){_base}_start({_args})}}")
 
     # Exception-path slots (part13, declared at the body site below):
