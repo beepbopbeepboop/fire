@@ -20356,6 +20356,32 @@ MojoList *mojo_dict_keys(MojoDict *d) {
     return out;
 }
 
+/* Does any key of `d` fail CPython's `**`-spread rule ("keywords must be
+ * strings")? The check is on the slot's key DOMAIN, the same identity
+ * `_dict_key_repr` prints from: a slot carrying a key OBJECT (a tuple or a
+ * bytes key), a None key (keykind 3), a bytes-domain slot (keykind 1), or an
+ * integer-domain slot NOT spelled from a str (keykind 2 with `key_from_str`
+ * clear -- an int key, or a bool key, whose text slot shares the domain) is
+ * not a str key. A str key that happens to SPELL a decimal (`{"5": 1}`) takes
+ * the integer slot too but records `key_from_str`, and it IS a str key:
+ * CPython answers it with "unexpected keyword argument '5'", not with this
+ * TypeError. One small predicate beside `mojo_dict_keys`, whose per-slot
+ * kind row records the same domains, so the codegen never walks the dict
+ * itself. Ordinary dict lookups are untouched: a non-str key here is legal
+ * everywhere except as a `**` spread operand. */
+int mojo_dict_has_non_str_key(MojoDict *d) {
+    if (!d) return 0;
+    for (int64_t i = 0; i < d->cap; i++) {
+        _DictSlot *sl = &d->slots[i];
+        if (!sl->key) continue;
+        if (sl->keyobj) return 1;
+        if (sl->keykind == 3) return 1;
+        if (sl->keykind == 1) return 1;
+        if (sl->keykind == 2 && !sl->key_from_str) return 1;
+    }
+    return 0;
+}
+
 MojoList *mojo_dict_values(MojoDict *d) {
     /* Insertion order — see mojo_dict_keys's identical note. */
     MojoList *out = mojo_list_new();

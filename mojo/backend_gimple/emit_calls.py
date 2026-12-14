@@ -398,6 +398,24 @@ def _spread_operand_type_name(ctype: str) -> str:
     return 'object'
 
 
+def _emit_spread_str_key_check(gen, dvar):
+    """Emit CPython's `**`-operand key-kind validation on the dict `dvar`:
+    when any key is not a str, raise `TypeError: keywords must be strings`
+    (no callee name in the text) BEFORE the binder binds, pops or reports a
+    missing/unexpected argument, so no binding message can win over it.
+    The walk itself is the runtime's (`mojo_dict_has_non_str_key`, over the
+    dict's per-slot key domains); the codegen only branches on its answer,
+    exactly like the missing-required contains test in the fill loop."""
+    _bad = gen._rt_call('int', 'mojo_dict_has_non_str_key', [f"{dvar}"])
+    _is_bad = gen._cmp(_bad, '!=', gen._new_val('int', '0'))
+    _bb_bad = gen._new_bb()
+    _bb_ok = gen._new_bb()
+    gen._cond_goto(_is_bad, _bb_bad, _bb_ok)
+    gen._emit_label(_bb_bad)
+    _emit_binding_type_error(gen, 'keywords must be strings')
+    gen._emit_label(_bb_ok)
+
+
 def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw,
                       tagged=False):
     """Bind ONE parameter from a `**` spread's working dict by name: pop the
@@ -869,6 +887,17 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     gen, 'Value after ** must be a mapping')
                 gen._emit_label(_bb_isd)
                 _spr_v = gen._cast('MojoDict *', _spr_v)
+        # CPython validates this operand's KEYS before it binds anything
+        # ("keywords must be strings"): an int key is otherwise invisible to
+        # the by-name pops below (a miss), so `f(**{1: 2})` raised CPython's
+        # missing-argument TypeError for the first parameter and
+        # `g(**{1: 2})` on a `**kwargs` callee merged the int key silently.
+        # The check runs on the ORIGINAL operand here, after its mapping
+        # test above (so "Value after ** must be a mapping" still fires
+        # first for a non-dict) and before the copy/union, so a bad key in
+        # an earlier spread wins over a later spread's duplicate-key or
+        # non-mapping error, as CPython's left-to-right merge does.
+        _emit_spread_str_key_check(gen, _spr_v)
         if not _have_dvar:
             _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
             _have_dvar = True
@@ -1150,6 +1179,10 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
     # check on the second). The function-level `**` binder copies for exactly
     # this reason; this one did not.
     _dv = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_dv}"])
+    # CPython validates the spread's keys before binding (the by-name
+    # binder's identical rule): a non-str key must raise "keywords must be
+    # strings" here, not read as a missing required argument below.
+    _emit_spread_str_key_check(gen, _dv)
     _n = len(pnames)
     _p = len(prefix)
     if _p > _n:
@@ -16394,6 +16427,10 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             return arg_pairs, kwarg_dict
         arg_pairs, _spread_dict = _split
         _have_spread_dict = True
+        # The trailing slots are bound from this dict by name below, so its
+        # keys take the binder's key-kind rule ("keywords must be strings")
+        # before any pop or missing-required check can fire.
+        _emit_spread_str_key_check(gen, _spread_dict[1])
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
     _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
     # Every C slot by its parameter name (`_callee_slot_layout`, the same
