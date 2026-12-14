@@ -266,8 +266,10 @@ def explicitly_marked_functions(stmts: list) -> set:
 def exported_functions(stmts: list) -> set:
     """The names a HUMAN marked `@export`, free functions and methods --
     the same shape as :func:`explicitly_marked_functions`, for the
-    cross-compile path that emits exported functions as device `.func`s
-    (`fire.py`'s `--emit asm`). A function that is also a kernel is in
+    cross-compile paths that emit exported functions as device `.func`s
+    (`fire.py`'s `--emit asm`, and an NVIDIA build's sidecar in
+    `module_gen`, where the `.func` is ADDITIONAL to the host C definition
+    the build still emits). A function that is also a kernel is in
     both sets; the caller decides which emission it gets (a kernel's
     `.entry` wins, because the host launches it by that entry)."""
     out: set = set()
@@ -290,9 +292,11 @@ def nvidia_compile_info_kernels(stmts: list) -> set:
     target-agnostic (HOST/DEVICE), while a `compile_info` target names a
     VENDOR -- routing its kernels to DEVICE would emit them for whatever
     `--gpu-target` a build happens to select, Metal included, which is a
-    silently wrong-target compilation. The one consumer that knows the
-    target is NVIDIA -- `fire.py`'s `--emit asm` cross-compile -- routes
-    these names to PTX itself."""
+    silently wrong-target compilation. The consumers that know the target
+    is NVIDIA route these names to PTX themselves: `fire.py`'s `--emit asm`
+    cross-compile (round 11), and `module_gen`'s build path, which augments
+    its classification with exactly this set when (and only when)
+    `_gpu_target == 'nvidia'` (round 12)."""
     return _nvidia_compile_info_kernels(stmts)
 
 

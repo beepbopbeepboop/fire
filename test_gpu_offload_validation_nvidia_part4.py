@@ -52,6 +52,15 @@ Two halves, as the doc's acceptance asks:
   shadowing a parameter, a pointer-annotated local, an annotation-less
   uninitialized local and float8 locals/uses refuse with their own
   messages on both emitters.
+* Build-path routing (round 12): the same two routings on a
+  `--gpu-target nvidia` BUILD (in-process generation, the part-5 shape),
+  gated on the target in `module_gen` -- never in the target-agnostic
+  classifier, so a Metal build emits neither. A `compile_info[target=...]`
+  kernel becomes a sidecar `.entry` (with a launch wrapper when it carries
+  a `len: Int`, entry-only without one; an emitter refusal is a build
+  error), and an `@export`ed function additionally becomes a device
+  `.func` while KEEPING its host C definition (a refusal there falls back
+  to host-only: `@export` is ABI visibility, not a device request).
 
 Quick test: this file only (the emitter half is instant; the build half is one
 `fire.py build` that stops at the device lowering, ~2 s).
@@ -239,6 +248,74 @@ def kern_a(out: UnsafePointer[Float32, MutAnyOrigin]):
 @gpu
 def kern_b(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
     out[0] = 2.0
+'''
+
+# Round 12: the round-11 `compile_info` shape WITH a `len: Int`, so the
+# build path's host launch wrapper can be generated for it.
+GOOD_CI_KERNEL_LEN = '''from std.compile import compile_info
+from max.gpu.host.info import A100
+
+
+def good_kern(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
+    out[0] = 1.0
+
+
+def main():
+    print(compile_info[good_kern, emission_kind="llvm", target=A100.target]())
+'''
+
+# A `VarDecl` body: the device emitter refuses it, so an explicit
+# `compile_info[target=A100]` request must refuse the BUILD, not fall back.
+CI_VARDECL_KERNEL = '''from std.compile import compile_info
+from max.gpu.host.info import A100
+
+
+def bad_kern(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
+    var x: Int = 3
+    out[0] = 1.0
+
+
+def main():
+    print(compile_info[bad_kern, emission_kind="llvm", target=A100.target]())
+'''
+
+# A direct host call to a no-`len` compile_info kernel: entry-only routing
+# records no launch types, so the call is refused at lowering.
+CI_NOLEN_DIRECT_CALL = '''from std.compile import compile_info
+from max.gpu.host.info import A100
+
+
+def good_kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    out[0] = 1.0
+
+
+def main():
+    var vals = [0.0]
+    good_kern(vals)
+    print(compile_info[good_kern, emission_kind="llvm", target=A100.target]())
+'''
+
+# A good exported function CALLED from host code: on an NVIDIA build it
+# keeps its host C definition (the call binds to it) and additionally
+# becomes a device `.func` in the sidecar.
+GOOD_EXPORTED_WITH_MAIN = GOOD_EXPORTED + '''
+
+def main():
+    var x: Float32 = 0.0
+    copy_one(UnsafePointer(to=x), 2.0)
+    print(x)
+'''
+
+# Kernel-shaped AND exported: the `.entry` wins (as on `--emit asm`), so
+# exactly one device emission, never an entry plus a duplicate `.func`.
+EXPORTED_KERNEL = '''@gpu
+@export
+def both_kern(out: UnsafePointer[Float32, MutAnyOrigin], len: Int) abi("Mojo"):
+    out[0] = 1.0
+
+
+def main():
+    print(1)
 '''
 
 CONVERSION_MESSAGE = "conversion from 'f8e3m4' to 'f32' is not implemented"
@@ -492,6 +569,132 @@ class TestNvidiaEmitAsmCompileInfoRouting(unittest.TestCase):
             ".param .u64 out",
             ".param .u64 out, .param .b32 len",
         ], msg=combined)
+
+
+def _generate_build(src: str, target: str) -> str:
+    """The generated C of a `--gpu-target <target>` BUILD of `src`
+    (in-process, part 5's shape; `do_imports=False` keeps it to this
+    module, whose routing is what is pinned)."""
+    return gctypes.compile_to_gimple(
+        src, do_imports=False, filename="<part4-build>.mojo",
+        auto_gpu=False, gpu_target=target)
+
+
+def _joined_literals(c: str) -> str:
+    """The generated C with adjacent string-literal boundaries removed
+    (the PTX payload is chunked into adjacent literals)."""
+    return re.sub(r'"\s*\n\s*"', '', c)
+
+
+def _kernel_count(c: str):
+    m = re.search(r"_mojo_gpu_kernel_count\(void\)\s*\{ return (\d+); \}", c)
+    return m.group(1) if m else None
+
+
+class TestNvidiaBuildPathRouting(unittest.TestCase):
+    """`--gpu-target nvidia` BUILD routing (round 12).
+
+    Before: both shapes classified HOST on the build path -- a
+    `compile_info[target=A100]` kernel and an `@export`ed function each
+    emitted only as host C (entries/funcs measured empty), so the build's
+    sidecar never held them even though `--emit asm` routed both. The
+    routing is gated on the nvidia target in `module_gen`, NOT folded
+    into `classify_functions`: the Metal pins below are the wrong-target
+    hazard round 11 recorded, kept byte-for-byte host-only.
+    """
+
+    def test_compile_info_kernel_with_len_emits_entry_and_wrapper(self) -> None:
+        c = _generate_build(GOOD_CI_KERNEL_LEN, 'nvidia')
+        j = _joined_literals(c)
+        entries = re.findall(r"\.visible \.entry (\w+)\(", j)
+        self.assertEqual(len(entries), 1, msg=j[:2000])
+        self.assertRegex(entries[0], r"\Ashared_kernel_[0-9a-f]{8}\Z")
+        self.assertEqual(re.findall(r'_mg_run\("(\w+)"', j), entries)
+        self.assertIn("void _mg_launch_good_kern(float * out, int32_t len) {", c)
+        self.assertEqual(_kernel_count(c), "1")
+
+    def test_compile_info_kernel_without_len_emits_entry_only(self) -> None:
+        # Round 11's exact no-`len` shape: `compile_info` is a compile
+        # request, so the entry lands in the sidecar without a host launch
+        # wrapper (which is all the `len` contract gates).
+        c = _generate_build(GOOD_CI_KERNEL, 'nvidia')
+        j = _joined_literals(c)
+        entries = re.findall(r"\.visible \.entry (\w+)\(", j)
+        self.assertEqual(len(entries), 1, msg=j[:2000])
+        self.assertRegex(entries[0], r"\Ashared_kernel_[0-9a-f]{8}\Z")
+        self.assertNotIn("_mg_launch_good_kern", c)
+        self.assertEqual(re.findall(r'_mg_run\("(\w+)"', j), [])
+        self.assertEqual(_kernel_count(c), "1")
+
+    def test_compile_info_kernel_stays_host_on_a_metal_build(self) -> None:
+        # The round-11 hazard, pinned on the build path: an A100-named
+        # kernel must not become MSL because a build selected Metal.
+        c = _generate_build(GOOD_CI_KERNEL_LEN, 'metal')
+        j = _joined_literals(c)
+        self.assertEqual(re.findall(r"\.visible \.entry (\w+)\(", j), [])
+        self.assertEqual(re.findall(r'_mg_run\("(\w+)"', j), [])
+        self.assertNotIn("_mg_launch_good_kern", c)
+        self.assertEqual(_kernel_count(c), "0")
+
+    def test_refused_compile_info_kernels_diagnose_before_routing(self) -> None:
+        # The no-param refused pair: the `constraint failed` pre-pass runs
+        # before any routing/metadata, so the build refuses with those
+        # lines -- not a `len` LaunchError for the same kernels.
+        with self.assertRaises(RuntimeError) as cm:
+            _generate_build(BAD_CI_KERNELS, 'nvidia')
+        self.assertEqual(str(cm.exception).splitlines(), [
+            "constraint failed: alpha_kern is not supported on NVIDIA GPU",
+            "constraint failed: zebra_kern is not supported on NVIDIA GPU",
+        ])
+
+    def test_compile_info_emitter_refusal_is_a_build_error(self) -> None:
+        with self.assertRaises(RuntimeError) as cm:
+            _generate_build(CI_VARDECL_KERNEL, 'nvidia')
+        self.assertIn("did not lower to PTX", str(cm.exception))
+        self.assertIn("VarDecl has no PTX lowering", str(cm.exception))
+
+    def test_direct_call_to_a_no_len_compile_info_kernel_is_refused(self) -> None:
+        with self.assertRaises(RuntimeError) as cm:
+            _generate_build(CI_NOLEN_DIRECT_CALL, 'nvidia')
+        self.assertIn("no recorded parameter types", str(cm.exception))
+
+    def test_good_exported_gets_a_func_and_keeps_its_host_definition(self) -> None:
+        c = _generate_build(GOOD_EXPORTED_WITH_MAIN, 'nvidia')
+        j = _joined_literals(c)
+        self.assertIn(".func copy_one(", j)
+        self.assertIn("st.global.f32", j)
+        self.assertNotIn(".visible .entry", j)
+        # The host C definition (measured spelling) and a plain host call:
+        # the `.func` is additional, the C symbol is still defined.
+        self.assertIn("void copy_one (float * dst, float src)", c)
+        self.assertNotIn("_mg_launch_copy_one", c)
+        self.assertEqual(_kernel_count(c), "0")
+        # Metal: unchanged -- host C only, no device text at all.
+        cm = _generate_build(GOOD_EXPORTED_WITH_MAIN, 'metal')
+        self.assertNotIn(".func copy_one(", _joined_literals(cm))
+        self.assertIn("void copy_one (float * dst, float src)", cm)
+
+    def test_cast_exported_falls_back_to_host_only_on_nvidia_build(self) -> None:
+        # The exact-file conversion shape does not lower as a device
+        # `.func`; `@export` is ABI visibility, not a device request, so
+        # the build keeps the host C instead of refusing (contrast the
+        # `@gpu` conversion kernel's build refusal above, and `--emit
+        # asm`'s refusal, where there is no host definition to keep).
+        c = _generate_build(CAST_EXPORTED + "\n\ndef main():\n    print(1)\n",
+                            'nvidia')
+        j = _joined_literals(c)
+        self.assertNotIn(".func cast_from(", j)
+        self.assertNotIn(".visible .entry", j)
+        self.assertIn("cast_from", c)
+
+    def test_kernel_shaped_export_emits_only_its_entry(self) -> None:
+        c = _generate_build(EXPORTED_KERNEL, 'nvidia')
+        j = _joined_literals(c)
+        entries = re.findall(r"\.visible \.entry (\w+)\(", j)
+        self.assertEqual(len(entries), 1, msg=j[:2000])
+        self.assertNotIn(".func both_kern(", j)
+        self.assertEqual(re.findall(r'_mg_run\("(\w+)"', j), entries)
+        self.assertEqual(_kernel_count(c), "1")
 
 
 class TestJoinModulePreambleOnce(unittest.TestCase):
