@@ -2362,6 +2362,10 @@ int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int(MojoDict *d, char *key, int64_t dflt);
 char       *mojo_dict_setdefault_str(MojoDict *d, char *key, char *dflt);
 MojoList   *mojo_dict_keys(MojoDict *d);
+/* 1 when any key of `d` is not a str key (an int/bool/bytes/None/tuple key
+ * domain slot), the `**`-spread key-kind validation the call binders emit
+ * before binding anything. See fire_runtime.c. */
+int         mojo_dict_has_non_str_key(MojoDict *d);
 MojoList   *mojo_dict_values(MojoDict *d);
 MojoList   *mojo_dict_items(MojoDict *d);
 MojoList   *mojo_dict_items_int(MojoDict *d);
