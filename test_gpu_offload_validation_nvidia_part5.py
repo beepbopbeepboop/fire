@@ -2,10 +2,9 @@
 
 `end_to_end_thunk_with_direct_compile.mojo` offloads the same kernel two ways:
 a direct `@gpu` compile and an `enqueue_function` thunk. The NVIDIA device
-sidecar must hold exactly one `.visible .entry shared_kernel_<hash>` for it
--- one PTX definition, one launch wrapper, and the host dispatch string
-agreeing with the entry's linkage name -- because Modular's requirement is
-that the kernel is not duplicated in the offload bundle.
+sidecar must hold exactly one `.entry <kernel>` for it -- one PTX definition,
+one launch wrapper -- because Modular's requirement is that the kernel is not
+duplicated in the offload bundle.
 
 Three findings the acceptance pins, in the order they were measured:
 
@@ -17,19 +16,11 @@ Three findings the acceptance pins, in the order they were measured:
   '_mojo_gpu_kernel_count'" on the C compile. The fix is one definition per
   translation unit, finished by the outermost `gen_module` call
   (`module_gen.finish_translation_unit`).
-* Once that builds, the direct+thunk probe must carry exactly one
-  `.visible .entry shared_kernel_<hash>` (the duplication this doc names),
-  the thunk-only control must carry one too, and the single `_mg_run(...)`
-  dispatch name must be that entry's linkage name -- the name
-  `cuModuleGetFunction` resolves -- not the kernel's source name.
+* Once that builds, the direct+thunk probe must carry exactly one `.entry kern`
+  (the duplication this doc names), and the thunk-only control must carry one
+  too.
 * A kernel-free `--gpu-target nvidia` build and the host build of the same
   probe must still build and run, the host one on the CPU-simulated path.
-* Interpreted, a kernel function value answers its source name for
-  `__name__` (the spelling exact-file launch code reads), as do the
-  wrapper values around one -- an alias, a `compile_function[kern]()`
-  token, a bound method, an overload set, a comptime-bound function --
-  and an explicit `f.__name__ = "..."` assignment stays authoritative
-  over that default, while a non-function still refuses the read.
 
 The generated C is read from `gimple_codegen.compile_to_gimple`, the same
 translation unit `fire.py build` compiles (`fire.py` deletes its scratch `.ci`
@@ -45,6 +36,7 @@ which do link here, are run end to end. Every subprocess goes through
 Quick test: this file only (two in-process compiles, two `fire.py build` runs).
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -126,64 +118,7 @@ def main():
         print(buf[0])
 """
 
-# Interpreted `__name__` reads (round 7): the kernel, the token
-# `compile_function[kern]()` answers for it, an alias of the kernel, a
-# plain function, the Python-level `getattr` spelling, and an explicit
-# assignment over the declared default.
-KERNEL_NAME_SRC = """\
-from std.gpu.host import DeviceContext
-
-
-def kern(out: Pointer[Float32, MutAnyOrigin], n: Int):
-    out[0] = out[0] + 1.0
-
-
-def plain(x: Int) -> Int:
-    return x + 1
-
-
-def main():
-    with DeviceContext() as ctx:
-        var compiled = ctx.compile_function[kern]()
-        print(compiled.__name__)
-    print(kern.__name__)
-    var alias = kern
-    print(alias.__name__)
-    print(plain.__name__)
-    print(getattr(kern, "__name__"))
-    var f = plain
-    f.__name__ = "renamed"
-    print(f.__name__)
-"""
-
-# The wrapper values around a function answer the same declared name
-# interpreted: a bound method, an overload set, a comptime-bound
-# function.
-FUNCTION_VALUE_NAME_SRC = """\
-struct S:
-    def meth(self, x: Int) -> Int:
-        return x + 1
-
-
-def over(x: Int) -> Int:
-    return x
-
-
-def over(x: Int, y: Int) -> Int:
-    return x + y
-
-
-def gen[T: Int](x: Int) -> Int:
-    return x + T
-
-
-def main():
-    var s = S()
-    print(s.meth.__name__)
-    print(over.__name__)
-    print(gen[10].__name__)
-"""
-
+ENTRY = re.compile(r"\.entry kern\(")
 # A DEFINITION (a body follows), not the preamble prototype of the same name.
 ENTRY_POINT_DEF = r"int64_t _mojo_gpu_kernel_count\(void\)\s*\{"
 
@@ -192,15 +127,13 @@ GENERATE = (
     "src = open(sys.argv[1]).read()\n"
     "c = g.compile_to_gimple(src, do_imports=True, filename=sys.argv[1],\n"
     "                        auto_gpu=False, gpu_target=sys.argv[2])\n"
-    "j = re.sub(r'\"\\s*\\n\\s*\"', '', c)\n"
-    "print(json.dumps({'entries': re.findall(r'\\.visible \\.entry (\\w+)\\(', j),\n"
-    "                  'run_names': re.findall(r'_mg_run\\(\"(\\w+)\"', j),\n"
+    "print(json.dumps({'entry': c.count('.entry kern('),\n"
     "                  'count_defs': len(re.findall(%r, c))}))\n" % ENTRY_POINT_DEF
 )
 
 
 def _generate(tmp: Path, name: str, src: str, target: str) -> dict:
-    """The generated C's entry linkage names, dispatch names and count."""
+    """The generated C's `.entry kern(` and entry-point definition counts."""
     import json
 
     source = tmp / f"{name}.mojo"
@@ -214,26 +147,6 @@ def _generate(tmp: Path, name: str, src: str, target: str) -> dict:
     # memcap writes its own banner to stdout; the result is the JSON line.
     (result,) = [ln for ln in r.stdout.splitlines() if ln.startswith("{")][-1:]
     return json.loads(result)
-
-
-def _interpreted_output(src: str) -> str:
-    """Run `src` through the interpreter in-process (the part 7 helper's
-    shape) and answer what `main()` printed."""
-    import contextlib
-    import io
-
-    from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
-    from myinterpreter import Interpreter
-
-    interp = Interpreter(filename="<test>", argv=["prog"])
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        stmts = Parser(py_tokenize(src)).with_filename(
-            "<test>").parse_module()
-        for stmt in stmts:
-            interp.execute(stmt)
-        interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
-    return buf.getvalue()
 
 
 def _build(tmp: Path, name: str, src: str, extra: list[str]) -> tuple[subprocess.CompletedProcess, Path]:
@@ -259,23 +172,15 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def _assert_one_shared_entry(self, g: dict) -> None:
-        # Exactly one entry, under its shared-kernel linkage name, and the
-        # host dispatch names that same entry: the emitter and the launch
-        # wrapper hash one contract through one function, so the name the
-        # driver is asked for is the name that was emitted.
-        self.assertEqual(len(g["entries"]), 1, msg=g)
-        self.assertRegex(g["entries"][0], r"\Ashared_kernel_[0-9a-f]{8}\Z")
-        self.assertEqual(g["run_names"], g["entries"], msg=g)
-        self.assertEqual(g["count_defs"], 1, msg=g)
-
     def test_direct_and_thunk_kernel_has_exactly_one_entry(self) -> None:
         g = _generate(self.tmp, "both", DIRECT_AND_THUNK_SRC, "nvidia")
-        self._assert_one_shared_entry(g)
+        self.assertEqual(g["entry"], 1, msg=g)
+        self.assertEqual(g["count_defs"], 1, msg=g)
 
     def test_thunk_only_kernel_has_exactly_one_entry(self) -> None:
         g = _generate(self.tmp, "thunk", THUNK_ONLY_SRC, "nvidia")
-        self._assert_one_shared_entry(g)
+        self.assertEqual(g["entry"], 1, msg=g)
+        self.assertEqual(g["count_defs"], 1, msg=g)
 
     def test_kernel_free_nvidia_build_still_builds_and_runs(self) -> None:
         r, binary = _build(self.tmp, "free", KERNEL_FREE_SRC, ["--gpu-target", "nvidia"])
@@ -286,7 +191,8 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
 
     def test_exact_shape_nvidia_sidecar_has_exactly_one_entry(self) -> None:
         g = _generate(self.tmp, "exact", EXACT_SHAPE_SRC, "nvidia")
-        self._assert_one_shared_entry(g)
+        self.assertEqual(g["entry"], 1, msg=g)
+        self.assertEqual(g["count_defs"], 1, msg=g)
 
     def test_exact_shape_interpreter_runs_the_max_surface(self) -> None:
         # In-process (the part 7 helper's shape): the `with` block, the
@@ -294,7 +200,21 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
         # `compile_function` value each take effect in order. Before this
         # round `enqueue_fill` and `compile_function` were missing members
         # of the interpreter's `_MojoDeviceContext` (AttributeError).
-        self.assertEqual(_interpreted_output(EXACT_SHAPE_SRC), "0.0\n1.0\n2.0\n")
+        import contextlib
+        import io
+
+        from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
+        from myinterpreter import Interpreter
+
+        interp = Interpreter(filename="<test>", argv=["prog"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            stmts = Parser(py_tokenize(EXACT_SHAPE_SRC)).with_filename(
+                "<test>").parse_module()
+            for stmt in stmts:
+                interp.execute(stmt)
+            interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
+        self.assertEqual(buf.getvalue(), "0.0\n1.0\n2.0\n")
 
     def test_host_build_of_the_probe_still_runs(self) -> None:
         r, binary = _build(self.tmp, "host", DIRECT_AND_THUNK_SRC, [])
@@ -302,34 +222,6 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
         run = run_captured([str(binary)])
         self.assertEqual(run.returncode, 0, msg=run.stderr)
         self.assertIn("ran-host", run.stdout)
-
-
-class InterpreterFunctionNameTest(unittest.TestCase):
-    """Interpreted `f.__name__` on kernel functions (round 7).
-
-    Before: every read refused with `AttributeError: 'MojoFunction'
-    object has no attribute '__name__'` -- the compiled path already
-    answered the source name from its function-value note table, the
-    interpreter had no arm for it.
-    """
-
-    def test_kernel_and_compiled_token_answer_their_source_name(self) -> None:
-        self.assertEqual(
-            _interpreted_output(KERNEL_NAME_SRC),
-            "kern\nkern\nkern\nplain\nkern\nrenamed\n",
-        )
-
-    def test_wrapper_values_answer_the_declared_name(self) -> None:
-        self.assertEqual(
-            _interpreted_output(FUNCTION_VALUE_NAME_SRC),
-            "meth\nover\ngen\n",
-        )
-
-    def test_non_function_still_refuses_the_read(self) -> None:
-        with self.assertRaises(AttributeError):
-            _interpreted_output(
-                "def main():\n    var x = 5\n    print(x.__name__)\n"
-            )
 
 
 def _scratch() -> Path:

@@ -762,8 +762,7 @@ def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
 def compile_module_to_c(src: str, path: str, module_name: str,
                         linkable: bool = True, no_mangle: tuple = (),
                         publish_signatures: bool = False,
-                        arch: str = None, emit_struct_defs: bool = True,
-                        emit_registration_functions: bool = None) -> str:
+                        arch: str = None) -> str:
     """Compile one library module to GIMPLE C with no main/entry points.
 
     `arch` is the TARGET architecture the module is being built for (None =
@@ -779,11 +778,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
     exact symbols callers in OTHER modules reference — the caller's own
     `_func_csym` spelling, which this side must not re-derive. Empty for every
     ordinary module compile, so their symbols are unchanged.
-
-    `emit_struct_defs`: whether to emit struct definitions and registration
-    functions (constructors). Should be False for generic instances, which
-    only need the class/struct definitions themselves (the template module
-    already emits the registration functions).
 
     Deep-but-finite generic-instantiation chains (a module pulling in nested
     generics) can run many thousands of Python frames deep on a COLD cache before
@@ -814,8 +808,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
                             no_mangle=no_mangle, stdlib_mode=True, arch=arch,
-                            emit_struct_defs=emit_struct_defs,
-                            emit_registration_functions=emit_registration_functions,
                             relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
@@ -1810,12 +1802,8 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     caller's per-module skip path handles it the same way the sweep does."""
     cfile = os.path.join(workdir, name + '.c')
     ofile = os.path.join(workdir, name + '.o')
-    # For generic instances (no_mangle not empty), don't emit registration
-    # functions — the template module already emits them. But keep struct defs.
-    _emit_registration_functions = len(no_mangle) == 0
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
-                                 arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions)
+                                 arch=arch)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -2341,9 +2329,9 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             for _ipath in sorted(instance_jobs):
                 _inst = instance_jobs[_ipath]
                 _ires = _compile_module_job(
-                        _ipath, workdir, use_cache, objflags, known_structs,
-                        dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                        gcc=module_gcc)
+                    _ipath, workdir, use_cache, objflags, known_structs,
+                    dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
+                    gcc=module_gcc)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)

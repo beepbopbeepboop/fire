@@ -1093,37 +1093,8 @@ def test_reflected_struct_import(wd):
         # runtime, not bodies belonging to this client. That is the invariant
         # this guard exists for, and a client that is NOT tiny now means bodies
         # are landing in it.
-        #
-        # 8192 -> 9728 (2026-12-14): the real look this guard's own line asks
-        # for, done. The xhard stack (first bad d068a353f; measured 7904 ->
-        # 8704 on this exact client, both builds of the same source) added
-        # three per-module emissions, every one a CALL or a registration into
-        # the runtime and none of them a body:
-        #   * `_mojo_reg_alloc_Counter` — round-6 alloc-by-tag: every struct's
-        #     allocator is ALSO registered by tag at load, so an importing TU
-        #     can allocate the tagged struct through the runtime registry
-        #     (module_gen.py's own comment at the `_mojo_reg_alloc_` emit);
-        #   * a `mojo_box_ptr_word` unbox line in each of the five generic
-        #     dispatchers — kind-'o' boxed-word handling, and
-        #     `mojo_box_ptr_word` is the identity on every non-'o' word;
-        #   * the classattr reader made UNCONDITIONAL under `emit_struct_defs`
-        #     (`_mojo_classattr_read` answering 0 for every name, an empty
-        #     `__mojo_register_classes`, and their constructors): the toplevel
-        #     ctor now calls both registrations BY NAME before the module's own
-        #     top-level statements run (the Mach-O ctor-order fix measured on
-        #     Lib/_colorize.py), so both emitters must always name a defined
-        #     symbol — the gate that used to skip them when the module declares
-        #     no classes/attributes is what withdrew.
-        # The invariant is intact: Counter's method bodies are still the
-        # dylib's (`_rs_cnt_Counter_increment/value/__init__` remain undefined
-        # refs the link resolves), the client links and runs, and every
-        # functional check in this file passes with the 8704-byte object.
-        # One 1024 increment above the measurement — the same increment as the
-        # two raises above, rather than just clearing 8704 — leaving 1024
-        # bytes of teeth and staying under the 10240 line where this comment
-        # demands yet another real look.
         check("reflect: client object is tiny — bodies live in the dylib",
-              sz < 9728, f"{sz} bytes")
+              sz < 8192, f"{sz} bytes")
     finally:
         os.remove(libpath)
 

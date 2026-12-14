@@ -619,7 +619,7 @@ holds ahead (a sibling build, an unattributed `python3`, and
 is recorded in the follow-up entry on this branch. No sibling or CAS
 binary is treated as proof for this tree (the self-host fingerprint
 folds in the build source dir). The fleet-wide known blocker
-`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (round 1 landed; round 2
+`bugs/CODEGEN_selfhost_build_gcc_failures.md` (round 1 landed; round 2
 in flight in lane a20n221) is the expected gcc-red locus if admission
 produces diagnostics; record the first errors verbatim and do not
 delete this doc unless the probe observes `identical` with `ipnb`/`n`
@@ -673,7 +673,7 @@ Subsequent diagnostics in the generated closure, verbatim:
     myinterpreter.py:11983:1: error: invalid types in conversion to integer
 
 These loci belong to the fleet blocker lane
-(`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`, round 2 in flight in
+(`bugs/CODEGEN_selfhost_build_gcc_failures.md`, round 2 in flight in
 lane a20n221), not to this doc: do not fix them here, and do not
 treat any sibling binary as proof. Once that blocker lands, redo
 step 1 of "Exact remaining steps" from a fresh master and delete this

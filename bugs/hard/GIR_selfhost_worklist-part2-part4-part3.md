@@ -427,7 +427,7 @@ Per-shape reference classification (28 shapes, base `6f57a5122`):
 
 Still open, unchanged from the sections above: the self-hosted
 binary verdict (steps 1-5 above, now blocked fleet-wide by
-`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`, which on master at
+`bugs/CODEGEN_selfhost_build_gcc_failures.md`, which on master at
 base `6f57a5122` has no landed fix). When that fix lands, classify
 the binary `.ci` files with part1's `classify_ci` / EXPECTED table
 and record rc + `identical`/`DIFFERENT` per shape here.

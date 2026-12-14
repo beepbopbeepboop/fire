@@ -6340,6 +6340,18 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # split's object arm would lower them generically first -- and
             # refuse shapes the specialized arm accepts.
             and _as_str(func.obj.name) not in getattr(gen, 'imported_symbols', {})
+            # A class reference (`Cls.m(...)`, and `cls.m(...)` inside a
+            # @classmethod) ALSO lowers to a plain int64_t (see
+            # `_lower_IdentExpr`'s class-ref branch), but it is not an
+            # unknown-kind word: it names the class, so the static call
+            # lowering (`is_class_ref` in `_lower_method_call`'s struct arm)
+            # owns it. Routing it here joined the call's result with a
+            # runtime tag test, so a generator method called through its
+            # class (`P.gen(...)`, `@staticmethod` / `@classmethod`
+            # generators) lost its generator type and its yields read as
+            # garbage in the consuming `for`. Same test as `is_class_ref`.
+            and _as_str(func.obj.name) not in gen.struct_field_types
+            and _as_str(func.obj.name) != 'cls'
             and not getattr(node, 'kwargs', None) and len(node.args) <= 8):
         _sp2_ot, _sp2_ov = gen.lower_expr(func.obj)
         if (gimple_ctypes.TypeLattice.is_int_word(_sp2_ot)
@@ -12367,20 +12379,6 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         helpers = {}
         gen._virt_dispatch_helpers = helpers
     helper = '_mojo_virt_' + base_csym
-    # The helper's ACTUAL ABI return type: boxed word types (MojoBoundMethod *,
-    # etc.) are erased to int64_t. This is a property of the helper, not of
-    # this call to the planner, so compute it before the "is it already
-    # planned" test: a SECOND call site for the same base method returns an
-    # existing helper, and returning an undefined `_helper_ret` there raised
-    # `UnboundLocalError: cannot access local variable '_helper_ret'` and
-    # dropped the whole module (the globcompiled failure: glob.py's
-    # `selector` is called from two sites, so only the virt stubs survived
-    # and gcc reported the callees as undeclared).
-    _boxed_word_types = {
-        'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
-        'MojoTStrTemplate *', 'MojoExc *',
-    }
-    _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
     if helper not in helpers:
         _pct = [self_ctype]
         for _x in base_p[1:]:
@@ -12398,7 +12396,13 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             'default_callee': base_csym,
         }
         # Store the helper's return type in func_return_types so call sites
-        # can look it up (the erased word per Mojo ABI for boxed types).
+        # can look it up. For boxed word types (MojoBoundMethod *, etc.),
+        # the ABI uses int64_t (the erased word), so store int64_t there.
+        _boxed_word_types = {
+            'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+            'MojoTStrTemplate *', 'MojoExc *',
+        }
+        _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
         gen.func_return_types[helper] = _helper_ret
     # Return the helper's ACTUAL return type (int64_t for boxed word types)
     # so call sites use the correct type. The plan stores base_ret in 'ret'

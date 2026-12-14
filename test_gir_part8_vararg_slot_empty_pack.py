@@ -20,6 +20,7 @@ defaulted fixed/keyword-only parameters take their declared defaults
 padding loop) behaves identically.
 """
 
+import subprocess
 import sys
 from pathlib import Path
 

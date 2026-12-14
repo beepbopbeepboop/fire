@@ -901,7 +901,7 @@ class TestNvidiaDeviceSidecarEmission(unittest.TestCase):
     def test_embedded_text_is_ptx_for_the_kernel_not_msl(self):
         ptx = _c_string_literal_value(self.ci, '_mg_ptx_source')
         self.assertIn('.target sm_', ptx)
-        self.assertRegex(ptx, r'\.visible \.entry shared_kernel_[0-9a-f]{8}\(')
+        self.assertIn('.entry vec_add(', ptx)
         self.assertNotIn('metal_stdlib', ptx)
         self.assertNotIn('kernel void', ptx)
 

@@ -2876,24 +2876,6 @@ def method_measured_ret(gen, node) -> str:
         for _lvn, _lvt in gen._infer_local_var_types(node).items():
             if gimple_ctypes._seedable_local_ctype(_lvt):
                 _var_setdefault(gen, _lvn, _lvt)
-        # Seed an unannotated parameter from the cross-call refinement
-        # (`_inferred_param_types`) exactly as the signature pre-pass
-        # (`module_gen._gmp_infer_struct_method_return_types`) seeds it.
-        # The definer's param loop adopts only char*/double refinements,
-        # so a struct-pointer refinement (`BinaryTree._insert`'s `node`
-        # -> `TreeNode *`) read as the int64_t word here and the join
-        # with `return TreeNode(key)` erased the measured return to the
-        # word -- while the pre-pass stored `TreeNode *`, and every
-        # earlier-sibling call site typed its result `TreeNode *`
-        # against an `int64_t` prototype (classes/13, gcc-red).
-        _msn = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if _msn:
-            _mref = (getattr(gen, '_inferred_param_types', None)
-                     or {}).get(f"{_msn}_{_as_str(node.name)}") or {}
-            for _mpn, _mpt in (node.params or []):
-                _mpns = _as_str(_mpn)
-                if _ann_absent(_mpt) and _mpns in _mref:
-                    _var_put(gen, _mpns, _as_str(_mref[_mpns]))
     except Exception:
         pass
     ret_type = gen._infer_return_type(node.body, node)

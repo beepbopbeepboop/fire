@@ -113,7 +113,7 @@ compiler at base `6f57a5122`:
 Retained, not deleted: no probe `identical` verdict was observed
 this round, and the lane's close-out gate for these GIR docs is a
 probe `identical` from a binary built from this tree. That binary
-is blocked fleet-wide by `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`,
+is blocked fleet-wide by `bugs/CODEGEN_selfhost_build_gcc_failures.md`,
 whose doc on master at base `6f57a5122` carries no landed fix or
 Status (the a20n196 fix lane owns it). Next step unchanged: when
 that fix lands, build gb30 from the merged tree, run the part3
@@ -127,7 +127,7 @@ Round-2 refresh at a new base; the reference classification pin landed
 in `f47259d61` (a20n209) is unchanged and re-verified fresh, and the
 binary half is still blocked by the fleet-wide self-host gcc-red
 blocker, whose latest landed Status on this base is a20n221 in
-`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (the `emit_nvidia`
+`bugs/CODEGEN_selfhost_build_gcc_failures.md` (the `emit_nvidia`
 `_f8_*` family and the `myinterpreter.py` `(void *)` double-conversion
 family, no landed fix). No `identical` probe verdict is claimed.
 
@@ -173,7 +173,7 @@ Measured fresh this round, on the reference compiler at base
 Retained, not deleted: no probe `identical` verdict was observed
 this round, and this doc's close-out gate is a probe `identical`
 from a binary built from this tree. Next step unchanged: when the
-`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` fix lands on the merged tree,
+`CODEGEN_selfhost_build_gcc_failures` fix lands on the merged tree,
 build gb30 from that tree, run the part3 test's self-hosted half,
 and classify the binary `.ci` files with this test's `classify_ci` /
 EXPECTED table (part2 owns that measurement); delete this doc only

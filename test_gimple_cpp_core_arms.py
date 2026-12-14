@@ -79,8 +79,8 @@ PARENTS = [
         '_cpw_async_with', '_cpw_sync_with_dispatch',
         '_cpw_await_in_guard_refusal',
     ]),
-    ('_cpp_yield_from', 'list[Instr]', 588, [
-        '_cpy_handle_local', '_cpy_unsupported_shape', '_cpy_range_call',
+    ('_cpp_yield_from', 'list[Instr]', 595, [
+        '_cpy_handle_local', '_cpy_unsupported_shape',
     ]),
     ('_cpp_for_stmt', 'list[Instr]', 456, [
         '_cpf_word_iterable', '_cpf_param_call', '_cpf_generator_handle',
