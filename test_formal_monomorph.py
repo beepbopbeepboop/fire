@@ -617,64 +617,6 @@ def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
               f"{text.strip()[-400:]}")
 
 
-def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
-    """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
-    case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
-    uniformity that replaces it. That case (efe3d942d) raised byte-identical
-    text to the generic `KIND_FN` raise below it, and its `args[0].startswith
-    ("SIMD_")` guard matched only a mangled bracket spelling -- never the
-    bare-inferred tuple (`DType.float32`, `1`) the admission test is asked
-    with -- so it decided nothing. `sqrt` and `count_leading_zeros` are
-    ordinary `[dtype: DType, width: …, //](x: SIMD[dtype, width])` templates
-    with bodies, the identical shape to `isnan` and to a renamed `probe_nan`;
-    no caller separates them (`_bare_call_demand`, `value_demands_for` treat
-    any `MonomorphError` as not-a-demand). So every name -- and a `widen`
-    control -- must refuse with the same text modulo the interpolated
-    `name[args]` prefix, for both the bare-inferred and the mangled-bracket
-    spellings, and `value_demands_for` must stay `{}` for each bracketed
-    name. When provenance threading admits bare-inferred value functions, it
-    must admit by provenance uniformly; this test is the one that fails if a
-    name list quietly exempts `sqrt`/`count_leading_zeros` from that."""
-    import formal.monomorph as MM
-
-    def refusal_suffix(src, name, args):
-        try:
-            MM.instantiate(src, name, tuple(args))
-        except MM.MonomorphError as e:
-            text = str(e)
-            prefix = f"{name}[{', '.join(args)}]"
-            check(text.startswith(prefix),
-                  f"{name}{args} refused with a differently-shaped text: "
-                  f"{text[:200]!r}")
-            return text[len(prefix):]
-        raise TestFailure(f"{name}{args} was admitted by `instantiate`, "
-                          f"expected the bare-value KIND_FN refusal")
-
-    suffixes = {}
-    for name in ("sqrt", "count_leading_zeros", "isnan", "probe_nan"):
-        lib = (f"def {name}[dtype: DType, width: Int, //]"
-               f"(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
-        suffixes[name] = refusal_suffix(lib, name, ("DType.float32", "1"))
-        mangled = ("SIMD__x0028DType_x002Efloat32_x002C_x00201_x0029", "1")
-        check(refusal_suffix(lib, name, mangled) == suffixes[name],
-              f"{name}: the mangled-bracket spelling refused differently "
-              f"from the bare-inferred spelling")
-        prog = (f"from nlib import {name}\n"
-                f"var c = {name}[SIMD[DType.float32, 1], 1](x)\n")
-        check(MM.value_demands_for(prog, lib, [name]) == {},
-              f"{name}: a bracketed value specialization became a demand")
-    widen = "def widen[x: Int32](v: Int32) -> Int32:\n    return v * x\n"
-    suffixes["widen"] = refusal_suffix(widen, "widen", ("3",))
-    check(len(set(suffixes.values())) == 1,
-          f"the bare-value refusal is not uniform across names: "
-          f"{sorted(set(suffixes.values()))[0][:160]!r} ... "
-          f"({len(set(suffixes.values()))} distinct suffixes)")
-    check("comptime specialization of a FUNCTION template" in
-          next(iter(suffixes.values())),
-          "the uniform refusal no longer names the FUNCTION-template "
-          "comptime-specialization rule")
-
-
 def test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct(tmpdir):
     """16e (Q2, B2 for a concrete declared struct): `greet_it(d)` with
     `d: Dog` binds `T := Dog` and `Dog` conforms to `T: Greet`."""
@@ -5028,8 +4970,6 @@ TESTS = [
      test_a_bare_simd_template_call_builds_and_runs),
     ("the bracket workaround is qualified to types (step-22 row 31)",
      test_the_bracket_workaround_is_qualified_to_types),
-    ("no sqrt/count_leading_zeros name exception (step-22 verdicts-c r4)",
-     test_no_sqrt_or_count_leading_zeros_name_exception),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

@@ -300,7 +300,7 @@ Exact integrator steps remaining (in order):
    `python3 tools/dangling_doc_refs.py --ratchet` zero-NEW (citers seen
    2026-12-13: `bugs/hard/GIR_selfhost_worklist-part4.md:1` SPLIT line,
    `bugs/focus/GIR_selfhost_worklist-part4-part2.md:61`,
-   `bugs/focus/GIR_selfhost_worklist-part4-part5.md:8,57`). No
+   `bugs/hard/GIR_selfhost_worklist-part4-part5.md:8,57`). No
    `OPEN_WORK` regen.
 4. If the probe is DIFFERENT specifically on repr routing for
    `str([True, None, False])`, fix only the tag writers named in

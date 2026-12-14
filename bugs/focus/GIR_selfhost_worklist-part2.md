@@ -273,3 +273,59 @@ as `g(*[1])` and `g(1)`) before touching it.
    slice, so stdlib was not owed by it.
 5. On full PASS: delete this doc from `bugs/hard/` in the fix commit and
    run `python3 tools/dangling_doc_refs.py --ratchet` to zero-new.
+
+## Status (2026-12-14, a20n402 reconciliation + umbrella probe): Done-when met on funcs/28; umbrella stays — owned leaves still open
+
+Branch `work/a20n402-gir-selfhost-worklist-part2`, at master `b051cb759`
+(`git rev-list --left-right --count HEAD...master` = 0/0 at spawn). This
+doc now lives at `bugs/focus/GIR_selfhost_worklist-part2.md` (reorg
+`1863d6031`, ancestor verified). Also verified ancestors of HEAD:
+`3169f082c` (a20n320 self-host fleet build green confirmed, full close),
+`8a6ae0370` (parked checkpoint), `972057a90`, `fca35dff23`, `70e005550`,
+`b4c7e0669`, `fcd1628a9`, `f78847ec6`.
+
+### Reconciliation against master (SPLIT children)
+
+Deleted upstream and absent at HEAD: the part1-part1 child (deletion
+commit `04df00d3a`), the part2-part1 child (`51a2237de`), the
+part3-part1 child (`c3be49d21`), and the part1-part3, remaining
+part3-part2..4, part4-part1-part3, part4-part2-part1 children (no file
+at HEAD; parent SPLIT notes record the a20n223/a20n236/a20n222/a20n231
+and `f78847ec6` closures). Still present at HEAD, binary half
+unmeasured in their own lanes: part1-part2-part4, part2-part2-part2,
+part4-part2-part2, part4-part3-part2, plus their SPLIT parents. Because
+not all owned leaves are closed, this umbrella doc is NOT deleted this
+round, even though its own Done-when is met (below).
+
+### Measured this round (no production code touched)
+
+- Reference half, fresh: `test_gir_selfhost_worklist_part2.py` under
+  memcap gb8 prints `PASS: reference path matches CPython` (then the
+  designed SELFHOST_OUT-unset FAIL, exit 1; peak 0.1 GB).
+- Self-host build from THIS tree, fleet form (memslot gb30, 240 min,
+  ticket #7949, no nested memcap) into `build/selfhost-a20n402` in this
+  worktree: exit 0, peak 17.4 GB, `mojo_selfhost` produced.
+- Done-when probe: same test with SELFHOST_OUT at that build: PASS —
+  `28_star_double_star_unpack   rc=0    utf8-ok identical (0 diff
+  lines)`, crash sentence absent, child exit 0. Acceptance item 3
+  (which value, why) stands as recorded in the a20n72 Status above:
+  the absent `**` pair (`fca35dff23`, `70e005550`).
+- New neighbour measurement (candidate named in the a20n72 Status,
+  NOT funcs/28): `def g(a, **k)` called as `g(*[1])` and `g(1)` probes
+  `DIFFERENT` (51 diff lines by the probe's count, rc=0). First
+  divergence is at the `g(*[1])` call: the reference binds a fresh
+  dict for the `**k` slot, the binary binds a list-shaped temp there
+  (the `_fwd_kw_pair` padding shape). Measured, not fixed here —
+  the fix belongs to the part4 decline/padding lane; no production
+  code was touched this round, so no stdlib/test_gimple gate is owed.
+
+### Exact next steps
+
+1. Leaf lanes run their binary halves on a fleet-green build (now
+   confirmed on master by `3169f082c` and re-confirmed here); each
+   closes by its own Done-when.
+2. The `_fwd_kw_pair` neighbour above gets its fix in the part4 lane,
+   with stdlib-syntax + test_gimple baseline owed by that change.
+3. When every owned leaf is closed and deleted, delete this doc from
+   `bugs/focus/` in that commit and run the dangling-refs ratchet to
+   zero-new.

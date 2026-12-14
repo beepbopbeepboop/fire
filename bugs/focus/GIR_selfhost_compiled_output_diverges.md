@@ -1293,26 +1293,3 @@ of round 1/2 on current master plus the item-3/4 failure-set and stdlib verdicts
 round 2 unchanged (see PARKED): subscript-of-slice remaining receivers, raise path (b),
 cross-module methods, `analyze_returns_fresh` transitivity, member/local-derived `encode()`
 receivers.
-
-### Status 2026-12-14 (lane gir-hr): self-host corpus 271/293 (mojoc167); self-host build restored and fast again
-
-`fire.py build fire.py` builds (~25 min, 15 GB) and `mojoc167` matches **271 of 293** corpus programs
-(21 DIFF, 1 CRASH = params/41; the last good binary `mojoc122` matched 279). Landed this round:
-- `emit_resolve._compile_imported_module` never compiles a dylib member's HOST Lib source (17f7dd49e made
-  it readable for home resolution; the build then inlined the whole CPython Lib graph, 90+ min, with a
-  cascade of `# ERROR: compiling imported module`);
-- `funcs_shared._upgrade_home_struct_params` also upgrades a `void *` importer spelling
-  (`push_emit_frame`/`restore_func_state` `conflicting types`);
-- `module_gen`: `elab_intu.run` annotated `-> list` and read through a typed list (`list(stmts) + <erased>`
-  left `stmts` garbage: all 293 programs faulted in `mojo_list_len`);
-- `emit_funcs.method_measured_ret`: the `FunctionDef` view gets its OWN name (the parameter `node` is
-  `MojoFunction *` in the compiled compiler, so rebinding it kept that layout and `node->body` read NULL:
-  every unannotated method measured `void`); 239 -> 271.
-Still lost vs the 279 baseline (10): classes/06, 09, 11, 17, 25; containers/31; funcs/13, 19, 34, 37.
-Classic DIFFs (also in `res167`): flow/14, flow/24, flow/35, funcs/22, 26, 27, min/big_int_bitwise,
-min/ptr_print, params/32, params/33, strings/32; params/41 CRASH (needs the `_mojo_dflt_` cell design).
-Measurement caveat: master's own stdlib dylib is currently unloadable from any compiled program
-(`dyld: symbol not found '__py_warnings__deprecated_<hash>'`, the typing-literal lane's open defect, fixed
-in their unlanded trees); the corpus numbers above were taken with that lane's `a20n398` dylib dropped into
-`build/`. Harness: gir-artifacts/prog/cmp_one4.sh; the binary reads compiler sources from the tree it was
-built in, so keep that worktree (with an UNMERGED anchor commit) alive while measuring.
