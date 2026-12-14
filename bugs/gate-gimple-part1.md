@@ -8,8 +8,8 @@ The `gimple` gate job (`tools/suite.py`'s `test('gimple', [PY, 'test_gimple.py']
 since `8bc7bb14af` and is switched off with `disabled='bugs/hard/gate-gimple.md'`. Every red this doc tracked is
 fixed: the ten baseline failures, the four stale pins (`b3de56e83`), and the last one,
 `flagged_re_compile_is_not_lowered_as_the_bare_pattern`, which was masked by the stdlib-dylib `_colorize` startup
-failure. That failure's successor defect — compiled dataclasses not answering `__dataclass_fields__` — landed in
-a20n91 (`fbd90085e` code, `d4b552490` status, landed `1c1b478ff`): `_colorize` and `_warnings` toplevels complete
+failure. That failure's successor defect — compiled dataclasses not answering `__dataclass_fields__` — was fixed
+in a20n91 (`fbd90085e` code, `d4b552490` status, landed `1c1b478ff`): `_colorize` and `_warnings` toplevels complete
 at load, and a hello-world linked against a fresh dylib loads and prints.
 
 Close the job out:
@@ -54,9 +54,9 @@ Command: `python3 tools/suite.py gimple`
 
 exits 0 and reports the job `PASS` (not `DISABLED`) with the suite's own tally at 0 failed. The job is a member of
 the `check` bucket (`BUCKETS['check']`), i.e. the gate's own everyday tier, and is measured at 0.5 GB; it is long
-because it is 499 compile/build/run cases, which is why the runner admits it and the worker runs it once, after
-the text edits. Do not run the file bare: the suite supplies the memory wrapper. For the pre-enable measurement
-(the marker still present), run the job's argv under the tool instead:
+because it is the file's whole compile/build/run corpus, which is why the runner admits it and the worker runs it
+once, after the text edits. Do not run the file bare: the suite supplies the memory wrapper. For the pre-enable
+measurement (the marker still present), run the job's argv under the tool instead:
 `python3 tools/memslot.py --gb 8 --minutes 180 --label gate-gimple-part1 -- python3 test_gimple.py`.
 
 ## Status

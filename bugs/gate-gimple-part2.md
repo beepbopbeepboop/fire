@@ -4,7 +4,7 @@ Parent: `bugs/hard/gate-gimple.md` (its SPLIT line names this part).
 
 ## Goal
 
-F9 in the parent (commit `b3de56e83`, `mojo/middle`/`monomorphize.py`) made the CAS object for a standalone module
+F9 in the parent (commit `b3de56e83`, `monomorphize.py`) made the CAS object for a standalone module
 compile publish a `.links` sidecar under its key, made a cache hit return the memoised dependency list, and made a
 hit whose object predates the sidecar rebuild once to learn it. The parent records that only the MISS path was
 exercised by probes:
@@ -40,6 +40,9 @@ branch once and confirm case 3 fails; revert both deletions before committing.
 
 - New file `test_instance_module_object_links_sidecar.py` at the repo root; `python3
   test_instance_module_object_links_sidecar.py` exits 0 and prints one PASS/OK line per case above.
+- The file is declared in `test_suite.py`'s `UNREGISTERED` dict (the estate check reds on a `test_*.py` that no
+  registered spec names, and this part is not allowed to register anything in `tools/suite.py`). Use the
+  `_STANDALONE_TEST_REASON` group reason the other round-local pins use, or a one-line reason naming this part doc.
 - It runs in well under 5 s, invokes no compiler or gcc, and writes only inside its temporary CAS dirs (nothing
   under `~/.gmojo` or the repo's `build/`).
 - With the memo-hit dependency re-append removed, case 2 fails; with the missing-sidecar rebuild removed, case 3
