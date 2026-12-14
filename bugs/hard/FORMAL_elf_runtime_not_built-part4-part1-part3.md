@@ -143,3 +143,56 @@ A darwin run that prints SKIP does not close this part.
     THOSE files would still pick the Mach-O unit. They are not on this part's path, and the suite
     that runs them asserts Mach-O artifacts throughout (it is a Darwin suite), so fixing them
     would be an unrelated sweep; the production selectors are the ones fixed above.
+- 2026-12-14 (branch `work/a20n261-formal-elf-runtime-not-built-p`; HEAD `219e404a4` == `master`
+  at measurement; ancestor-check: every hash this doc names is an ancestor of HEAD --
+  `704e9d578`, `f240fbe91`, `37647af49`, `0407006ea`, `e2263d592`, all YES -- and the two later
+  sibling ELF commits `82674c33c`/`6c82988c5` are NOT ancestors of HEAD/master: they live only
+  on branch `work/bug-formal-elf-runtime-not-built-part4-p-6`, so nothing from them is on this
+  tree):
+  - Measured on this darwin/arm64 host under `tools/memslot.py --gb 8`, all exit 0: the Done-when
+    `test_formal_elf_runtime_bind.py` -> `SKIP host container is 'macho'`, `0/0 checks passed`
+    (NOT evidence, never a pass); the execution companion `test_formal_elf_runtime_run.py` ->
+    the same SKIP for its execution half, `11/11 checks passed` on its host-independent half
+    only. Host-independent pins at current counts: `test_formal_elf_needed_roundtrip.py` 49/49,
+    `test_formal_runtime_manifest_elf.py` 8/8, `test_formal_runtime_elf_select_1.py`/_2/_3 1/1
+    each, `test_formal_elf_dylink_command.py` 33/33, `test_formal_elf_exit_status.py` 47/47,
+    `test_formal_elf_runtime_bind_wiring.py` 9/9.
+  - Correction to the "Linux execution sole remainder" framing, measured host-independently on
+    this tree: the Linux Stage-A argv carries a Darwin-only flag. `_dylink`
+    (`build_stdlib_dylib.py:2698`) appends `-Wl,-U,<sym>` outside its platform branch and
+    `runtime_dylib` (`build_stdlib_dylib.py:2836`) always passes
+    `force_undefined=['malloc']`; reproduced through the platform seam here, the Linux arm is
+    `g++ -shared -fPIC -o <out> <objs...> -Wl,-U,malloc`. GNU `ld` and `lld` accept
+    `-u`/`--undefined=`, not `-U` (the linker-option evidence is recorded in the unlanded
+    sibling commit `6c82988c5` above, which files this defect as its own bug; its pin is absent
+    here -- no `force_undefined` anywhere in `test_formal_elf_dylink_command.py`, which is why
+    that file is 33/33 on the broken argv). So the first Linux bind run is expected to fail in
+    Stage A (`ld: unrecognized option '-U'`) unless that fix lands first: Linux execution is not
+    yet reachable, let alone the sole remainder. No code changed in this round (doc-only scope;
+    the `_dylink` fix is the sibling filing's to land).
+  - Linux sequence, in order, on a Linux host with working `gcc`/`g++` (x86_64 or arm64 -- the
+    ask follows the host arch):
+    1. Land the `-U` fix plus its `force_undefined=['malloc']` Linux-seam pin in
+       `test_formal_elf_dylink_command.py` (Darwin arm keeps `-Wl,-U,malloc`; Linux arm carries
+       `--undefined=malloc` and no `-U` token); re-run that file under memslot gb8.
+    2. This part's Done-when:
+       `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+       Pass is `5/5 checks passed`, exit 0: image returns, `mojo_strlen` in `runtime_calls`,
+       runtime library on the link line, `DT_NEEDED` read back names it, and every linked
+       library is a `DT_NEEDED`. On that pass, delete this doc in the same commit with the
+       dangling-refs ratchet at zero-new. A `SKIP` line closes nothing.
+    3. Same Linux host, execution companion (the sibling execution part's proof, not this
+       doc's Done-when):
+       `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
+       There must be no SKIP line, and each case's image exits with the value its Python twin
+       prints.
+  - Failure cascade for step 2, loci re-measured at `219e404a4`: Stage A --
+    `formal/build.py:22433 runtime_library` -> `build_stdlib_dylib.py:2710 runtime_dylib` ->
+    `_dylink` :2644 (the `-U` argv above is the first suspect, then the toolchain probe).
+    Stage B -- `formal/build.py:22384 runtime_manifest` -> `formal/elf.py:849
+    elf_dylib_exports` -> `_dynsym_entries` :981 (`_symbol_count` :1015,
+    `_gnu_hash_symbol_count` :1037, `dyn_tag` :943). Stage C -- `_runtime_library_for`
+    `formal/build.py:22635`, gated by `default_format` :122, fed by `_runtime_word_calls`
+    :22481; `_codegen_and_link` :1641; `_audit_link_line_containers` :1300 (fix the stage that
+    handed it the wrong file; do not patch the audit to pass). Stage D -- `formal/elf.py:622
+    build_elf`, `elf_needed` :1087, read back by `dt_needed_names` :1133.
