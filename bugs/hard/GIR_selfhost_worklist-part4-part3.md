@@ -202,3 +202,41 @@ Next step (exact, integrator side):
    static row is required.
 Proving tests: the done-when test above, plus part 1 (agreement pin) and
 part 2 (reference rows) staying green.
+
+### 2026-12-14 — reference-half refresh (a20n324; no gb30 run, doc stays)
+
+Regression status checked first: the self-host build regression doc's
+latest Status (a20n304 round 1, fix `b4c7e0669` landed `237042a19`)
+still reports the fleet gb30 confirmation pending, so under this
+lane's scope no duplicate gb30 build was run (the regression lane
+a20n320 holds the same-base confirmation; sibling gb30 builds were
+in flight on this machine). The Done-when here is not reference-only,
+so the doc is not deleted this round.
+
+Fresh reference measurements at HEAD `0989ef6a0` (unchanged from the
+2026-12-13 round, re-derived not copied):
+- Done-when test with `SELFHOST_OUT` unset: fails as designed, exit 1.
+- `tools/pydiff.py tools/pydiff_corpus/strings/19_repr_containers.py`:
+  `1 programs: OK 1`, exit 0 (compiled reference vs CPython).
+- Whole-file `compile_to_gimple` of `19_repr_containers.py`: kinds rows
+  `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`; this doc's
+  `check_ci` returns no problems (no `'i'` substituted for a `None`/
+  `bool` slot; no static `_struct_slot_kinds` row needed).
+- Interpreter `fire.py run` of 19 is byte-identical to CPython.
+- Neighbours PASS: part 1 agreement pin, part 2 reference rows
+  (`ipnb`, `n`, `bb`, `ii`), `test_mixed_kind_name_representation.py`
+  (20/20 vs CPython), `test_rowless_list_repr.py`, and
+  `test_ptr_registry.py --group kinds_table` (4 passed: gcc -O0/-O2,
+  clang ASan; this group was not run in the 2026-12-13 round).
+
+No compiler change landed: the reference already matches CPython and
+the owed fix recorded on 2026-12-13 (`a700544b9`'s real delegating defs
+restoring the `'n'` arm under the compiled compiler) is already on this
+tree. Remaining is exactly step 1–2 of the 2026-12-13 entry: once the
+regression doc reports fleet green on master, run the fleet-form gb30
+build from this tree, then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`;
+on `identical` + rows `ipnb`/`n`, delete this doc in the same commit
+and keep `tools/dangling_doc_refs.py --ratchet` at zero NEW citations.
+(The earlier green-baseline build fix is `0df15425b`; do not cite its
+deleted doc by path.)
