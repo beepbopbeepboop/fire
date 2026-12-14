@@ -14,6 +14,10 @@ refuses with
     a call to unresolved callee 'section(...)' is not supported in a compiled
     generator/coroutine body
 
+(The negative shapes in part 3 below are refused today with the
+not-registered-yet wording plus the no-capture sentence; that current
+refusal is what part 3 pins.)
+
 This is exactly the `c_analyzer/__main__.py` shape (`fmt_summary` doing
 `yield from section('types')` where `section` reads `fmt_summary`'s `items`),
 reduced to a minimal program.
@@ -188,10 +192,12 @@ def test_yield_from_tagged_nested_generator_delegation_matches_cpython():
 
 
 # --- part 3 (negative): shapes the capture model must NOT claim stay refused ---
-# Each must still produce the refusal it produces on master. The nested
-# generator `section` reads the enclosing `items`, so today the compiler reports
-# the coroutine path has no capture model for it and the `yield from` call is an
-# unresolved callee; these assertions pin those existing messages.
+# Each must still produce a refusal -- nothing may compile wrong. The nested
+# generator `section` reads the enclosing `items`, so the compiler reports
+# both that it is not registered (yet) in the consuming pass -- it is claimed
+# for no shape, so it is "not a generator this codegen supports" here -- and
+# that the coroutine path has no capture model for it. These assertions pin
+# those two sentences of the current refusal.
 
 NEGATIVE_REBOUND_SRC = r'''def fmt(analysis: list):
     items = list(analysis)
@@ -230,10 +236,14 @@ for v in fmt([1, 2]):
     print(v)
 '''
 
-# Refusal text observed on master/current tree for these unclaimed shapes.
-_NEGATIVE_UNRESOLVED = (
-    "a call to unresolved callee 'section(...)' is not supported in a "
-    "compiled generator/coroutine body")
+# Refusal text observed on the current tree for these unclaimed shapes: the
+# consumed generator was never registered for this pass (neither defined
+# later, where the retry loop would claim it, nor claimed for its shape),
+# beside the no-capture sentence below.
+_NEGATIVE_NOT_REGISTERED = (
+    "'section(...)': the consumed generator is not registered yet in this "
+    "pass (it is defined later in the module, or it is not a generator "
+    "this codegen supports)")
 _NEGATIVE_NO_CAPTURE = (
     "is a nested generator that reads enclosing-scope variable(s) items; "
     "the coroutine path has no capture model for a generator defined inside "
@@ -242,11 +252,11 @@ _NEGATIVE_NO_CAPTURE = (
 
 def test_negative_unclaimed_nested_generator_shapes_stay_refused():
     _expect_refused('negative-rebound', NEGATIVE_REBOUND_SRC,
-                    [_NEGATIVE_UNRESOLVED, _NEGATIVE_NO_CAPTURE])
+                    [_NEGATIVE_NOT_REGISTERED, _NEGATIVE_NO_CAPTURE])
     _expect_refused('negative-nonlocal', NEGATIVE_NONLOCAL_SRC,
-                    [_NEGATIVE_UNRESOLVED, _NEGATIVE_NO_CAPTURE])
+                    [_NEGATIVE_NOT_REGISTERED, _NEGATIVE_NO_CAPTURE])
     _expect_refused('negative-kwarg', NEGATIVE_KWARG_SRC,
-                    [_NEGATIVE_UNRESOLVED, _NEGATIVE_NO_CAPTURE])
+                    [_NEGATIVE_NOT_REGISTERED, _NEGATIVE_NO_CAPTURE])
 
 
 def test_every_run_is_cpu_bounded():
