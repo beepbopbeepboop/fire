@@ -824,7 +824,16 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
     gen._funcptr_builtins_needed.add(mangled)
     static_name = f'_funcptr_{mangled}'
     fn_ptr = gen._new_val('void *', static_name)
-    self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
+    if f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names:
+        # A @classmethod referenced through an instance binds `cls` to
+        # the CLASS (the type tag), not the instance -- the same fix as
+        # the direct-call receiver prepend in `_lower_struct_method_call`
+        # and the reflection bound arms in module_gen. Binding the
+        # instance made the callee observe a struct pointer as `cls`.
+        self_void = (f'(void *)(intptr_t)'
+                     f'{gimple_exprtypes._struct_type_id(struct_name)}LL')
+    else:
+        self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
                          [('void *', fn_ptr), ('void *', self_void)])
     gen._bound_method_ret_types[t] = ret_type
@@ -6747,7 +6756,15 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # Mirrors myinterpreter.py's eval_IdentExpr/_eval_super: `super()` means
     # "the first base class of the struct the enclosing method belongs to".
     if (isinstance(func.obj, gimple_ctypes.CallExpr) and isinstance(func.obj.func, gimple_ctypes.IdentExpr)
-            and func.obj.func.name == 'super' and not func.obj.args):
+            and func.obj.func.name == 'super' and len(func.obj.args) <= 2):
+        # Zero-arg `super()` AND the explicit `super(Type, self)` /
+        # `super(Type)` spellings (Lib/argparse.py:1559's
+        # `super(_ActionsContainer, self).__init__()`): the zero-arg-only
+        # gate sent the explicit form down the generic member-call path,
+        # which evaluated `super(...)` as a call to the weak
+        # unavailable-stub `super` function (returns 0) and then
+        # dispatched `__init__` on 0 -- AttributeError inside every
+        # argparse formatter/parser construction.
         return _lmc_super_call(gen, node, func)
 
     # `self.__class__(args)` / `<known struct instance>.__class__(args)` —
@@ -13231,8 +13248,24 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # same strict-parser family _new_val's negative-literal note
         # documents). See the decl branch above + fire_runtime.c.
         _recv_pair = ('int64_t', gen._cast('int64_t', ov))
+    elif _is_cls_receiver:
+        _recv_pair = ('int64_t', ov)
+    elif (not is_class_ref
+            and f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names):
+        # A REAL @classmethod called THROUGH AN INSTANCE
+        # (`default_theme.no_colors()` in Lib/_colorize.py's top level):
+        # CPython binds `cls` to the receiver's CLASS, but the plain
+        # instance prepend below handed the method the instance POINTER
+        # as `cls` -- the body's `cls(**state)` construction then called
+        # the instance word as a function pointer (SIGBUS at load, the
+        # frame's callee address being the heap instance). Prepend the
+        # receiver struct's type tag instead, the same word the
+        # class-name call arm prepends (`(ot, ov)` there already IS the
+        # class-ref value).
+        _recv_pair = ('int64_t', gen._new_val(
+            'int64_t', f'{gimple_exprtypes._struct_type_id(struct_name)}LL'))
     else:
-        _recv_pair = ('int64_t', ov) if _is_cls_receiver else (ot, ov)
+        _recv_pair = (ot, ov)
     _prepend_recv = (not is_class_ref) or _is_cls_receiver
     # Explicit accumulation, NOT `([_recv_pair] + arg_pairs) if _prepend_recv
     # else arg_pairs`: a list-literal `+` concat is the established
