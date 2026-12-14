@@ -5104,12 +5104,68 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     lifts them and the drive loop addresses them by qualified base."""
     _bound = _await_bound_names(fn)
     _cword = _scan_callable_word_vars(fn)
+    # The bare-name whitelist's two name sets (see
+    # `_bare_async_callable_ok`): this body's own nested async defs, and
+    # every name the body binds itself (parameters, `var` locals, plain
+    # assignments -- walked with nested defs pruned, since a nested
+    # def's locals are its own scope, not this body's shadows).
+    # Computed here, before the first loop, so that loop can defer a
+    # call-bound callee to `_dyn_value_call_ok` (below) instead of
+    # refusing it outright.
+    nested_names = _nested_async_names(fn.body)
+    shadow_names = set()
+    call_bound_names = set()
+    for _pn, _pa in (fn.params or []):
+        shadow_names.add(_cm_as_str(_pn).lstrip('*'))
+    for _bs in (fn.body or []):
+        for _bn in _walk(_bs, True):
+            if isinstance(_bn, N.VarDecl):
+                shadow_names.add(_cm_as_str(_bn.name))
+                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
+                    call_bound_names.add(_cm_as_str(_bn.name))
+            elif isinstance(_bn, N.AssignStmt) \
+                    and isinstance(_bn.target, N.IdentExpr):
+                shadow_names.add(_cm_as_str(_bn.target.name))
+                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
+                    call_bound_names.add(_cm_as_str(_bn.target.name))
+    # Names this body statically knows are doubles (see `_dyn_arg_ok`).
+    _env = _static_env(fn)
+    double_names = set()
+    for _ek, _ev in _env.items():
+        if _ev == 'd':
+            double_names.add(_cm_as_str(_ek))
+    # This body's own statements (nested defs pruned): the deferral
+    # below is sound only for an await in THIS scope, where
+    # `shadow_names`/`call_bound_names` are the sets the scoped loop
+    # re-judges it against. An await inside a nested def that merely
+    # spells an outer call-bound name (`f = make()` in `outer`, then
+    # `await f(1)` inside a nested async def capturing `f`) would
+    # defer on the outer sets, but the nested def's own judgement
+    # refuses that await -- and the outer drive loop then constructs
+    # the nested def through its unavailable stub (measured: prints
+    # the stub text and 0 instead of the CPython answer). Nested
+    # awaits therefore keep the refusal below, exactly as before.
+    _own_scope = {id(_n) for _n in _walk(fn, True)}
     for s in _walk(fn):
         if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
                 and isinstance(getattr(s, 'value', None), N.AwaitExpr):
             _nm = _await_target_name(s.value.value)
             if _nm is not None and _bare_await_callee_refused(fn, _nm, _bound, _cword):
-                return False
+                # A call-bound callee (`f = make(); await f(1, 2, k=3)`)
+                # is admitted by the dyn-value arm further below
+                # (`_dyn_value_call_ok`, driven by
+                # `_await_drive_stmts`'s `__mojo_async_run_dyn_value`
+                # arm): defer to that judgement for this call instead
+                # of refusing here, which short-circuited the dyn arm
+                # for every call-bound shape -- the capture-free
+                # variadic nested closure included. Every other
+                # refusal stands: a bound callee that arm cannot admit
+                # (a parameter or non-call-bound local, a star spread,
+                # a double-typed argument) still refuses here.
+                if id(s) not in _own_scope or not _dyn_value_call_ok(
+                        s.value.value, _nm, shadow_names,
+                        call_bound_names, double_names):
+                    return False
     # `async with <manager>:` drives the manager's compiled
     # `__aenter__`/`__aexit__` (or an async-generator's handles) through
     # the same `__mgco_*` drive loop, so the manager must be claimed by
@@ -5136,33 +5192,6 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
                         or '__aexit__' not in _ASYNC_METHOD_NAMES):
                     return False
     task_vars = _scan_task_vars(fn)
-    # The bare-name whitelist's two name sets (see
-    # `_bare_async_callable_ok`): this body's own nested async defs, and
-    # every name the body binds itself (parameters, `var` locals, plain
-    # assignments -- walked with nested defs pruned, since a nested
-    # def's locals are its own scope, not this body's shadows).
-    nested_names = _nested_async_names(fn.body)
-    shadow_names = set()
-    call_bound_names = set()
-    for _pn, _pa in (fn.params or []):
-        shadow_names.add(_cm_as_str(_pn).lstrip('*'))
-    for _bs in (fn.body or []):
-        for _bn in _walk(_bs, True):
-            if isinstance(_bn, N.VarDecl):
-                shadow_names.add(_cm_as_str(_bn.name))
-                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
-                    call_bound_names.add(_cm_as_str(_bn.name))
-            elif isinstance(_bn, N.AssignStmt) \
-                    and isinstance(_bn.target, N.IdentExpr):
-                shadow_names.add(_cm_as_str(_bn.target.name))
-                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
-                    call_bound_names.add(_cm_as_str(_bn.target.name))
-    # Names this body statically knows are doubles (see `_dyn_arg_ok`).
-    _env = _static_env(fn)
-    double_names = set()
-    for _ek, _ev in _env.items():
-        if _ev == 'd':
-            double_names.add(_cm_as_str(_ek))
     # Scoped walk (nested defs pruned): an await inside a nested def is
     # judged by THAT def's own lowering (`_hoist_nested_async` re-runs
     # eligibility on it), not against this body's name sets -- walking

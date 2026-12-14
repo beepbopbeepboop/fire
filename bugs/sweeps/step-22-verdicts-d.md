@@ -7,7 +7,7 @@
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'AnyOrigin' is initialized from an MLIR attribute template: __mlir | module-level `comptime AnyOrigin = __mlir_attr[...]`: an MLIR attribute template, no MLIR on this path |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
-| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`, argument type unwritten). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
+| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _PhiloxWrapper.__init__: `PhiloxRandom` is called, and it is imported from `.philox`, so the call ha | `_rng.mojo:32` is `from .philox import Random as PhiloxRandom`: an ALIAS in the importer. The message is true (`.philox` has no `PhiloxRandom`) but offers 'an alias' only as one possibility when the source is exactly that; needs aliased relative-import resolution, and then the message should say the importer aliases it. Size S-M |  |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a bare comptime name from the builtin origin module that this image cannot resolve. Needs builtin origin aliases. Size M |  |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word |  |
 
@@ -95,83 +95,3 @@ the row-38 (and, incidentally, row-36) message text changed. No
 `mojo/backend_gimple/*`/`mojo/middle/*` file was touched, so no
 stdlib-suite run was owed; full `test_formal_imports.py` was not run
 (build-heavy), only the tests named above.
-
-## 2026-12-13 (round 2): PARTIAL -- row 39's field-type inference landed (400ce6db0, branch work/a20n142-step-22-verdicts-d); rows 38/40 measured programme-sized and unchanged
-
-**Row 39 (landed).** The remainder round 1 named — "bare template call
-whose type argument is a declared field type" — is implemented in
-`formal/monomorph.py` only:
-
-* `annotated_construction_demands` gained the field arm: `self.f = Base(...)`
-  in a method of a struct declaring `var f: Base[...]` states the same
-  demand as `x: Base[...] = Base(...)`, through the one shared
-  `demand_for` validation (so the two spellings cannot drift).
-* The annotation-spelling rule (`_ANNOTATION_TYPE_ARG_RE`) now admits an
-  integer literal — a comptime-VALUE argument (`Random[10]`), whose text is
-  its spelling; `instantiate` remains the admission test.
-* `inferred_demands_for` (the imported-module entry) takes the same reader,
-  translating the consumer's spelling through `local_defining_names`
-  (`PhiloxRandom` -> defining `Random`, row 39's alias), admitted by
-  `instantiate` under that entry's tolerate-unreadable policy.
-* `rewrite_instantiation_uses`' annotated arm resolves through
-  `local_defining_names` too (it previously looked the consumer spelling up
-  in a demap keyed by defining names, so an aliased annotated construction
-  was never rewritten).
-
-Live measurement, before/after on `_rng.mojo` (`fire.py build --formal
---no-prove --backend=arm64`, memslot gb8): before, the build stopped at
-`_PhiloxWrapper.__init__`'s `PhiloxRandom(seed=seed)` with the
-generic-template refusal. After, it passes that construct and stops at
-`_RandomState.random_float64`'s `isnan(range)` — a bare call whose
-argument `range` has no written type (`var range = max - min`): that is
-the general bare-call inference programme (the refusal's own
-`bugs/FORMAL_a_bare_call...` note, 123 measured files), not this row.
-`_rng.mojo` therefore still does not BUILD; row 39's named construct is
-resolved and the file's verdict stays open on the next one.
-
-**Row 38 (measured, unchanged, programme-sized).** Re-measured:
-`path.mojo` still stops at `_user_home_path`'s `getpwnam` (round 1's
-re-export message). Behind it, `std/pwd/pwd.mojo` building directly
-stops at `pwd.mojo imports '._linux', which cannot be built either:
-_DLCallable.__call__: Pointer ... std.memory binds Pointer only by
-re-export` — the chain runs through `std/pwd/_linux.mojo` into the
-`_DLCallable` machinery, and behind `getpwnam` sits the generic
-`stat[PathLike]` bare call (`os/fstat.mojo:179`), the same general
-inference programme as row 39's `isnan`. Neither half is a ~1h slice.
-
-**Row 40 (measured, unchanged, dependent).** `sys/arg.mojo` still refuses
-at `Span[StaticString, ImmStaticOrigin]`, element 2 unresolved, exactly
-as round 1 diagnosed: `ImmStaticOrigin` is `Origin[_mlir_attr[...]]()` in
-`std/origin/__init__.mojo` (row 37, T), which does not build. Builtin
-origin bindings are the row-37 decision (opaque origin tokens vs
-MLIR-attribute lowering), not a slice of this doc.
-
-**T rows** (34, 35, 36, 37, 41) not re-measured this round; round 1's
-readings stand.
-
-**Tests run 2026-12-13 (round 2).** New
-`test_formal_monomorph.py::test_a_declared_field_type_settles_a_bare_construction`:
-PASS (both architectures; unit pins for the reader, `own_annotation_demands`
-and the aliased `inferred_demands_for` translation, a library build case,
-and a manifest assertion that `Pair[Int]` is published). Neighbours direct,
-all PASS: `test_a_type_argument_in_a_local_annotation_is_a_demand`,
-`test_a_bare_local_construction_with_no_annotation_is_still_refused`,
-`test_a_library_with_an_annotated_construction_publishes_it`,
-`test_an_annotated_construction_is_a_demand_only_when_it_can_be_named`,
-`test_a_module_that_applies_its_own_template_publishes_it`,
-`test_a_refusal_for_an_aliased_import_names_the_alias_and_the_real_name`,
-`test_a_bare_call_to_an_imported_generic_is_still_refused`,
-`test_a_bare_call_to_an_imported_template_is_inferred_from_argument_annotation`,
-`test_a_keyword_argument_decides_a_bare_calls_type_argument` (9/9);
-`test_refusal_taxonomy.py` PASS (366/366);
-`test_formal_imports.py` named tests PASS
-(`test_a_reexported_name_is_not_reported_absent`,
-`test_the_refusal_says_a_module_declares_no_such_name`,
-`test_a_callee_the_module_declares_nowhere_names_that`,
-`test_an_imported_generic_is_refused_as_an_export_gap`), run through that
-file's own harness (it is not pytest-fixture-shaped; full file not run,
-build-heavy). Live spot-checks: `_rng.mojo` (advances, above), `path.mojo`
-and `sys/arg.mojo` unchanged, `philox.mojo` unchanged and identical on a
-pristine HEAD worktree (its `std.math`/`fma` re-export refusal predates
-this change). No compiled-path file was touched
-(`formal/monomorph.py` + its test only), so no stdlib-suite run was owed.

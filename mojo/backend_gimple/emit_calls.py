@@ -6974,96 +6974,6 @@ def _lower_gettext_call(gen, node, fn_name) -> tuple[str, str]:
     return 'char *', gen._select_val('char *', 'int', _cond, _sing, _plur)
 
 
-# The Mojo spelling of the process arguments: `argv()` where `argv` was
-# brought in from `sys` (`from sys import argv`, `from std.sys import
-# argv`), called through the module (`sys.argv()`), or used bare with no
-# binding at all. All three measured as the weak "argv: unavailable in
-# compiled mode" stub (or, for `sys.argv()`, a call through the MojoList
-# the `sys.argv` read lowers to) -- so Modular's
-# `sanitize_address_inlined.mojo`, which drives its out-of-bounds offset
-# from `argv()[0].byte_length()`, could never reach the store. The
-# return shape is exactly the existing `sys.argv` read arm's
-# (`emit_exprs`): the `MojoList *` from `mojo_get_argv()` with its
-# element type recorded as `char *`, so a subscript yields the string
-# and `.byte_length()` on it lowers to `mojo_strlen`.
-_SYS_ARGV_MODULES = ('sys', 'std.sys', 'std.sys.arg', 'sys.argv')
-
-
-def _sys_argv_module_of(gen, name) -> str:
-    """The canonical module `name` was imported from ('' when no resolved
-    import record names one)."""
-    _syms = getattr(gen, 'imported_symbols', None)
-    if not isinstance(_syms, dict):
-        return ''
-    _info = _syms.get(name)
-    if not isinstance(_info, dict):
-        return ''
-    return _as_str(_info.get('module') or '')
-
-
-def _is_sys_argv_call(gen, node) -> bool:
-    """Whether this call is the Mojo `argv()` spelling (see above).
-
-    Gated OFF when the name is a real binding this TU owns: a same-module
-    `def argv`, a local variable/parameter `argv`, an import from any
-    module other than the sys family, or a sibling module's `argv` the
-    tier-3 lookup would resolve -- those keep the generic dispatch."""
-    if node.args or getattr(node, 'kwargs', None):
-        return False
-    _fn = node.func
-    _var_types = getattr(gen, 'var_types', None) or {}
-    if isinstance(_fn, gimple_ctypes.MemberExpr):
-        if _as_str(_fn.member) != 'argv':
-            return False
-        if not isinstance(_fn.obj, gimple_ctypes.IdentExpr):
-            return False
-        _obj = _as_str(_fn.obj.name)
-        if _obj in _var_types:
-            return False
-        _mod = _sys_argv_module_of(gen, _obj)
-        return _mod in _SYS_ARGV_MODULES or (_mod == '' and _obj in _SYS_ARGV_MODULES)
-    if not isinstance(_fn, gimple_ctypes.IdentExpr):
-        return False
-    if _as_str(_fn.name) != 'argv':
-        return False
-    if 'argv' in (getattr(gen, '_global_inline_defs', None) or ()):
-        return False
-    if 'argv' in _var_types:
-        return False
-    _syms = getattr(gen, 'imported_symbols', None)
-    _info = _syms.get('argv') if isinstance(_syms, dict) else None
-    if isinstance(_info, dict):
-        if _as_str(_info.get('original_name') or 'argv') != 'argv':
-            return False
-        return _sys_argv_module_of(gen, 'argv') in _SYS_ARGV_MODULES
-    # `from sys import argv` lands in `_unresolved_import_aliases` when
-    # `sys` is not compiled as a module (its measured stub text says
-    # "imported from an unresolved external/relative module"): that set
-    # is the evidence this bare name was an import attempt, and `sys` is
-    # the only module whose `argv` is not a list-valued variable read.
-    _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
-    if 'argv' in _unres:
-        return True
-    if gen._locally_binds_name('argv'):
-        return False
-    _home = getattr(gen, '_imported_func_home', None) or {}
-    if 'argv' in _home:
-        return False
-    _frt = getattr(gen, 'func_return_types', None) or {}
-    if 'argv' in _frt:
-        return False
-    return True
-
-
-def _lower_sys_argv_call(gen, node) -> tuple[str, str]:
-    """`argv()` -> the process argument list, the `sys.argv` read arm's
-    exact shape (see `_is_sys_argv_call`)."""
-    _t = gen._new_temp('MojoList *')
-    gen._rt_into(_t, 'mojo_get_argv', [])
-    _elem_put(gen, _t, 'char *')
-    return 'MojoList *', _t
-
-
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
@@ -7113,13 +7023,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _gt_fn = _gettext_fn_for_bare(gen, node)
     if _gt_fn:
         return _lower_gettext_call(gen, node, _gt_fn)
-    # `argv()` / `sys.argv()`: the Mojo callable spelling of the process
-    # arguments. Before this it bound to the weak "argv: unavailable in
-    # compiled mode" stub returning 0 (measured on the exact shape
-    # Modular's `sanitize_address_inlined.mojo` uses,
-    # `argv()[0].byte_length()`).
-    if _is_sys_argv_call(gen, node):
-        return _lower_sys_argv_call(gen, node)
     _c = _try_lower_constrained(gen, node)
     if _c:
         return _c
