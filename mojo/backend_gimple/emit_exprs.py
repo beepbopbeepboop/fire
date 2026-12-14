@@ -43,7 +43,7 @@ from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict,
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
-from mojo.middle.stmts_shared import _note_dict_read_src
+from mojo.middle.stmts_shared import _note_dict_read_src, _dict_record_keys
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1595,6 +1595,52 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # doc puts in `mojo/middle/`'s court, not a miss here.)
     if gen._word_is_int_word(name):
         gen._word_mark_int_word(t)
+    # …and the dict-read records (`_dict_read_src` / `_dict_slot_reads`), the
+    # same hop and for the same reason as the three above: reading a global
+    # mints a FRESH temp, and every consumer of a `d[k]` read keys its lookup
+    # on the WORD it was handed (`_ensure_bool_cond`'s truthiness arm,
+    # `_lbt_boxed_none_compare`'s None arm, the `==`-double and word-`==`
+    # arms, `_stringify_value`). A toplevel store (`xA = d["f"]`,
+    # `_note_dict_read_src`) propagates the record to the NAME `xA`, but the
+    # read presents `_tN`, so without this copy the consumers miss and answer
+    # off the box's address (`if xA:` truthy for a stored False, `xA == 0`
+    # false, `nA is None` no for the stored None -- measured 2026-12-14,
+    # reference-compiled vs CPython) while the repr -- which has a name
+    # second-stage lookup -- answered correctly and hid the gap. The record
+    # is a GATE (its payload is read nowhere since the consumers answer off
+    # the word itself), and the name's record is accurate for the global's
+    # current value because a rebind clears it, so copying it onto the temp
+    # is sound; the copy is looked up under every key a read of the name
+    # presents (`_dict_record_keys`, the helper the stores use). The
+    # clear-path marks travel the same hop: a global rebound to 0 carries
+    # MAYBE_NONE + dyn on its NAME (`_mark_dict_word_unknown`), and without
+    # the copy the read temp's `is None` fell to the plain word compare
+    # against 0 -- `nA = 0` after a None read answered yes. A same-named
+    # LOCAL never reaches this arm (`bare_global_read_plan`'s gate requires
+    # the name not in `var_types`), so a local's record cannot leak in here.
+    # (A FUNCTION reading the toplevel global is a distinct ordering
+    # mechanism -- functions are lowered before `_toplevel`, so no
+    # store-time record exists in their scope yet -- filed separately.)
+    _dr_keys = _dict_record_keys(gen, name)
+    _drsrc = getattr(gen, '_dict_read_src', None)
+    if _drsrc is not None:
+        for _k in _dr_keys:
+            if _k in _drsrc:
+                _drsrc[t] = _drsrc[_k]
+                break
+    _dsr = getattr(gen, '_dict_slot_reads', None)
+    if _dsr is not None:
+        for _k in _dr_keys:
+            if _k in _dsr:
+                _dsr[t] = _dsr[_k]
+                break
+    for _k in _dr_keys:
+        if _k in gen._dyn_word_locals:
+            gen._dyn_word_locals.add(t)
+        if gen._word_is_maybe_none(_k):
+            gen._word_mark_maybe_none(t)
+        if gen._word_is_dyn(_k):
+            gen._word_mark_dyn(t)
     # Resolve the C decl type through the same own-overlay helper the
     # module-globals struct field freeze (gen_module_impl's
     # `_declared_globals` loop) and the assignment-site coercion

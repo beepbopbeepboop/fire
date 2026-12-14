@@ -74,6 +74,33 @@ so a mutation between the read and the consumption changed the answer
 (`x = d["f"]; d["f"] = True; if x:` printed truthy for the stored False). The
 fix makes every consumer ask the runtime about the read's own word and deletes
 the now-dead `_tagged_dict_reread` helper.
+
+Test 21 (2026-12-14) is the MODULE-LEVEL GLOBAL half of the same record: a
+toplevel `xA = d["f"]` propagates the record to the NAME, but a read of the
+global presents a FRESH TEMP (`_root_globals.xA` -> `_tN`), and the
+word-keyed consumers queried the temp only -- so `if xA:` read the False
+box's ADDRESS, `nA is None` word-compared the None box, and a global rebound
+to 0 answered `is None` yes. The repr path has a name second stage, which
+hid the gap behind a correct `print(xA)`. The fix carries the records (and
+the clear-path marks) from the global's name onto the read temp at the
+global-read site (`_lie_global_window`), the same hop every other per-name
+table already makes there. A FUNCTION reading the toplevel global is a
+distinct ordering mechanism (functions are lowered before `_toplevel`, so
+no store-time record exists in their scope yet) and is filed separately,
+not pinned here.
+
+The rebind guards in test 21 exposed a second, independent mechanism on
+the same shapes: the toplevel `_comptime_vals` seeding in `gen_module`
+`setdefault`ed the first CONSTANT assign to a name and ignored the rest,
+while `_flatten_resolved_conditionals` folds a toplevel `if NAME:` by name
+alone, position-insensitively. So `xA = d["f"]` followed later by
+`xA = 7` seeded xA=7 module-wide, and the `if xA:` BEFORE the rebind folded
+to its true arm (measured 2026-12-14: the falsy branch's string was not
+even emitted; the same fold fired for any non-constant RHS, e.g.
+`xA = getf()`). The seeding now drops any name a later toplevel bind
+rebinds (a second constant assign, a non-constant assign, an
+augmented/multi/unpack assign); singly-bound names and alias chains fold
+exactly as before (byte-identical generated C on those shapes).
 """
 
 import subprocess
@@ -1202,6 +1229,152 @@ EXPECT_MUTATION = (
 )
 
 
+# Test 21: a module-level global bound from a dict read. The store propagates
+# the record to the NAME; a global read presents a fresh temp, so the
+# word-keyed consumers (truthiness, `not`, `== 0`, `is None`, `==`-double)
+# missed the record and answered off the box's address / a plain word
+# compare. Measured 2026-12-14 (reference-compiled vs CPython), PRE-fix
+# wrong answers: `if xA:` truthy and `not xA` false and `xA == 0` false for
+# the stored False; `nA is None` no (and `print(nA is None)` False) for the
+# stored None; `nA = 0` after the None read answered `is None` yes. Guards
+# that passed before and must stay correct: the reprs, the True read, the
+# double read, the f-string str slot, the same-named LOCAL shadowing the
+# global, the plain-int rebind, and the direct shapes.
+SRC_GLOBAL_READ = '''
+d = {}
+d["f"] = False
+d["t"] = True
+d["n"] = None
+d["x"] = 1.5
+d["g"] = False
+d["s"] = "ab"
+xA = d["f"]
+tA = d["t"]
+nA = d["n"]
+xbA = d["x"]
+sA = d["s"]
+yA = xA
+
+if xA:
+    print("xA: truthy")
+else:
+    print("xA: falsy")
+if not xA:
+    print("not-xA: true")
+else:
+    print("not-xA: false")
+if xA == 0:
+    print("xA-eq0: true")
+else:
+    print("xA-eq0: false")
+if yA:
+    print("chain-yA: truthy")
+else:
+    print("chain-yA: falsy")
+if tA:
+    print("tA: truthy")
+else:
+    print("tA: falsy")
+if nA is None:
+    print("nA-is: yes")
+else:
+    print("nA-is: no")
+print("nA-is-print:", nA is None)
+print("xA-repr:", xA)
+print("nA-repr:", nA)
+print("sA-fstring:", f"{sA}")
+if xbA == 1.5:
+    print("xbA-eq: true")
+else:
+    print("xbA-eq: false")
+if xbA == 9.0:
+    print("xbA-eq9: true")
+else:
+    print("xbA-eq9: false")
+
+# mutation after the binding: the consumers answer the word the read
+# produced (the stored False), not the entry's current value (True)
+mA = d["f"]
+d["f"] = True
+if mA:
+    print("mut-mA: truthy")
+else:
+    print("mut-mA: falsy")
+
+def shadow():
+    # a same-named LOCAL: the global's record must not leak into it
+    xA = 5
+    if xA:
+        print("shadow-xA: truthy")
+    else:
+        print("shadow-xA: falsy")
+    print("shadow-xA-repr:", xA)
+
+shadow()
+
+# a plain-int rebind of the global clears the record
+xA = 7
+if xA:
+    print("rebound-xA: truthy")
+else:
+    print("rebound-xA: falsy")
+print("rebound-xA-repr:", xA)
+if xA is None:
+    print("rebound-xA-is: yes")
+else:
+    print("rebound-xA-is: no")
+
+# a rebind to 0: the clear's unknown-word marks must reach the read temp
+nA = 0
+if nA is None:
+    print("rebound0-nA-is: yes")
+else:
+    print("rebound0-nA-is: no")
+if nA:
+    print("rebound0-nA: truthy")
+else:
+    print("rebound0-nA: falsy")
+
+# direct-shape guards at module level
+d2 = {}
+d2["f"] = False
+d2["n"] = None
+if d2["f"]:
+    print("direct: truthy")
+else:
+    print("direct: falsy")
+if d2["n"] is None:
+    print("direct-none: yes")
+else:
+    print("direct-none: no")
+'''
+
+EXPECT_GLOBAL_READ = (
+    "xA: falsy\n"
+    "not-xA: true\n"
+    "xA-eq0: true\n"
+    "chain-yA: falsy\n"
+    "tA: truthy\n"
+    "nA-is: yes\n"
+    "nA-is-print: True\n"
+    "xA-repr: False\n"
+    "nA-repr: None\n"
+    "sA-fstring: ab\n"
+    "xbA-eq: true\n"
+    "xbA-eq9: false\n"
+    "mut-mA: falsy\n"
+    "shadow-xA: truthy\n"
+    "shadow-xA-repr: 5\n"
+    "rebound-xA: truthy\n"
+    "rebound-xA-repr: 7\n"
+    "rebound-xA-is: no\n"
+    "rebound0-nA-is: no\n"
+    "rebound0-nA: falsy\n"
+    "direct: falsy\n"
+    "direct-none: yes\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -1288,6 +1461,10 @@ def main() -> int:
                   "mutated answer the value the read produced, not the "
                   "entry's current one",
                   SRC_MUTATION, EXPECT_MUTATION) and ok
+    ok = run_case("Test 21: a MODULE-LEVEL global bound from a dict read "
+                  "(truthiness, `not`, `== 0`, `is None`, chain, mutation, "
+                  "shadow-local and rebind guards)",
+                  SRC_GLOBAL_READ, EXPECT_GLOBAL_READ) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

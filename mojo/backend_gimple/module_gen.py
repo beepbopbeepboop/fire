@@ -23086,11 +23086,58 @@ def gen_module_impl(self, stmts: list):
             _try_replaced.append(_s)
     stmts = _try_replaced
 
+    # Seed `_comptime_vals` from this module's own toplevel assigns, so a
+    # toplevel `if NAME:` (and the conditional-def promotion below, and
+    # `_flatten_resolved_conditionals` at emission) can resolve NAME without
+    # a runtime branch. The table is read POSITION-INSENSITIVELY -- the
+    # flatten folds a condition by name alone, wherever in the module it
+    # sits -- so an entry is only sound while the name's toplevel value is
+    # that constant EVERYWHERE: bound exactly once, by a constant, and never
+    # rebound. The old loop `setdefault`ed the first constant assign it met
+    # and ignored the rest, so `xA = getf()` (no constant) followed later by
+    # `xA = 7` seeded xA=7 module-wide and the flatten folded an earlier
+    # `if xA:` to its TRUE arm -- measured 2026-12-14 (reference-compiled):
+    # the falsy branch's string was not even emitted, while the same program
+    # without the trailing `xA = 7` kept both arms. Same shape bit the
+    # module-level global dict-read case (`xA = d["f"]; if xA: ...; xA = 7`),
+    # where the seeded 7 folded the stored-False read's truthiness true.
+    # Track what this loop seeded and drop any name a later toplevel bind
+    # rebinding (a second constant assign, a non-constant assign, an
+    # augmented / multi / unpack assign) makes stale; seeding stays inline
+    # and in source order, so an alias chain (`B = A` after `A = <const>`)
+    # still folds B from A's seeded value. A name whose entry predates this
+    # loop (an imported comptime, seeded above) keeps the old setdefault
+    # behaviour -- this loop never owned it.
+    _seeded_here: dict = {}
+    _seed_bad: set = set()
     for _tls in stmts:
         if (isinstance(_tls, AssignStmt) and isinstance(_tls.target, IdentExpr)):
+            _tl_name = _as_str(_tls.target.name)
             _tlv = self._eval_const(_tls.value)
-            if _tlv is not None:
-                self._comptime_vals.setdefault(_tls.target.name, _tlv)
+            if _tlv is None:
+                _seed_bad.add(_tl_name)
+            elif _tl_name in _seeded_here:
+                _seed_bad.add(_tl_name)
+            elif _tl_name not in self._comptime_vals:
+                self._comptime_vals[_tl_name] = _tlv
+                _seeded_here[_tl_name] = _tlv
+        elif isinstance(_tls, AugAssignStmt) and isinstance(_tls.target, IdentExpr):
+            _seed_bad.add(_as_str(_tls.target.name))
+        elif isinstance(_tls, MultiAssignStmt):
+            for _mt in (_tls.targets or []):
+                if isinstance(_mt, IdentExpr):
+                    _seed_bad.add(_as_str(_mt.name))
+        elif isinstance(_tls, AssignStmt):
+            _tstack = [_tls.target]
+            while _tstack:
+                _tg = _tstack.pop()
+                if isinstance(_tg, IdentExpr):
+                    _seed_bad.add(_as_str(_tg.name))
+                elif type(_tg).__name__ in ('TupleExpr', 'ListExpr'):
+                    _tstack.extend(getattr(_tg, 'elements', None) or [])
+    for _sb_name in _seed_bad:
+        if _sb_name in _seeded_here:
+            self._comptime_vals.pop(_sb_name, None)
     _cond_fn_counts: dict = {}
     _cond_worklist = [s for s in stmts if isinstance(s, IfStmt)]
     while _cond_worklist:

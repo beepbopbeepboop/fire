@@ -1042,7 +1042,9 @@ so the three docs stay and nothing is deleted.
 
 ### Filed (not fixed here — measured in this round, separate read-side mechanism)
 
-- `bugs/CODEGEN_global_dict_read_truthiness_box_address.md` — a MODULE-LEVEL
+- the module-level global dict-read truthiness gap (filed this round as
+  CODEGEN_global_dict_read_truthiness_box_address; FIXED in the fourteenth
+  round below and its doc deleted with the fix) — a MODULE-LEVEL
   global bound from a dict read (`xA = d["f"]` at toplevel) answers truthiness
   / `is None` off the box's address: the store propagates the record to the
   NAME, but a global read presents a fresh temp (`_root_globals.xA` -> `_t30`)
@@ -1185,5 +1187,85 @@ this census is the starting point if a verdict still DIFFERs.
    analysis above are the starting point. Do not convert them on a guess.
 3. The filed docs (rounds 10-12: global dict-read truthiness, dict-read-None-arg
    identity, global bool evidence, capture declaration join) — none is part of
+   part 7's closure.
+4. The one-commit closure once all three verdicts are `identical`.
+
+## Status (2026-12-14, fourteenth round): the module-level global dict-read gap is fixed — the read temp carries the record, and a later const rebind no longer seeds the name module-wide
+
+Round output: a full fix of the twelfth round's filed module-level global
+dict-read truthiness bug (its doc is deleted in this commit), plus the
+second mechanism its rebind guards exposed. The part7-part3 closure itself
+is unchanged: still blocked on the integrator's self-hosted probe (no
+`identical` verdict exists), so the three chain docs stay.
+
+### What landed
+
+1. **The record reaches the read temp** (`mojo/backend_gimple/emit_exprs.py`,
+   `_lie_global_window`): a bare global read mints a fresh temp
+   (`_root_globals.xA` -> `_tN`), and the word-keyed consumers
+   (`_ensure_bool_cond`'s truthiness arm, `_lbt_boxed_none_compare`, the
+   `==`-double arm) query the record by that temp only. The arm now copies
+   the name's `_dict_read_src` / `_dict_slot_reads` records — looked up
+   under every key `_dict_record_keys` presents — and its maybe-none / dyn
+   marks onto the temp, the same hop `_dict_val_types` / `_tuple_slot_types`
+   / `_elem_types` already make there. The arm only runs when
+   `bare_global_read_plan` says the global wins, so a same-named LOCAL is
+   untouched. The clear-path marks matter separately: a global rebound to
+   0 carries MAYBE_NONE + dyn on its NAME (`_mark_dict_word_unknown`), and
+   without the hop the read temp's `is None` fell to a plain word compare
+   against 0 (`nA = 0` after a None read answered yes).
+2. **The toplevel comptime seeding no longer seeds a rebound name**
+   (`mojo/backend_gimple/module_gen.py`, the `_comptime_vals` seeding loop
+   in `gen_module`): the loop `setdefault`ed the first constant assign to a
+   name and ignored every other bind, while
+   `_flatten_resolved_conditionals` folds a toplevel `if NAME:` by name
+   alone, position-insensitively. So `xA = d["f"]` ... `xA = 7` seeded
+   xA=7 module-wide and folded the EARLIER `if xA:` to its true arm —
+   measured 2026-12-14: the falsy branch's string was not even emitted,
+   and the same fold fired for any non-constant RHS (`xA = getf()` ...
+   `xA = 7`). The loop now tracks what it seeded and drops any name a
+   later toplevel bind rebinds (a second constant assign, a non-constant
+   assign, an augmented / multi / unpack assign). Seeding stays inline and
+   in source order, so alias chains (`B = A` after `A = <const>`) still
+   fold; a name whose entry predates the loop (an imported comptime) keeps
+   the old setdefault behaviour. This second mechanism is independent of
+   dict reads — it folded any non-constant-bound global later rebound to a
+   constant — but the dict-read rebind guards are what measured it.
+
+### Evidence
+
+- New pin test 21 in `test_dict_read_source_propagation.py` (module-level
+  `xA = d["f"]` / `nA = d["n"]` shapes: truthiness, `not`, `== 0`, `is None`
+  as a branch and as a printed value, the chain `yA = xA`, a post-binding
+  mutation, the double read, an f-string str slot, a same-named local
+  shadow, plain-int and 0 rebinds, direct-shape guards). Pre-fix measured
+  wrong answers: `xA: truthy`, `not-xA: false`, `xA-eq0: false`,
+  `nA-is: no`, `nA-is-print: False`, `rebound0-nA-is: yes` (CPython:
+  falsy / true / true / yes / True / no). Post-fix: 21/21 PASS.
+- Reference identity: generated C byte-identical before/after on the
+  unaffected shapes (a plain global read in a function, a singly-bound
+  flag folded by the flatten, an alias chain) — `cmp` clean on all three.
+- Neighbours: `test_dict_slot_read_regression.py` all pass;
+  `test_gir_selfhost_worklist_part7_part3.py` all PASS;
+  `test_match_comptime_fastpath.py` all pass;
+  `test_codegen_plugin_hook_comptime_if_not_folded.py` PASS (all under
+  `tools/memslot.py --gb 8`, peaks <= 0.4 GB).
+
+### Filed (not fixed here — measured this round, distinct ordering mechanism)
+
+- `bugs/CODEGEN_global_dict_read_in_function_truthiness_none.md` — a
+  FUNCTION reading the toplevel global still answers off the box's address
+  (`fn-xA: truthy` for the stored False, `fn-nA: no` for the stored None;
+  the in-function repr is correct). Functions are lowered before
+  `_toplevel`, so no store-time record exists in their scope; the fix
+  shape is a `_box_global_names`-style pre-scan seed, laid out in the doc.
+
+### Still open
+
+1. The compiled-path proof — the probe (integrator, after the fleet blocker).
+2. The deferred name-key sites (round 13's census) — the probe decides.
+3. The filed docs: the new function-read global dict-read doc above, the
+   eleventh round's dict-read-None-arg identity, and the tenth round's two
+   (global bool evidence; capture declaration join). None is part of
    part 7's closure.
 4. The one-commit closure once all three verdicts are `identical`.
