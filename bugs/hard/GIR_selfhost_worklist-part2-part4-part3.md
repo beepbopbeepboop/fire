@@ -429,3 +429,15 @@ binary verdict (steps 1-5 above, now blocked fleet-wide by
 base `6f57a5122` has no landed fix). When that fix lands, classify
 the binary `.ci` files with part1's `classify_ci` / EXPECTED table
 and record rc + `identical`/`DIFFERENT` per shape here.
+
+Build attempt (same lane, single gb30 attempt): FAILED, exit 1,
+peak 18.6 GB, no `mojo_selfhost` produced. First errors verbatim
+(temp paths redacted): `g++-mp-15 failed on
+[<tmp>/]link_inline_module.cpp (exit 1)` --
+`:374:18: error: '__mgco_contextlib__run_word_Awaiter' was not
+declared in this scope`; link: undefined arm64 symbols
+`__mojoasync_AsyncContextDecorator___call___inner_make_closure`
+and `__mojoasync_AsyncExitStack_push_async_callback__run_make_closure`.
+Note the shapes differ from the semicolon/`_clscell_*` family in
+the blocker doc; recorded as measured, routed to that doc's owner,
+not re-bisected here. No per-shape binary verdict exists.

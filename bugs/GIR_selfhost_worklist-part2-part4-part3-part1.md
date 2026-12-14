@@ -93,6 +93,22 @@ compiler at base `6f57a5122`:
 - No `emit_calls.py` change (measurement part, as instructed). No
   compiled-path files touched, so no stdlib-syntax/test_gimple
   re-verification was owed beyond the runs above.
+- One gb30 self-host build attempt (this lane's single attempt;
+  admitted immediately, 0 ahead in queue): FAILED, child exit 1,
+  peak 18.6 GB, no `mojo_selfhost` produced. First errors, verbatim
+  with temp paths redacted: `failed to compile link-mode
+  inline-module cpp unit: g++-mp-15 failed on
+  <tmp>/link_inline_module.cpp (exit 1)`, then
+  `:374:18: error: '__mgco_contextlib__run_word_Awaiter' was not
+  declared in this scope` (in
+  `_mojoasync_AsyncExitStack___aexit___impl`), and at link:
+  `Undefined symbols for architecture arm64:
+  "__mojoasync_AsyncContextDecorator___call___inner_make_closure"`,
+  `"__mojoasync_AsyncExitStack_push_async_callback__run_make_closure"`.
+  This is a compiler/linker rejection of the generated closure, but
+  its shapes are not the semicolon/`_clscell_*` family listed in the
+  blocker doc; recorded as measured and not re-bisected (lane
+  scope). Probe `identical` therefore not observed.
 
 Retained, not deleted: no probe `identical` verdict was observed
 this round, and the lane's close-out gate for these GIR docs is a
