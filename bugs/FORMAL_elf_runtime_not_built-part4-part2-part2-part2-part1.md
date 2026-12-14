@@ -152,3 +152,24 @@ an arm64 Linux host (the arm64 exit-stub half is a separate open problem, per th
   `python3 tools/formal_doc_index.py --write` if any deleted doc is in the
   formal index. Do not regen `bugs/OPEN_WORK.md` by hand; the landing index
   regenerates it.
+- 2026-12-14 (branch `work/a20n268-formal-elf-runtime-not-built-p`; short
+  Status refresh recording the `-U` unblock, doc stays open — sole remainder
+  is still Linux execution): HEAD is `d62b10b67`, identical to `master`;
+  `aa4223885` (GNU `--undefined` off Darwin, ld64 `-U` Darwin-only) and its
+  land `d62b10b67` are ancestors of both, as are all parts named above.
+  The Linux Stage-A `-Wl,-U,malloc` blocker recorded previously is therefore
+  fixed on master in principle; it was not and cannot be exercised on this
+  darwin host.
+- Measured this round on `Darwin 27.2.0 arm64` (no `docker`/`podman`/
+  `colima`/`lima`/`qemu-x86_64` on PATH, no `~/.lima`) under
+  `tools/memslot.py --gb 8`: `test_formal_elf_runtime_run.py` prints the
+  execution-half SKIP then `11/11 checks passed`, exit 0, peak 0.1 GB (the
+  11th check over the a20n233 round is the CPU-bounded-run pin);
+  `test_formal_elf_runtime_bind.py`: SKIP, `0/0 checks passed`, exit 0;
+  `test_formal_elf_needed_roundtrip.py`: `142/142 checks passed`, exit 0,
+  including the exec-refusal pins (`874d781f0`);
+  `test_formal_elf_dylink_command.py`: `38/38 checks passed`, exit 0.
+  The darwin SKIPs add no execution checks and are not claimed as a pass.
+  Exact remaining step and the deletion-cascade position are unchanged from
+  the 2026-12-13 entry above: run the Done-when command on a Linux x86_64
+  host and record `uname -srm`, the exact command and the full output tail.
