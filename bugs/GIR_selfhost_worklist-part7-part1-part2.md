@@ -220,3 +220,36 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   expecting `43_kwargs_statement_default_view identical`, and on green delete
   this doc and the test's `UNREGISTERED` entry in the same commit and run the
   dangling-refs ratchet. No code change in this round; doc retained.
+- 2026-12-14 (quick-close ROUND 5, branch
+  `work/a20n345-gir-selfhost-worklist-part7-pa`, base `83ed41076`):
+  regression check first. The confirmation lane a20n320's branch tip is
+  `237042a19` (land of a20n304, partial, fleet confirm pending) with a clean
+  tree, and its doc's Status still ends at a20n304 round 1: bounded fix
+  `b4c7e0669` landed, fleet gb30 confirmation pending, no fleet-green report
+  on master. Ancestry at this base: `b4c7e0669` ancestor YES and fix
+  `0df15425b` ancestor YES, but round 4 already measured that tree gcc-red
+  after the scan fix (124 implicit-declaration errors plus the
+  `full_arg_pairs` refusal at `e9a59a015`). Per this round's scope (gb30
+  only if the regression doc reports fleet green on master), no gb30 build
+  was run and no sibling/CAS binary was used; duplicating a confirmation
+  build a20n320 owns would answer nothing new.
+  Reference half re-run fresh at this base. The landed fix is still present
+  (round-1 `ed65308ad`, landed `f8d065fa4`): defaults-dict build and lookup
+  both key by `ggc._ggc_as_str` (`emit_stmts.py:7969` build, `:8011` lookup).
+  `python3 test_gir_selfhost_worklist_part7_part1_part2.py` with no
+  `SELFHOST_OUT`: structural/reference half PASS (1 defaults-dict build keyed
+  by `ggc._ggc_as_str`, 1 lookup using it, funcs/43 registered and matching
+  CPython); probe half FAILs only for unset `SELFHOST_OUT`, by design, exit 1.
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  -> `1 programs: OK 1`, exit 0, with CPython output unchanged
+  (`1 bee cee-default` / `2 bee-default cee-default` /
+  `3 mid tail-default` / `4 mid-default tail-default`).
+  `python3 tools/dangling_doc_refs.py --ratchet` exits 0 at this base (no
+  file gained a citation of a deleted doc).
+  Remaining unchanged in substance: a gcc-green self-hosted build at a base
+  containing `ed65308ad`/`f8d065fa4` is still owed fleet-wide (name fix
+  `0df15425b`; cross-module implicit-declaration family first, per round 4);
+  then `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  expecting `43_kwargs_statement_default_view identical`, and on green delete
+  this doc and the test's `UNREGISTERED` entry in the same commit and run the
+  dangling-refs ratchet. No code change in this round; doc retained.
