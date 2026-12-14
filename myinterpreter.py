@@ -3098,9 +3098,57 @@ class MojoFunction:
                             f"{'' if _pos_i == 1 else 's'} but {len(args)} "
                             f"{'was' if len(args) == 1 else 'were'} given")
                     if _is_kwonly:
+                        # CPython names EVERY required keyword-only
+                        # parameter the call left out, not just this first
+                        # one: `f(**{})` against `def f(*, a, b)` is
+                        # "missing 2 required keyword-only arguments: 'a'
+                        # and 'b'". `param` is the first such parameter
+                        # (earlier ones would have raised already); the
+                        # rest are the later keyword-only parameters, with
+                        # no keyword and no default. (A missing positional
+                        # parameter raises in the arm below before any
+                        # keyword-only one is reached, in declaration
+                        # order, so the positional group already wins here
+                        # exactly as CPython orders it.) Plain loops, per
+                        # the self-hosted note above.
+                        _miss_kw = [param]
+                        _past_param = False
+                        for _mp in self.params:
+                            if _mp == param:
+                                _past_param = True
+                                continue
+                            if not _past_param:
+                                continue
+                            if _mp.startswith('*'):
+                                break
+                            _mp_kw = _seen_star
+                            if not _mp_kw:
+                                for _kon in _kwonly_names:
+                                    if _kon == _mp:
+                                        _mp_kw = True
+                                        break
+                            if not _mp_kw or _mp in kwargs:
+                                continue
+                            _mp_dflt = False
+                            if _pdl is not None:
+                                for _k, _v in _pdl:
+                                    if _k == _mp:
+                                        _mp_dflt = True
+                                        break
+                            if not _mp_dflt:
+                                _miss_kw.append(_mp)
+                        if len(_miss_kw) == 1:
+                            raise TypeError(
+                                f"{self.name}() missing 1 required keyword-only "
+                                f"argument: '{param}'")
+                        _quoted = [f"'{_n}'" for _n in _miss_kw]
+                        if len(_quoted) == 2:
+                            _listed = _quoted[0] + ' and ' + _quoted[1]
+                        else:
+                            _listed = ', '.join(_quoted[:-1]) + ', and ' + _quoted[-1]
                         raise TypeError(
-                            f"{self.name}() missing 1 required keyword-only "
-                            f"argument: '{param}'")
+                            f"{self.name}() missing {len(_miss_kw)} required "
+                            f"keyword-only arguments: {_listed}")
                     # CPython names EVERY required positional the call left
                     # out, not just the first one the binder reached: `f()`
                     # against `def f(a, b)` is "missing 2 required positional

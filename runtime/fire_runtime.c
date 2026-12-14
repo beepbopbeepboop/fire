@@ -18604,6 +18604,55 @@ void mojo_raise_too_many_positional(char *fname, int64_t expected, int64_t given
     mojo_raise_type_error(msg);
 }
 
+/* Required parameters a `**dict` spread call left unbound, named as CPython
+ * names them: every still-missing name, in declaration order, joined with
+ * " and " for two and an Oxford comma for three or more, with the noun
+ * agreeing with the count ("missing 1 required positional argument: 'a'",
+ * "missing 2 required keyword-only arguments: 'a' and 'b'"). `required` is
+ * the list of the group's required parameter names the call did not bind
+ * positionally or by explicit keyword; which of them the mapping does not
+ * carry is a run-time fact, so the filtering and the wording live here, in
+ * one place, rather than in a per-call-site subset enumeration. The caller
+ * tests presence first, so at least one name is missing; the no-miss return
+ * is defensive only. */
+void mojo_raise_missing_required(char *fname, char *kind, MojoList *required, MojoDict *d) {
+    int64_t n_req = required ? mojo_list_len(required) : 0;
+    int64_t n_miss = 0;
+    size_t cap = (fname ? strlen(fname) : 0) + (kind ? strlen(kind) : 0) + 64;
+    for (int64_t i = 0; i < n_req; i++) {
+        char *name = mojo_list_get_str(required, i);
+        if (!mojo_dict_contains(d, name)) {
+            n_miss++;
+            cap += strlen(name) + 8;   /* quotes + the widest joiner */
+        }
+    }
+    if (n_miss == 0) return;
+    char *msg = (char *)malloc(cap);
+    if (!msg) {
+        mojo_raise_type_error((char *)"missing a required argument");
+        return;
+    }
+    char *p = msg;
+    p += sprintf(p, "%s() missing %lld required %s argument%s: ",
+                 fname ? fname : "?", (long long)n_miss,
+                 kind ? kind : "positional", n_miss == 1 ? "" : "s");
+    int64_t seen = 0;
+    for (int64_t i = 0; i < n_req; i++) {
+        char *name = mojo_list_get_str(required, i);
+        if (mojo_dict_contains(d, name)) continue;
+        if (seen == 1 && n_miss == 2)
+            p += sprintf(p, " and ");
+        else if (seen > 0 && seen == n_miss - 1)
+            p += sprintf(p, ", and ");
+        else if (seen > 0)
+            p += sprintf(p, ", ");
+        p += sprintf(p, "'%s'", name);
+        seen++;
+    }
+    mojo_raise_type_error(msg);
+    free(msg);
+}
+
 /* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
  * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
  * below. Same sequence and tag derivation as the siblings here. */
