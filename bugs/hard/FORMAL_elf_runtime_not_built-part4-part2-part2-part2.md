@@ -208,3 +208,31 @@ lima/qemu binaries, no `~/.lima`)
    `formal/build.py`/`formal/elf.py` or the x86-64 stub in `formal/x86_64_codegen.py` — never
    change the oracle to match a wrong image.
 3. Lane A remains an unmerged inferior duplicate; integrator dedupe only — do not merge both.
+
+## Status (2026-12-14, a20n330 round 4): short refresh at 1facb64c3, Linux execution sole remainder (partial)
+
+Branch `work/a20n330-formal-elf-runtime-not-built-p`; HEAD `1facb64c3a6475d23584e4929799fdbdcd25e32a`
+equals master at measurement (merge-base the same). Ancestor check: both `-U` hashes `aa4223885`
+and `d62b10b67` (the a20n263 land) are ancestors of HEAD/master, so the Linux Stage-A
+`-Wl,-U` blocker named in earlier rounds is fixed on master; the dylink command pin below
+exercises that path host-independently.
+
+Measured fresh this round on darwin/arm64 under `tools/memslot.py --gb 8` (no
+docker/podman/colima/lima/qemu found; execution avenue still absent):
+
+- `test_formal_elf_runtime_run.py` (named test): `11/11 checks passed`, peak 0.2 GB,
+  with the execution half printed `SKIP host container is 'macho', not ELF` — a darwin
+  SKIP, explicitly not the Done-when; the 11 host-independent checks cover both `CASES`
+  rows (literal and computed `scale`).
+- `test_formal_elf_runtime_bind.py`: SKIP `0/0 checks passed`, exit 0.
+- `test_formal_elf_needed_roundtrip.py`: `142/142 checks passed`.
+- `test_formal_elf_exit_status.py`: `47/47 checks passed`.
+- `test_formal_elf_dylink_command.py`: `38/38 checks passed`.
+- `test_formal_runtime_manifest_elf.py`: `PASS=8 FAIL=0`.
+- `python3 tools/dangling_doc_refs.py --ratchet`: exit 0 before and after this refresh.
+
+No code changed this round. Sole remainder unchanged: on a Linux x86_64 host run the
+Done-when memslot command above; it must exit 0 including the execution checks for both
+cases (loader does not fail; exit status equals the Python twin, 5 literal and 11
+computed). Only then delete this doc in the same commit and re-run the ratchet.
+Darwin SKIP was not claimed as a pass for any execution half.
