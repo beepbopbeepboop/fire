@@ -327,7 +327,8 @@ def test_interpreter_argv_spellings():
     shadow controls (user `def`, local list, parameter) must keep the
     generic dispatch: the def answers its own 42, the lists refuse the
     call. The exact Modular file additionally needs the interpreter's
-    typed `alloc` binding, a separate slice -- not pinned here."""
+    typed `alloc` binding -- pinned by
+    `test_interpreter_typed_alloc_spellings` below."""
     out = _run_interp(INTERP_FROM_IMPORT_PROBE)
     assert out == "4\n6\n2\nhéllo\nprog\n", repr(out)
     out = _run_interp(INTERP_SYS_MEMBER_PROBE)
@@ -360,6 +361,121 @@ def test_interpreter_argv_spellings():
     assert out == "6\n***héllo\n", repr(out)
 
 
+# --- Interpreter half of the typed `alloc` spellings (round 4) -------------
+# The compiled `_alloc_typed_leak_parts` / `_layout_single_elem` shapes
+# (mojo/backend_gimple/emit_calls.py) must run interpreted too. Before:
+# every form below failed at the `alloc` name itself (`NameError: name
+# 'alloc' is not defined`; `UnsafePointer[Int].alloc` failed with
+# "'_MojoUnsafePointerType' object has no attribute 'alloc'"), because
+# evaluating `{length = N}` drops the count to `{}` and there was no
+# binding to read it. The dictionary spelling mirrors part 6's compiled
+# `ALLOC_TYPED_PROBE` (`unsafe_offset` writes, sum 42).
+INTERP_ALLOC_TYPED_PROBE = '''def main():
+    var p = alloc[Int]({length = 2}).unsafe_leak()
+    p[unsafe_offset=0] = 40
+    p[unsafe_offset=1] = 2
+    print(p[unsafe_offset=0] + p[unsafe_offset=1])
+'''
+INTERP_ALLOC_VAR_LENGTH_PROBE = '''def main():
+    var n = 3
+    var p = alloc[Int]({length = n}).unsafe_leak()
+    p[2] = 5
+    print(p[0])
+    print(p[2])
+'''
+INTERP_ALLOC_LAYOUT_PROBE = '''def main():
+    var p = alloc[Int](Layout[Int](length=2)).unsafe_leak()
+    p[1] = 40
+    print(p[1])
+'''
+INTERP_ALLOC_SINGLE_PROBE = '''def main():
+    var p = alloc[Int](Layout[Int].single()).unsafe_leak()
+    p[0] = 8
+    print(p[0])
+    var q = alloc(Layout[Int].single()).unsafe_leak()
+    q[0] = 9
+    print(q[0])
+'''
+INTERP_ALLOC_STORED_PROBE = '''def main():
+    var a = alloc[Int]({length = 2})
+    var p = a.unsafe_leak()
+    p[1] = 7
+    print(p[1])
+    print(a.unsafe_leak()[1])
+'''
+INTERP_ALLOC_FLOAT_PROBE = '''def main():
+    var p = alloc[Float64]({length = 1}).unsafe_leak()
+    print(p[0])
+'''
+INTERP_UNSAFE_POINTER_ALLOC_PROBE = '''def main():
+    var p = UnsafePointer[Int].alloc(2)
+    p[0] = 40
+    p[1] = 2
+    print(p[0] + p[1])
+'''
+INTERP_ALLOC_GENERIC_SHADOW_PROBE = '''def alloc[T](x):
+    return 99
+
+def main():
+    print(alloc[Int]({length = 1}))
+'''
+INTERP_ALLOC_NO_LENGTH_PROBE = '''def main():
+    var p = alloc[Int]({}).unsafe_leak()
+    print(p[0])
+'''
+INTERP_ALLOC_MULTI_ELEM_PROBE = '''def main():
+    var p = alloc[(Int, Float64)]({length = 1}).unsafe_leak()
+    print(p[0])
+'''
+
+
+def test_interpreter_typed_alloc_spellings():
+    """Every typed-`alloc` spelling the compiled backend lowers must run
+    interpreted: the `{length = N}` dictionary (literal and variable
+    counts, `unsafe_offset` stores), `Layout[T](length=N)`, both
+    `.single()` shapes, the token stored before leaking, and the
+    calloc-zero read of an unwritten Int/Float64 slot. The exact
+    Modular inlined shape runs interpreted with an in-bounds offset
+    (empty `argv()[0]`, so `step_b` writes slot 0) and refuses the
+    deliberate out-of-bounds write with the interpreter's list-bounds
+    `IndexError` -- never a silent extension, and no longer a refusal
+    at the `alloc` name. Controls: a user generic `def alloc` keeps the
+    generic dispatch (99), and a layout with no `length` (or a
+    multi-element bracket) is not intercepted -- no guessed size, the
+    same NameError the compiled helpers' refusal produces."""
+    out = _run_interp(INTERP_ALLOC_TYPED_PROBE)
+    assert out == "42\n", repr(out)
+    out = _run_interp(INTERP_ALLOC_VAR_LENGTH_PROBE)
+    assert out == "0\n5\n", repr(out)
+    out = _run_interp(INTERP_ALLOC_LAYOUT_PROBE)
+    assert out == "40\n", repr(out)
+    out = _run_interp(INTERP_ALLOC_SINGLE_PROBE)
+    assert out == "8\n9\n", repr(out)
+    out = _run_interp(INTERP_ALLOC_STORED_PROBE)
+    assert out == "7\n7\n", repr(out)
+    out = _run_interp(INTERP_ALLOC_FLOAT_PROBE)
+    assert out == "0.0\n", repr(out)
+    out = _run_interp(INTERP_UNSAFE_POINTER_ALLOC_PROBE)
+    assert out == "42\n", repr(out)
+    out = _run_interp(INTERP_ALLOC_GENERIC_SHADOW_PROBE)
+    assert out == "99\n", repr(out)
+    out = _run_interp(INLINED_ARGV_PROBE, argv=[""])
+    assert out == "42\n", repr(out)
+    try:
+        _run_interp(INLINED_ARGV_PROBE)
+    except IndexError:
+        pass
+    else:
+        raise AssertionError("the argv-driven OOB write did not refuse")
+    for src in (INTERP_ALLOC_NO_LENGTH_PROBE, INTERP_ALLOC_MULTI_ELEM_PROBE):
+        try:
+            _run_interp(src)
+        except NameError as e:
+            assert 'alloc' in str(e), str(e)
+        else:
+            raise AssertionError(f"lengthless/multi-elem alloc did not refuse: {src!r}")
+
+
 def check_plain_o3(tmp, src):
     out = os.path.join(tmp, 'probe_plain_o3')
     b = build(src, out, ['-O3'])
@@ -374,6 +490,7 @@ def check_plain_o3(tmp, src):
 def main():
     test_every_run_is_cpu_bounded()
     test_interpreter_argv_spellings()
+    test_interpreter_typed_alloc_spellings()
     try:
         require_clang()
     except Skip as e:
