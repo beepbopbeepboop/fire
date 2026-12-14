@@ -10,7 +10,7 @@ Reproduce on master (`python3 tools/suite.py gimple`), then fix the cause.
 - **Last known working:** `128bc1eb82` integrate fix-proof-fix-gate-type-string-ratchet
 - **First known not working:** `8bc7bb14af` integrate bug-codegen-per-file-from-import-calls-m
 - **Seen red in the full gate at:** `6c7a854115` (log `verify-6c7a8541.log`)
-- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/xhard/gate-gimple.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
+- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/hard/gate-gimple.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
 
 ## PARKED 2026-12-13 (owner directive: stop, checkpoint, resume later from this writeup)
 
@@ -18,8 +18,9 @@ Reproduce on master (`python3 tools/suite.py gimple`), then fix the cause.
 branch `work/a20-gate-gimple` (created at master `cf4aa5a36`), claim name
 `a20-gate-gimple` (registered by the parent for 24h; original task said do not
 release/renew it — the park directive did not say to release it either).
-This doc was moved `bugs/xhard/gate-gimple.md` → `bugs/xhard/gate-gimple.md` by the
-park commit only; the `disabled='bugs/xhard/gate-gimple.md'` marker in
+This doc was parked under `bugs/xhard/` by the
+park commit only (since moved back to `bugs/hard/` — see the 2026-12-13
+Status); the `disabled=` marker (then naming the xhard path) in
 `tools/suite.py` (~line 1848) is therefore now dangling by design of the park
 (the landing stack regenerates the registry/index; do not treat the dangling
 marker as a new finding). Machine was under ~20-worker load throughout: full
@@ -153,10 +154,10 @@ chase that as a mismatch again.
    monomorphize) and watch its two verdicts (skip count, unexpected-failure
    count must not increase). Do not run `make gate` (owner's call).
 4. **Finish the original doc contract:** remove
-   `disabled='bugs/xhard/gate-gimple.md'` from the `gimple` registration in
+   the `disabled=` marker from the `gimple` registration in
    `tools/suite.py`, delete this doc, fix every citation (known one:
-   `bugs/COMPILE_FAIL_Tools_gdb_libpython.md` lines 30–33 cites
-   `bugs/xhard/gate-gimple.md`; `test_suite.py`/`tools/test_gate_doc.py` mentions
+   the deleted Tools_gdb_libpython COMPILE_FAIL doc (its lines 30–33 cited
+   this doc's former xhard path); `test_suite.py`/`tools/test_gate_doc.py` mentions
    are synthetic fixtures, not citations), run
    `python3 tools/dangling_doc_refs.py --ratchet` until clean — all in the
    fix commit. (Park directive forbade touching these this round.)
@@ -174,3 +175,63 @@ miss paths in probes so far. F7's stale-seed safety argument is by
 construction (seed skipped for locally-bound names; global-declared route
 rewrites the same value) plus probes, not a proof. Byte-identical-C
 comparison was not applicable (these are behaviour fixes, not refactors).
+
+## Status 2026-12-13 (xhard resume, branch `work/a20n76-gate-gimple`)
+
+Real partial: everything this doc recorded is done except the final
+green-job closure, which is blocked on another bug's documented remainder
+(below). Commits: move-back `d52a74bb6` (doc `bugs/xhard/` → `bugs/hard/`,
+`disabled=` marker retargeted in the same commit; `suite.py --list` exit 0),
+fixes `b3de56e83`.
+
+- **Remaining 1 (`_is_gpu`): proven gone on current master.** The linked
+  prelude-sort probe (`compile_linked` on the test's source, gcc link,
+  run) builds, links and prints `1`; `MOJO_LINKS_DEBUG=1` shows the
+  `__assert_enabled[mode=cpu_only, True]` instance object carries no
+  `_is_gpu` undefined (its undefineds are runtime helpers only). Both
+  `prelude_sort_*_runs_the_real_sort` tests PASS in the full run below.
+- **Remaining 2 (four stale pins): applied in `b3de56e83`** — (a) the
+  refusal pin became the supported-shape pin
+  `generator_capturing_nested_helper_compiles_via_cpp_path`
+  (`_mojogen_outer_h_helper(section, scale)` in cpp + `_gxx_syntax_ok` +
+  gcc syntax on the `.c`); (b) `mojo_exc_type_set` → `mojo_exc_set_empty`;
+  (c) `_mojo_dispatch_repr (` → `_mojo_dispatch_repr_owned (`;
+  (d) dropped `mojo_is_registered_bytes`/`mojo_is_registered_dict` from the
+  must-have list (kept `mojo_len_word`, `int64_t info;`, comment updated to
+  the runtime-dispatch fact — verified in `mojo_len_word`'s body).
+- **Remaining 5 (caveat probe): cleared.** The `global g; g = mk_str("<");
+  print(g(">"))` shape (with the real factory returning a capturing inner)
+  compiles and prints `<>`, matching CPython. Not a bug.
+- **New reds on master since the park baseline** (547 commits landed in
+  between; first full run this round: 494 passed / 5 failed), fixed in
+  `b3de56e83`: `async_function_with_struct_param` (dyn-word split void arm
+  emitted `void _t22; _t22 = ;` — `_lmc_dyn_word_container_split` now joins
+  a void arm as the 0 word); `every_ast_mutation_site_invalidates_the_walk_memo`
+  (`_emit_generator_start_call` now calls `_walk_ast_invalidate(node)` after
+  rewriting `args`); `preseeded_ast_struct_tables_match_the_dataclasses`
+  (`DictExpr`/`DictLiteral` preseed rows gained `struct_fields`, dataclass
+  order); `nested_generator_needing_the_cpp_companion_is_refused_by_name`
+  pin updated to the current symbol `_mojogen_build__render__esc_start`.
+- **Full `test_gimple.py` after fixes: 498 passed, 1 failed.** The one
+  failure is `flagged_re_compile_is_not_lowered_as_the_bare_pattern`:
+  every `fire.py build` binary dies at startup in the stdlib `colorize`
+  toplevel (`AttributeError: __dataclass_fields__` via `Theme.no_colors`)
+  — verified identical on a clean `5df4a257a` temp worktree (a trivial
+  hello-world binary fails the same way), so it is not a regression from
+  this doc's fixes. It is the documented remainder of
+  `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`
+  (a20n58 partial, doc stays open there).
+- **Verification:** `python3 tools/suite.py stdlib` exit 0 (`stdlib-syntax`
+  PASS; `compile_stdlib.py` direct: `FAILED: 0 (0 expected, 0 unexpected)`;
+  `stdlib-dylib` is DISABLED under its own doc). Named tests run above.
+  No gate/bootstrap/native/full-check run (by directive).
+
+**Remainder (exact next step).** When the colorize `__dataclass_fields__`
+defect lands, `flagged_re_compile_is_not_lowered_as_the_bare_pattern`
+should pass; then finish Remaining 4: remove
+`disabled='bugs/hard/gate-gimple.md'` from the `gimple` registration in
+`tools/suite.py`, delete this doc, fix citations
+(the deleted Tools_gdb_libpython COMPILE_FAIL doc cites this doc's former
+xhard path at its lines 30–33), run
+`python3 tools/dangling_doc_refs.py --ratchet` clean — all in the fix
+commit.

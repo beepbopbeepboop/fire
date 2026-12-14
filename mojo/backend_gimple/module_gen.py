@@ -17966,11 +17966,16 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'pairs': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            # `{field = value}` struct-initializer fields (see
+            # fire_compiler.py DictExpr.struct_fields); LAST, matching
+            # the dataclass's own order (pairs, line, col, struct_fields).
+            'struct_fields': 'MojoList *',
         }
         self.struct_field_types['DictExpr'] = {
             'pairs': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            'struct_fields': 'MojoList *',
         }
         self.struct_field_types['WalrusExpr'] = {
             'name': 'char *', 'value': 'int64_t',

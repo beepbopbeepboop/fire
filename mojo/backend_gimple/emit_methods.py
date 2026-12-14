@@ -3441,7 +3441,16 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     # The container arm is the ordinary lowering of this same call, with the split
     # switched off for this node so it does not recurse back here.
     _ct, _cv = _lower_method_call(gen, node, _no_dyn_split=True)
-    gen._copy(res, gen._coerce_to_type(_ct, 'int64_t', _cv))
+    if _as_str(_ct) == 'void' or not _cv:
+        # A void arm (the Future-shim `set_result` lowering returns
+        # ('void', '')) has no word to join with: coercing the empty
+        # value emitted `void _t22; _t22 = ;` -- a gcc error in the
+        # enclosing function. The join word only carries a value when
+        # the call is used as an expression, and a void call's Python
+        # answer is None, for which 0 is the empty word here.
+        gen._copy(res, gen._new_val('int64_t', '(int64_t)0'))
+    else:
+        gen._copy(res, gen._coerce_to_type(_ct, 'int64_t', _cv))
     gen._goto(bb_join)
     gen._emit_label(bb_join)
     gen._word_mark_dyn(res)
