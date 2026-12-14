@@ -8717,6 +8717,18 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
         return None
     if not _csym or _csym in _C_RESERVED_FUNCS:
         return None
+    # A method whose definition-site body was REFUSED in this TU is
+    # prototype-only (see the transactional fallback in gen_module_impl):
+    # taking its address in the load-time registration constructor is a
+    # reference to a symbol this TU deliberately did not define, so the
+    # monolithic dylib (linked with dynamic_lookup) carried an undefined
+    # `_std_utils_fast_div_FastDiv___rtruediv__` and EVERY compiled program
+    # aborted at load with `dyld: symbol not found` before main. The class
+    # tables and getattr arms already skip this set; registration must too.
+    # A bound keyword call through the prototype-only method falls back to
+    # the unregistered positional path, the same as any declined row.
+    if _csym in (getattr(self, '_prototype_only_syms', None) or ()):
+        return None
     _gma = getattr(self, '_generator_method_api', None) or {}
     try:
         if (_sname, _mname) in _gma:
