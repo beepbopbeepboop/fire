@@ -68,10 +68,16 @@ edit the table.
    — the record's own retention clause says it is kept "solely for the
    integrator peak step", and a fully fixed doc is deleted per `CLAUDE.md`
    `## Bug docs` — and `git rm` this part doc too (the part's lifecycle).
-   Then `python3 tools/dangling_doc_refs.py --ratchet` exits 0. The pin test
-   and its `UNREGISTERED` estate entry STAY (the estate entry cites no doc
-   paths, so nothing needs rewriting here; the pin's docstring names the
-   subject without any `.md` path).
+   Then check `python3 tools/dangling_doc_refs.py --ratchet`: the ratchet
+   itself is RED on master from pre-existing citation-campaign drift (25
+   files over ceiling, measured 2026-12-13, with same-day baseline-sweep
+   commits — an active lane owns that ledger). Your bar is therefore NOT
+   "exits 0": it is that the drift list names no file this landing touched
+   and adds no file to the list. Neither deletion can dangle (the pin test
+   and its estate entry cite no doc paths, and the record is cited nowhere
+   else — verified at replan), so nothing of yours should appear. Do NOT
+   `--write-baseline` to quiet the pre-existing drift: that is the campaign
+   lane's ledger, not yours to bank.
 7. Park branch — integrator note, NOT part work: `park/qa-formal-postcheckin-2026-12-13`
    has zero unique commits against master (measured 2026-12-13:
    `git log --oneline master..park/qa-formal-postcheckin-2026-12-13` is
@@ -94,7 +100,10 @@ pin and, if wanted, the suite self-test above.
   and the `memwhy` kept truthful.
 - `python3 test_formal_doc_truth_peak_row.py` exits 0.
 - `bugs/hard/QA_formal_postcheckin.md` and this doc are `git rm`'d in the same
-  commit, and `python3 tools/dangling_doc_refs.py --ratchet` exits 0.
+  commit, and `python3 tools/dangling_doc_refs.py --ratchet`'s drift list
+  names no file this landing touched and adds no file to the list (the
+  ratchet is pre-existing-red on master from campaign drift — see Step 6;
+  do not bank it).
 - The landing adds nothing to the estate red or the formal-doc-index red
   (both pre-existing; see the filed docs cited in Step 5).
 
@@ -123,4 +132,9 @@ Nothing landed yet. Measurements recorded above were taken on this tree at
 master `b48c18f3b`, 2026-12-13: subject test 0.53 s wall (`/usr/bin/time -p`),
 memcap peak 0.2 GB on a direct run, PASS=448 FAIL=15 exit 1 while disabled
 and red; `MIN_MEASURED_SECS` = 2.0 and the trust rule read out of
-`tools/suite.py`; park branch verified to carry zero unique commits.
+`tools/suite.py`; park branch verified to carry zero unique commits;
+`python3 tools/dangling_doc_refs.py --ratchet` is red on master (25 files
+over ceiling — pre-existing campaign drift with same-day baseline-sweep
+commits, not this replan's doing: the landing adds zero citations, verified
+against both walker patterns, and none of this replan's files appear in the
+drift list).
