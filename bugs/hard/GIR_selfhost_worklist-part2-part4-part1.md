@@ -192,7 +192,7 @@ Measured this continuation round (all on this branch/tree unless noted):
 - Neighbours re-verified after the enabling fixes: tagged-default test 24/24,
   zero-param test 24/24, missing-required 15/15, `test_selfhost_sig_types_declared.py`
   PASS, `test_gimple.py` direct run 486 passed / 10 failed (all in unrelated areas;
-  the suite `gimple` job is DISABLED on this tree via `bugs/xhard/gate-gimple.md`, and the
+  the suite `gimple` job is DISABLED on this tree (the gate-gimple docs' reason), and the
   handwritten-signature test PASSes including the new subject), `tools/suite.py stdlib`
   exit 0 on rerun (first attempt RESOURCE-capped at the 4 GB ceiling under load — not
   a verdict; rerun PASS peak 1.8 GB; stdlib-dylib DISABLED/not run).
