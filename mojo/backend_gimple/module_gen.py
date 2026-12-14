@@ -4198,13 +4198,28 @@ def _emit_reflection_dispatch(self, parts):
             _vpt = [_as_str(_p) for _p in (_vds.get('emitted_param_ctypes') or [])]
             if not _vpt:
                 _vpt = _virt_refresh_param_ctypes(self, _vds)
+            # Refresh the return type from func_return_types, which may have been
+            # updated by return-type inference after the plan was created.
+            _default_callee = _as_str(_vds.get('default_callee') or '')
+            _vret = _as_str(_vds.get('ret') or 'int64_t')
+            if _default_callee and _default_callee in self.func_return_types:
+                _vret = _as_str(self.func_return_types[_default_callee])
+                _vds['ret'] = _vret
+            # For boxed word types, the virtual dispatch helper returns int64_t
+            # (the erased word) per the Mojo ABI.
+            _boxed_word_types = {
+                'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+                'MojoTStrTemplate *', 'MojoExc *',
+            }
+            if _vret in _boxed_word_types:
+                _vret = 'int64_t'
             _vlines = []
             _vp = []
             for _vi, _pt in enumerate(_vpt):
                 if _vi:
                     _vp.append(', ')
                 _vp.append(_pt + ' __' + ('self' if _vi == 0 else 'a' + str(_vi - 1)))
-            _vlines.append('static ' + _vds['ret'] + ' ' + _vdn + ' ('
+            _vlines.append('static ' + _vret + ' ' + _vdn + ' ('
                            + ''.join(_vp) + ') {')
             _vlines.append(
                 '  int64_t _vtid = mojo_read_type_tag_safe '
@@ -4229,9 +4244,21 @@ def _emit_reflection_dispatch(self, parts):
                     _callargs = _cast
                 _taglit = str(_struct_type_id(_vc))
                 if _vk is None:
-                    # Ordinary method: return its value directly.
-                    _retexpr = ('(' + _vds['ret'] + ')'
-                                + _vcallee + ' (' + _callargs + ')')
+                    # Ordinary method: return its value. Boxed word types
+                    # (MojoBoundMethod *, MojoGenerator *, MojoAsync *,
+                    # MojoTStrTemplate *) are passed as int64_t words in the
+                    # Mojo ABI, so cast through intptr_t. Raw pointer types
+                    # (MojoList *, MojoDict *, MojoSet *, char *, MojoBytes *)
+                    # are returned as-is.
+                    _callee_ret = _as_str(self.func_return_types.get(_vcallee, 'int64_t'))
+                    _boxed_word_types = {
+                        'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+                        'MojoTStrTemplate *', 'MojoExc *',
+                    }
+                    if _callee_ret in _boxed_word_types:
+                        _retexpr = ('(int64_t)(intptr_t)' + _vcallee + ' (' + _callargs + ')')
+                    else:
+                        _retexpr = ('(' + _vds['ret'] + ')' + _vcallee + ' (' + _callargs + ')')
                 else:
                     # Generator trampoline: register the live handle
                     # (mojo_gen_note_a3, vkind-classified — see the plan)
@@ -4254,8 +4281,18 @@ def _emit_reflection_dispatch(self, parts):
             _default_args = '__self'
             if _da:
                 _default_args = '__self, ' + ', '.join(_da)
-            _vlines.append('  return ' + _vds['default_callee']
-                           + ' (' + _default_args + ');')
+            _default_callee = _as_str(_vds['default_callee'])
+            _default_ret = _as_str(self.func_return_types.get(_default_callee, 'int64_t'))
+            _boxed_word_types = {
+                'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+                'MojoTStrTemplate *', 'MojoExc *',
+            }
+            if _default_ret in _boxed_word_types:
+                _vlines.append('  return (int64_t)(intptr_t)' + _default_callee
+                               + ' (' + _default_args + ');')
+            else:
+                _vlines.append('  return ' + _default_callee
+                               + ' (' + _default_args + ');')
             _vlines.append('}')
             parts.append("/* virtual dispatch: " + _vdn + " */\n"
                          + "\n".join(_vlines) + "\n")
@@ -11187,10 +11224,13 @@ def _infer_method_locals(self, struct_name: str, m) -> dict:
     """`_infer_local_var_types(m)` for a method of struct `struct_name`: the solver keys a method
     `Cls.m` (S4-S6), and these pre-passes run while `_current_struct_name` is not yet set."""
     self._tsolve_param_struct = struct_name
+    _saved_sn = getattr(self, '_current_struct_name', None)
+    self._current_struct_name = struct_name
     try:
         return self._infer_local_var_types(m)
     finally:
         self._tsolve_param_struct = ''
+        self._current_struct_name = _saved_sn
 
 
 def _gmp_adopt_solver_fields(self, all_struct_defs: list) -> None:
@@ -19212,13 +19252,20 @@ def _gmp_infer_struct_method_return_types(self, all_structs_for_methods: list) -
             _rm = _as_funcdef_node(_rm)
             _rkey = f"{_as_str(_rs.name)}_{_as_str(_rm.name)}"
             _rref = self._inferred_param_types.get(_rkey)
-            if (not _rref or _rm.return_type
+            # Infer return type if: no explicit return annotation, and the current
+            # func_return_types entry is a word or None (or unset). We no longer
+            # require _rref (inferred param types) to be present, because many
+            # methods (esp. in stdlib) have no param inference but still need
+            # return-type inference (e.g. they return a bound method value).
+            if (_rm.return_type
                     or not gimple_ctypes.TypeLattice.is_word_or_none(self.func_return_types.get(_rkey))):
                 continue
             _saved_vt = dict(self.var_types)
             _saved_fn = self.current_func_name
+            _saved_sn = getattr(self, '_current_struct_name', None)
             self.var_types.clear()
             self.current_func_name = _rkey
+            self._current_struct_name = _as_str(_rs.name)
             _rpar = _rm.params
             for _ri in range(len(_rpar)):
                 _rpn = _as_str(_rpar[_ri][0])
@@ -19234,11 +19281,17 @@ def _gmp_infer_struct_method_return_types(self, all_structs_for_methods: list) -
                 else:
                     _var_put(self, _rpn, self._resolve_type(_rpt))
             _rinf = self._infer_return_type(_rm.body, _rm)
-            if (gimple_ctypes.TypeLattice.is_cstr(_rinf) or gimple_ctypes.TypeLattice.is_double(_rinf)):
+            # Store any pointer return type (including MojoBoundMethod *), not just
+            # char * and double. The prototype emission and virtual dispatch
+            # helpers need the correct return type for all pointer types.
+            if (gimple_ctypes.TypeLattice.is_cstr(_rinf)
+                    or gimple_ctypes.TypeLattice.is_double(_rinf)
+                    or gimple_ctypes.TypeLattice.ends_in_star(_rinf)):
                 self.func_return_types[_rkey] = _rinf
             self.var_types.clear()
             _var_update(self, _saved_vt)
             self.current_func_name = _saved_fn
+            self._current_struct_name = _saved_sn
 
 
 def _gmp_refresh_signature_ctypes(self, stmts: list, imported_stmts: list) -> None:
@@ -23906,6 +23959,22 @@ def gen_module_impl(self, stmts: list):
     # the default and whose parameters actually changed).
     _gmp_infer_struct_method_return_types(self, all_structs_for_methods)
 
+    # Propagate base class method return types to subclasses so that calls
+    # to inherited methods (e.g. self._metavar_formatter() in a subclass)
+    # resolve to the correct return type during local variable type inference.
+    _struct_bases = getattr(self, '_struct_bases', {})
+    for _sub, _bases in _struct_bases.items():
+        for _base in _bases:
+            _base = _as_str(_base)
+            _sub = _as_str(_sub)
+            # Copy method return types from base to sub if sub doesn't have its own
+            for _key, _rt in list(self.func_return_types.items()):
+                if _key.startswith(_base + '_') and not _key.startswith(_sub + '_'):
+                    _method = _key[len(_base) + 1:]
+                    _sub_key = _sub + '_' + _method
+                    if _sub_key not in self.func_return_types:
+                        self.func_return_types[_sub_key] = _rt
+
     # Refresh Pass 2b-bis's precomputed per-overload signature ctypes for
     # methods whose parameters the pass above just resolved. Pass 2b-bis
     # runs BEFORE any inference exists, so its _mangled_signature_ctypes
@@ -23919,6 +23988,59 @@ def gen_module_impl(self, stmts: list):
     # Same AST-visible universe as the observation pass above — typedef
     # structs' baked externs must stay in sync with their entries.
     _gmp_refresh_signature_ctypes(self, stmts, imported_stmts)
+
+    # Second pass: re-run local variable type inference for struct methods
+    # now that base class method return types have been propagated to subclasses.
+    # This fixes local variable types in subclass methods that call inherited
+    # methods (e.g. self._metavar_formatter() in a HelpFormatter subclass).
+    for _s in all_structs_for_methods:
+        if not isinstance(_s, StructDef):
+            continue
+        _s = _as_structdef_node(_s)
+        for _m in _s.methods:
+            _m = _as_funcdef_node(_m)
+            _rkey = f"{_as_str(_s.name)}_{_as_str(_m.name)}"
+            if _rkey in self._selfhost_locked_param_types:
+                continue
+            # Re-infer local types for this method with updated func_return_types
+            _saved_vt = dict(self.var_types)
+            _saved_fn = self.current_func_name
+            _saved_sn = getattr(self, '_current_struct_name', None)
+            self.var_types.clear()
+            self.current_func_name = _rkey
+            self._current_struct_name = _as_str(_s.name)
+            _rpar = _m.params
+            for _ri in range(len(_rpar)):
+                _rpn = _as_str(_rpar[_ri][0])
+                _rpt = _rpar[_ri][1]
+                if _rpn.startswith('**'):
+                    _var_put(self, _rpn[2:], 'MojoDict *')
+                elif _rpn.startswith('*'):
+                    _var_put(self, _rpn[1:], 'MojoList *')
+                elif _ri == 0 and _rpn in ('self', 'cls'):
+                    _var_put(self, _rpn, f"{_as_str(_s.name)} *")
+                elif _ann_absent(_rpt):
+                    _mipt = self._inferred_param_types.get(_rkey)
+                    if _mipt and _rpn in _mipt:
+                        _var_put(self, _rpn, _mipt[_rpn])
+                    else:
+                        _var_put(self, _rpn, self._resolve_type(_rpt))
+                else:
+                    _var_put(self, _rpn, self._resolve_type(_rpt))
+            # Re-run the method body's local variable type inference
+            try:
+                from mojo.middle.resolve_shared import _infer_local_var_types
+                _inferred = _infer_local_var_types(self, _m)
+                for _vn, _vt in _inferred.items():
+                    if _vt and gimple_ctypes.TypeLattice.is_cstr(_vt):
+                        # Only update string locals that may have been int64_t before
+                        self._inferred_param_types.setdefault(_rkey, {})[_vn] = _vt
+            except Exception:
+                pass
+            self.var_types.clear()
+            _var_update(self, _saved_vt)
+            self.current_func_name = _saved_fn
+            self._current_struct_name = _saved_sn
 
     for s in all_functions:
         if _gmh_is_foreign_main(stmts, s):
@@ -29755,6 +29877,10 @@ def gen_module_impl(self, stmts: list):
     # ride the prototype section — the same reason the method prototypes
     # above are emitted here, ahead of `parts.extend(func_parts)`.
     _vdh = getattr(self, '_virt_dispatch_helpers', None) or {}
+    _boxed_word_types = {
+        'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+        'MojoTStrTemplate *', 'MojoExc *',
+    }
     for _vdn in sorted(_vdh):
         _vds = _vdh[_vdn]
         _vpt = _virt_refresh_param_ctypes(self, _vds)
@@ -29762,12 +29888,31 @@ def gen_module_impl(self, stmts: list):
         # from this exact list, so prototype and definition agree by
         # construction instead of by both re-reading tables at two moments.
         _vds['emitted_param_ctypes'] = _vpt
+        # Refresh the return type from func_return_types or _home_struct_method_sigs,
+        # because the cached _vds['ret'] may be the default int64_t from when the
+        # plan was created (before return-type inference ran).
+        _default_callee = _as_str(_vds.get('default_callee') or '')
+        _vret = _as_str(_vds.get('ret') or 'int64_t')
+        if _default_callee:
+            # First check func_return_types (for methods defined in this TU)
+            if _default_callee in self.func_return_types:
+                _vret = _as_str(self.func_return_types[_default_callee])
+            # Then check _home_struct_method_sigs (for imported methods)
+            elif hasattr(self, '_home_struct_method_sigs') and self._home_struct_method_sigs:
+                _hsig = self._home_struct_method_sigs.get(_default_callee)
+                if _hsig and 'ret' in _hsig:
+                    _vret = _as_str(_hsig['ret'])
+            _vds['ret'] = _vret
+        # For boxed word types, the prototype must also use int64_t to match
+        # the definition which casts through intptr_t.
+        if _vret in _boxed_word_types:
+            _vret = 'int64_t'
         _vps = []
         for _vi, _pt in enumerate(_vpt):
             if _vi:
                 _vps.append(', ')
             _vps.append(_pt + ' __' + ('self' if _vi == 0 else 'a' + str(_vi - 1)))
-        parts.append('static ' + _vds['ret'] + ' ' + _vdn + ' ('
+        parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
     if self.emit_struct_defs:

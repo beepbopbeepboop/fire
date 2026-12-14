@@ -4304,6 +4304,12 @@ def _prebound_local_ctypes(gen, body: list) -> dict:
                     _vt = gen._quick_type(_v)
                     if gimple_ctypes.TypeLattice.ends_in_star(_vt) and gimple_ctypes._base_ctype(_vt) in gen.struct_field_types:
                         cand = _vt
+                    # Also accept other runtime pointer types returned by calls,
+                    # e.g. MojoBoundMethod *, MojoGenerator *, MojoAsync *,
+                    # MojoList *, MojoDict *, MojoSet *, char *, MojoBytes *.
+                    # The struct-pointer check above only covers user structs.
+                    elif gimple_ctypes.TypeLattice.ends_in_star(_vt):
+                        cand = _vt
                     # `next(<generator>)` is a POINTER result that is not a
                     # struct -- `char *` for a string-yielding generator, and
                     # the struct-pointer test above can never see it. So

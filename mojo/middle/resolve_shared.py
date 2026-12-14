@@ -1005,6 +1005,14 @@ def _quick_type_raw(gen, node) -> str:
                 _crt = gen.func_return_types.get(f"{_cstruct}_{node.func.member}")
                 if _crt:
                     return _crt
+                # Method not found on current struct: check base classes for
+                # inherited methods.
+                _bases = gen._struct_bases.get(_cstruct, [])
+                for _base in _bases:
+                    _base = _as_str(_base)
+                    _base_rt = gen.func_return_types.get(f"{_base}_{node.func.member}")
+                    if _base_rt:
+                        return _base_rt
         if isinstance(_sot, str) and gimple_ctypes.TypeLattice.ends_in_star(_sot):
             _ssn = gimple_exprtypes._struct_name_of(_sot)
             if _ssn in gen.struct_field_types:
@@ -1034,6 +1042,16 @@ def _quick_type_raw(gen, node) -> str:
                     _srt = gen.func_return_types.get(f"{_ssn}_{_smeth}")
                     if _srt:
                         return _srt
+                # Method not found on this struct: check base classes for an
+                # inherited method. The inheritance chain is in
+                # gen._struct_bases (struct -> list of base structs).
+                # Walk the chain and return the first base that has the method.
+                _bases = gen._struct_bases.get(_ssn, [])
+                for _base in _bases:
+                    _base = _as_str(_base)
+                    _base_rt = gen.func_return_types.get(f"{_base}_{_smeth}")
+                    if _base_rt:
+                        return _base_rt
         _mr = _module_attr_call_return_type(gen, node)
         if _mr is not None:
             return _mr
@@ -1332,15 +1350,16 @@ def _quick_type_raw(gen, node) -> str:
         # member is a bound-method value, not a field" (see that
         # method's `_lower_bound_method_value` call site). See bugs/
         # COMPILE_FAIL_zipfile__path___init__.md.
+        #
+        # When a MemberExpr refers to a method (not a field) and is used
+        # as a VALUE (not called), it produces a MojoBoundMethod *.
+        # This happens in return statements like `return self.method`,
+        # assignments like `x = self.method`, or arguments like `foo(self.method)`.
+        # In all these cases, the MemberExpr is not wrapped in a CallExpr.
         if sn and (f"{sn}_{node.member}" in gen.func_return_types
                    or _sms_key(sn, node.member) in gen._struct_method_signatures):
-            candidates = gen._struct_method_signatures.get(_sms_key(sn, node.member))
-            overload_id = ''
-            if candidates and len(candidates) == 1:
-                overload_id = candidates[0].get('overload_id', '') or ''
-            mangled = gen._struct_method_csym(sn, node.member, overload_id)
-            return gen.func_return_types.get(
-                mangled, gen.func_return_types.get(f"{sn}_{node.member}", 'int64_t'))
+            # A bare MemberExpr for a method is a bound method value.
+            return 'MojoBoundMethod *'
         # pathlib.Path attribute reads on a path-shaped char* value —
         # `.name` is basename and `.parent` is dirname, both real char*
         # results (see _lower_MemberExpr's matching char*-receiver case).
