@@ -1,3 +1,5 @@
+SPLIT: FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1, FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part2, FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3
+
 # FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner)
 
 Part 2 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md (see its SPLIT line).
