@@ -29,8 +29,8 @@ vs the interpreter:
 - `match g: case v: print(v)` inside `f()` -- compiled `cap 0`.
 - Toplevel `print("mod", g)` -- compiled `mod False` (correct).
 
-Found while fixing `bugs/CODEGEN_match_bool_literal_subject_prints_int.md`
-(a match subject's bool evidence); the match capture is only one more
+Found while fixing the bool-literal-subject match repr bug (fixed
+2026-12-14, commit 8440cb229; a match subject's bool evidence); the match capture is only one more
 consumer of the same missing evidence -- the plain `print(g)` in a
 function is already wrong with no match involved, which is why this is
 its own doc and not part of that fix.

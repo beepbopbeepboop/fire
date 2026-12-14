@@ -34,8 +34,8 @@ row:
   `b = True; b = "hi"` -- compiled correctly (`v 5`, `v hi`).
 
 Pre-existing for every subject type, not introduced by the
-bool-literal capture fix (`bugs/CODEGEN_match_bool_literal_subject_
-prints_int.md`, fixed 2026-12-14): that fix kept the capture's
+bool-literal capture fix (the bool-literal-subject match repr bug,
+fixed 2026-12-14 in commit 8440cb229): that fix kept the capture's
 lowered declaration type and recorded bool evidence on the name, so
 the int-literal capture still fits a small int rebind (pinned there)
 but nothing here changed.
