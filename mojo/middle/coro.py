@@ -5187,6 +5187,17 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     # (`__aenter__`/`__aexit__` claimed as methods); its per-struct
     # registry (_ASYNC_CM_STRUCTS) is computed from the same fixpoint
     # and still gates at lowering time.
+    #
+    # One shape must NOT defer: a constructor call of a struct THIS module
+    # defines that carries no async `__aenter__`/`__aexit__` pair at all
+    # (`_struct_without_async_cm_pair`). The C++ backend's `_cpw_async_with`
+    # lookup needs both units exactly as this backend does, so no backend
+    # can claim the function -- deferring only trades the by-name refusal
+    # _async_with_check_struct_manager raises at lowering time for the
+    # generic module refusal carrying the C++ suffix. Admit it here and
+    # let that check refuse it by name. A struct that DOES define the
+    # async pair but that this backend's fixpoint left unclaimed (the
+    # contextlib shim shapes the arm above exists for) still defers.
     for s in _walk(fn):
         if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
             for _item in (s.items or []):
@@ -5199,7 +5210,8 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
                         return False
                 elif ('__aenter__' not in _ASYNC_METHOD_NAMES
                         or '__aexit__' not in _ASYNC_METHOD_NAMES):
-                    return False
+                    if not (_nm and _struct_without_async_cm_pair(_nm)):
+                        return False
     task_vars = _scan_task_vars(fn)
     # Scoped walk (nested defs pruned): an await inside a nested def is
     # judged by THAT def's own lowering (`_hoist_nested_async` re-runs
@@ -5266,6 +5278,27 @@ def _is_async_gen_manager(expr) -> bool:
     """`async with gen(args) as v` where `gen` is a compiled async generator."""
     return (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
             and expr.func.name in _ASYNC_GEN_FN_NAMES)
+
+
+def _struct_without_async_cm_pair(name) -> bool:
+    """True iff `name` is a struct DEFINED in the module being lowered
+    (`_MODULE_STMTS`) whose own methods carry no async `__aenter__`/
+    `__aexit__` pair -- the same own-methods test `_ASYNC_CM_STRUCTS` is
+    built from in `lower()`. A struct this module does not define (an
+    imported manager) answers False: its protocol units may still be
+    registered by the C++ backend's import passes, so an unknown manager
+    must not be refused stack-switch on this module's evidence alone."""
+    for _s in _MODULE_STMTS:
+        if not (isinstance(_s, N.StructDef)
+                and _cm_as_str(_s.name) == _cm_as_str(name)):
+            continue
+        _have = set()
+        for _m in (_s.methods or []):
+            if (isinstance(_m, N.FunctionDef)
+                    and getattr(_m, 'is_async', False)):
+                _have.add(_cm_as_str(_m.name))
+        return not ('__aenter__' in _have and '__aexit__' in _have)
+    return False
 
 
 def _async_with_check_struct_manager(expr) -> None:
