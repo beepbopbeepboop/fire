@@ -301,6 +301,29 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         gimple_ctypes._debug_note(f'CPython Lib/ detection failed for {importer_dir!r}', e)
     if _cpython_lib:
         search_dirs.append(_cpython_lib)
+    # A dylib-member module (`warnings`/`_py_warnings`/`argparse`/
+    # `_colorize`, `build_stdlib_dylib.CPYTHON_DYLIB_MODULES`) reached from
+    # a CLIENT compile whose importer sits nowhere near a CPython Lib:
+    # the walk above can only find a checkout's `Lib/` from inside that
+    # checkout, so a client in /tmp resolved `import warnings` to no
+    # source at all -- `_find_symbol_home_pair` then could not walk
+    # `warnings`' re-export to `_py_warnings`, and `warnings.simplefilter`
+    # fell to the module-not-compiled marker stub although the dylib
+    # defines it. Append the HOST Lib roots (the sysconfig anchor
+    # `build_stdlib_dylib._cpython_lib_roots` uses, plus checkout anchors)
+    # LAST, and only for a member name: any other module's resolution is
+    # unchanged, so a project's own `os.py` (or the compiler's own
+    # `import os`) can never be shadowed into inlining the host Lib.
+    # Inlining is still refused for a member by
+    # `_is_cpython_dylib_member_path` at the bare-import site; this only
+    # makes the member's SOURCE readable for home resolution.
+    try:
+        _host_roots = _dylib_member_host_roots(gen, module_name)
+    except Exception:
+        _host_roots = []
+    for _hr in _host_roots:
+        if _hr and _hr not in search_dirs:
+            search_dirs.append(_hr)
     mojo_paths = []
     _seen_dirs: list = []
     for d in search_dirs:
@@ -2062,6 +2085,57 @@ def _module_marker_attribute_reads(stmts: list) -> dict:
         _lst = out.setdefault(_as_str(_obj.name), [])
         _lst.append(_as_str(_n.member))
     return out
+
+
+def _dylib_member_host_roots(gen, module_name: str) -> list:
+    """The host CPython Lib roots to search for `module_name` when it is a
+    monolithic-dylib member (`build_stdlib_dylib.CPYTHON_DYLIB_MODULES`),
+    else an empty list. The membership tuple and the roots are computed
+    once per gen and cached on it (`_dylib_members_cache` /
+    `_dylib_host_roots_cache`, flat lists -- the self-host tuple trap
+    `_bare_import_bindings` documents), because `_module_candidate_paths`
+    asks per imported name and a live `import build_stdlib_dylib` per
+    ask is a filesystem-free sys.modules hit in the interpreted compiler
+    but a raise-and-catch per ask in the compiled one. Local imports
+    only, same discipline as `_is_cpython_dylib_member_path` below (this
+    runs inside the self-hosted compiler too)."""
+    _members = getattr(gen, '_dylib_members_cache', None)
+    if _members is None:
+        _members = []
+        try:
+            import build_stdlib_dylib as _bsdm_hr
+            for _mbr in _bsdm_hr.CPYTHON_DYLIB_MODULES:
+                _members.append(_as_str(_mbr))
+        except Exception:
+            pass
+        _roots = []
+        try:
+            import sysconfig as _sysconfig_hr
+            _std = _sysconfig_hr.get_path('stdlib')
+            if _std:
+                _roots.append(_as_str(_std))
+        except Exception:
+            pass
+        try:
+            import imports as _imp_hr
+            _sd = os.path.dirname(os.path.abspath(__file__))
+            for _anchor in (_sd, os.getcwd()):
+                _r = _imp_hr.cpython_lib_root(_anchor)
+                if _r and _as_str(_r) not in _roots:
+                    _roots.append(_as_str(_r))
+        except Exception:
+            pass
+        try:
+            gen._dylib_members_cache = _members
+            gen._dylib_host_roots_cache = _roots
+        except Exception:
+            pass
+        _roots_out = _roots
+    else:
+        _roots_out = getattr(gen, '_dylib_host_roots_cache', None) or []
+    if _as_str(module_name) not in _members:
+        return []
+    return list(_roots_out)
 
 
 def _is_cpython_dylib_member_path(mod: str, path: str) -> bool:

@@ -2083,21 +2083,28 @@ int64_t mojo_dc_construct_words(int64_t tag, int64_t n,
 }
 
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
- * each capitalized global cell in its `_<mod>_globals` struct at load
- * (classes chiefly -- `argparse.ArgumentParser`), under its full module
- * name and its last component. An importing TU whose mirror struct has
- * no field for the name reads the cell here instead of dispatching on
- * the bare module marker (0), which no dispatcher can answer. Lookup
- * tries the exact module name, then any dotted component of a
- * registered name (`collections` finds `std.collections.counter`'s
- * Counter cell); absent everywhere it answers 0 and the caller raises
- * the AttributeError CPython raises. Cells are word-sized in this
- * codegen's representation, so the read is a plain dereference. */
-typedef struct { const char *mod; const char *name; void **cell; } _ModGlobalReg;
+ * each word-sized global cell in its `_<mod>_globals` struct at load
+ * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
+ * since the warnings re-export slice, every non-double global, because a
+ * re-exporting module's `sys.modules` accessor delegates its from-imported
+ * VARIABLE names here: `warnings.filters` is `_py_warnings.filters`' cell),
+ * under its full module name and its last component. An importing TU
+ * whose mirror struct has no field for the name reads the cell here
+ * instead of dispatching on the bare module marker (0), which no
+ * dispatcher can answer. Lookup tries the exact module name, then any
+ * dotted component of a registered name (`collections` finds
+ * `std.collections.counter`'s Counter cell); absent everywhere get
+ * answers 0 and set answers 0, and the caller raises the AttributeError
+ * CPython raises. `width` is the cell's C width: 4 for a 32-bit `int`
+ * field (read sign-extended, written truncated -- a plain `void **`
+ * dereference would fold the following field's padding into the value),
+ * 8 for every word/pointer/int64 cell (the common case: a plain
+ * dereference). Double fields are never registered. */
+typedef struct { const char *mod; const char *name; void **cell; int width; } _ModGlobalReg;
 static _ModGlobalReg *_mod_global_tab;
 static int _n_mod_global, _cap_mod_global;
 
-void mojo_register_module_global(const char *mod, const char *name, void *cell)
+void mojo_register_module_global(const char *mod, const char *name, void *cell, int64_t width)
 {
     if (!mod || !name || !cell) return;
     if (_n_mod_global == _cap_mod_global) {
@@ -2108,7 +2115,19 @@ void mojo_register_module_global(const char *mod, const char *name, void *cell)
     _mod_global_tab[_n_mod_global].mod = mod;
     _mod_global_tab[_n_mod_global].name = name;
     _mod_global_tab[_n_mod_global].cell = (void **)cell;
+    _mod_global_tab[_n_mod_global].width = width == 4 ? 4 : 8;
     _n_mod_global++;
+}
+static int64_t _mod_global_cell_get(_ModGlobalReg *r)
+{
+    if (r->width == 4) return (int64_t)*(int *)r->cell;
+    return (int64_t)(intptr_t)*r->cell;
+}
+static int _mod_global_cell_set(_ModGlobalReg *r, int64_t v)
+{
+    if (r->width == 4) *(int *)r->cell = (int)v;
+    else *r->cell = (void *)(intptr_t)v;
+    return 1;
 }
 static int _mod_name_matches(const char *reg, const char *want)
 {
@@ -2127,11 +2146,23 @@ int64_t mojo_module_global_try_get(const char *mod, const char *name)
     for (int i = 0; i < _n_mod_global; i++)
         if (strcmp(_mod_global_tab[i].mod, mod) == 0
                 && strcmp(_mod_global_tab[i].name, name) == 0)
-            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
+            return _mod_global_cell_get(&_mod_global_tab[i]);
     for (int i = 0; i < _n_mod_global; i++)
         if (_mod_name_matches(_mod_global_tab[i].mod, mod)
                 && strcmp(_mod_global_tab[i].name, name) == 0)
-            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
+            return _mod_global_cell_get(&_mod_global_tab[i]);
+    return 0;
+}
+int64_t mojo_module_global_try_set(const char *mod, const char *name, int64_t v)
+{
+    for (int i = 0; i < _n_mod_global; i++)
+        if (strcmp(_mod_global_tab[i].mod, mod) == 0
+                && strcmp(_mod_global_tab[i].name, name) == 0)
+            return _mod_global_cell_set(&_mod_global_tab[i], v);
+    for (int i = 0; i < _n_mod_global; i++)
+        if (_mod_name_matches(_mod_global_tab[i].mod, mod)
+                && strcmp(_mod_global_tab[i].name, name) == 0)
+            return _mod_global_cell_set(&_mod_global_tab[i], v);
     return 0;
 }
 

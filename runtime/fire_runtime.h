@@ -991,8 +991,9 @@ int64_t mojo_struct_alloc_by_tag(int64_t tag);
  * positional/keyword arguments instead of calling the tag as a function
  * pointer. */
 void mojo_register_dc_construct(int64_t tag, void *fn);
-void mojo_register_module_global(const char *mod, const char *name, void *cell);
+void mojo_register_module_global(const char *mod, const char *name, void *cell, int64_t width);
 int64_t mojo_module_global_try_get(const char *mod, const char *name);
+int64_t mojo_module_global_try_set(const char *mod, const char *name, int64_t v);
 void mojo_struct_set_data_field(void *obj, void *dictv, int64_t word_offset);
 /* `==` between two words of unknown kind (see the definition). */
 int mojo_word_eq(int64_t a, int64_t b);
