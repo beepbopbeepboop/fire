@@ -372,3 +372,100 @@ Doc disposition on resume: delete this doc only if the Done-when passes on BOTH
 reference and self-hosted binaries AND no in-scope remainder remains (item 3's
 unknown-var `print` is in-scope; `funcs/28` full acceptance additionally needs
 parts 2/3/4 confirmed on the same binary). Otherwise append the next dated Status.
+
+## Status (2026-12-13, a20n89 resume round): written-kwargs method spreads landed; compiler/self-hosted verdicts blocked by master's stdlib-dylib
+
+Branch `work/a20n89-gir-selfhost-worklist-part2-pa`. Commits: `c32b6e8ef` (unpark
+move `bugs/xhard/` -> `bugs/hard/`, doc-only), `b3f861494` (the fix below; this
+Status is the next commit).
+
+Re-verification of the landed rounds on current master first: round 1
+(`903067cce` lineage) and round 2 (`07515d740`) are both on master — the tagged
+spread reads, runtime arity raises, `_expand_method_unknown_spread`,
+`mojo_raise_too_many_positional` and `_preserve_tagged_arg_vals` are all present.
+The Done-when test's reference half passes 6/6 here. Its compiler half is
+**baseline-red on master, exonerated by trivial repro**: every built exe
+(59/59 shapes, including a trivial `print("hi")`) exits 1 with empty stdout,
+crashing in the `libmojostdlib` initializer (`AttributeError:
+__dataclass_fields__` in the `_colorize` toplevel ctor, before main) — the same
+known-red master stdlib-dylib recorded by the part2-part4-part1 lane
+(`184e96369`; `stdlib-dylib` is DISABLED by its bug-doc switch). Rebuilding the
+dylib from this tree (both python3.15 and python3.14) reproduces the identical
+crash. So no compiled-exe verdict (reference-compiler or self-hosted) is
+obtainable on this master until that dylib lands; the compiler evidence below
+is generated-C inspection, and no probe verdict is claimed.
+
+Landed (`b3f861494`, `mojo/backend_gimple/emit_methods.py` only) — PARKED item
+2's remaining chosen-path-with-written-kwargs shape, measured BAD before in
+the emitted C (`calc.add3(*args, c=3)` bound the list pointer cast to int64_t
+as `a` and literal 0 for `b`/`c`, the keyword value never lowered — in BOTH
+the chosen-candidate branch and the ordinary path, whose consumer declines
+on `node.kwargs`):
+
+- New `_expand_method_spread_with_kwargs`: packs the written keywords into
+  one dict pair (`gen._pack_kwargs_dict` over `gen.lower_expr` values) and
+  presents it to `_expand_method_unknown_spread` as a synthesized `**`
+  spread — the CallExpr node is shimmed (`args` + one `UnaryOp('**', …)`,
+  `kwargs=[]`) for the call and restored after — so by-name supply,
+  multiple-values, missing-required (fixed consumer) and kwonly-after-`*args`
+  supply (vararg binder) are the consumer's own judgments, exactly as for a
+  literal `**{...}`. A fixed callee with no `**kwargs` slot additionally
+  gets the binder's leftover arm (pop known names on a copy, then
+  `mojo_raise_unexpected_keyword`), which the fixed consumer lacks.
+  Decline detection is identity against the shim pair list (the consumer
+  hands it back unchanged; the vararg binder returns None); on decline a
+  fixed callee falls back to the builder's by-name overlay reusing the
+  keyword pairs already lowered for the dict, and a vararg decline keeps
+  the lowered pairs untouched (pre-existing shape).
+- Wired into both loci: the chosen-candidate branch (replacing the
+  `not _cnode.kwargs` gate that kept written-kwargs spreads on the builder)
+  and the ordinary path (unknown-star arm, plus the elem/literal-spread arm
+  whose written keywords were likewise dropped). Ref-scalar convs and an
+  existing `**` spread still decline the shim, keeping today's paths.
+
+Measured on this tree (generated C via `compile_to_gimple(do_imports=False)`
+per shape, plus `fire.py run` reference): `add3(*args, c=3)` now emits slot
+reads with `mojo_dict_get_int` for `c`, a contains-check duplicate raise and
+missing-required raises; `add3(*args, z=1)` emits the guarded
+unexpected-keyword raise; `gfix(*args, b=9)` (kwonly after `*args`) reads `b`
+from the dict and pops it in the leftover arm; the tagged shape
+(`b=None, c=False`) reads through the dict_get family like the passing
+`**{"b": None}` twin. Plain no-kwargs spreads emit byte-identical shape to
+before (no dict traffic). `emit_methods.py` re-verified standalone
+(`compile_to_gimple(do_imports=False)`, 630k lines, no refusal markers, helper
+present).
+
+Verified: Done-when reference half PASS 6/6; family reference 58/59 shapes
+match CPython via `fire.py run` — the one failure (`method_super_spread`, a
+`super().m(*args)` interpreter shape) is baseline-identical on an unmodified
+master worktree (`TypeError: '_MojoSuper' object is not callable` in
+`myinterpreter.py` on both trees), not this change. Done-when compiler half:
+59/59 fail with the baseline-identical dylib-initializer crash above (empty
+stdout, rc=1, trivial program included) — the 7 new written-kwargs shapes are
+among them and cannot be exe-verified until the dylib lands; their compiler
+evidence is the emitted-C inspection recorded here.
+`MEMLIMIT_GB=8 python3 tools/suite.py stdlib` exits 0 (1 passed:
+`stdlib-syntax`, peak 4.5 GB; `stdlib-dylib` DISABLED by its doc switch, so
+no skip-count comparison).
+
+Still open (the doc is NOT deleted):
+
+1. **Self-hosted binary verdict** (PARKED item 1, unchanged): no binary built
+   this round (memslot at its 120 GB cap; the stdlib run queued behind 12
+   jobs). Integrator steps, exact order: (a) once master's stdlib-dylib is
+   green, build from the integrated tree with an ABSOLUTE out_dir,
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label
+   a20n89-gir-selfhost-worklist-part2-pa -- python3 tools/selfhost_probe.py
+   build <ABS dir>`; (b) smoke the binary on `print(1)`, plain
+   `calc.add3(*args)` and `calc.add3(*args, c=3)`; (c) run the Done-when
+   (`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part1.py`,
+   now 59 compiler shapes + 6 self-hosted PROGRAMS) and the part2/part3/part4
+   companions on the same binary, recording per-shape identical/different.
+2. **Compiler-half exe verdict** for the 7 new written-kwargs shapes (and the
+   previously-passing 52) once the dylib initializer crash is fixed upstream:
+   rerun the Done-when test; the emitted-C evidence above predicts passes.
+3. PARKED item 3 unchanged: `print(*args)` with an unknown-arity container
+   still prints the list (needs the runtime-loop emission in `_gen_print`);
+   `len(*"ab")` keeps the old path. Generator-method call loci remain
+   unmeasured (PARKED item 2 remainder).
+
