@@ -363,6 +363,15 @@ class _Scan:
                                          N.TupleLiteral, N.ListLiteral)):
             self._value(node.elements, True, False)
             return
+        if binding and isinstance(node, N.DictExpr):
+            # A mapping pattern `case {"k": v}:` (Lib/pdb.py's protocol
+            # dispatch): every name inside the pairs is a capture binding
+            # (a bare value, a class-pattern argument, a nested mapping),
+            # exactly as a class pattern's arguments are. Without this arm
+            # the binding flag dies at the `pairs` field and every capture
+            # read in the arm body reports as an unknown declaration.
+            self._value(node.pairs, True, False)
+            return
         if binding and isinstance(node, N.CallExpr):
             # `var (p, q) = ...` parses as a call target: its arguments are
             # the declared names, the callee is the `var` keyword.
