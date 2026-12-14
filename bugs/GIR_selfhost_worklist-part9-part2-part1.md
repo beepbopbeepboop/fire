@@ -222,3 +222,53 @@ A worker does not run that build (it exceeds the light-worker memory rule).
   run (still owed). On green, delete this doc and the ladder test's
   `UNREGISTERED` entry in the same commit and run the dangling-refs ratchet.
   Doc retained.
+- 2026-12-14 (quick-close round 5, branch
+  `work/a20n346-gir-selfhost-worklist-part9-pa`, base `184ec2302`):
+  reference halves re-verified fresh at base; the binary half is still
+  pending the fleet gb30 confirmation, which this round did not run.
+  Regression check first: the regressed-build doc's latest in-tree
+  Status is still the a20n304 round-1 entry (scan fix `b4c7e0669`,
+  landed `237042a19`, verified an ancestor of this base; per-module
+  refusal gone, pin/neighbours/`stdlib-syntax` green, fleet build
+  confirmation pending) -- it does not report fleet green on master,
+  so the gb30 precondition for this round is not met. The fleet
+  confirmation lane (branch `work/a20n320-codegen-selfhost-build-regressed`,
+  checked by branch log: still at `237042a19` with no confirming
+  commit, its worktree clean) still owns that confirmation, so a gb30
+  build here would duplicate that in-flight same-lineage build;
+  neither the ladder binary half nor the `chain` acceptance check was
+  run, and no sibling/CAS binary was used. (The older deleted blocker
+  doc's fix is `0df15425b`; it is not cited by path here.)
+  For the record, the still-unconfirmed regression's first diagnostic
+  verbatim (lane a20n296 measurement at base `828400795`, as filed in
+  that doc; not re-measured here because no build was run):
+
+  ```
+  # ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+  mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+  mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+  ```
+
+  A sibling gb30 build recorded red at base `e9a59a015` (lane a20n302,
+  branch `work/a20n302-gir-selfhost-worklist-part7-pa`, peak 19.4 GB)
+  also printed that same `full_arg_pairs` refusal first; that base does
+  not contain `237042a19`, so it is not evidence about this base.
+  Reference runs at base:
+  `test_gir_selfhost_worklist_part9_part2_ladder.Part9Part2Ladder.test_reference_ladder`
+  PASS (1 ran, OK; all five shapes exit 0 twice, `print(zzz)` exits 1 with
+  `use of unknown declaration 'zzz'`);
+  `test_gir_selfhost_worklist_part9_part2` plus
+  `test_gir_selfhost_worklist_part9_part1` PASS (10 ran, OK);
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/32_recursion_accumulator.py`
+  -> `1 programs: OK 1`, exit 0 (matches CPython). The full ladder test
+  with `SELFHOST_OUT` unset still FAILs only on its binary half naming
+  the unset variable, by design. No compiled-path code changed this
+  round, so no stdlib-syntax/test_gimple comparison is owed.
+  Remaining unchanged: a gcc-green fleet-form gb30 self-host build
+  from this tree is still owed (a20n320 confirmation lane); then
+  `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_part2_ladder`
+  expecting both halves green, the `chain digits:acc flatten:acc flatten:items sum_to:acc`
+  check identical, and the Acceptance `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`
+  run (still owed). On green, delete this doc and the ladder test's
+  `UNREGISTERED` entry in the same commit and run the dangling-refs ratchet.
+  Doc retained.
