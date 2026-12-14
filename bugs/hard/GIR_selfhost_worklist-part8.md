@@ -164,3 +164,65 @@ Unrelated observation, not pursued: a `fire.py build` link-mode binary of
 `params/30` aborted at startup on a missing stdlib dylib symbol
 (`_typing_Literal`, one stdlib module skipped in that build); the
 gimple-harness route above is clean.
+
+## Status (2026-12-14, a20n292 lane): reference regression since 8cb45b5f2 fixed; self-host probe still open
+
+Branch `work/a20n292-gir-selfhost-worklist-part8`, base `6ef918ee4`.
+The 2026-12-13 reference fix (`8cb45b5f2`) is an ancestor of HEAD, but the
+reference half was NOT green fresh today: `tools/pydiff.py` on
+`params/30_kwargs_dict_collect.py` reported WRONG -- the last call,
+`configure("g", *[9, 8], **{"x": 1})`, printed `verbose True` for the
+`False` keyword-only default (every other line, including `extra 1 (8,)`,
+matched CPython; `params/31` was OK). Bisected in a baseline temp worktree:
+OK 2/2 at `8cb45b5f2`, OK at `2588d63f3^`, WRONG at `2588d63f3` (a20n92,
+which admitted the kwonly-after-pack shape to `_try_lower_call_with_dict_spreads`).
+
+Root cause, measured in generated code for `configure("g", **{"x": 1})`:
+the binder bound `verbose` through `mojo_dict_pop_tagged` (already the
+tagged word: hit answered boxed by kind, miss answered the binder's boxed
+default), but `_pop_spread_param` never marked that temp tagged, so
+`_box_param_call_args`' omitted-argument arm boxed it a second time by the
+default node -- `_t29 = mojo_box_from_bool(_t25)` over the pop result --
+and a box is nonzero, hence `True`. The same double-box broke the sibling
+pin's `dict_spread_false` case (a `False` supplied by the dict).
+
+Fix landed (`mojo/backend_gimple/emit_calls.py`): `_pop_spread_param`'s
+tagged arm now calls `gen._word_mark_tagged(_val)` on the pop result, the
+same guard `_kwonly_slot_from_dict_or_default` uses for its slot. The
+other two `_pop_spread_param` callers pass `tagged=False` and are untouched.
+Pin extended: `test_gir_part8_vararg_slot_empty_pack.py` gains
+`star_and_dict_spread_kwonly_default` (params/30's `g` call verbatim) and
+`dict_spread_false_hit`; 7/7 cases pass. Siblings green fresh:
+`test_gir_selfhost_worklist_part8_part2.py` (4 cases, was 1 FAIL before
+the fix), `test_gir_selfhost_worklist_part8_part3.py` (PASS),
+`test_gir_spread_fixed_default_star_extra.py` (10 cases). Pydiff fresh:
+`params/30` + `params/31` = `2 programs: OK 2`, exit 0.
+
+Compiled-path verification for the fix above (this lane): the a20n92 pin
+`test_gir_selfhost_worklist_part2_part4.py` prints reference 6/6 and
+compiler 49/49 PASS (fails only on unset `SELFHOST_OUT`, by design);
+`test_dict_spread_tagged_default.py` 24/24 engine outputs agree;
+`python3 tools/suite.py stdlib-syntax` exit 0 (peak 4.4 GB, the registry's
+measured class); `python3 tools/suite.py gimple` 498 passed / 1 failed --
+the sole failure, `dict_subclass_method_override_wins_over_delegation`
+(gcc implicit declaration of `Sub_keys`), reproduces byte-identically in a
+baseline temp worktree at `6ef918ee4` and is annotated by the suite itself
+as previously seen (`bugs/gate-gimple-lint.md`); it is not from this fix.
+
+What remains (why this doc stays): the Done-when test
+`test_gir_selfhost_worklist_part8.py` still needs a self-hosted binary
+built from this tree and its probe verdict `identical` for `params/30`;
+with `SELFHOST_OUT` unset it fails by design (exit 1, re-verified today).
+The one gb30 build attempt this round
+(`tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <dir>`)
+was never admitted: after 55 minutes queued its log held only
+`memslot: a20n292-selfhost-build wants 30.0 GB; 84.0 of 96.0 in use, 4 ahead in line; system used 62.2 GB (cap 120.0): waiting`,
+so the lane terminated its own wrapper tree by exact pid (bash + memslot,
+identified by a `ps` tree walk) and no binary was produced; no probe ran
+and none is `identical`. A sibling/CAS binary is never proof, and the
+known fleet blocker `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+(implicit-declaration family) remains the expected build wall once
+admitted. Next round: once that blocker lands, build once under a gb30
+memslot, run the Done-when test with `SELFHOST_OUT` set; on `identical`,
+delete this doc with `python3 tools/dangling_doc_refs.py --ratchet` clean
+in the same commit.
