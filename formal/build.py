@@ -1601,6 +1601,43 @@ def _proof_code_slice(code: bytes, info: dict, binary: bytes, fmt: str) -> bytes
     return bytes(binary[fileoff:fileoff + len(code)])
 
 
+def _elf_runpath_dirs(dylibs) -> list:
+    """The `DT_RUNPATH` directories an ELF image needs for `dylibs`, in order.
+
+    The ELF counterpart of `macho_linker.rpath_entries`, minus its `/usr/lib`
+    entry (the ELF loader's system search already covers the C library, and
+    `libc.so.6` is never an entry here — it is added by `elf.elf_needed`, not
+    carried on this line). A formal library's install name is
+    `@rpath/<basename>`, which names no directory, so the file's real location
+    is read from the manifest entry's `path` — the CAS directory for the
+    runtime, the imports cache for a module — falling back to the directory
+    of an absolute install name, exactly as the Mach-O rule does. A library
+    known only by a bare `@rpath/<name>` contributes nothing: inventing a
+    directory would name a place the file is not, which is the failure this
+    exists to prevent, not a search path. Duplicate directories collapse to
+    one entry.
+
+    Without this the ELF image builds, audits clean and carries the right
+    `DT_NEEDED`, then dies in `ld.so` at launch — "cannot open shared object
+    file" for a library sitting in the CAS — because a bare soname is only
+    half an instruction. The Mach-O image has carried the equivalent
+    `LC_RPATH` since `rpath_entries` landed; the ELF branch threw the path
+    away with `os.path.basename(d["install_name"])` and wrote no search path
+    at all.
+    """
+    out = []
+    for d in dylibs or []:
+        if isinstance(d, dict):
+            loc = d.get("path") or d.get("install_name") or ""
+        else:
+            loc = d or ""
+        if loc and os.path.isabs(loc):
+            directory = os.path.dirname(os.path.abspath(loc))
+            if directory and directory not in out:
+                out.append(directory)
+    return out
+
+
 def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                       dylibs: list = None, comptime_hook=None,
                       structs: list = None, source_path: str = None,
@@ -1674,6 +1711,14 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         # `_audit_link_line_containers` above answers, four bytes of magic from
         # each file.
         elf_deps = [os.path.basename(d["install_name"]) for d in dylibs]
+        # Where those files live, written as DT_RUNPATH: the basename above
+        # is what the loader is told to open, and none of these libraries is
+        # in a system directory (the runtime is in the CAS), so without the
+        # search path the image dies in ld.so at launch. One list, handed to
+        # both `compute_got_addrs` and `build_elf` — the `.got` addresses the
+        # call sites are patched against are computed from the same layout
+        # the image is built with, runpaths included.
+        elf_runpaths = _elf_runpath_dirs(dylibs)
         needed = elf.elf_needed(elf_deps, True)
         codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                 comptime_hook, dylib_exports, import_aliases,
@@ -1688,7 +1733,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         if external_syms:
             got = elf.compute_got_addrs(len(code), external_syms,
                                          vaddr=info["base_addr"],
-                                         needed=needed)
+                                         needed=needed,
+                                         runpaths=elf_runpaths)
             codegen.asm.resolve_extern(got)
             code = bytes(codegen.asm.sections["text"])
         unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
@@ -1703,7 +1749,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                                vaddr=info["base_addr"],
                                external_syms=external_syms,
                                deps=needed,
-                               globals_image=globals_image(fmt))
+                               globals_image=globals_image(fmt),
+                               runpaths=elf_runpaths)
         return code, info, external_syms, binary, runtime_calls, runtime_libs
 
     # The extern entry offset depends on the linked dylibs: each adds a load
@@ -23609,7 +23656,8 @@ def _namespace_library(output: str, install_name: str, arch: str,
             b"", elf.DYLIB_BASE, [], os.path.basename(output),
             external_syms=None,
             deps=[os.path.basename(name) for name in dep_install],
-            namespace=True)
+            namespace=True,
+            runpaths=_elf_runpath_dirs(linked))
     else:
         binary = build_macho_dylib(b"", TEXT_BASE + dylib_code_offset(
             install_name, False, dep_install), [], install_name, arch=arch,
@@ -24519,12 +24567,18 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                                   module_prefixes))
         if not exports:
             raise FormalBuildError("formal dylib has no public functions")
+        # The same DT_RUNPATH threading as the executable branch, from the
+        # same `linked` facts: a library's own dependencies are in the CAS /
+        # imports cache, not in a system directory, and the loader searching
+        # for them needs the directories written into this object.
+        elf_runpaths = _elf_runpath_dirs(linked)
         if external_syms:
             got = elf.compute_got_addrs(
                 len(code), external_syms, vaddr=elf.DYLIB_BASE,
                 soname=elf_soname, exports=exports,
                 needed=elf.elf_needed(elf_deps, True),
-                has_init_array=has_mod_init)
+                has_init_array=has_mod_init,
+                runpaths=elf_runpaths)
             codegen.asm.resolve_extern(got)
             code = bytes(codegen.asm.sections["text"])
         binary = elf.build_elf_dylib(
@@ -24532,7 +24586,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             external_syms=external_syms,
             deps=elf.elf_needed(elf_deps, bool(external_syms)),
             globals_image=globals_image(fmt),
-            mod_init_addrs=mod_init_addrs)
+            mod_init_addrs=mod_init_addrs,
+            runpaths=elf_runpaths)
         # The same ONE publish the Mach-O branch uses, and for the same reason:
         # write-then-chmod is not atomic, and this path is a shared artifact a
         # reader loads. It looks redundant here because ELF carries no code

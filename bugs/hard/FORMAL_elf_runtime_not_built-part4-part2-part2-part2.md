@@ -58,7 +58,7 @@ the worktree was clean at park time, so there is no checkpoint commit):
 
 - Read `CLAUDE.md`, this doc, the parent `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md`,
   part1 (`bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`), the exit-status pin doc
-  (`bugs/FORMAL_elf_runtime_not_built-part4-part2-part1.md`), the build-and-bind doc and
+  (since deleted with its fix, commit `549142359`), the build-and-bind doc and
   `test_formal_elf_runtime_bind.py`.
 - Established the host is darwin/arm64 with NO Linux execution avenue: no docker/podman/colima/lima/
   qemu binaries, no `~/.lima`, no Docker container dir (rechecked). Per this doc's Done-when, a darwin
@@ -84,9 +84,9 @@ skipping its doc-only commits (see remaining items):
   1. `2229b73b5` x86-64 ELF startup stub exits via `exit(main's value)` (`_emit_call_exit`)
      instead of `ret` (ret pops argc as a return address on Linux), plus new
      `test_formal_elf_exit_status.py` (10/10 there), deletes the exit-status pin doc
-     `bugs/FORMAL_elf_runtime_not_built-part4-part2-part1.md`, adds
-     `bugs/FORMAL_elf_arm64_entry_returns_to_kernel.md` (arm64 half, separate open bug), deletes
-     `bugs/LAND-formal-elf-runtime-not-built-pa-2.md` (still present on master), edits the parent
+     the then-root exit-status pin doc (its fix is `549142359` on current master), adds an
+     arm64 entry-returns-to-kernel doc (arm64 half, separate open bug), deletes a LAND decision
+     doc for this bug (since deleted), edits the parent
      part2 doc's dependency line, regenerates `bugs/OPEN_WORK.md` (expect conflict/staleness vs
      master — resolve by regenerating with `python3 tools/formal_doc_index.py --write` on the
      current tree, never by taking the lane's index wholesale).
@@ -104,13 +104,13 @@ skipping its doc-only commits (see remaining items):
      cannot oracle it (rejects `mojo_strlen`, exit 1; discards `main()`'s return, exits 0) — that
      deviation from the literal Acceptance wording is documented in the harness docstring and must
      be carried into this doc's Status on resume. NOTE: this commit's doc hunks target the OLD root
-     paths (`bugs/FORMAL_...-part2-part2-part2.md`, which master has since moved to `bugs/mid/` and
+     paths (this doc's old root path, which master has since moved under `bugs/hard/` and
      this park moved to `bugs/xhard/`); resolve doc hunks manually, do not let cherry-pick recreate
      the root path.
   5. `d3cbe53a0` `formal/elf.py` module-docstring update for the loadable layout (cosmetic, last).
   SKIP lane B doc-only commits `a10a339dc`, `f73e1a11d`, `9b47f6657` (status entries superseded by a
   fresh dated Status here) and `6cfad67da` (a DIFFERENT bug's doc:
-  `bugs/FORMAL_runtime_x86_64_half_by_value_param.md` — not on master, out of scope for this round).
+  a doc for a different bug (the x86_64 half-by-value parameter) — not on master, out of scope).
 - Lane A `work/a20-formal-elf-runtime-not-built-part4` tip `f81669566` is an independent, INFERIOR
   duplicate (PT_INTERP/DT_RUNPATH + literal-only harness on base `cf4aa5a36`; lacks the exit-stub fix
   and PT_LOAD congruence). Do not cherry-pick it if lane B lands; integrator should dedupe/ADAPT
@@ -128,9 +128,9 @@ Remaining items, in order, on resume:
 2. If the image is refused at exec on Linux: next suspect is the segment table (`readelf -l` on the
    produced image), not codegen; if it exits with a wrong value, fix `formal/build.py`/`formal/elf.py`
    (or the x86-64 stub in `formal/x86_64_codegen.py`) and NEVER change the oracle to match a wrong
-   image. The arm64 exit-stub half is the separate filed doc
-   `FORMAL_elf_arm64_entry_returns_to_kernel.md` (added by `2229b73b5`); a Linux arm64 host would hit
-   it — target x86_64.
+   image. The arm64 exit-stub half is a separate filed doc on the lane-B branch (added by
+   `2229b73b5`, not on master — see the Status below); a Linux arm64 host would hit it —
+   target x86_64.
 3. On darwin after cherry-picks, re-measure (expected from lane B's records, treat as claims to
    re-verify, not facts): `test_formal_elf_exit_status.py` 10/10,
    `test_formal_elf_needed_roundtrip.py` 49/49, `test_formal_elf_runtime_run.py` 10/10 with execution
@@ -146,3 +146,63 @@ blocker for FULL; (b) lane A/lane B duplication needs integrator dedupe; (c) bas
 `test_formal_elf_runtime_bind.py` unverified (cancelled by server restart, see above); (d) commits on
 this branch at park time: NONE beyond master `b9bd9d3c7` except the park commits themselves (doc move
 + this section) — no source/test changes were made or left uncommitted by this respin.
+
+## Status (2026-12-13, xhard resume): lane-B consolidation landed; verdict PARTIAL (Linux execution unrun)
+
+Branch `work/a20n71-formal-elf-runtime-not-built-p`. Unparked to `bugs/hard/` (`f27e9f7cd`, move only).
+
+### Landed this round
+
+- Lane-B cherry-picks onto current master, per the PARKED plan:
+  `adea014fe` -> `6f3f0f0af` (PT_INTERP + DT_RUNPATH in `formal/elf.py`/`formal/build.py`, roundtrip
+  pins, harness v1; applied cleanly, `build.py` auto-merged and reviewed);
+  `21237f2a2` -> `612a70bd3` (congruent PT_LOADs); `78065ee86` -> `e78b63a2a` (THIS part: table-driven
+  `CASES` with the computed `scale` case; its doc hunks resolved manually — the lane's root-path copy
+  of this doc dropped, the part-1 doc's status hunk kept with the landing hash corrected);
+  `d3cbe53a0` -> `cf71ff758` (elf.py module docstring).
+- `2229b73b5` deliberately SKIPPED (superseded): master already carries the evolved form
+  (`549142359`, stub exits via `exit_group` fed from the return register, pinned by the larger
+  `test_formal_elf_exit_status.py`). Note the PARKED section's arm64 companion doc exists only on
+  the lane-B branch, not on master; target x86_64 first, file the arm64 half separately if an
+  arm64 Linux host is ever used.
+- `182972f06`: the cherry-picked harness's stub-exit pin (an `exit` extern call below
+  `func_offset`, lane-B era) read 8/10 on current master because the stub now leaves via the
+  `exit_group` syscall. The pin now decodes the exit tail from the `compile_formal` result (ends
+  in `syscall`, RAX loaded with 231, no `ret` in the tail) — same cases, same check count, aligned
+  to the convention `test_formal_elf_exit_status.py` pins in full. The bare `_make_codegen` seam
+  cannot be used for these programs (it refuses `mojo_strlen` without the linked library).
+- Suite registration beside its ELF siblings: `formal-elf-runtime-run` (`tiny`, `check` bucket,
+  measured row 0.1 GB) in `tools/suite.py`.
+
+### Measured this round (darwin/arm64 host; no Linux avenue rechecked — no docker/podman/colima/
+lima/qemu binaries, no `~/.lima`)
+
+- `test_formal_elf_runtime_run.py` (the doc's named test): pre-alignment 8/10 under
+  `tools/memslot.py --gb 8 --label formal-elf-run` (the superseded stub pin, both cases);
+  post-alignment 10/10 direct (execution half SKIP, as designed) and PASS as the registered
+  suite job `formal-elf-runtime-run` (peak 0.1 GB). A darwin pass is NOT the Done-when.
+- Neighbours from PARKED item 3, all re-measured: `test_formal_elf_needed_roundtrip.py` 49/49;
+  `test_formal_elf_exit_status.py` 47/47; `test_formal_elf_runtime_bind.py` SKIP 0/0 exit 0 (the
+  park-time cancelled baseline is now verified); `test_formal_runtime_manifest_elf.py` 8/8;
+  `test_formal_x86_64_call_tree.py` 14/14.
+- Scope of the diff vs base: `formal/elf.py`, `formal/build.py`, the three ELF test files,
+  `tools/suite.py`, docs — no compiled-path files, so no stdlib compile was owed/run.
+  Registry honesty for the new registration is covered by the registered job's own PASS through
+  the suite runner; the `suite-self-test` job itself is DISABLED by its bug doc's switch, and a
+  direct `test_suite.py` run was stopped by hand after 15 minutes queued in memslot sweeps
+  (55 GB admissions at ~105 GB system used) — no verdict either way, and none is claimed.
+
+### Remaining (exact, integrator/Linux side)
+
+1. On a Linux x86_64 host: `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3
+   test_formal_elf_runtime_run.py` (or the registered `formal-elf-runtime-run` suite job). It
+   must exit 0 with its printed `N/N checks passed` including the execution checks (both cases:
+   loader does not fail, exit status equals the Python twin's printed value — 5 literal, 11
+   computed). ONLY then: delete this doc in the same commit, fix citations, run
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean, and
+   `python3 tools/formal_doc_index.py --write` if this doc is in the formal index.
+2. If the image is refused at exec: suspect the segment table (`readelf -l` on the produced
+   image) first, then `formal/elf.py::_layout`/`_assemble`; if it exits wrong, fix
+   `formal/build.py`/`formal/elf.py` or the x86-64 stub in `formal/x86_64_codegen.py` — never
+   change the oracle to match a wrong image.
+3. Lane A remains an unmerged inferior duplicate; integrator dedupe only — do not merge both.
