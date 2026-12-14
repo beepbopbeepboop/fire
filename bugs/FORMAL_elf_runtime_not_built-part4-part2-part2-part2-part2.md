@@ -268,7 +268,9 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   (binutils `ld/lexsup.c` `ld_options[]`: `u` and `Ur` only; an unknown
   option is `fatal`), and lld's ELF driver has only `-u`. The measured
   argv, the source evidence, the exact fix and the pin that must be added
-  are in `bugs/FORMAL_elf_dylink_darwin_only_undefined_flag.md`, filed
+  are in the Darwin-only-`-U` filing (doc since deleted; its fix landed as
+  `aa4223885`, pin `test_force_undefined_follows_the_linker` in
+  `test_formal_elf_dylink_command.py`), filed
   rather than edited because `build_stdlib_dylib.py` and the umbrella
   (`bugs/hard/FORMAL_elf_runtime_not_built.md`) are held by the live
   external claim `a20n195-formal-elf-runtime-not-built`
@@ -280,9 +282,9 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   now also excluded by the pin above: the file the harness produces is one
   the kernel will load.
 - Exact next steps, in order (Linux x86_64 only; do not target arm64):
-  1. Fix the Stage-A link flag per
-     `bugs/FORMAL_elf_dylink_darwin_only_undefined_flag.md` (its owner's
-     lane) and land its pin in `test_formal_elf_dylink_command.py`.
+  1. Fix the Stage-A link flag per the Darwin-only-`-U` filing (DONE on
+     master as `aa4223885`, its doc deleted with the fix) and its pin landed
+     in `test_formal_elf_dylink_command.py`.
   2. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
      -> `5/5`; that is part4-part1-part3-part3's leaf, not this one.
   3. `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
@@ -296,4 +298,94 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   4. Case A green, or case B after its own fix passes a re-run: delete this
      doc in that same commit with the cascade already written above (ratchet
      clean, `formal_doc_index.py --write` if a deleted doc is indexed).
+- 2026-12-14 (branch `work/a20n263-land-elf-dylink-undefined-flag`; the
+  carried pin + filing adapt-landed and step 1 above LANDED
+  host-independently in this commit, doc stays open): the exec-refusal pin
+  landed as `874d781f0` and the filing above (with this entry) as
+  `171632ddc`, both adapted from
+  `work/bug-formal-elf-runtime-not-built-part4-p-6` (`82674c33c` /
+  `6c82988c5`) onto current master, `bugs/OPEN_WORK.md` regenerated with
+  `tools/formal_doc_index.py --write` rather than blind-picked. The Stage-A
+  flag fix then lands in this commit: `_dylink` emits `-Wl,-U,<sym>` only on
+  Darwin/ld64 and `-Wl,--undefined=<sym>` elsewhere, pinned by
+  `test_formal_elf_dylink_command.py::test_force_undefined_follows_the_linker`
+  (Linux exact argv with no `-U`-shaped token; Darwin keeps `-Wl,-U,malloc`
+  exactly once). Measured this round under `tools/memslot.py --gb 8`, all
+  exit 0: `test_formal_elf_dylink_command.py` `38/38`;
+  `test_formal_elf_needed_roundtrip.py` `142/142`;
+  `test_formal_elf_runtime_run.py` execution-half SKIP then `11/11`
+  host-independent; `test_formal_elf_runtime_bind.py` SKIP then `0/0`.
+- Verdict and next steps, updated: step 1 above is done at the argv seam
+  (its Linux-link verification is the `-U` doc's sole remainder, kept open
+  there). This contingency is still neither ACTIVATED (no exec-refusal
+  evidence exists) nor VOID (void needs part1's green Linux run). Exact
+  next steps are now steps 2-3 above, unchanged and Linux x86_64 only:
+  bind `5/5`, then the run command with no SKIP line and the `computed:`
+  checks passing; then case A/B/C exactly as written above.
 
+- 2026-12-14 (branch `work/bug-formal-elf-runtime-not-built-part4-p-8`,
+  continuation round; pre/post re-measurement of the branch's un-landed
+  fix + landing hygiene; doc stays open): this round landed no new code
+  behaviour — it made the branch's EXISTING fix landable and re-measured
+  it, then swept the execution path for anything further to fix.
+- The branch's un-landed contribution is unchanged: `7f47cbe5c` (the
+  x86-64 startup stub calls `main` on a 16-byte aligned stack, both
+  containers) plus its pin
+  `test_formal_elf_exit_status.py::test_x86_stub_stack_discipline`.
+  Re-measured THIS round on the current tree under `tools/memslot.py --gb 8`,
+  all exit 0: pre-fix (the codegen hunk of `7f47cbe5c` applied in reverse,
+  the fix restored by re-applying the saved patch — no stash, no checkout)
+  `test_formal_elf_exit_status.py` `53/55` with exactly the two alignment
+  checks red — ELF `call main` at `0x8e` residue 8, Mach-O `getrlimit` at
+  `0x28` residue 8; post-fix `55/55`. Neighbours:
+  `test_formal_elf_needed_roundtrip.py` `142/142`;
+  `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+  host-independent (this branch still carries the pre-exec_budget harness;
+  master's CPU-bounded version lands independently and is not this branch's
+  to re-do).
+- LANDED this round (hygiene — without these the landing resurrects a
+  deleted doc and conflicts on two files):
+  * The Darwin-only-`-U` filing (the Linux arm of `_dylink` feeding GNU ld
+    a Darwin-only `-U`; doc deleted on master with its fix `aa4223885`,
+    deletion `db21ffb8a`) is DELETED from this branch too: master already
+    carries the fix and no longer carries the doc, and the branch still
+    carrying it would resurrect a deleted doc at landing (the merge-base has
+    no such file, so the merge takes the branch's copy). The stale citation
+    in the p-6 entry below is superseded by master's adapted citation, kept
+    verbatim in this reconciliation.
+  * `bugs/OPEN_WORK.md` restored to the merge-base (`614b88c68`) version:
+    it is a generated index the landing index regenerates (this doc's own
+    rule); the branch's `6c82988c5` regen named the now-deleted `-U` doc
+    and would conflict with master's later regens.
+  * This doc reconciled with master's version — both Status sets kept (the
+    p-6 entry as adapted on master, the a20n263 landing entry, this
+    branch's p-8 entry above, and this entry) — so the landing is an append
+    onto master's Status, not a both-sides-appended conflict.
+- Root-cause sweep of the Linux execution path, host-independent, found
+  NOTHING further to fix this round: `RLIMIT_STACK = 3` re-verified on THIS
+  Darwin host (current SDK `sys/resource.h` agrees with Linux; a live
+  `getrlimit(3)` returned the 8 MiB stack limit), so `model.RLIMIT_STACK`
+  is right for both containers; the exec bit is set on every host by
+  `_publish_signed_image` (`os.chmod 0o755`); the ELF exit tail's order
+  (byte-mask, park RBX, `fflush(NULL)` at residue 0, `exit_group`) re-audited
+  against the stub fix; the GOT/`R_X86_64_GLOB_DAT`/`.rela.dyn` path and the
+  segment table stay covered by the pins above (the kernel-refusal pin is on
+  master). The remaining Linux-path risk lives in lanes this doc does not
+  own: the real Stage-A dylib build/bind is part4-part1-part3-part3's leaf
+  (claimed), the run verdict is part1's leaf (claimed).
+- Verdict unchanged: still neither ACTIVATED (no exec-refusal evidence
+  exists anywhere) nor VOID (void needs part1's green Linux run). Doc stays
+  open; sole remainder unchanged: a Linux x86_64 runner.
+- Exact next steps (Linux x86_64 only; do not target arm64):
+  1. Land this branch's `7f47cbe5c` (stub fix + pin) — measured green above,
+     touching no region master changed since the merge-base.
+  2. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+     -> `5/5` (part4-part1-part3-part3's leaf, not this one).
+  3. `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
+     -> exit 0, no execution-half SKIP line, the `computed:` checks counted
+     and passing. Case A (green): delete this doc in that commit with the
+     cascade written above. Case B (exec refusal): the segment table is
+     already excluded by the kernel-refusal pin — check the PT_INTERP path
+     (`ls -l /lib64/ld-linux-x86-64.so.2`) and `libc.so.6` availability (a
+     musl host provides neither), paste `readelf -l` into this Status.
+     Case C (wrong exit value): part3's case; record in part1's Status.
