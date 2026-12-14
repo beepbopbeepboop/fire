@@ -7611,11 +7611,19 @@ def _step_rhs_generic(idx: int):
         _EA = f"(arm64_reg_or_sp {_RN} s)"
 
         def _ext_rhs(_b, _op, _trunc, _flags):
-            _v = f"({_EA} {_op} {_b})" + (" &&& 0xffffffff" if _trunc else "")
+            # The truncation must sit INSIDE the value's own parens:
+            # `(a + b) &&& 0xffffffff` appended after the closing paren
+            # binds to the whole `arm64_set_reg ...` application on the
+            # else branch (application binds tighter than `&&&`), which
+            # masks an `Arm64State`, not the result word.  Spell it as
+            # `_step_rhs` does: `((a + b) &&& 0xffffffff)`.
+            def _trunc_v(_e):
+                return f"(({_e}) &&& 0xffffffff)" if _trunc else f"({_e})"
+            _v = _trunc_v(f"{_EA} {_op} {_b}")
             if _flags is None:
                 return (f"(if {_RD} = 31 then some {{ s with sp := {_v} }} "
                         f"else some (arm64_set_reg {_RD} s {_v}))")
-            _d = f"({_EA} - {_b})" + (" &&& 0xffffffff" if _trunc else "")
+            _d = _trunc_v(f"{_EA} - {_b}")
             return (f"some {{ (arm64_set_reg {_RD} s {_d}) with "
                     f"nzcv := {_flags} {_EA} {_b} }}")
 
@@ -7783,7 +7791,10 @@ _WORK_STEP = [
     # The extended-register class (86-103), APPENDED with their arms in
     # lib/ProofLibSteps8.lean.  Rows 89-94 and 98-103 carry the imm3 <= 4
     # guard as the lemma's `himm` hypothesis; the run-cert closer discharges
-    # it with `(by decide)` (see `_EXT_GUARDED_ROWS`).  The UXTX rows
+    # it with `(by decide)` (see `_EXT_GUARDED_ROWS`).  The unsigned rows
+    # (89-91, 98-100) carry a second hypothesis, `huxtx`, excluding the
+    # same-op UXTX predecessor their mask overlaps at option=011, likewise
+    # discharged by `(by decide)`.  The UXTX rows
     # (86-88, 95-97) are unguarded, exactly as their model branches are.
     (86, "work_step_add_ext_uxtx", [(0xffe0e000, 0x8b206000)]),
     (87, "work_step_sub_ext_uxtx", [(0xffe0e000, 0xcb206000)]),
@@ -19992,8 +20003,17 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
             # 98-103) take the imm3 <= 4 guard as a hypothesis; on the
             # literal word `by decide` discharges it, and a word whose
             # imm3 > 4 never reaches here (`_step_branch_index` does not
-            # claim it).
+            # claim it).  The UNSIGNED lemmas (89-91, 98-100) take a second
+            # hypothesis, `huxtx`: their mask (bit 15 clear, option bits
+            # 13-14 free) also matches option=011 words, which the model
+            # claims at the same-op UXTX branch (86-88/95-97) BEFORE
+            # reaching them -- as measured by Lean (a bv_decide
+            # counterexample at opt=3, imm3=7), the lemma is false without
+            # it.  On the literal word `by decide` discharges it too (a
+            # word reaching here has option != 011 by branch order).
             _himm = " (by decide)" if idx in _EXT_GUARDED_ROWS else ""
+            if idx in _EXT_UNSIGNED_ROWS:
+                _himm += " (by decide)"
             _exact = f"{lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw{_himm}"
             _closer = (f"simpa [h] using ({_exact})" if _pc_dependent else
                        f"first | exact {_exact} | "
