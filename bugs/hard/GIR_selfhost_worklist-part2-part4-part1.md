@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part2-part4-part1-part1, GIR_selfhost_worklist-part2-part4-part1-part2, GIR_selfhost_worklist-part2-part4-part1-part3, GIR_selfhost_worklist-part2-part4-part1-part4, GIR_selfhost_worklist-part2-part4-part1-part5
+
 # GIR self-host worklist part 2 part 4 part 1: binder core by-name binding for `**dict` spreads
 
 Split from `GIR_selfhost_worklist-part2-part4` (hard). The `**dict` spread family in `funcs/28` crashes the self-hosted compiler. The binder `_try_lower_call_with_dict_spreads` (`mojo/backend_gimple/emit_calls.py:384`) binds calls with `**` spreads by parameter NAME using runtime dict lookups (`mojo_dict_contains` / `mojo_dict_pop_int` / `mojo_dict_pop_str`). This part owns the core by-name binding logic for `**dict` spreads when no `*` spread is present.
@@ -335,3 +337,48 @@ Blockers: memslot FIFO queue (machine at cap; head gb30 ticket waiting since
 (`bugs/gate-stdlib-dylib.md`) for the named test's compiler half. Neither is
 caused by `54ad2e73f` (baseline-proven above for the latter; the former is queue
 admission, not a code property).
+## Replan (2026-12-13): five easy parts, and what is deliberately not one
+
+This doc was replanned by `fix-replan-gir-selfhost-worklist-part2-part4-part1` because the
+hard class has no pool slot. The five parts above carry the remaining work; each is a self-contained
+defect with a fast-tier test, and each was reproduced on this tree before being filed (CPython vs
+`python3 fire.py run` vs `python3 fire.py --jit`). Mapping:
+
+- `...-part1`: explicit keyword beside a `**` spread into a `**kwargs` slot — build fails in
+  `_try_lower_call_with_dict_spreads`'s merge loop (`emit_calls.py:1032`).
+- `...-part2`: `**` spread into a NESTED function — `_lower_closure_call` passes the dict as
+  parameter 0 (this doc's "Still open 2", first item).
+- `...-part3`: spread key colliding with a positional/explicit keyword — silently re-binds or reports
+  "unexpected keyword" (the parent doc's `GIR_selfhost_worklist-part2-part4.md` item 3 gap).
+- `...-part4`: non-string spread key — silently ignored or merged instead of `keywords must be
+  strings`.
+- `...-part5`: spread omitting several required parameters — only the first is named (this doc's
+  "Still open 2", third item).
+
+Disposition of this doc's earlier "Still open" items, measured 2026-12-13 on this base:
+
+- The four Goal shapes bind by name on the reference AND on the compiled path: `fire.py run` and
+  `fire.py --jit` both print CPython's output for all four (`6`, `x:`, `n:t`, `0`).
+- The pack-before-keyword-only corner (`def g(first, *extra, need, flag=False)` bound by spread) now
+  prints CPython's `4` on `--jit`; it is no longer reproducing, so it is not a part.
+- "A spread that omits several required parameters raises for the first slot only" became part 5.
+- `fire.py build` on this base builds and runs a trivial program (`print(1)` -> `1`, rc 0), so the
+  2026-12-13 a20n82 Status's "every built exe crashes in the libmojostdlib initializer on master"
+  no longer reproduces on HEAD; it was a property of that base, not of this doc's shapes.
+
+What is NOT a part, and why: the SELF-HOSTED binary verdict (this doc's Goal, binary half). It needs
+the ~15-minute / ~16 GB whole-closure self-host build, which `TASK`/`CLAUDE.md` reserve for the
+integrator, so it cannot be the cheap Done-when test a part requires. It is also blocked by a
+universal self-host failure measured at the parked round: the binary built from this family rejected
+EVERY program (`print(1)`, a plain `add3(1, 2, 3)`, and the spread shape) with `use of unknown
+declaration` before any binder code ran — a self-host-build defect owned by the part9 worklist docs
+(`GIR_selfhost_worklist-part9.md`, `...-part9-part2.md`), not by the binder. When a binary from a
+tree with that failure fixed exists, the measurement is the existing pin
+`test_gir_selfhost_worklist_part2_part4_part1.py` (`SELFHOST_OUT=<abs dir>`), not a new test; that
+pin's self-hosted half is unchanged by the five parts (they are reference/compiled-path fixes).
+
+Related, deliberately not filed here: a `**` spread into a callee that has ONLY `*args`/`**kwargs`
+(`f(*xs, **d)` with `def f(*args, **kwargs)`) prints garbage on `--jit` for both packs. That is the
+`_kwp` fallback/operand path owned by `GIR_selfhost_worklist-part2-part4-part3.md` (its Status
+covers fixed-parameter callees), so it belongs there; the interpreter's `*args` list-vs-tuple packing
+difference on the same shape is a separate interpreter conversion issue, visible there.
