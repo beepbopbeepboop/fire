@@ -8686,7 +8686,10 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     excluding the receiver (the registry's bound), a generator/async
     definer (its csym has no plain body to call -- the plain row's
     `_generator_api`/`_async_value_api` checks, plus the
-    `_generator_method_api` (struct, name) key), a `@staticmethod` (its C
+    `_generator_method_api` (struct, name) key), a prototype-only method
+    (its definition-site body was refused in this TU, so the csym is
+    declared but never defined here and naming it would dangle), a
+    `@staticmethod` (its C
     function takes no receiver slot to prepend), a float/double-typed
     DEFAULTED parameter (no word spelling), and a non-literal default
     (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:
@@ -8716,6 +8719,17 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     except Exception:
         return None
     if not _csym or _csym in _C_RESERVED_FUNCS:
+        return None
+    if _csym in (getattr(self, '_prototype_only_syms', None) or ()):  # type: ignore[attr-defined]
+        # The definition-site body was REFUSED in this TU (the finalize
+        # loop's transactional fallback recorded the symbol), so this TU
+        # declares but never defines it — taking its address in the
+        # registration constructor is an eager data reference to an
+        # undefined symbol, and every binary linking this TU aborts at
+        # dyld load (measured: `FastDiv.__rtruediv__` in the stdlib
+        # dylib, whose mulhi overload is undecidable at the definition
+        # site; the instantiating TU emits the mangled copy). The same
+        # skip the class-table and getattr-arm emitters already make.
         return None
     _gma = getattr(self, '_generator_method_api', None) or {}
     try:
