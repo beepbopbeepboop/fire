@@ -1087,8 +1087,7 @@ class GimpleGen:
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None,
-                 emit_registration_functions: bool = None):
+                 gpu_target: str = 'metal', arch: str = None):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1099,10 +1098,6 @@ class GimpleGen:
         self._extra_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
-        # Whether to emit registration functions (constructors for class/struct
-        # registration). Defaults to emit_struct_defs, but can be disabled
-        # for generic instances which don't need their own registration.
-        self.emit_registration_functions: bool = emit_struct_defs if emit_registration_functions is None else emit_registration_functions
         # The TARGET architecture of this compile (None = the host). Purely
         # compile-side: it never changes the C this generator emits, but every
         # `elaborate.Elaborator` constructed from this instance is given it, so
