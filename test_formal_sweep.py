@@ -245,26 +245,6 @@ class TestClassify(unittest.TestCase):
                "module, and no such file exists")
         self.assertEqual(S.classify(False, msg)[0], S.CLASS_UNRESOLVED)
 
-    def test_a_skipped_source_is_unresolved_not_unknown(self):
-        # The fourth wording: the file EXISTS (`mojo/middle/__init__.py`) and
-        # SKIP_DIRS declines it, so the row is the plain arm's bucket, not
-        # `unknown` and not host-import — the module is this tree's own
-        # source, not CPython's. Verbatim from the backend (see
-        # test_formal_sweep_truth.TestTheFourthImportWording for the
-        # producer-side pin).
-        msg = ("build: test_regress_callable_ctype_param.py imports "
-               "'mojo.middle', which is a module whose file "
-               "(`mojo/middle/__init__.py`) this backend deliberately does "
-               "not compile on this path: `middle` is in SKIP_DIRS in "
-               "`tools/formal_sweep.py`, its list of directories that are "
-               "not source to compile, so the resolver declines the "
-               "compiler's own sources instead of compiling them")
-        cls, reason = S.classify(False, msg)
-        self.assertEqual(cls, S.CLASS_UNRESOLVED)
-        self.assertEqual(reason, "mojo.middle")
-        self.assertNotIn(cls, S.ANSWERABLE)
-        self.assertNotIn(cls, S.DIRTY)
-
     def test_chained_import_error_names_the_innermost_module(self):
         # Verbatim from this tree: formal/build.py wraps a DEPENDENCY's own
         # error inside the importer's, so one message carries two `imports '…'`

@@ -566,68 +566,6 @@ def test_unresolvable_import_is_a_clean_error(tmpdir, _shared):
           f"{text[-400:]}")
 
 
-def test_a_skipped_source_is_named_as_skipped_not_missing(tmpdir, _shared):
-    """A FOUND file the resolver declines is not "no such file exists".
-
-    `mojo/middle/__init__.py` and `exec_budget.py` are sitting in this tree,
-    and `resolve_module_path` finds both — then declines them, because
-    `middle` is in `tools/formal_sweep.py`'s SKIP_DIRS and `exec_budget.py`
-    in its SKIP_FILES, and the formal backend does not compile the
-    compiler's own sources. The refusal used to be the plain-missing
-    sentence, which sent the reader hunting for files that exist (measured
-    on the step-22 rows in `bugs/sweeps/step-22-verdicts-b.md`:
-    `test_regress_callable_ctype_param.py` on `mojo.middle`,
-    `test_regress_split_coro.py` on `mojo.backend_gimple`, five root drivers
-    on `exec_budget`).
-
-    Both listings are pinned end-to-end (a real build refusal), and both
-    neighbouring arms are pinned unchanged: a name nothing spells still
-    says no such file exists, and an untiered CPython name still gets the
-    standard-library wording rather than this one.
-    """
-    cases = [
-        ("skipdirs", "from mojo.middle import types\n",
-         "mojo/middle/__init__.py", "SKIP_DIRS", "`middle`"),
-        ("skipfiles", "from exec_budget import run_captured\n",
-         "exec_budget.py", "SKIP_FILES", "`exec_budget.py`"),
-    ]
-    for tag, imp, shown, listing, member in cases:
-        root = os.path.join(tmpdir, tag)
-        os.makedirs(root)
-        write_tree(root, {"prog.mojo": imp + "def main():\n  return 1\n"})
-        fresh_cas()
-        result, out = build(root, "prog.aout", expect_ok=False)
-        check(result.returncode != 0,
-              f"{tag}: a skipped import must still refuse the build — "
-              f"naming the exclusion is not resolving it")
-        check(not os.path.isfile(out),
-              f"{tag}: an executable was written despite the skipped import")
-        text = (result.stderr or "") + (result.stdout or "")
-        check("deliberately does not compile on this path" in text,
-              f"{tag}: the refusal does not say the source was found and "
-              f"declined on purpose:\n{text[-400:]}")
-        check(shown in text and listing in text and member in text,
-              f"{tag}: the refusal does not name the file and the "
-              f"{listing} entry that declined it:\n{text[-400:]}")
-        check("no such file exists" not in text,
-              f"{tag}: a file sitting in the tree is still called missing:\n"
-              f"{text[-400:]}")
-    import formal.imports as I
-    plain = I.unresolvable_import_error("prog.mojo", "nonexistent_module_xyz")
-    check(plain.endswith("not a stdlib or sibling module, and no such file "
-                         "exists"),
-          f"a name nothing spells lost the plain-missing wording: {plain!r}")
-    check(I._skipped_import_candidate("x.py", "nonexistent_module_xyz") is None,
-          "a name with no candidate anywhere claims a skipped source")
-    check(I._skipped_import_candidate("x.py", "tokenize") is None,
-          "an untiered CPython name claims a skipped source, so its refusal "
-          "would name an exclusion that never fired for it")
-    untiered = I.unresolvable_import_error("x.py", "tokenize")
-    check("a CPython standard-library module" in untiered
-          and "deliberately does not compile" not in untiered,
-          f"the untiered wording moved: {untiered!r}")
-
-
 def test_several_unresolvable_imports_are_all_named(tmpdir, _shared):
     """Every blocker in one diagnostic, and the SAME set whatever the order.
 
@@ -1937,11 +1875,10 @@ def test_an_unclassified_stdlib_name_is_not_called_a_typo(tmpdir, _shared):
 
     which is false about the target, and 36 sweep rows were filed as unresolved
     imports rather than as the host-import rows they are. The wording now has
-    four arms and this is the untiered one: a name in a tier says it is a host
+    three arms and this is the middle one: a name in a tier says it is a host
     module, a name CPython ships and no tier names says it is a standard-library
-    module with no tier and therefore no verdict, a name whose file this tree
-    has but SKIP_DIRS/SKIP_FILES decline says so, and a name CPython does not
-    ship and nothing spells is the only one that may be called unresolvable.
+    module with no tier and therefore no verdict, and a name CPython does not
+    ship is the only one that may be called unresolvable.
 
     Both boundaries are checked, because a rule that answered "yes" for
     everything would make the typo sentence unreachable and this suite's other
@@ -5699,8 +5636,6 @@ TESTS = [
     ("a mutual import terminates and works", test_import_cycle_terminates),
     ("an unresolvable import is a clean error",
      test_unresolvable_import_is_a_clean_error),
-    ("a skipped source is named as skipped, not missing",
-     test_a_skipped_source_is_named_as_skipped_not_missing),
     ("every unresolvable import is named, whatever the order",
      test_several_unresolvable_imports_are_all_named),
     ("a program with no imports builds no dylib",

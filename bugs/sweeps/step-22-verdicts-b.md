@@ -2,16 +2,16 @@
 
 | # | file | verdict | message (first 100 chars) | reason / fix | commit |
 |---|------|---------|---------------------------|-------------|--------|
-| 12 | test_formal_hostmods_conformance.py | T | build: test_formal_hostmods_conformance.py imports 'exec_budget', which is a module whose file (`exe | Was a parser bug (see Status 2026-12-13): parses now; refusal now names the skipped source — `exec_budget.py` exists but is in SKIP_FILES in `tools/formal_sweep.py`, so the resolver declines it (round 2, see Status). | 96ab5174c |
-| 13 | test_formal_interop.py | T | build: test_formal_interop.py imports 4 modules this backend cannot build, and every one of them | Was a parser bug (see Status 2026-12-13): parses now; all four blockers are named skipped sources (SKIP_FILES): `exec_budget`, `fire_compiler`, `formal.imports`, `reflect`. | 96ab5174c |
-| 14 | test_formal_os_backing.py | T | build: test_formal_os_backing.py imports 2 modules this backend cannot build, and every one of them | Was a parser bug (see Status 2026-12-13): parses now; blockers named: `exec_budget` (SKIP_FILES skipped source) and `socket` (host module, unreachable tier). | 96ab5174c |
-| 15 | test_formal_shlex.py | T | build: test_formal_shlex.py imports 2 modules this backend cannot build, and every one of them i | Was a parser bug (see Status 2026-12-13): parses now; both blockers named skipped sources (SKIP_FILES): `exec_budget`, `formal.imports`. | 96ab5174c |
-| 16 | test_formal_str_methods.py | T | build: test_formal_str_methods.py imports 'exec_budget', which is a module whose file (`exec_budget. | Was a parser bug (see Status 2026-12-13): parses now; refusal now names the skipped source (`exec_budget.py`, SKIP_FILES; round 2, see Status). | 96ab5174c |
-| 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-13 (see Status round 2). | 3484a6f6e |
-| 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: the module-level symbol table is empty | Formal path refuses the module-level name `os` read inside the Python test function (no register/slot/constant home). Still refused 2026-12-13 round 2; capture refreshed, wording drifted since round 1. | 5851f1e29 |
-| 19 | test_regress_callable_ctype_param.py | T | build: test_regress_callable_ctype_param.py imports 'mojo.middle', which is a module whose file (`mo | `middle` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/middle/__init__.py` (round 2, see Status). | 96ab5174c |
-| 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is a | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); refusal the same in substance (re-measured round 2). | 5851f1e29 |
-| 21 | test_regress_split_coro.py | T | build: test_regress_split_coro.py imports 'mojo.backend_gimple', which is a module whose file (`mojo | `backend_gimple` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/backend_gimple/__init__.py` (round 2, see Status). | 96ab5174c |
+| 12 | test_formal_hostmods_conformance.py | T | build: test_formal_hostmods_conformance.py imports 'exec_budget', which is not a stdlib or sibling | Was a parser bug (see Status 2026-12-13): parses now; next refusal is the unresolved `exec_budget` import (`exec_budget.py` is a SKIP_FILE in `formal/imports.py`). | afe54a437 |
+| 13 | test_formal_interop.py | T | build: test_formal_interop.py imports 4 modules this backend cannot build, and every one of them | Was a parser bug (see Status 2026-12-13): parses now; first named blocker is the unresolved `exec_budget` import. | afe54a437 |
+| 14 | test_formal_os_backing.py | T | build: test_formal_os_backing.py imports 2 modules this backend cannot build, and every one of t | Was a parser bug (see Status 2026-12-13): parses now; first named blocker is the unresolved `exec_budget` import. | afe54a437 |
+| 15 | test_formal_shlex.py | T | build: test_formal_shlex.py imports 2 modules this backend cannot build, and every one of them i | Was a parser bug (see Status 2026-12-13): parses now; first named blocker is the unresolved `exec_budget` import. | afe54a437 |
+| 16 | test_formal_str_methods.py | T | build: test_formal_str_methods.py imports 'exec_budget', which is not a stdlib or sibling module | Was a parser bug (see Status 2026-12-13): parses now; next refusal is the unresolved `exec_budget` import. | afe54a437 |
+| 17 | test_llm/dumb_gemm.mojo | T | [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can read | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-13 (see Status). | 3484a6f6e |
+| 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: module-level symbol table empty for  | Formal path refuses the module-level name `os` read inside the Python test function (no register/slot/constant home). Unchanged 2026-12-13. | 5851f1e29 |
+| 19 | test_regress_callable_ctype_param.py | T | build: test_regress_callable_ctype_param.py imports 'mojo.middle', which is not a stdlib or sibl | `mojo/middle` is in SKIP_DIRS in `formal/imports.py`, so the resolver deliberately does not resolve compiler-internal packages. Message changed since 2026-11-07; reason corrected (see Status). | 5851f1e29 |
+| 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); wording changed since 2026-11-07, refusal the same in substance. | 5851f1e29 |
+| 21 | test_regress_split_coro.py | T | build: test_regress_split_coro.py imports 'mojo.backend_gimple', which is not a stdlib or sibling | `mojo/backend_gimple` is in SKIP_DIRS in `formal/imports.py`, so the resolver deliberately does not resolve compiler-internal packages. Reason corrected (see Status). | 2c0f32aaf |
 | 22 | test_regress_stale_budget_literal_fix.py | T | build: `isinstance(...)` is not lowered on this path, and the reason is a property of the NAME r | Formal path refuses `isinstance` (a run-time type question) in the Python test body; message changed since 2026-11-07. | 2c0f32aaf |
 
 T=11 M=0 S=0 C=0
@@ -51,50 +51,4 @@ formal path refusing Python-test-body constructs: a homeless module
 name, a call through a module value, `isinstance`). Rows 12/13/14/15/16,
 18, 19, 20, 21 and 22 only re-enter any census if root test drivers are
 re-scoped into the sweep, which `e66a345f1` deliberately ended.
-
-## 2026-12-13 round 2: rows 19/21 (and 12–16's blockers) named as skipped sources, not missing files
-
-Branch `work/a20n124-step-22-verdicts-b`, code commit `96ab5174c` (this
-doc's update rides its own commit on the same branch). All eleven rows
-were rebuilt directly with `fire.py build --formal --no-prove
---backend=arm64` on 2026-12-13; the messages above are the current
-first-100-chars. None of the eleven builds; T=11 is unchanged.
-
-Rows 19/21 refused with "not a stdlib or sibling module, and no such file
-exists" about `mojo/middle/__init__.py` and `mojo/backend_gimple/__init__.py`
-— files sitting in the tree that `resolve_module_path` finds and then
-declines, because `middle` and `backend_gimple` are in SKIP_DIRS in
-`tools/formal_sweep.py`. Rows 12–16's `exec_budget` blocker was the same
-shape one listing over (SKIP_FILES). `96ab5174c` adds the fourth arm to
-`formal/imports.py::unresolvable_import_error`: `_skipped_import_candidate`
-re-asks the resolver's own candidate question (importer directory and
-repository root, spelled before leaf, `.mojo` before `.py`) and, only when
-the found file is skipped and no earlier arm (front-end-provided, host
-tier, constants-only hostmod, untiered CPython) applies, the refusal names
-the file and the SKIP_DIRS/SKIP_FILES entry that declined it. A name
-nothing spells keeps the plain-missing sentence verbatim.
-`tools/formal_sweep.py` gains the matching fourth marker and files the arm
-as not-answerable/unresolved-import in both the single- and multi-import
-shapes, so no row moves class — rows 13/14/15 keep their lead lines and
-their blockers are now each named with its reason (`exec_budget` skipped,
-`socket` host-unreachable, and so on). Tests: `test_formal_imports.py`
-84 PASS with the same 14 FAILs as the unmodified tree at `d690bfbb0`
-(identical fail set on a baseline worktree; the new skipped-source test
-passes), `test_formal_sweep.py` 143/143, `test_formal_sweep_truth.py`
-wording and several-imports classes 16/16, `test_formal_host_import_wall.py`
-19/19, `test_refusal_taxonomy.py` 366/366.
-
-What remains, unchanged in substance: row 17 — re-measured, still refused
-at `[0.0] * (m * k)`. Dynamic frame-slot allocation for a runtime
-repetition count remains programme-sized and was not attempted: the
-reservation is made before anything runs (`formal/model/values.py`'s
-`list_repeat_count_refusal`, both backends' `_emit_list_repeat`), and even
-reading the count as 4096 from the literal assignments above it,
-three such lists are 96 KiB of frame blobs against x86-64's 16 KiB blob
-region, so folding locals would move this refusal rather than close the
-row. Rows 18/20/22 are standing formal refusals on Python-test-body
-constructs, re-measured unchanged. Rows 12–16, 19 and 21 are now honestly
-classified skipped-source refusals, but still T: they only re-enter any
-census if root test drivers are re-scoped into the sweep, which
-`e66a345f1` deliberately ended.
 

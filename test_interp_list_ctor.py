@@ -25,6 +25,7 @@ cheapest regression (no compiled path), so this file is two layers:
    must invoke like any other value call.
 """
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap

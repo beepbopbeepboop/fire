@@ -307,10 +307,10 @@ test_codegen_module_alias_function_value.py`, 18 shapes):
 3. **Full criterion 2 (`make bootstrap` past `bootstrap-stage2-dumps`,
    `bootstrap-verify` byte-identical) is NOT met and was not attempted**
    (agent policy: no `make bootstrap`/gate). It is also currently blocked
-   upstream independent of this doc: `bootstrap-stage1-transitive` (its
-   gate doc was DELETED with its fix) and `bootstrap-stage2-dumps`
-   (under `bugs/gate-bootstrap-stage2-dumps.md`) are `disabled=` in
-   `tools/suite.py` (the latter's current blockers:
+   upstream independent of this doc: `bootstrap-stage1-transitive` and
+   `bootstrap-stage2-dumps` are `disabled=` in `tools/suite.py` under
+   `bugs/gate-bootstrap-stage1-transitive.md` /
+   `bugs/gate-bootstrap-stage2-dumps.md` (the latter's current blockers:
    `myinterpreter.py` segfault history, `fire.py` dump timeout,
    `ownership_destruct.py:1446 names |= n` gcc error at HEAD per its
    2026-12-03 status). Delete THIS doc only in the commit where the full
@@ -335,76 +335,3 @@ test_codegen_module_alias_function_value.py`, 18 shapes):
   `a20c7/case_callshadow`, `a20c7/case_classattr`) and are not committed.
 - Tree was otherwise clean at park time apart from the two checkpointed
   files and this doc move.
-
-## Status 2026-12-13 (a20n87 resume): pin + stdlib-syntax green; mojoc itself does not build at HEAD, so the self-hosted dump and criterion 2 remain blocked upstream
-
-Resume lane `a20n87-codegen-selfhost-stage2-attrib`, branch
-`work/a20n87-codegen-selfhost-stage2-attrib`. Doc moved back
-`bugs/xhard/` -> `bugs/hard/` (`80ffa91ce`, rename only). No code
-change this round: the checkpointed fix `f2b6d3ad3` (drop the duplicate
-bare-name qualified-ctor branch in `emit_methods._lower_method_call`;
-pin checks dispatch callsites) is already an ancestor of HEAD/master,
-verified with `git merge-base --is-ancestor f2b6d3ad3 HEAD`.
-
-Measured this round, on this tree:
-
-- **Quick pin PASS (18/18):**
-  `python3 tools/memslot.py --gb 8 --label a20n87 -- python3 test_codegen_module_alias_function_value.py`
-  -> "a function VALUE read through a module alias is a real function
-  value in the per-file compile (18 shapes)", peak 0.3 GB, exit 0.
-  The pin is registered (`reg-module-alias-function-value` in the
-  `regressions` bucket, per `tools/suite.py --list`), so the
-  2026-12-03 regressions the PARKED section feared recurring silently
-  are now watched by that registration.
-- **`suite stdlib-syntax` PASS:** `python3 tools/suite.py stdlib-syntax`
-  -> 1 passed, peak 4.4 GB, exit 0. (`stdlib-dylib` remains
-  `disabled=` upstream under its own gate doc; not run.)
-- **`suite linkmode` FAIL at HEAD (baseline, not this branch):**
-  `python3 tools/suite.py linkmode` -> 6 passed, 60 failed, every
-  failure rc=1 with empty stdout, peak 1.1 GB. This branch's only
-  commit vs master is the doc rename (`git diff master...HEAD` = the
-  doc move only), so this red is the tree's HEAD state, consistent
-  with the `mojoc` build failure below. Recorded, not chased here
-  (out of this doc's scope).
-- **Self-hosted dump NOT measurable: `mojoc` does not build at HEAD.**
-  Two attempts:
-  1. Manual `memslot --gb 30` build (`fire.py build fire.py -O2 -g0
-     -o <abs scratch>/mojoc`): killed by memcap's 20-min wall at
-     peak 8.5 GB under heavy machine load (TIME failure, no verdict).
-  2. `python3 tools/suite.py mojoc`: FAIL, 1431 s, peak 17.9 GB,
-     `make: *** [mojoc] Error 1` — `gcc -fgimple` rejects the
-     reference-dumped closure (`expected expression before '('` at
-     `fire_compiler.py:10841` et al., `invalid argument to gimple
-     call` at `fire_compiler.py:11241` / `myinterpreter.py:5266`,
-     `expected expression before '-'` at `gimple_codegen.py:5696`,
-     missing `_clscell_*` members in `myinterpreter.py:1504` et al.).
-  So there is no self-hosted binary from this tree to run
-  `./mojoc --dump fire_compiler.py` with, and whether `d50a89fe1`'s
-  typed `_generator_tuple_unify`/`_generator_tuple_slots` rewrite
-  cleared the `KeyError: 0` / 0-byte `.ci` chain remains UNVERIFIED.
-- Criterion 2 (`make bootstrap` past `bootstrap-stage2-dumps`,
-  `bootstrap-verify` byte-identical) is still blocked upstream,
-  independent of this doc: `bootstrap-stage2-dumps` is `disabled=`
-  in `tools/suite.py` under `bugs/gate-bootstrap-stage2-dumps.md`
-  (its 2026-12-13 status: `fire.py` and `myinterpreter.py` still
-  fail in the compiled binary). Not attempted here (no gate work).
-
-Exact integrator steps, in order:
-
-1. Land/fix the HEAD `mojoc` gcc-`-fgimple` failures above (reference
-   codegen sites), so `python3 tools/suite.py mojoc` goes green;
-   the `linkmode` 6/66 red at HEAD is the same tree state and should
-   be re-measured after that fix.
-2. Build `mojoc` (suite step or `memslot --gb 30` manual build with
-   a >20-min memcap allowance), then in a scratch dir run
-   `./mojoc --dump <tree>/fire_compiler.py`: require exit 0, stderr
-   free of `KeyError`, and a non-empty `fire_compiler.ci`. If
-   `KeyError: 0` recurs, follow the 2026-12-01 instruction
-   (`MOJO_DEBUG` note in `_tuple_slot_kind`, find the boxed read);
-   do NOT re-land a `.get(k, 'int64_t')` fallback at the lookup.
-3. Full criterion 2 only via the gate owner once
-   `bugs/gate-bootstrap-stage2-dumps.md` clears: `make bootstrap`
-   past `bootstrap-stage2-dumps`, then `bootstrap-verify`
-   byte-identical stage1 == stage2. Delete this doc only in the
-   commit where that chain goes green (the pin passing does not
-   close it, per Done-when above).

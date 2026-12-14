@@ -21,6 +21,7 @@ dispatches on the value's runtime kind.
 This is the regression test for the mixed-kind-name box; it stays here after
 the bug doc was retired so the representation cannot regress.
 """
+import subprocess
 import sys
 from pathlib import Path
 

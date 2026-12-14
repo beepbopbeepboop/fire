@@ -641,8 +641,8 @@ _FRAME_RE = re.compile(r'^\s+File "([^"]+)"', re.M)
 # is deliberate: formal/ owns the condition, and a second copy of HOST_MODULES
 # here would be a list that silently rots. Nothing keys off the exact template —
 # an unrecognised shape falls into CLASS_UNKNOWN below rather than being guessed
-# at. There are FOUR markers rather than two because
-# `formal/imports.py::unresolvable_import_error` has four wordings, not two.
+# at. There are THREE markers rather than two because
+# `formal/imports.py::unresolvable_import_error` has three wordings, not two.
 _HOST_MARK = "host module (CPython standard library)"
 _UNRESOLVED_MARK = "not a stdlib or sibling module"
 # THE THIRD of the three wordings `formal/imports.py::unresolvable_import_error`
@@ -665,21 +665,6 @@ _UNRESOLVED_MARK = "not a stdlib or sibling module"
 # classify. A name that gains a tier moves out of here on its own, because the
 # next build stops refusing it.
 _STDLIB_UNCLASSIFIED_MARK = "a CPython standard-library module"
-# THE FOURTH wording: a module whose source file this tree HAS but the
-# resolver deliberately does not compile, because it sits in this file's
-# SKIP_DIRS or SKIP_FILES (`formal/imports.py::_skipped_import_candidate`
-# re-asks the resolver's own candidate question and names the exclusion).
-# Measured on the step-22 rows (`bugs/sweeps/step-22-verdicts-b.md`):
-# `test_regress_callable_ctype_param.py` (`mojo.middle`),
-# `test_regress_split_coro.py` (`mojo.backend_gimple`) and five root drivers
-# stopped on `exec_budget` all used to read "not a stdlib or sibling module,
-# and no such file exists" — false of `mojo/middle/__init__.py` and
-# `exec_budget.py`, which are sitting in the tree. Classified as
-# CLASS_UNRESOLVED, the not-answerable bucket the plain wording landed these
-# in (`_import_class` agrees for every non-CPython name): the file genuinely
-# cannot build here, but by a scope decision about the compiler's own
-# sources recorded in this file, not by the module's absence.
-_SKIPPED_MARK = "deliberately does not compile on this path"
 _EXTERN_MARK = "import(s) dyld cannot resolve"
 # The SAME fact, caught a step earlier. `formal/build.py`'s bind audit refuses a
 # build whose image would bind a symbol no linked library provides, and says so
@@ -2160,8 +2145,7 @@ def _classify_terminal(detail: str, source=None, path=None) -> tuple:
             # imports one host module and one module that does not exist at all
             # is blocked by the second, and calling the whole file host-import
             # would file a missing-module finding under "not fixable here".
-            if _UNRESOLVED_MARK in multi.group("body") \
-                    or _SKIPPED_MARK in multi.group("body"):
+            if _UNRESOLVED_MARK in multi.group("body"):
                 cls = CLASS_UNRESOLVED
             elif _HOST_MARK in multi.group("body") \
                     or _STDLIB_UNCLASSIFIED_MARK in multi.group("body"):
@@ -2177,9 +2161,8 @@ def _classify_terminal(detail: str, source=None, path=None) -> tuple:
                          else f"import message not recognised: {_short(detail)}")
     mods = _IMPORT_RE.findall(detail)
     if mods:
-        # The build's own wordings (the four markers above), which partition
-        # the ImportBuildError space between them, and one message can carry
-        # several: formal/
+        # The build's own two wordings, which partition the ImportBuildError
+        # space between them, and one message can carry several: formal/
         # wraps a dependency's own error inside the importer's ("x.py imports
         # 'fire_compiler', which cannot be built either: fire_compiler.py
         # imports 're', which is a host module …"). The LAST `imports '…'` is
@@ -2189,7 +2172,7 @@ def _classify_terminal(detail: str, source=None, path=None) -> tuple:
         mod = mods[-1]
         if _HOST_MARK in detail or _STDLIB_UNCLASSIFIED_MARK in detail:
             return CLASS_HOST, mod
-        if _UNRESOLVED_MARK in detail or _SKIPPED_MARK in detail:
+        if _UNRESOLVED_MARK in detail:
             return _import_class(mod)
         # Recognisably an import refusal, in a wording this tool does not
         # know. Its own bucket, never `codegen`: the backend did not fail to
@@ -2221,8 +2204,7 @@ def _classify_terminal(detail: str, source=None, path=None) -> tuple:
     for name in _QUOTED_NAME_RE.findall(detail):
         if _source_imports(source, name) and not _module_has_source(name, path):
             return _import_class(name)
-    if _HOST_MARK in detail or _UNRESOLVED_MARK in detail \
-            or _SKIPPED_MARK in detail:
+    if _HOST_MARK in detail or _UNRESOLVED_MARK in detail:
         # Recognisably about an import, but with no module named to classify
         # by. Its own bucket rather than a guess.
         return CLASS_UNKNOWN, (f"import message with no module named: "
