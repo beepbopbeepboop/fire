@@ -597,6 +597,90 @@ FAMILY_PROGRAMS = {
         + '    print(c.gfix(*args, **{"a": 5}))\n'
         + '\nmain()\n'
     ),
+    # --- Resume round (a20n89): written kwargs beside a spread on a method
+    # call. The spread consumers decline a node carrying written kwargs, so
+    # `calc.add3(*args, c=3)` bound the container as parameter 0, dropped
+    # the keyword value and zero-padded (measured in the emitted C); the
+    # chosen-candidate builder did the same. Each shape was BAD before.
+    'method_written_kwarg_supplies': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2]\n'
+        + '    print(calc.add3(*args, c=3))\n'
+        + '\nmain()\n'
+    ),
+    'method_written_kwarg_literal_spread': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    print(calc.add3(*[1, 2], c=3))\n'
+        + '\nmain()\n'
+    ),
+    'method_written_kwarg_missing_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1]\n'
+        + '    try:\n'
+        + '        print(calc.add3(*args, c=3))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_written_kwarg_duplicate_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2, 3]\n'
+        + '    try:\n'
+        + '        print(calc.add3(*args, c=3))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_written_kwarg_unexpected_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2, 3]\n'
+        + '    try:\n'
+        + '        print(calc.add3(*args, z=1))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_written_kwarg_tagged': (
+        'class Calc:\n'
+        '    def show3(self, a, b, c):\n'
+        '        return str(a) + "|" + str(b) + "|" + str(c)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    print(calc.show3(None, False, True))\n'
+        + '    args = [1]\n'
+        + '    print(calc.show3(*args, b=None, c=False))\n'
+        + '\nmain()\n'
+    ),
+    'method_vararg_written_kwonly': (
+        'class Calc:\n'
+        '    def gfix(self, a, *xs, b=5):\n'
+        '        return str(a) + "|" + str(len(xs)) + "|" + str(b)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2]\n'
+        + '    print(calc.gfix(*args, b=9))\n'
+        + '\nmain()\n'
+    ),
 }
 
 
