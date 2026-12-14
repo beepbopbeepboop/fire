@@ -2541,12 +2541,16 @@ class ValueKinds:
         `retracted` is the names this map must not answer for, and it is the
         escape half of the evidence, in the conservative direction:
 
-          * a name used anywhere OTHER than as a subscript base or a binding
-            target — passed to a call, returned, aliased (`e = d`), read by
-            `len(d)`/`d.get(k)` — because such a use is a handoff this scan
-            cannot follow: the word a later subscript reads may have been
-            written through the alias, in another kind, by code this map
-            never saw;
+          * a name used anywhere OTHER than as a subscript base, a binding
+            target, or one of the read-only container uses — passed to a
+            call, returned, aliased (`e = d`), read as a method receiver
+            (`d.get(k)`) — because such a use is a handoff this scan cannot
+            follow: the word a later subscript reads may have been written
+            through the alias, in another kind, by code this map never saw.
+            The read-only uses are `len(d)`, `x in d` and a walk over `d`
+            (`for k in d`, a comprehension generator): they read the count
+            or the keys and cannot write a value word, and a store in a walk
+            body is a site this map records like any other;
           * an augmented subscript store (`d[k] += v`, a read-modify-write
             whose result kind is its operand's, not the stored one's) or an
             augmented rebinding of the name itself (`d |= …`);
@@ -2565,6 +2569,7 @@ class ValueKinds:
             getattr(self._fn, "body", None) or [], lambda _s: 1)]
         base_ids: set = set()
         target_ids: set = set()
+        read_ids: set = set()
         rebound: set = set()
 
         def collect_target(t) -> None:
@@ -2587,11 +2592,26 @@ class ValueKinds:
                 for nm in _target_names(getattr(node, "target", None)):
                     rebound.add(nm)
                 collect_target(getattr(node, "target", None))
+                _it = getattr(node, "iterable", None)
+                if isinstance(_it, F.IdentExpr):
+                    read_ids.add(id(_it))
             if isinstance(node, F.Comprehension):
                 for gen in (getattr(node, "generators", None) or []):
                     for nm in _target_names(getattr(gen, "target", None)):
                         rebound.add(nm)
                     collect_target(getattr(gen, "target", None))
+                    _it = getattr(gen, "iterable", None)
+                    if isinstance(_it, F.IdentExpr):
+                        read_ids.add(id(_it))
+            if isinstance(node, F.CallExpr) \
+                    and isinstance(node.func, F.IdentExpr) \
+                    and node.func.name == "len":
+                for _a in (getattr(node, "args", None) or []):
+                    if isinstance(_a, F.IdentExpr):
+                        read_ids.add(id(_a))
+            if isinstance(node, F.BinaryOp) and node.op in ("in", "not in") \
+                    and isinstance(node.right, F.IdentExpr):
+                read_ids.add(id(node.right))
             if isinstance(node, F.WithStmt):
                 for it in (getattr(node, "items", None) or []):
                     if getattr(it, "alias", None) is not None:
@@ -2617,7 +2637,8 @@ class ValueKinds:
                 retracted.add(node.func.obj.name)
             if isinstance(node, F.IdentExpr) \
                     and id(node) not in base_ids \
-                    and id(node) not in target_ids:
+                    and id(node) not in target_ids \
+                    and id(node) not in read_ids:
                 retracted.add(node.name)
         self._dict_store_evidence_cache = (stores, retracted)
         return self._dict_store_evidence_cache

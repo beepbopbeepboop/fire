@@ -121,9 +121,9 @@ CASES = [
      "def main(n):\n"
      "    var d = {}\n"
      "    d[\"k\"] = \"big\"\n"
-     "    print(d[\"k\"])\n"
+     "    print(d[\"k\"], len(d))\n"
      "    return 0\n",
-     "big\n"),
+     "big 1\n"),
     ("a_dict_subscript_of_a_stored_int_prints_as_a_number",
      "def main(n):\n"
      "    var d = {}\n"
