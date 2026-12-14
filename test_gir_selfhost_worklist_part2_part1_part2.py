@@ -17,8 +17,13 @@ reference compiler emits for the file that contains them:
             `mojo_word_untyped_from_keep(mojo_list_get_untyped_keep_none(arg_pairs, i))`
             (the codegen's current spelling of the old `mojo_list_get_untyped` read:
             keep-None load, then None box -> 0 / bool box -> bits / anything else
-            unchanged), and the word read is subscripted with `mojo_word_subscript`
-            at indices 0 and 1 (the pair's `[0]` / `[1]` reads).
+            unchanged), re-boxed with `mojo_box_word`, cast to `MojoList *`, and
+            read at the pair's `[0]` / `[1]` indices with the typed accessors the
+            compiler now emits for those slots: `mojo_list_get_str_checked` at
+            index 0 (the `_at` ctype-string slot) and `mojo_list_get_int_fast`
+            at index 1 (the `_av` slot). (At the 2026-12-12 measurement both
+            indices went through `mojo_word_subscript` on the derived word;
+            the typed-accessor spelling above is the 2026-12-13 HEAD shape.)
 
 The producer's slot kind in the append is `'l'` (the pair IS a list, stored as one);
 the prior byte is `'l'` as emitted at HEAD (2026-12-12; it was `'i'` at the
@@ -73,15 +78,30 @@ PAIR_APPEND = re.compile(
 # set_kinds and pointer->int casts sit between; ~600 chars at HEAD).
 _APPEND_WINDOW = 2000
 
-# The consumer's element read in `_expand_sole_spread_into_fixed_slots`: the
-# keep-None untyped load, the word derived from it, the literal index, and the
-# word subscript applied to the derived word. Groups: 1 = keep-None temp,
-# 2 = derived word temp, 3 = subscript index.
-ELEMENT_READ = re.compile(
-    r'(_t\d+) = mojo_list_get_untyped_keep_none \(arg_pairs, _t\d+\);' + _LINE
-    + r'(_t\d+) = mojo_word_untyped_from_keep \(\1\);' + _LINE
-    + r'_t\d+ = \(int64_t\)(\d+);' + _LINE
-    + r'_t\d+ = mojo_word_subscript \(\2, _t\d+\);')
+# The consumer's pair reads in `_expand_sole_spread_into_fixed_slots`
+# (`arg_pairs[_ai][0]` / `[1]` at emit_calls.py:15511-15512 at HEAD): the fused
+# keep-None untyped load, the word derived from it, the `mojo_box_word` re-box,
+# the `(int64_t)` -> `(MojoList *)` casts, the literal index, and the typed
+# accessor for that slot applied to the cast list pointer. The two slots
+# lower differently -- `[0]` (`_at`, the ctype string) through
+# `mojo_list_get_str_checked`, `[1]` (`_av`) through `mojo_list_get_int_fast`
+# -- so each index pins its own accessor; neither pattern is satisfied by the
+# other slot's read, and neither is the old `mojo_word_subscript` shape.
+# Groups (both patterns): 1 = keep-None temp, 2 = derived word temp,
+# 3 = re-boxed temp, 4 = cast list-pointer temp.
+def _pair_read(index, accessor):
+    return re.compile(
+        r'(_t\d+) = mojo_list_get_untyped_keep_none \(arg_pairs, _t\d+\);' + _LINE
+        + r'(_t\d+) = mojo_word_untyped_from_keep \(\1\);' + _LINE
+        + r'(_t\d+) = mojo_box_word \(\2\);' + _LINE
+        + r'_t\d+ = \(int64_t\)\3;' + _LINE
+        + r'(_t\d+) = \(MojoList \*\)_t\d+;' + _LINE
+        + r'_t\d+ = \(int64_t\)\s*%d;' % index + _LINE
+        + r'_t\d+ = %s \(\4, _t\d+\);' % accessor)
+
+
+PAIR_READ_0 = _pair_read(0, 'mojo_list_get_str_checked')
+PAIR_READ_1 = _pair_read(1, 'mojo_list_get_int_fast')
 
 # The consumer function definition (`_expand_sole_spread_into_fixed_slots` in
 # emitted C, mangled suffix and all). The consumer assertion is scoped to its
@@ -130,8 +150,16 @@ def consumer_slice(c_src):
 
 
 def consumer_pair_indices(c_src):
-    """The subscript indices of the fused pair reads in the consumer body."""
-    return {int(m.group(3)) for m in ELEMENT_READ.finditer(consumer_slice(c_src))}
+    """The pair indices whose fused, re-boxed, typed-accessor reads are present
+    in the consumer body: 0 via `mojo_list_get_str_checked`, 1 via
+    `mojo_list_get_int_fast`."""
+    body = consumer_slice(c_src)
+    indices = set()
+    if PAIR_READ_0.search(body):
+        indices.add(0)
+    if PAIR_READ_1.search(body):
+        indices.add(1)
+    return indices
 
 
 class UnknownArityPairShape(unittest.TestCase):
@@ -175,9 +203,11 @@ class UnknownArityPairShape(unittest.TestCase):
         self.assertTrue(
             {0, 1} <= indices,
             'no fused keep-None pair read (`mojo_list_get_untyped_keep_none` + '
-            '`mojo_word_untyped_from_keep` + `mojo_word_subscript`) at indices '
-            '0 and 1 in `_expand_sole_spread_into_fixed_slots` in the emitted '
-            'C (found indices %r)' % (sorted(indices),))
+            '`mojo_word_untyped_from_keep` + `mojo_box_word` + `(MojoList *)` '
+            'cast) at both pair indices in '
+            '`_expand_sole_spread_into_fixed_slots` in the emitted C '
+            '(index 0 via `mojo_list_get_str_checked`, index 1 via '
+            '`mojo_list_get_int_fast`; found indices %r)' % (sorted(indices),))
 
 
 if __name__ == '__main__':

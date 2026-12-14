@@ -13,7 +13,6 @@ must lower to GIMPLE, which is what the stage1 bootstrap dump
 (`fire.py --dump fire_compiler.py`) does.
 """
 
-import subprocess
 import sys
 from pathlib import Path
 

@@ -41,3 +41,72 @@ The controller must route this part to a Linux runner.
   land; (2) add `test_formal_elf_runtime_run.py` as described above; (3) run the Done-when command on
   Linux; (4) if it exits 0 and the exit codes match, `git rm` this doc and run
   `python3 tools/dangling_doc_refs.py --ratchet`.
+- 2026-12-13 (branch `work/a20n201-formal-elf-runtime-not-built-p`; planning-grade reconciliation,
+  doc stays open, nothing code-changed): step (1) and the harness half of step (2) have landed;
+  the sole remainder in this subtree is the Linux execution run. This entry reconciles landed vs
+  remaining so the Linux round executes without re-deriving anything, per the umbrella doc's
+  cascade (`bugs/hard/FORMAL_elf_runtime_not_built.md`, reconciled 2026-12-13): leaf deletion
+  only after the Linux run is green, then each parent as it empties, the umbrella last overall.
+
+  Ancestor check this round: HEAD `08b2b553b` is an ancestor of `master` (`964904cf3` at check
+  time), and every commit below is an ancestor of HEAD, hence of master (`git merge-base
+  --is-ancestor`): prerequisites `c74d0e1ce` (ELF `arches_of`), `704e9d578` (ELF runtime
+  manifest), `f240fbe91` (runtime offered on the ELF link line; the toolchain decision — host
+  toolchain builds the host container, no container image, cross-host refused by design in
+  `formal/build.py::_audit_link_line_containers`); build-and-bind test `37647af49`; `DT_NEEDED`
+  writer fixes `0407006ea`, `e2263d592`, gnu-hash manifest read `1eb6ebdf7`, exit-status
+  convention `549142359`; lane-B consolidation `6f3f0f0af` (PT_INTERP + DT_RUNPATH, harness v1),
+  `612a70bd3` (congruent PT_LOADs), `e78b63a2a` (table-driven harness: literal + computed
+  `scale` cases), `cf71ff758` (elf.py docstring), `182972f06` (stub-exit pin aligned to the
+  `exit_group` tail); unpark of the computed-case doc `f27e9f7cd`. All five ELF suite
+  registrations (`formal-elf-runtime-bind-wiring`, `formal-elf-exit-status`,
+  `formal-elf-needed-roundtrip`, `formal-elf-runtime-bind`, `formal-elf-runtime-run`) are
+  present. One Acceptance wording is superseded by measurement and must not be "fixed" back:
+  the oracle is the case's Python twin PRINTING its value (literal 5, computed 11), not
+  `python3 fire.py run` — measured (harness docstring in `test_formal_elf_runtime_run.py`):
+  `fire.py run` rejects `mojo_strlen` and its exit code never carries `main`'s return.
+
+  Measured this round (darwin/arm64, under `tools/memslot.py --gb 8`; no Linux avenue
+  rechecked: no docker/podman/colima/lima/qemu binary on PATH, no `~/.lima` — execution halves
+  SKIP on darwin and are never claimed as pass): `test_formal_elf_runtime_run.py` `10/10` exit 0
+  (execution half SKIP); `test_formal_elf_runtime_bind.py` SKIP `0/0` exit 0;
+  `test_formal_elf_needed_roundtrip.py` `49/49`; `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`; `test_formal_runtime_manifest_elf.py` 8/8.
+  No compiled-path files were touched, so no stdlib compile was owed.
+
+  Still open in this subtree, in deletion order: the literal leaf
+  `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`; the computed parent
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` with its own split —
+  `...-part2-part2-part2-part1.md` (the computed Linux run), `...-part2-part2-part2-part2.md`
+  (contingency: exec refusal at the segment table), `...-part2-part2-part2-part3.md`
+  (contingency: wrong exit value in return handling) — then this doc, then
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md`, then
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` only once its part1 subtree is also gone;
+  the umbrella doc is deleted last overall, in the commit that deletes the last surviving
+  descendant of the whole family.
+
+  Exact remaining steps (Linux x86_64 host with working `gcc`/`g++`; do not target arm64 —
+  the arm64 entry-returns-to-kernel half is not on master, per the umbrella's arm64 caveat):
+  1. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+     must exit 0 printing `5/5 checks passed` (also closes the sibling bind leaf under the
+     part4-part1 subtree; coordinate that deletion with this run, do not pre-delete here).
+  2. `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
+     must exit 0 with its printed `N/N checks passed` including the execution checks (no
+     execution-half SKIP line; literal exits 5, computed exits 11; loader does not fail;
+     `DT_NEEDED`/`DT_RUNPATH`/`PT_INTERP` read back from the file). Record host (`uname -srm`),
+     exact command and the full output tail in the landing commit.
+  3. Only then, same commit: delete the leaves above (the two contingency docs are void and
+     are deleted, not worked, if the first Linux run is green; if it is red they activate per
+     their own Acceptance), then each parent as it empties (this doc included), run
+     `python3 tools/dangling_doc_refs.py --ratchet` until clean, and
+     `python3 tools/formal_doc_index.py --write` if any deleted doc is indexed. Do not
+     regenerate `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
+  4. If red, fix the stage the evidence names, never the audit or the oracle: exec refusal ->
+     `readelf -l` on the produced image, then `formal/elf.py::_layout`/`_assemble`, then
+     `formal/build.py` runpath threading (`_elf_runpath_dirs`); wrong exit value -> the
+     startup-stub exit tail against `test_formal_elf_exit_status.py`'s pin
+     (`formal/x86_64_codegen.py`), then the `mojo_strlen` call ABI/GOT binding in
+     `formal/build.py`/`formal/elf.py` (`runtime_library`, `_runtime_library_for`,
+     `runtime_manifest`, `elf_dylib_exports`, `build_elf`, `elf_needed`, `dt_needed_names`);
+     missing-library loader failure -> `DT_NEEDED`/`DT_RUNPATH` read back from the file
+     first. The expected value stays the Python twin's printed output.

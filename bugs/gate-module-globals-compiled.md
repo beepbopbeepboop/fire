@@ -93,3 +93,71 @@ Exact closing plan (owner/integrator round):
 Proving test for closure: `module-globals-compiled` green on master (its
 `reg-` twin runs the same file). The covering spot checks above prove the
 admission mechanism; they do not substitute for that run.
+
+## Status 2026-12-13 (round 2, lane a20n139) — re-measured: mask moved, job still masked by the successor dylib defect (planning)
+
+Branch `work/a20n139-gate-module-globals-compiled`, base `d690bfbb0`. No gate
+job run (lane directive); no compiler or test source touched this round, so
+no stdlib recompile is owed. Both prerequisite fixes are ancestors of HEAD
+(`git merge-base --is-ancestor` checked): the slot-sizing fix `3ab48f658`
+above, and the `_typing_Literal` partial fix `9d908eda8` (a20n58). The job
+stays `disabled=` and this doc stays in `bugs/` (the path the registration
+names): the Done-when is still unmet, for the reason measured below.
+
+Measurement — the `_typing_Literal` dyld abort is GONE. Fresh-dylib rigour:
+this worktree's `build/libmojostdlib.arm64.dylib` did not exist before the
+run; the test built it during the run, and a probe binary's `LC_RPATH`
+(`otool -l`) names this worktree's `build/`, so the main tree's dylib played
+no part. `nm` on that fresh dylib: no `_typing_Literal` and no
+`__funcptr_typing_Literal` (grep exit 1 for both); the only typing symbol
+left undefined is `_typing_init` — exactly the post-fix reading recorded for
+`9d908eda8`.
+
+Measurement — the named test still FAILs, now past dyld binding, at
+runtime, in dylib init, before any `globals()` case code runs. Both forms,
+identical verdict (exit 1, first case, "the run-time refusal lacks the
+rebinding message: `Unhandled exception: AttributeError:
+__dataclass_fields__` … `_mojo_dispatch_getattr`"):
+
+- `python3 tools/memslot.py --gb 8 --minutes 60 --label
+  a20n139-module-globals -- python3 test_module_globals_compiled.py`
+  (real 8 GB admission; memcap peak 1.0 GB, child exit 1);
+- `MEMSLOT_HELD=4 python3 test_module_globals_compiled.py` (the prescribed
+  gate-admission form, `SLOT_GB=4`).
+
+A minimal probe (`print(13)`, built rc 0 under memslot `--gb 8`) reproduces
+the full trace on run, exit 1: `mojo_raise_attribute_error` →
+`mojo_fnptr_call_4` → `_mojo_dispatch_getattr` →
+`_colorize_Argparse_no_colors` → `_colorize_Theme_no_colors` →
+`__colorize_toplevel` → `__colorize_toplevel_ctor` → dyld initializer. That
+is the successor defect `9d908eda8` itself recorded as its remainder in
+`bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md` (still open
+there; its Done-when names compiled-dataclass `__dataclass_fields__`
+registration — investigate where compiled dataclasses register that
+attribute and why dispatch getattr on it raises — in the
+`module_gen.py` register/reader emitters and `runtime/fire_runtime.c`
+`_class_lookup`/`_mojo_dispatch_getattr` that commit touched). So the mask
+has moved from dyld load to `_colorize` init; this bug's verdict is still
+masked, now by that defect, not cleared. Fixing it is that doc's work, not
+this round's.
+
+Exact closing plan (supersedes step 1 above; steps 2–3 of the closing plan
+in the previous Status stand, updated):
+
+1. Land the `_colorize` successor defect per the Done-when in
+   `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`
+   (top level completes; the elaboration repro prints `13`).
+2. Re-run the named test in both forms above; all cases must PASS. That is
+   pre-gate evidence, not the gate verdict.
+3. Integrator step (not this lane): `python3 tools/suite.py
+   module-globals-compiled` on master, single job `tiny`/4 GB. If green in
+   the same commit: remove `disabled=` from the registration, delete this
+   doc, fix every citation (both spellings) to name the symptom or the
+   fixing commits (`3ab48f658`, `9d908eda8` and the successor fix), run
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean, refresh the
+   measured peak if drift is reported. If red, classify first: memslot
+   queue lines, a dyld abort, an `__dataclass_fields__` AttributeError
+   (mask still open), or a `globals()` case mismatch (this bug reopened).
+
+Proving test for closure unchanged: `module-globals-compiled` green on
+master. Neither form above substitutes for that run.

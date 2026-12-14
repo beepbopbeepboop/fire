@@ -90,7 +90,9 @@ MATCH_REFUSED_KINDS = (
     # `case C():` is refused by the FORMAL path, which has no isinstance in its
     # model. The compiled path lowers it before its refusal check
     # (`mojo/backend_gimple/emit_stmts.py`), so this tuple is the formal layer's
-    # refusal list, not the compiled path's.
+    # refusal list, not the compiled path's. The same holds for
+    # "mapping pattern": the compiled path lowers `case {"k": sub}:` there
+    # (emit_stmts `_match_mapping_dict`), while this formal layer refuses it.
     "class pattern (type test)",
     "as-binding",
     "enum pattern",

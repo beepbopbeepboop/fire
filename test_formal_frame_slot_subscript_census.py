@@ -49,14 +49,15 @@ def sites(source, name="case.mojo"):
     Goes through the tool's own `scan`, so what is asserted is what the census
     prints rather than a re-derivation of it.
     """
-    tmp = tempfile.mkdtemp(prefix="frame_slot_subscript_census_")
-    path = os.path.join(tmp, name)
-    with open(path, "w") as f:
-        f.write(source)
-    rows = []
-    C.scan(path, rows)
-    return [(spelled, ann, kind) for _p, _fn, _line, spelled, ann, kind, _how
-            in rows]
+    with tempfile.TemporaryDirectory(prefix="frame_slot_subscript_census_",
+                                     ignore_cleanup_errors=True) as tmp:
+        path = os.path.join(tmp, name)
+        with open(path, "w") as f:
+            f.write(source)
+        rows = []
+        C.scan(path, rows)
+        return [(spelled, ann, kind) for _p, _fn, _line, spelled, ann, kind, _how
+                in rows]
 
 
 class TestFrameSlotSubscriptCensus(unittest.TestCase):

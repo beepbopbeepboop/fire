@@ -26,6 +26,7 @@ Two guards:
     their pinning compile is the direct guard for the symptom.
 """
 
+import atexit
 import glob
 import os
 import shutil
@@ -35,6 +36,18 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+
+# An isolated CAS home, set before anything imports `cas` (the pattern
+# test_formal_imports.py / test_formal_module_attr.py use). This test reads
+# the monomorphized instance TU off disk AFTER the compile, and the
+# compiler's staging dirs are removed on the way out (cas.StagingDir);
+# against a shared, warm CAS the instantiation is a cache hit, build() never
+# runs, and no TU is ever produced — leaked staging dirs used to stand in
+# for that artifact between runs, and the cleanup removed the accident. A
+# private home makes every run a miss, deterministically.
+_CAS_HOME = tempfile.mkdtemp(prefix="ctm_member_cas_")
+os.environ["GMOJO_HOME"] = _CAS_HOME
+atexit.register(shutil.rmtree, _CAS_HOME, True)
 
 from compile_stdlib import get_stdlib_path, compile_file
 from build_stdlib_dylib import compile_module_to_c_cached
@@ -88,10 +101,17 @@ def _instance_c(src: str, stem: str, fn_prefix: str) -> str:
     tempfile.gettempdir(); point it at a private directory for the duration of
     the compile so another worker's mojo_inst_* directories in the shared temp
     cannot be mistaken for this instance.
+
+    The compiler's staging dirs are removed on the way out (`cas.StagingDir`),
+    and this test reads the instance `.c` AFTER the compile returns, so
+    MOJO_KEEP_SCRATCH is held set for the duration — the same knob a debugging
+    human would set to inspect a failed build's unit.
     """
     home = tempfile.mkdtemp(prefix='ctm_member_')
     old = tempfile.tempdir
     tempfile.tempdir = home
+    old_keep = os.environ.get('MOJO_KEEP_SCRATCH')
+    os.environ['MOJO_KEEP_SCRATCH'] = '1'
     try:
         path = os.path.join(home, stem + '.mojo')
         with open(path, 'w') as f:
@@ -104,6 +124,10 @@ def _instance_c(src: str, stem: str, fn_prefix: str) -> str:
             return f.read()
     finally:
         tempfile.tempdir = old
+        if old_keep is None:
+            os.environ.pop('MOJO_KEEP_SCRATCH', None)
+        else:
+            os.environ['MOJO_KEEP_SCRATCH'] = old_keep
         shutil.rmtree(home, ignore_errors=True)
 
 

@@ -20,6 +20,8 @@ The sanitized probe's RUN is bounded by CPU time (`exec_budget.run_captured`,
 `RUN_CPU_BUDGET_S`), not by a wall clock a loaded machine can reach; the
 compile keeps its wall budget.
 """
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -51,6 +53,125 @@ def main():
     print(p[0])
     p.free()
 '''
+
+# The exact-file shape of Modular's `sanitize_address_inlined.mojo`:
+# part 6's typed-alloc spelling, the step_b/step_a chain above, and the
+# offset driven from `argv()[0].byte_length()` (`from sys import argv`,
+# the Mojo callable spelling) instead of a literal. Before the
+# `_is_sys_argv_call` arm in `emit_calls._lower_call` this bound `argv`
+# to the weak "argv: unavailable in compiled mode" stub returning 0, so
+# the subscript/`byte_length()` chain never reached a real store.
+INLINED_ARGV_PROBE = '''from sys import argv
+
+def step_b(p: UnsafePointer[Int], i: Int):
+    p[i] = 42
+
+def step_a(p: UnsafePointer[Int], i: Int):
+    step_b(p, i)
+
+def main():
+    var p = alloc[Int]({length = 1}).unsafe_leak()
+    step_a(p, argv()[0].byte_length())
+    print(p[0])
+'''
+
+# The shadow guard's control: a same-module `def argv` must keep the
+# generic dispatch (its own call), never the process-argv lowering.
+USER_ARGV_PROBE = '''def argv():
+    return 42
+
+def main():
+    print(argv())
+'''
+
+# --- Interpreter half of the same `argv` shapes (round 3) -------------------
+# The compiled arm above lowers every spelling to `mojo_get_argv()`; the
+# interpreter must answer the same programs. Before: `from sys import argv`
+# bound the `_SysProxy` LIST ('list' object is not callable), `sys.argv()`
+# likewise, and `sys.argv[0].byte_length()` failed on the plain-`str`
+# element ('str' object has no attribute 'byte_length'). The list spelling
+# (`argv[0]`, `len(argv)`, iteration, `pop`/`append`) already worked and
+# must keep working. 'héllo' is 6 UTF-8 bytes, so a byte_length answer of
+# 6 (not len 5) pins the method, not a character count.
+INTERP_ARGV = ["prog", "héllo"]
+INTERP_FROM_IMPORT_PROBE = '''from sys import argv
+
+def main():
+    print(argv()[0].byte_length())
+    print(argv()[1].byte_length())
+    print(len(argv()))
+    print(argv[1])
+    print(argv[0])
+'''
+INTERP_SYS_MEMBER_PROBE = '''import sys
+
+def main():
+    print(sys.argv()[0].byte_length())
+    print(sys.argv[1])
+    print(len(sys.argv))
+    print(sys.argv[1:][0].byte_length())
+'''
+INTERP_BARE_ARGV_PROBE = '''def main():
+    print(argv()[1].byte_length())
+'''
+INTERP_STD_SYS_PROBE = '''from std.sys import argv
+
+def main():
+    print(argv()[0].byte_length())
+    print(argv()[1].byte_length())
+'''
+INTERP_ITERATION_PROBE = '''from sys import argv
+
+def main():
+    for a in argv:
+        print(a.byte_length())
+'''
+INTERP_POP_APPEND_PROBE = '''import sys
+
+def main():
+    sys.argv.pop(0)
+    print(sys.argv[0])
+    sys.argv.append('z9')
+    print(sys.argv()[1].byte_length())
+'''
+INTERP_REBIND_PROBE = '''import sys
+
+def main():
+    sys.argv = ['rebound!']
+    print(sys.argv()[0].byte_length())
+    print(len(sys.argv()))
+'''
+INTERP_LOCAL_LIST_PROBE = '''def main():
+    var argv = ['x']
+    print(argv[0])
+    print(argv())
+'''
+INTERP_PARAM_PROBE = '''def f(argv):
+    return argv()
+
+def main():
+    print(f(['x']))
+'''
+INTERP_ARGV_WITH_ARG_PROBE = '''import sys
+
+def main():
+    print(sys.argv(1))
+'''
+INTERP_HOST_APPENDED_PROBE = '''import sys
+
+def main():
+    print(sys.argv[2].byte_length())
+    print(sys.argv[2].ascii_rjust(8, '*'))
+'''
+
+GENERATE_ARGCOUNTS = (
+    "import json, sys, gimple_codegen as g\n"
+    "src = open(sys.argv[1]).read()\n"
+    "c = g.compile_to_gimple(src, do_imports=True, filename=sys.argv[1])\n"
+    "print(json.dumps({'get_argv': c.count('mojo_get_argv'),\n"
+    "                   'strlen': c.count('mojo_strlen'),\n"
+    "                   'stub': c.count('unavailable in compiled mode')}))\n"
+)
 
 
 class Skip(Exception):
@@ -108,6 +229,137 @@ def check_sanitized(tmp, src, opt):
         f"{opt}: the helper frame step_b is missing from the report:\n{err}")
 
 
+def generate_argcounts(src):
+    """In-process codegen counts for one source, through the same
+    `compile_to_gimple` translation unit `fire.py build` compiles, so
+    the argv lowering is pinned even where a built binary cannot start
+    (see the dyld-initializer note in `check_inlined_argv_o3`)."""
+    import json
+    cmd = [sys.executable, MEMSLOT, '--gb', '8',
+           '--label', 'part7-gen-' + os.path.basename(src), '--',
+           sys.executable, '-c', GENERATE_ARGCOUNTS, src]
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       timeout=BUILD_TIMEOUT)
+    assert r.returncode == 0, (
+        f"in-process generation failed for {src} (rc={r.returncode}):\n"
+        f"{r.stdout}\n{r.stderr}")
+    (line,) = [ln for ln in r.stdout.splitlines() if ln.startswith('{')][-1:]
+    return json.loads(line)
+
+
+# A freshly built binary in a fresh worktree dies in the stdlib dylib's
+# dyld initializer, before `main`, on the missing `__dataclass_fields__`
+# registration (measured 2026-12-13; the a20n91 lane's fix is unlanded --
+# round 1 measured the sibling dyld signature, `_typing_Literal` symbol
+# not found). That is a fact about the dylib, not this probe: the build
+# must still succeed and the in-process generation above is the pin
+# that runs here; the ASan run assertion applies the moment a binary
+# can start.
+DYLD_BLOCKER_SIGS = ('__dataclass_fields__', 'symbol not found in flat namespace')
+
+
+def check_inlined_argv_o3(tmp):
+    src = os.path.join(tmp, 'inlined_argv.mojo')
+    with open(src, 'w') as f:
+        f.write(INLINED_ARGV_PROBE)
+    counts = generate_argcounts(src)
+    assert counts['get_argv'] >= 1, (
+        f"argv()[0].byte_length() did not lower to mojo_get_argv: {counts}")
+    assert counts['strlen'] >= 1, (
+        f"argv()[0].byte_length() did not lower to mojo_strlen: {counts}")
+    assert counts['stub'] == 0, (
+        f"argv() still binds the unavailable stub: {counts}")
+    user_src = os.path.join(tmp, 'user_argv.mojo')
+    with open(user_src, 'w') as f:
+        f.write(USER_ARGV_PROBE)
+    user_counts = generate_argcounts(user_src)
+    assert user_counts['get_argv'] == 0, (
+        f"a same-module def argv was hijacked by the argv() arm: {user_counts}")
+    out = os.path.join(tmp, 'inlined_argv_asan_o3')
+    b = build(src, out, ['--sanitize', 'address', '-O3'])
+    assert b.returncode == 0, (
+        f"inlined-argv sanitized -O3 build failed (rc={b.returncode}):\n"
+        f"{b.stdout}\n{b.stderr}")
+    assert os.path.exists(out), "inlined-argv build produced no binary"
+    r = run_bin(out)
+    if r.returncode != 0 and any(s in r.stderr for s in DYLD_BLOCKER_SIGS) \
+            and 'heap-buffer-overflow' not in r.stderr:
+        print(f"SKIP: inlined-argv ASan run blocked at dyld load "
+              f"({r.stderr.strip().splitlines()[0] if r.stderr.strip() else r.returncode}); "
+              f"in-process pin above passed")
+        return
+    assert r.returncode != 0, (
+        f"-O3: the argv-driven OOB write was not stopped "
+        f"(rc=0, stdout={r.stdout!r})")
+    err = r.stderr
+    assert 'heap-buffer-overflow' in err, (
+        f"-O3: no heap-buffer-overflow report:\n{err}")
+    assert 'step_b' in err, (
+        f"-O3: the helper frame step_b is missing from the report:\n{err}")
+
+
+def _run_interp(src, argv=None, mutate=None):
+    """Run one interpreter probe in-process (the part3c helper's shape) and
+    return everything it printed. `mutate(interp)` runs after construction,
+    so a pin can append a PLAIN host `str` to the interpreter's argv the
+    way host embedding code does."""
+    from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
+    from myinterpreter import Interpreter
+
+    interp = Interpreter(
+        filename="<test>",
+        argv=list(INTERP_ARGV if argv is None else argv))
+    if mutate is not None:
+        mutate(interp)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        stmts = Parser(py_tokenize(src)).with_filename("<test>").parse_module()
+        for stmt in stmts:
+            interp.execute(stmt)
+        interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
+    return buf.getvalue()
+
+
+def test_interpreter_argv_spellings():
+    """Every `argv` spelling the compiled arm lowers must run interpreted:
+    the callable `argv()` (from-import, `sys.argv()`, bare, `std.sys`), the
+    list spelling unchanged, and `byte_length()` on the elements. The
+    shadow controls (user `def`, local list, parameter) must keep the
+    generic dispatch: the def answers its own 42, the lists refuse the
+    call. The exact Modular file additionally needs the interpreter's
+    typed `alloc` binding, a separate slice -- not pinned here."""
+    out = _run_interp(INTERP_FROM_IMPORT_PROBE)
+    assert out == "4\n6\n2\nhéllo\nprog\n", repr(out)
+    out = _run_interp(INTERP_SYS_MEMBER_PROBE)
+    assert out == "4\nhéllo\n2\n6\n", repr(out)
+    out = _run_interp(INTERP_BARE_ARGV_PROBE)
+    assert out == "6\n", repr(out)
+    out = _run_interp(INTERP_STD_SYS_PROBE)
+    assert out == "4\n6\n", repr(out)
+    out = _run_interp(INTERP_ITERATION_PROBE)
+    assert out == "4\n6\n", repr(out)
+    out = _run_interp(INTERP_POP_APPEND_PROBE)
+    assert out == "héllo\n2\n", repr(out)
+    out = _run_interp(INTERP_REBIND_PROBE)
+    assert out == "8\n1\n", repr(out)
+    out = _run_interp(USER_ARGV_PROBE)
+    assert out == "42\n", repr(out)
+    for src in (INTERP_LOCAL_LIST_PROBE, INTERP_PARAM_PROBE,
+                INTERP_ARGV_WITH_ARG_PROBE):
+        try:
+            _run_interp(src)
+        except TypeError as e:
+            assert 'not callable' in str(e), str(e)
+        else:
+            raise AssertionError(f"shadow/arity probe did not refuse: {src!r}")
+    # A plain host `str` appended after construction never went through
+    # `_SysProxy`'s element conversion: the MojoString-only member names
+    # must still answer on it.
+    out = _run_interp(INTERP_HOST_APPENDED_PROBE,
+                      mutate=lambda it: it.argv.append("héllo"))
+    assert out == "6\n***héllo\n", repr(out)
+
+
 def check_plain_o3(tmp, src):
     out = os.path.join(tmp, 'probe_plain_o3')
     b = build(src, out, ['-O3'])
@@ -121,6 +373,7 @@ def check_plain_o3(tmp, src):
 
 def main():
     test_every_run_is_cpu_bounded()
+    test_interpreter_argv_spellings()
     try:
         require_clang()
     except Skip as e:
@@ -131,6 +384,7 @@ def main():
         src = os.path.join(tmp, 'probe.mojo')
         with open(src, 'w') as f:
             f.write(PROBE)
+        check_inlined_argv_o3(tmp)
         check_sanitized(tmp, src, '-O3')
         check_sanitized(tmp, src, '-O0')
         check_plain_o3(tmp, src)

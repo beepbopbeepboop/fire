@@ -108,6 +108,23 @@ CASES = [
     ('str_keyed_dict_concat',
      "o = Owner({'a': 1, 'b': 2})\n    for k in o.read():\n        print(k + '!')\n",
      'a!\nb!\n'),
+    # Float `//` and `%` on a dispatched list element (the `_float_param_arith`
+    # path): each GIMPLE statement is one operator over names.
+    ('dbl_list_floordiv',
+     "o = Owner([7.5, 9.0])\n    t = 0.0\n    for i in o.read():\n        t = t + i // 2\n    print(t)\n",
+     '7.0\n'),
+    ('dbl_list_mod',
+     "o = Owner([7.5, 9.0])\n    t = 0.0\n    for i in o.read():\n        t = t + i % 4\n    print(t)\n",
+     '4.5\n'),
+    # The `.items()` form of the dispatched loop (its pair arm), both the
+    # print of a pair's halves and a sum over its value slot. Was a SIGSEGV
+    # (exit -11, no output) on an unknown receiver's `.items()`.
+    ('items_loop_print',
+     "o = Owner({'a': 1, 'b': 2})\n    r = Reader(o._items)\n    for item in r.items.items():\n        print(item[0], item[1])\n",
+     'a 1\nb 2\n'),
+    ('items_loop_sum',
+     "o = Owner({'a': 1, 'b': 2})\n    r = Reader(o._items)\n    s = 0\n    for item in r.items.items():\n        s = s + item[1]\n    print(s)\n",
+     '3\n'),
 ]
 
 # CPython refuses arithmetic between a str key and an int, and so must the

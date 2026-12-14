@@ -1068,8 +1068,18 @@ def test_every_job_over_the_debt_line_says_why():
 # cold. Measured from `build/suite-timings.jsonl`: 1,349-3,352 s over the
 # 2026-11-02..11-19 gates, 3,298.6 s on head 8e1d4ee43 (the last pass), and
 # four 2026-11-19 gate runs reported [TIMEOUT] at the old 3600 s default.
+#
+# `pydiff-ratchet` compiles and runs the 296 listed corpus programs cold
+# (8 at a time). Measured from the same file: passes at 2,623.4 s (head
+# a2c9d037d) and 2,966.2 s (head 1742f2d0d, the slowest pass), then
+# [TIMEOUT] at the 3600 s default in the gates at cf4aa5a36 and
+# 48d0d3e7e and in single-job probes at 184b1fe61, 71841984c and
+# b26eb7153f (3600.1 s each) -- the probes behind the gate ledger's
+# b26eb7153f blame for this job. Its registration names timeout=7200
+# (2x the 2,966.2 s pass), the same standard as `linkmode`.
 MEASURED_COLD_PASS_S = {
     'linkmode': 3298.6,
+    'pydiff-ratchet': 2966.2,
 }
 
 
@@ -4768,6 +4778,7 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
+    'test_match_mapping_pattern.py': _STANDALONE_TEST_REASON,
     'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
     # The NVIDIA PTX end-to-end acceptance (GPU offload validation, part 4).
@@ -5756,6 +5767,20 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part9_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part3.py': _GIR_WORKLIST_PART_REASON,
+    # The QA_formal_postcheckin lane's peak-row pin (2026-12-13 replan): the
+    # `formal-doc-truth` row of MEASURED_PEAK_GB must carry a post-fix
+    # measurement, not the 2026-10-07 registration-era (0.08, 'measured').
+    # RED by design until the part that refreshes the row lands (the job was
+    # disabled and red at replan time; the 2026-12-13 census repair
+    # b2e7e65a3 re-enabled it green and left the row for this refresh); it
+    # declares no doc paths, so it survives the part docs' own deletion.
+    'test_formal_doc_truth_peak_row.py': (
+        'A standalone pin for one named table row (the formal-doc-truth '
+        'peak), RED by design until its refresh part lands; the subject and '
+        'the sanctioned refresh path are named in the file\'s own docstring. '
+        'Run directly (`python3 test_formal_doc_truth_peak_row.py`), '
+        'sub-second, imports tools/suite.py only. Unregistered so far: a '
+        'green one wants a bucket.'),
 }
 
 

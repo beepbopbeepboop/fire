@@ -15,7 +15,6 @@ fallback; this is the fast, fully-general path.
 """
 import os
 import ctypes
-import tempfile
 import subprocess
 
 import cas
@@ -75,19 +74,19 @@ def _build_dylib(src: str, fn_name: str, gcc: str) -> str:
         # The function is dlsym'd by its exact name, so don't overload-mangle it.
         gen = GimpleGen(emit_entry_points=False, module_name=fn_name, no_mangle={fn_name})
         c = gen.gen_module(Parser(py_tokenize(src)).parse_module())
-        wd = tempfile.mkdtemp(prefix='mojo_ct_')
-        cfile = os.path.join(wd, fn_name + '.c')
-        ofile = os.path.join(wd, fn_name + '.o')
-        rt_o = os.path.join(wd, 'rt.o')
-        dy = os.path.join(wd, fn_name + ext)
-        with open(cfile, 'w') as f:
-            f.write(c)
-        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', ofile, cfile], check=True)
-        subprocess.run([gcc, '-fPIC', f'-I{RUNTIME}', '-c', '-o', rt_o,
-                        os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
-        subprocess.run([gcc, lib_flag, '-o', dy, ofile, rt_o], check=True)
-        with open(dy, 'rb') as f:
-            return f.read()
+        with cas.StagingDir('mojo_ct_') as wd:
+            cfile = os.path.join(wd, fn_name + '.c')
+            ofile = os.path.join(wd, fn_name + '.o')
+            rt_o = os.path.join(wd, 'rt.o')
+            dy = os.path.join(wd, fn_name + ext)
+            with open(cfile, 'w') as f:
+                f.write(c)
+            subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', ofile, cfile], check=True)
+            subprocess.run([gcc, '-fPIC', f'-I{RUNTIME}', '-c', '-o', rt_o,
+                            os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
+            subprocess.run([gcc, lib_flag, '-o', dy, ofile, rt_o], check=True)
+            with open(dy, 'rb') as f:
+                return f.read()
 
     path, _hit = cas.get_or_build(key, ext, build)
     return path

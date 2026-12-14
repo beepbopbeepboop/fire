@@ -12,8 +12,10 @@ and asserts on its ACTUAL stdout. Falls back to the cpp companion-unit link
 (g++, fire_async_runtime.cpp) for the rarer shape not yet stack-switch-
 eligible.
 """
+import atexit
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +48,28 @@ _ss_runtime_objs_cache = None
 from exec_budget import (COMPILE_TIMEOUT_S as SHARED_COMPILE_TIMEOUT_S,
                          LINK_TIMEOUT_S as SHARED_LINK_TIMEOUT_S,
                          BudgetExceeded, run_captured)
+
+# Scratch dirs that outlive the call that made them: this file's builders
+# RETURN the linked exe's path and callers run it AFTER the call returns, so
+# the directory cannot be removed on the way out. Registered for removal at
+# process exit instead — the bare mkdtemp this replaces leaked one directory
+# per build into the shared temp forever (measured 2026-12-13: 32k
+# `mojo_gen_runner_*` dirs); process-exit removal bounds it to one run.
+_PROC_SCRATCH: list = []
+
+
+def _scratch_dir(prefix: str) -> str:
+    d = tempfile.mkdtemp(prefix=prefix)
+    _PROC_SCRATCH.append(d)
+    return d
+
+
+def _drop_proc_scratch():
+    for d in _PROC_SCRATCH:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_drop_proc_scratch)
 
 # Per-child budgets. These programs are snippets that run in milliseconds, so
 # these numbers are not a claim about how long they SHOULD take -- they only stop
@@ -130,7 +154,7 @@ def _build_generator_program_from_code(c_code: str, cpp_code: str,
     `fire.py build` links them the same way; without them a cross-module test
     whose generator lives in a sibling module fails at link with undefined
     `_mojogen_<mod>_<fn>_*` symbols."""
-    wd = tempfile.mkdtemp(prefix='mojo_gen_runner_')
+    wd = _scratch_dir('mojo_gen_runner_')
     c_path = os.path.join(wd, 'prog.c')
     with open(c_path, 'w') as f:
         f.write(c_code)
@@ -314,8 +338,8 @@ def _test_foreign_package_case(name, files, entry_src, want):
     expectation fails as a FIXTURE bug and not as a compiler regression."""
     global _PASS, _FAIL
     try:
-        wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
-        got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_fpp_', ignore_cleanup_errors=True) as wd:
+            got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
     except (subprocess.TimeoutExpired, BudgetExceeded) as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
@@ -349,8 +373,8 @@ def _test_foreign_a3_generator_handle(name, entry_src, want):
     FIXTURE bug and not as a compiler regression."""
     global _PASS, _FAIL
     try:
-        wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
-        got, cpy = _build_foreign_package_run('main.py', entry_src, wd)
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_fpp_', ignore_cleanup_errors=True) as wd:
+            got, cpy = _build_foreign_package_run('main.py', entry_src, wd)
     except (subprocess.TimeoutExpired, BudgetExceeded) as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
@@ -380,8 +404,8 @@ def _test_foreign_package_case(name, files, entry_src, want):
     expectation fails as a FIXTURE bug and not as a compiler regression."""
     global _PASS, _FAIL
     try:
-        wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
-        got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_fpp_', ignore_cleanup_errors=True) as wd:
+            got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
     except (subprocess.TimeoutExpired, BudgetExceeded) as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
@@ -480,51 +504,51 @@ def _foreign_module_qualified_generator_tuple_for():
     global _PASS, _FAIL
     name = "foreign_module_qualified_generator_tuple_for"
     try:
-        wd = tempfile.mkdtemp(prefix='mojo_gen_fqm_', dir='.tmp')
-        os.makedirs(os.path.join(wd, 'fpq'), exist_ok=True)
-        with open(os.path.join(wd, 'fpq', '__init__.py'), 'w') as f:
-            f.write('')
-        # A tuple-yielding generator in another module. Scalar int pairs keep
-        # the value protocol simple and the cpp path eligible.
-        with open(os.path.join(wd, 'fpq', 'sub.py'), 'w') as f:
-            f.write("def pairs(n):\n"
-                    "    i = 0\n"
-                    "    while i < n:\n"
-                    "        yield i, i * 2\n"
-                    "        i = i + 1\n")
-        entry_src = ("from . import sub\n"
-                     "\n"
-                     "def consume(n, *, start=[]):\n"
-                     "    for a, b in sub.pairs(n):\n"
-                     "        yield a + b\n"
-                     "\n"
-                     "def main():\n"
-                     "    print(sum(consume(4)))\n"
-                     "\n"
-                     "main()\n")
-        entry = os.path.join(wd, 'fpq', 'main.py')
-        with open(entry, 'w') as f:
-            f.write(entry_src)
-        cp = run_captured([sys.executable, '-m', 'fpq.main'], cwd=wd)
-        cpython_stdout = cp.stdout
-        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-            entry_src, do_imports=True, filename=entry)
-        if not cpp_code:
-            raise RuntimeError(
-                "expected a non-empty generated .cpp (consumer must take the "
-                "cpp C++20-coroutine path)")
-        exe = _build_generator_program_from_code(c_code, cpp_code)
-        out = run_captured([exe], text=False).stdout.decode()
-        if cpython_stdout != "18\n":
-            print(f"FAIL  {name}: CPython baseline wrong (got {cpython_stdout!r})")
-            _FAIL += 1
-            return
-        if out == cpython_stdout:
-            print(f"PASS  {name}")
-            _PASS += 1
-        else:
-            print(f"FAIL  {name}: compiled stdout {out!r} != CPython {cpython_stdout!r}")
-            _FAIL += 1
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_fqm_', dir='.tmp', ignore_cleanup_errors=True) as wd:
+            os.makedirs(os.path.join(wd, 'fpq'), exist_ok=True)
+            with open(os.path.join(wd, 'fpq', '__init__.py'), 'w') as f:
+                f.write('')
+            # A tuple-yielding generator in another module. Scalar int pairs keep
+            # the value protocol simple and the cpp path eligible.
+            with open(os.path.join(wd, 'fpq', 'sub.py'), 'w') as f:
+                f.write("def pairs(n):\n"
+                        "    i = 0\n"
+                        "    while i < n:\n"
+                        "        yield i, i * 2\n"
+                        "        i = i + 1\n")
+            entry_src = ("from . import sub\n"
+                         "\n"
+                         "def consume(n, *, start=[]):\n"
+                         "    for a, b in sub.pairs(n):\n"
+                         "        yield a + b\n"
+                         "\n"
+                         "def main():\n"
+                         "    print(sum(consume(4)))\n"
+                         "\n"
+                         "main()\n")
+            entry = os.path.join(wd, 'fpq', 'main.py')
+            with open(entry, 'w') as f:
+                f.write(entry_src)
+            cp = run_captured([sys.executable, '-m', 'fpq.main'], cwd=wd)
+            cpython_stdout = cp.stdout
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                entry_src, do_imports=True, filename=entry)
+            if not cpp_code:
+                raise RuntimeError(
+                    "expected a non-empty generated .cpp (consumer must take the "
+                    "cpp C++20-coroutine path)")
+            exe = _build_generator_program_from_code(c_code, cpp_code)
+            out = run_captured([exe], text=False).stdout.decode()
+            if cpython_stdout != "18\n":
+                print(f"FAIL  {name}: CPython baseline wrong (got {cpython_stdout!r})")
+                _FAIL += 1
+                return
+            if out == cpython_stdout:
+                print(f"PASS  {name}")
+                _PASS += 1
+            else:
+                print(f"FAIL  {name}: compiled stdout {out!r} != CPython {cpython_stdout!r}")
+                _FAIL += 1
     except (subprocess.TimeoutExpired, BudgetExceeded) as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
@@ -691,19 +715,19 @@ def test_generator_c_compiles(name: str, mojo_src: str):
     global _PASS, _FAIL
     try:
         c_code, _cpp = gimple_codegen.compile_to_gimple_with_cpp(mojo_src)
-        wd = tempfile.mkdtemp(prefix='mojo_gen_cc_')
-        cp = os.path.join(wd, 'prog.c')
-        with open(cp, 'w') as f:
-            f.write(c_code)
-        r = subprocess.run([GCC, '-fgimple', f'-I{RUNTIME_DIR}', '-w',
-                            '-fsyntax-only', cp],
-                           capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-        if r.returncode == 0:
-            print(f"PASS  {name}")
-            _PASS += 1
-        else:
-            print(f"FAIL  {name}: gcc -fgimple errors:\n{r.stderr}")
-            _FAIL += 1
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_cc_', ignore_cleanup_errors=True) as wd:
+            cp = os.path.join(wd, 'prog.c')
+            with open(cp, 'w') as f:
+                f.write(c_code)
+            r = subprocess.run([GCC, '-fgimple', f'-I{RUNTIME_DIR}', '-w',
+                                '-fsyntax-only', cp],
+                               capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if r.returncode == 0:
+                print(f"PASS  {name}")
+                _PASS += 1
+            else:
+                print(f"FAIL  {name}: gcc -fgimple errors:\n{r.stderr}")
+                _FAIL += 1
     except Exception as e:
         print(f"FAIL  {name}: {e}")
         _FAIL += 1
@@ -762,14 +786,14 @@ def test_generator_refused(name: str, mojo_src: str, expected_substr: str):
 
 
 def _cpython_stdout(py_src: str) -> str:
-    wd = tempfile.mkdtemp(prefix='mojo_gen_cpy_')
-    p = os.path.join(wd, 'ref.py')
-    with open(p, 'w') as f:
-        f.write(py_src)
-    r = run_captured(['python3', p])
-    if r.returncode != 0:
-        raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
-    return r.stdout
+    with tempfile.TemporaryDirectory(prefix='mojo_gen_cpy_', ignore_cleanup_errors=True) as wd:
+        p = os.path.join(wd, 'ref.py')
+        with open(p, 'w') as f:
+            f.write(py_src)
+        r = run_captured(['python3', p])
+        if r.returncode != 0:
+            raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
+        return r.stdout
 
 
 def test_generator_matches_cpython(name: str, mojo_src: str, cpython_src: str):
@@ -2064,53 +2088,53 @@ main()
         # call site's type. The foreign module keeps the generator on the A3
         # path (as strutil's is), while the entry's own `with open` is what
         # hands it the file word across the module boundary.
-        wd = tempfile.mkdtemp(prefix='mojo_gen_fileobj_')
-        pkg = os.path.join(wd, 'fpp')
-        os.makedirs(pkg)
-        with open(os.path.join(pkg, '__init__.py'), 'w') as _f:
-            _f.write('')
-        with open(os.path.join(pkg, 'mlines.py'), 'w') as _f:
-            _f.write("def iter_lines(lines):\n"
-                     "    for line in lines:\n"
-                     "        yield line.strip()\n")
-        entry_src = (
-            "from . import mlines\n"
-            "\n"
-            "def main():\n"
-            f"    p = r'''{os.path.abspath(_p)}'''\n"
-            "    data = ['  one  ', '  two  ']\n"
-            "    for x in mlines.iter_lines(data):\n"
-            "        print(repr(x))\n"
-            "    with open(p) as f:\n"
-            "        for x in mlines.iter_lines(f):\n"
-            "            print(repr(x))\n"
-            "\n"
-            "main()\n")
-        entry = os.path.join(pkg, 'main.py')
-        with open(entry, 'w') as _f:
-            _f.write(entry_src)
-        _cp = run_captured([sys.executable, '-m', 'fpp.main'], cwd=wd)
-        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-            entry_src, do_imports=True, filename=entry)
-        if '__mgco_mlines_iter_lines' not in c_code:
-            raise RuntimeError(
-                "fixture no longer A3-lowers the imported generator "
-                "iter_lines, so it does not exercise the stack-switch "
-                "file-object loop it exists for")
-        _exe = _build_generator_program_from_code(c_code, cpp_code)
-        _got = run_captured([_exe], text=False).stdout.decode()
-        _want = "'one'\n'two'\n'a'\n'b'\n"
-        if _cp.returncode != 0 or _cp.stdout != _want:
-            raise RuntimeError(
-                f"CPython reference did not produce {_want!r} "
-                f"(rc={_cp.returncode}, stdout={_cp.stdout!r})")
-        if _got == _want:
-            print("PASS  for_over_file_object_list_or_file")
-            _PASS += 1
-        else:
-            print(f"FAIL  for_over_file_object_list_or_file: "
-                  f"CPython {_want!r}, compiled {_got!r}")
-            _FAIL += 1
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_fileobj_', ignore_cleanup_errors=True) as wd:
+            pkg = os.path.join(wd, 'fpp')
+            os.makedirs(pkg)
+            with open(os.path.join(pkg, '__init__.py'), 'w') as _f:
+                _f.write('')
+            with open(os.path.join(pkg, 'mlines.py'), 'w') as _f:
+                _f.write("def iter_lines(lines):\n"
+                         "    for line in lines:\n"
+                         "        yield line.strip()\n")
+            entry_src = (
+                "from . import mlines\n"
+                "\n"
+                "def main():\n"
+                f"    p = r'''{os.path.abspath(_p)}'''\n"
+                "    data = ['  one  ', '  two  ']\n"
+                "    for x in mlines.iter_lines(data):\n"
+                "        print(repr(x))\n"
+                "    with open(p) as f:\n"
+                "        for x in mlines.iter_lines(f):\n"
+                "            print(repr(x))\n"
+                "\n"
+                "main()\n")
+            entry = os.path.join(pkg, 'main.py')
+            with open(entry, 'w') as _f:
+                _f.write(entry_src)
+            _cp = run_captured([sys.executable, '-m', 'fpp.main'], cwd=wd)
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                entry_src, do_imports=True, filename=entry)
+            if '__mgco_mlines_iter_lines' not in c_code:
+                raise RuntimeError(
+                    "fixture no longer A3-lowers the imported generator "
+                    "iter_lines, so it does not exercise the stack-switch "
+                    "file-object loop it exists for")
+            _exe = _build_generator_program_from_code(c_code, cpp_code)
+            _got = run_captured([_exe], text=False).stdout.decode()
+            _want = "'one'\n'two'\n'a'\n'b'\n"
+            if _cp.returncode != 0 or _cp.stdout != _want:
+                raise RuntimeError(
+                    f"CPython reference did not produce {_want!r} "
+                    f"(rc={_cp.returncode}, stdout={_cp.stdout!r})")
+            if _got == _want:
+                print("PASS  for_over_file_object_list_or_file")
+                _PASS += 1
+            else:
+                print(f"FAIL  for_over_file_object_list_or_file: "
+                      f"CPython {_want!r}, compiled {_got!r}")
+                _FAIL += 1
     finally:
         try:
             os.remove(_p)
@@ -5687,17 +5711,17 @@ def main():
 """
     try:
         import tempfile as _tf, os as _os
-        _wd = _tf.mkdtemp(prefix='mojo_gen_escape_self_')
-        _p = _os.path.join(_wd, 'prog.py')
-        with open(_p, 'w') as _f:
-            _f.write(_src)
-        _r = run_captured(['python3', 'fire.py', 'run', _p])
-        if _r.returncode == 0 and _r.stdout == "7\n":
-            print(f"PASS  {_name}")
-            globals()['_PASS'] = globals().get('_PASS', 0) + 1
-        else:
-            print(f"FAIL  {_name}: rc={_r.returncode} out={_r.stdout!r} err={_r.stderr!r}")
-            globals()['_FAIL'] = globals().get('_FAIL', 0) + 1
+        with _tf.TemporaryDirectory(prefix='mojo_gen_escape_self_', ignore_cleanup_errors=True) as _wd:
+            _p = _os.path.join(_wd, 'prog.py')
+            with open(_p, 'w') as _f:
+                _f.write(_src)
+            _r = run_captured(['python3', 'fire.py', 'run', _p])
+            if _r.returncode == 0 and _r.stdout == "7\n":
+                print(f"PASS  {_name}")
+                globals()['_PASS'] = globals().get('_PASS', 0) + 1
+            else:
+                print(f"FAIL  {_name}: rc={_r.returncode} out={_r.stdout!r} err={_r.stderr!r}")
+                globals()['_FAIL'] = globals().get('_FAIL', 0) + 1
     except Exception as _e:
         print(f"FAIL  {_name}: {_e}")
         globals()['_FAIL'] = globals().get('_FAIL', 0) + 1
@@ -15320,49 +15344,49 @@ def _test_method_returns_generator_via_subclass_inchain():
     global _PASS, _FAIL
     name = "method_returns_generator_via_subclass_inchain"
     try:
-        wd = tempfile.mkdtemp(prefix='mojo_gen_mrg_')
-        os.makedirs(os.path.join(wd, 'pkg', 'parser'), exist_ok=True)
-        files = {
-            'pkg/__init__.py': '',
-            'pkg/parser/__init__.py': 'from ..info import Sub\n',
-            'pkg/info.py': (
-                "class Base:\n"
-                "    @classmethod\n"
-                "    def _format_data(cls, data):\n"
-                "        raise NotImplementedError\n"
-                "    @classmethod\n"
-                "    def _render_item(cls, data):\n"
-                "        if data is None:\n"
-                "            return None\n"
-                "        return cls._format_data(data)\n"
-                "    @classmethod\n"
-                "    def _row(cls):\n"
-                "        rendered = cls._render_item([1])\n"
-                "        rendered, = rendered\n"
-                "        return rendered\n"
-                "\n"
-                "class Sub(Base):\n"
-                "    @classmethod\n"
-                "    def _format_data(cls, data):\n"
-                "        for x in data:\n"
-                "            yield str(x)\n"
-            ),
-        }
-        for rel, src in files.items():
-            p = os.path.join(wd, rel)
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, 'w') as f:
-                f.write(src)
-        entry = os.path.join(wd, 'pkg', 'parser', '__init__.py')
-        with open(entry) as f:
-            entry_src = f.read()
-        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-            entry_src, do_imports=True, filename=entry)
-        if '# ERROR: compiling imported module' in c_code:
-            raise RuntimeError('imported module compile error:\n' + '\n'.join(
-                l for l in c_code.splitlines() if '# ERROR' in l))
-        print(f"PASS  {name}")
-        _PASS += 1
+        with tempfile.TemporaryDirectory(prefix='mojo_gen_mrg_', ignore_cleanup_errors=True) as wd:
+            os.makedirs(os.path.join(wd, 'pkg', 'parser'), exist_ok=True)
+            files = {
+                'pkg/__init__.py': '',
+                'pkg/parser/__init__.py': 'from ..info import Sub\n',
+                'pkg/info.py': (
+                    "class Base:\n"
+                    "    @classmethod\n"
+                    "    def _format_data(cls, data):\n"
+                    "        raise NotImplementedError\n"
+                    "    @classmethod\n"
+                    "    def _render_item(cls, data):\n"
+                    "        if data is None:\n"
+                    "            return None\n"
+                    "        return cls._format_data(data)\n"
+                    "    @classmethod\n"
+                    "    def _row(cls):\n"
+                    "        rendered = cls._render_item([1])\n"
+                    "        rendered, = rendered\n"
+                    "        return rendered\n"
+                    "\n"
+                    "class Sub(Base):\n"
+                    "    @classmethod\n"
+                    "    def _format_data(cls, data):\n"
+                    "        for x in data:\n"
+                    "            yield str(x)\n"
+                ),
+            }
+            for rel, src in files.items():
+                p = os.path.join(wd, rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'w') as f:
+                    f.write(src)
+            entry = os.path.join(wd, 'pkg', 'parser', '__init__.py')
+            with open(entry) as f:
+                entry_src = f.read()
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                entry_src, do_imports=True, filename=entry)
+            if '# ERROR: compiling imported module' in c_code:
+                raise RuntimeError('imported module compile error:\n' + '\n'.join(
+                    l for l in c_code.splitlines() if '# ERROR' in l))
+            print(f"PASS  {name}")
+            _PASS += 1
     except Exception as e:
         print(f"FAIL  {name}: {e}")
         _FAIL += 1

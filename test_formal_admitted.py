@@ -2773,7 +2773,18 @@ LIBRARY_TRUST = {
     "ProofLibSteps5": (0, 0, 302, 302),
     "ProofLibSteps6": (0, 0, 273, 273),
     "ProofLibSteps7": (0, 0, 339, 339),
-    "ProofLibSteps8": (0, 0, 247, 247),
+    # 2026-12-13: +1677, real debt ARRIVED (checkpoint 24a119ba0, landed via
+    # the landall-xhard2 merge without re-pinning): the 18 extended-register
+    # `work_step_*_ext_*` lemmas (rows 86-103) appended to this shard, each
+    # carrying its own `hne_*` bv_decide facts over a quantified word -- the
+    # right tool for that shape and still an axiom in the closure of every
+    # theorem proved with it.  Text-measured by `library_trust` (1924; six
+    # of the checkpoint's facts -- the same-op UXTX exclusions the unsigned
+    # lemmas now carry as their `huxtx` hypothesis -- are hypotheses, not
+    # tactic sites).  The closure-side sibling `AXIOM_CLOSURE` below is NOT
+    # re-pinned here -- it is a `#print axioms` measurement and waits for
+    # the library to build.
+    "ProofLibSteps8": (0, 0, 1924, 1924),
     "Refine": (0, 0, 0, 0),
     # **3, and it was 3 before this commit read 7**: four `native_decide` sites
     # landed here (`@[simp] theorem x86_mask_{one,two,four,eight}`, all four on

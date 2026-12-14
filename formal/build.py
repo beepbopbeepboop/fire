@@ -1601,6 +1601,43 @@ def _proof_code_slice(code: bytes, info: dict, binary: bytes, fmt: str) -> bytes
     return bytes(binary[fileoff:fileoff + len(code)])
 
 
+def _elf_runpath_dirs(dylibs) -> list:
+    """The `DT_RUNPATH` directories an ELF image needs for `dylibs`, in order.
+
+    The ELF counterpart of `macho_linker.rpath_entries`, minus its `/usr/lib`
+    entry (the ELF loader's system search already covers the C library, and
+    `libc.so.6` is never an entry here — it is added by `elf.elf_needed`, not
+    carried on this line). A formal library's install name is
+    `@rpath/<basename>`, which names no directory, so the file's real location
+    is read from the manifest entry's `path` — the CAS directory for the
+    runtime, the imports cache for a module — falling back to the directory
+    of an absolute install name, exactly as the Mach-O rule does. A library
+    known only by a bare `@rpath/<name>` contributes nothing: inventing a
+    directory would name a place the file is not, which is the failure this
+    exists to prevent, not a search path. Duplicate directories collapse to
+    one entry.
+
+    Without this the ELF image builds, audits clean and carries the right
+    `DT_NEEDED`, then dies in `ld.so` at launch — "cannot open shared object
+    file" for a library sitting in the CAS — because a bare soname is only
+    half an instruction. The Mach-O image has carried the equivalent
+    `LC_RPATH` since `rpath_entries` landed; the ELF branch threw the path
+    away with `os.path.basename(d["install_name"])` and wrote no search path
+    at all.
+    """
+    out = []
+    for d in dylibs or []:
+        if isinstance(d, dict):
+            loc = d.get("path") or d.get("install_name") or ""
+        else:
+            loc = d or ""
+        if loc and os.path.isabs(loc):
+            directory = os.path.dirname(os.path.abspath(loc))
+            if directory and directory not in out:
+                out.append(directory)
+    return out
+
+
 def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                       dylibs: list = None, comptime_hook=None,
                       structs: list = None, source_path: str = None,
@@ -1674,6 +1711,14 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         # `_audit_link_line_containers` above answers, four bytes of magic from
         # each file.
         elf_deps = [os.path.basename(d["install_name"]) for d in dylibs]
+        # Where those files live, written as DT_RUNPATH: the basename above
+        # is what the loader is told to open, and none of these libraries is
+        # in a system directory (the runtime is in the CAS), so without the
+        # search path the image dies in ld.so at launch. One list, handed to
+        # both `compute_got_addrs` and `build_elf` — the `.got` addresses the
+        # call sites are patched against are computed from the same layout
+        # the image is built with, runpaths included.
+        elf_runpaths = _elf_runpath_dirs(dylibs)
         needed = elf.elf_needed(elf_deps, True)
         codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                 comptime_hook, dylib_exports, import_aliases,
@@ -1688,7 +1733,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         if external_syms:
             got = elf.compute_got_addrs(len(code), external_syms,
                                          vaddr=info["base_addr"],
-                                         needed=needed)
+                                         needed=needed,
+                                         runpaths=elf_runpaths)
             codegen.asm.resolve_extern(got)
             code = bytes(codegen.asm.sections["text"])
         unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
@@ -1703,7 +1749,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                                vaddr=info["base_addr"],
                                external_syms=external_syms,
                                deps=needed,
-                               globals_image=globals_image(fmt))
+                               globals_image=globals_image(fmt),
+                               runpaths=elf_runpaths)
         return code, info, external_syms, binary, runtime_calls, runtime_libs
 
     # The extern entry offset depends on the linked dylibs: each adds a load
@@ -17653,6 +17700,60 @@ def _declared_module_names() -> set:
             if getattr(sym, "site", None) != "builtin"}
 
 
+def _local_import_spelling(fn, name) -> str | None:
+    """The spelling of a FUNCTION-LOCAL import that binds `name` in `fn`, or
+    None when no import statement in `fn`'s own body binds it.
+
+    A local `import os` binds `os` exactly as in CPython, but neither
+    `_names_bound_in` nor the register allocator counts an import name as a
+    local it placed: the emitters accept and ignore a local import statement,
+    and the name it binds is left with no register, spill slot or folded
+    constant. So the generic unplaced-name sentence ("the reading function
+    declares no local or parameter by that spelling") is FALSE about such a
+    read — the function plainly declares the name, by an import — and this
+    reader exists so `_why_unplaced` can say what is actually there instead.
+    Measured on `test_pin_FORMAL_declared_parameter.py` (`import ast, sys, os`
+    inside the test function, then `os.path.join(...)`): the refusal claimed
+    no local `os` while line 9 of the file imports it.
+
+    Only `fn`'s OWN body is walked (`_SKIP_DESCEND_FIELDS`): an import inside
+    a nested `def` binds in that scope, not in this one, so it cannot be the
+    reason a read HERE is unplaced. Both import shapes are read the way the
+    parser records them — `ImportStmt.module`/`alias` plus `extra` for
+    `import a, b as c`, `FromImportStmt.names` pairs for `from m import x as
+    y` — the same fields `formal/imports.py`'s readers use.
+    """
+    for stmt in M.iter_nodes(getattr(fn, "body", None) or [],
+                             skip=_SKIP_DESCEND_FIELDS):
+        if isinstance(stmt, F.ImportStmt):
+            entries = [(getattr(stmt, "module", None),
+                        getattr(stmt, "alias", None))]
+            for pair in (getattr(stmt, "extra", None) or []):
+                if isinstance(pair, (tuple, list)) and pair:
+                    entries.append((pair[0],
+                                    pair[1] if len(pair) > 1 else None))
+            for mod, alias in entries:
+                if not isinstance(mod, str) or not mod:
+                    continue
+                if (alias or mod.split(".")[0]) == name:
+                    return (f"import {mod} as {alias}" if alias
+                            else f"import {mod}")
+        elif isinstance(stmt, F.FromImportStmt):
+            module = getattr(stmt, "module", None)
+            for pair in (getattr(stmt, "names", None) or []):
+                if isinstance(pair, (tuple, list)) and pair:
+                    orig = pair[0]
+                    alias = pair[1] if len(pair) > 1 else None
+                else:
+                    orig, alias = pair, None
+                if not isinstance(orig, str):
+                    continue
+                if (alias or orig) == name:
+                    spelling = f"from {module} import {orig}"
+                    return spelling + (f" as {alias}" if alias else "")
+    return None
+
+
 def _why_unplaced(node, fn, frame_slots: dict) -> str:
     """The evidence this check had, in words, for `node`'s name.
 
@@ -17663,6 +17764,14 @@ def _why_unplaced(node, fn, frame_slots: dict) -> str:
     if sym is not None:
         return (f"it is a module-level name of this module "
                 f"({sym.site}), and its value is not one the build can fold")
+    local_import = _local_import_spelling(fn, node.name)
+    if local_import is not None:
+        return (f"the reading function binds that spelling only by a local "
+                f"import (`{local_import}`) inside its own body, and a local "
+                f"import is not a home on this path either: an import "
+                f"statement inside a function declares no register, spill "
+                f"slot or folded constant, and the imports this build "
+                f"honours are the module-level ones")
     if _declared_module_names():
         return ("this module declares no module-level name by that spelling, "
                 "and the reading function declares no local or parameter by "
@@ -22528,7 +22637,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1200 entry points, 584 of them word-shaped,
+    §3.1 for the word-shaped surface (1221 entry points, 599 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -23609,7 +23718,8 @@ def _namespace_library(output: str, install_name: str, arch: str,
             b"", elf.DYLIB_BASE, [], os.path.basename(output),
             external_syms=None,
             deps=[os.path.basename(name) for name in dep_install],
-            namespace=True)
+            namespace=True,
+            runpaths=_elf_runpath_dirs(linked))
     else:
         binary = build_macho_dylib(b"", TEXT_BASE + dylib_code_offset(
             install_name, False, dep_install), [], install_name, arch=arch,
@@ -24519,12 +24629,18 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                                   module_prefixes))
         if not exports:
             raise FormalBuildError("formal dylib has no public functions")
+        # The same DT_RUNPATH threading as the executable branch, from the
+        # same `linked` facts: a library's own dependencies are in the CAS /
+        # imports cache, not in a system directory, and the loader searching
+        # for them needs the directories written into this object.
+        elf_runpaths = _elf_runpath_dirs(linked)
         if external_syms:
             got = elf.compute_got_addrs(
                 len(code), external_syms, vaddr=elf.DYLIB_BASE,
                 soname=elf_soname, exports=exports,
                 needed=elf.elf_needed(elf_deps, True),
-                has_init_array=has_mod_init)
+                has_init_array=has_mod_init,
+                runpaths=elf_runpaths)
             codegen.asm.resolve_extern(got)
             code = bytes(codegen.asm.sections["text"])
         binary = elf.build_elf_dylib(
@@ -24532,7 +24648,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             external_syms=external_syms,
             deps=elf.elf_needed(elf_deps, bool(external_syms)),
             globals_image=globals_image(fmt),
-            mod_init_addrs=mod_init_addrs)
+            mod_init_addrs=mod_init_addrs,
+            runpaths=elf_runpaths)
         # The same ONE publish the Mach-O branch uses, and for the same reason:
         # write-then-chmod is not atomic, and this path is a shared artifact a
         # reader loads. It looks redundant here because ELF carries no code

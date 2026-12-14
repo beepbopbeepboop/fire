@@ -6495,6 +6495,17 @@ class MojoString(str):
         return list(self)
 
 
+# The `MojoString`-only member names above. A plain `str` that reaches the
+# interpreter across a host boundary (an `os.environ` value, a host-appended
+# `sys.argv` element, ...) has lost the subclass, and `eval_MemberExpr`
+# answers these names from a fresh `MojoString` of the same text instead of
+# reporting "'str' object has no attribute 'byte_length'".
+_MOJO_STRING_ONLY_MEMBERS = (
+    'byte_length', 'is_ascii_digit', 'is_ascii_printable', 'ascii_rjust',
+    'ascii_ljust', 'ascii_center', 'codepoints', 'codepoint_slices',
+)
+
+
 class MojoInterpolation:
     """Represents a single interpolation in a template string (PEP 750).
     
@@ -7208,6 +7219,17 @@ class _SysProxy:
     is the default encoding), independent of the host Python's configuration.
     """
     def __init__(self, argv):
+        # The elements are Mojo `String`s, so dress plain host `str`s as
+        # `MojoString` IN PLACE (the list's identity is shared with the
+        # interpreter's own `argv` and with every `from sys import argv`
+        # binding, so a copy here would split those views): `sys.argv[0]`
+        # and `argv()[0]` in Modular Mojo spellings call `byte_length()` on
+        # the element, which a plain `str` does not carry. `MojoString`
+        # subclasses `str`, so every Python-mode list/string use is intact.
+        if isinstance(argv, list):
+            for _i in range(len(argv)):
+                if isinstance(argv[_i], str) and not isinstance(argv[_i], MojoString):
+                    argv[_i] = MojoString(argv[_i])
         self.argv = argv
         # `sys.lazy_modules` is the set of fully-qualified names currently
         # bound to an unresolved PEP 810 lazy proxy. Deliberately OUR set,
@@ -9466,7 +9488,96 @@ class Interpreter:
                 self.execute(stmt)
         return None
     
+    def _match_mapping_bind(self, bindings, seen, name, val):
+        if name == '_':
+            return True
+        if name in seen:
+            raise SyntaxError(
+                f"multiple assignments to name '{name}' in pattern")
+        seen.add(name)
+        bindings[name] = val
+        return True
+
+    def _match_mapping_value(self, subpat, val, bindings, seen):
+        if self._is_instance(subpat, 'IdentExpr'):
+            return self._match_mapping_bind(bindings, seen, subpat.name, val)
+        if self._is_instance(subpat, 'DictExpr'):
+            return self._match_mapping_dict(subpat, val, bindings, seen)
+        if self._is_instance(subpat, 'CallExpr'):
+            args = getattr(subpat, 'args', []) or []
+            if getattr(subpat, 'kwargs', []) or len(args) > 1:
+                return False
+            try:
+                _cls = self.eval_expr(subpat.func)
+            except Exception:
+                return False
+            if not isinstance(_cls, type):
+                return False
+            if not isinstance(val, _cls):
+                return False
+            if args:
+                if not self._is_instance(args[0], 'IdentExpr'):
+                    return False
+                return self._match_mapping_bind(
+                    bindings, seen, args[0].name, val)
+            return True
+        if (self._is_instance(subpat, 'StringLiteral')
+                or self._is_instance(subpat, 'IntLiteral')
+                or self._is_instance(subpat, 'FloatLiteral')
+                or self._is_instance(subpat, 'BoolLiteral')
+                or self._is_instance(subpat, 'NoneLiteral')
+                or self._is_instance(subpat, 'MemberExpr')
+                or self._is_instance(subpat, 'DottedLiteral')
+                or self._is_instance(subpat, 'UnaryOp')):
+            try:
+                return self.eval_expr(subpat) == val
+            except Exception:
+                return False
+        return False
+
+    def _match_mapping_dict(self, pattern, value, bindings, seen):
+        if not isinstance(value, dict):
+            return False
+        pairs = getattr(pattern, 'pairs', None) or []
+        for _i in range(len(pairs)):
+            _pair = pairs[_i]
+            try:
+                _key = self.eval_expr(_pair[0])
+            except Exception:
+                return False
+            if _key not in value:
+                return False
+            if not self._match_mapping_value(
+                    _pair[1], value[_key], bindings, seen):
+                return False
+        return True
+
+    def _match_mapping_pattern(self, pattern, value):
+        """Bindings for a mapping pattern `case {"k": sub}:`, or None when
+        it does not match. Atomic: bindings are collected into a dict and
+        defined by the caller only on a full match, so a failed key test
+        binds nothing (CPython). Extra subject keys are allowed."""
+        if not isinstance(value, dict):
+            return None
+        bindings = {}
+        seen = set()
+        if self._match_mapping_dict(pattern, value, bindings, seen):
+            return bindings
+        return None
+
     def _match_if_pattern(self, pattern, value):
+        # Mapping pattern `case {"k": sub}:` — atomic bindings, defined
+        # only on a full match (see `_match_mapping_pattern`).
+        if self._is_instance(pattern, 'DictExpr'):
+            _mb = self._match_mapping_pattern(pattern, value)
+            if _mb is None:
+                return False
+            for _mn in list(_mb.keys()):
+                try:
+                    self.scope.define(_mn, _mb[_mn])
+                except Exception:
+                    self.scope.set(_mn, _mb[_mn])
+            return True
         # Try to match patterns like .Some(x), [a,b,c], etc.
         try:
             CONV_KWS = {'ref', 'out', 'mut', 'var', 'deinit', 'read', 'inout', 'borrowed', 'owned', 'imm'}
@@ -9849,6 +9960,26 @@ class Interpreter:
                     # a pre-existing constant and wrongly fall through to
                     # equality-dispatch instead of re-capturing.
                     self.scope.define(pattern.name, subject)
+                    matched = True
+                    break
+                # Mapping pattern: `case {"k": sub}:` — key lookups with
+                # capture/literal/class sub-patterns, bound atomically on
+                # a full match only (see `_match_mapping_pattern`). Never
+                # equality-eval the pattern: its capture names are reads
+                # of nothing, and CPython evaluates it as a pattern.
+                if self._is_instance(pattern, 'DictExpr'):
+                    _mb = self._match_mapping_pattern(pattern, subject)
+                    if _mb is None:
+                        matched = False
+                        break
+                    for _mn in list(_mb.keys()):
+                        try:
+                            self.scope.define(_mn, _mb[_mn])
+                        except Exception:
+                            try:
+                                self.scope.set(_mn, _mb[_mn])
+                            except Exception:
+                                pass
                     matched = True
                     break
                 # Class pattern: `case C():` or `case C(x):` — isinstance
@@ -11309,6 +11440,15 @@ class Interpreter:
         msg_node = elems[1] if len(elems) > 1 else None
         return self._eval_constrained_call(expr, elems[0], msg_node)
 
+    def _current_argv(self):
+        """The process-argument list as `sys.argv` currently reads it: the
+        `_SysProxy`'s own list when there is one (so a program that rebound
+        `sys.argv` sees its rebound list), else this interpreter's `argv`."""
+        _proxy = getattr(self, '_sys_proxy', None)
+        if _proxy is not None:
+            return _proxy.argv
+        return self.argv
+
     def eval_CallExpr(self, expr):
         """Evaluate function call."""
         func_node = expr.func
@@ -11323,6 +11463,19 @@ class Interpreter:
                 and not self.scope.has('constrained')):
             msg_node = expr.args[1] if len(expr.args) > 1 else None
             return self._eval_constrained_call(expr, expr.args[0], msg_node)
+        # The Mojo callable spelling `argv()` with NO binding of the name in
+        # any enclosing scope: the compiled backend's `_is_sys_argv_call`
+        # arm (mojo/backend_gimple/emit_calls.py) lowers exactly this shape
+        # to the process argument list, gated off for every real `argv`
+        # binding (a same-module `def`, a local, a parameter). The
+        # bound-name spellings (`from sys import argv`, `sys.argv()`) reach
+        # the identity intercept after argument evaluation below instead.
+        if (isinstance(func_node, N.IdentExpr)
+                and func_node.name == 'argv'
+                and not getattr(expr, 'args', None)
+                and not getattr(expr, 'kwargs', None)
+                and not self.scope.has('argv')):
+            return self._current_argv()
         func = self.eval_expr(expr.func)
         # Call-site unpacking: `g(*args)` / `g(**opts)`. fire_compiler.py's
         # LPAREN arg-list parser lets `_parse_unary` wrap a starred argument
@@ -11369,6 +11522,19 @@ class Interpreter:
         # replaced it, so `f(named=6, **rest)` lost every key of `rest`.
         if getattr(expr, 'kwargs', None):
             kwargs.update({k: self.eval_expr(v) for k, v in expr.kwargs})
+
+        # The bound spellings of the Mojo callable `argv()`: `from sys
+        # import argv` binds the `_SysProxy` list itself, and `sys.argv()`
+        # evaluates to that same list, so calling either must answer the
+        # list. Identity is the whole gate: a user `def argv`, a local or
+        # parameter `argv` list, or another module's `argv` list is a
+        # DIFFERENT object and keeps the generic dispatch below (calling a
+        # list there is the TypeError it always was). The compiled arm
+        # requires no arguments; with arguments this falls through to that
+        # same dispatch.
+        if not args and not kwargs and isinstance(func, list):
+            if func is self._current_argv():
+                return func
 
         _CALL_SITE[0] = expr
         if isinstance(func, MojoOverloadSet):
@@ -11443,6 +11609,12 @@ class Interpreter:
             raise _tag_attribute_error(
                 AttributeError(f"{self._loc(expr)}'{obj._mojo_class.name}' object has no attribute '{expr.member}'"),
                 obj, expr.member, _frame_self(self))
+        # A plain `str` from a host boundary carries no `MojoString`
+        # methods, but in Mojo every string value does: answer the
+        # MojoString-only names from the same text dressed as one.
+        if (isinstance(obj, str) and not isinstance(obj, MojoString)
+                and expr.member in _MOJO_STRING_ONLY_MEMBERS):
+            return getattr(MojoString(obj), expr.member)
         if not hasattr(obj, expr.member):
             raise _tag_attribute_error(
                 AttributeError(f"{self._loc(expr)}'{type(obj).__name__}' object has no attribute '{expr.member}'"),

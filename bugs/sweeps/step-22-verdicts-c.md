@@ -108,3 +108,111 @@ sweep's own classifiers.
    MLIR, existential monomorphisation, `...` bodies). Proving test for
    each: `python3 tools/formal_sweep.py <file>` reporting `pass`, plus the
    row's minimal repro building and running under `fire.py build --formal`.
+
+## 2026-12-13 (round 2): row 31's inference reader fixed; rows 29/31 end-to-end measured as two named programme steps (partial)
+
+Lane `a20n187-step-22-verdicts-c` (branch
+`work/a20n187-step-22-verdicts-c`, base `1c1b478ff`). All seven stdlib rows
+(27–33) were re-swept on current master before any change: all seven still
+refuse CODEGEN with the documented reasons, every shape classified (no
+"other refusal" finding).
+
+### What landed (row 31, the `_format_float`/`isnan` row — inference half)
+
+The bare-call inference reader never believed its own message for the isnan
+shape. In `formal/monomorph.py::_bind_from_annotations`, the `SIMD[dtype,
+width]` parameter branch bound the element parameter to the argument's
+WHOLE annotation and the width to `1` unconditionally, measured:
+
+- `x: Scalar[DType.float32]` → `('Scalar[DType.float32]', '1')`
+- `x: SIMD[DType.float32, 4]` → `('SIMD[DType.float32,4]', '1')`
+
+— tuples `instantiate` could only refuse, so a concrete declared argument
+inferred nothing. And for the generic caller (`value: Scalar[dtype]`),
+`_inferred_binding_ok` rejected only the exact spelling, so
+`('Scalar[dtype]', '1')` slipped past the enclosing-parameter guard and
+died inside `instantiate` for the wrong reason.
+
+Fix, all in `formal/monomorph.py`: the SIMD branch now decomposes the
+argument's own `Scalar[X]`/`SIMD[X, w]` annotation (element → element
+parameter, width → width parameter, `1` for a Scalar; a non-SIMD/Scalar
+annotation binds nothing here), a `Scalar[tp]` parameter annotation
+decomposes the same way, and `_inferred_binding_ok` rejects any binding
+that contains an enclosing parameter as a word (`Scalar[dtype]`) or a
+`Self.` anywhere in the spelling. Measured after: concrete
+`Scalar[DType.float32]` → `('DType.float32', '1')`, concrete
+`SIMD[DType.float32, 4]` → `('DType.float32', '4')`, generic
+`Scalar[dtype]` and `SIMD[dtype, w]` → `None` (correctly).
+
+Pins (`test_formal_monomorph.py`, both registered): the unit pin above
+(`test_a_bare_call_to_a_simd_template_binds_the_element_dtype`) and a
+decision-level build-and-run of the same inference branch through a
+TYPE-parameter SIMD template (`test_a_bare_simd_template_call_builds_and_runs`,
+both architectures, CPython differential).
+
+Verification: the two new pins plus six neighbouring bare-call cases PASS;
+`test_formal_monomorph.py` in full: PASS=73 FAIL=3, and all three failures
+(a package re-export demand, the non-conforming-struct refusal wording, a
+constants-only module) reproduce identically on a clean tree at base
+`1c1b478ff` — pre-existing, not this change. `test_refusal_taxonomy.py`:
+366/366. Re-sweep of rows 29/31/33 after the fix: unchanged CODEGEN
+refusals, no regression against the sweep baseline, no other-refusal
+shape. No compiled-path file was touched (`formal/monomorph.py` is
+formal-path tooling; `gimple_codegen.py`'s `monomorphize` is a different
+module), so no stdlib compile is owed for this slice.
+
+### Why row 31's file still refuses (measured; the remaining programme)
+
+Two independent reasons, both now pinned rather than conjectured:
+
+1. `_write_float` is itself generic: `value: Scalar[dtype]` where `dtype`
+   is `_write_float`'s own parameter. Inference correctly returns `None`;
+   the file needs a concrete instantiation of `_write_float` from a caller.
+2. `isnan[dtype: DType, width: Int, //]` (`numerics.mojo:531`) has
+   comptime-VALUE parameters. `instantiate` refuses a bare-literal argument
+   (the inferred width `1`) for a FUNCTION template as a boundary-symbol
+   demand, by design: the local machinery
+   (`mojo/middle/comptime.specialization_args`) owns the BRACKETED call.
+   Measured: `instantiate(..., ('DType.float32', '1'))` raises that
+   refusal and `demands(...)` for a bare `probe_nan(x)` is `{}`. So even
+   the concrete case needs the rewrite step: when inference succeeds but
+   `instantiate` refuses as a comptime specialization, rewrite the call
+   to the bracketed spelling (`probe_nan[DType.float32, 1](x)`) in
+   `rewrite_instantiation_uses`'s bare-call arm and let the specialization
+   machinery bind it. Proving test when built: the value-parameter
+   `probe_nan` shape above builds and runs bare, the explicit-bracket form
+   is unchanged, and the generic caller (`Scalar[dtype]`) still refuses.
+
+### Row 29 (`keep`), measured for the same programme
+
+`infer_bare_call` for `keep` with a concrete `x: Int` still returns `None`:
+the `origin` parameter of `keep[T: AnyType, origin: Origin, //]` has no
+source in declared types. At the real site it is worse: in
+`quick_bench.mojo` `x = func()` where `func: def() thin -> T_out` — `T`
+itself is the enclosing `run` template's parameter, read through a
+function-typed parameter this reader does not dereference. First bounded
+step when this programme resumes: a concrete-caller pin
+(`var x: Int = 3; keep(x)` in `main`) deciding the origin spelling for an
+owned local, then the function-typed-parameter return-type read, then the
+bracket rewrite above (keep is also a value-parameterised function
+template in its second parameter).
+
+### Rows 27 and 33, re-measured
+
+Row 27 unchanged: `tile_size_list` still has no home; comptime-parameter
+iteration remains the named programme. Row 33 unchanged, with the producer
+now named: the refusal is the writer-method table in
+`formal/model/methods.py` (the `write_string` row), and `none.mojo` stacks
+two gaps — `mut writer: Some[Writer]` is an existential AND a by-reference
+multi-field receiver (steps 18a–d) — so neither half alone closes it.
+
+### Remaining, in order
+
+1. The bracket rewrite for value-parameter function templates (above):
+   completes row 31's concrete case and is the landing step row 29 also
+   needs. Inference for both is now correct where a concrete declared type
+   exists.
+2. Origin inference + function-typed-parameter return reading for row 29.
+3. Row 27: comptime-parameter iteration.
+4. Row 33: by-reference frame receivers, then existential monomorphisation.
+5. Rows 23, 24, 25, 28, 30, 32: true limits as before.

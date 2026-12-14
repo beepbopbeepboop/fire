@@ -2058,10 +2058,15 @@ def main():
             passed += 1
             print(f"  PASS  {name}")
 
-    shutil.rmtree(_CAS_HOME, ignore_errors=True)
     print(f"\nformal module attributes: PASS={passed} FAIL={failed}")
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The CAS home is dropped in a finally, the way test_formal_imports.py
+    # does it: an exception anywhere in main() still removes the directory
+    # (the rmtree that used to sit inside main() was skipped by that path).
+    try:
+        sys.exit(main())
+    finally:
+        shutil.rmtree(_CAS_HOME, ignore_errors=True)

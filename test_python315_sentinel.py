@@ -7,7 +7,6 @@ runtime identity this one-word model cannot produce) rather than reaching a
 generic missing-name diagnostic.
 """
 import os
-import subprocess
 import sys
 import tempfile
 import unittest

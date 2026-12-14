@@ -824,7 +824,16 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
     gen._funcptr_builtins_needed.add(mangled)
     static_name = f'_funcptr_{mangled}'
     fn_ptr = gen._new_val('void *', static_name)
-    self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
+    if f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names:
+        # A @classmethod referenced through an instance binds `cls` to
+        # the CLASS (the type tag), not the instance -- the same fix as
+        # the direct-call receiver prepend in `_lower_struct_method_call`
+        # and the reflection bound arms in module_gen. Binding the
+        # instance made the callee observe a struct pointer as `cls`.
+        self_void = (f'(void *)(intptr_t)'
+                     f'{gimple_exprtypes._struct_type_id(struct_name)}LL')
+    else:
+        self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
                          [('void *', fn_ptr), ('void *', self_void)])
     gen._bound_method_ret_types[t] = ret_type
@@ -3441,7 +3450,16 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     # The container arm is the ordinary lowering of this same call, with the split
     # switched off for this node so it does not recurse back here.
     _ct, _cv = _lower_method_call(gen, node, _no_dyn_split=True)
-    gen._copy(res, gen._coerce_to_type(_ct, 'int64_t', _cv))
+    if _as_str(_ct) == 'void' or not _cv:
+        # A void arm (the Future-shim `set_result` lowering returns
+        # ('void', '')) has no word to join with: coercing the empty
+        # value emitted `void _t22; _t22 = ;` -- a gcc error in the
+        # enclosing function. The join word only carries a value when
+        # the call is used as an expression, and a void call's Python
+        # answer is None, for which 0 is the empty word here.
+        gen._copy(res, gen._new_val('int64_t', '(int64_t)0'))
+    else:
+        gen._copy(res, gen._coerce_to_type(_ct, 'int64_t', _cv))
     gen._goto(bb_join)
     gen._emit_label(bb_join)
     gen._word_mark_dyn(res)
@@ -6738,7 +6756,15 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # Mirrors myinterpreter.py's eval_IdentExpr/_eval_super: `super()` means
     # "the first base class of the struct the enclosing method belongs to".
     if (isinstance(func.obj, gimple_ctypes.CallExpr) and isinstance(func.obj.func, gimple_ctypes.IdentExpr)
-            and func.obj.func.name == 'super' and not func.obj.args):
+            and func.obj.func.name == 'super' and len(func.obj.args) <= 2):
+        # Zero-arg `super()` AND the explicit `super(Type, self)` /
+        # `super(Type)` spellings (Lib/argparse.py:1559's
+        # `super(_ActionsContainer, self).__init__()`): the zero-arg-only
+        # gate sent the explicit form down the generic member-call path,
+        # which evaluated `super(...)` as a call to the weak
+        # unavailable-stub `super` function (returns 0) and then
+        # dispatched `__init__` on 0 -- AttributeError inside every
+        # argparse formatter/parser construction.
         return _lmc_super_call(gen, node, func)
 
     # `self.__class__(args)` / `<known struct instance>.__class__(args)` —
@@ -12452,6 +12478,103 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
         gen, node, mangled, _fname_raw_m, arg_pairs, _exp, arg_kinds)
 
 
+def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
+                                      arg_pairs, arg_kinds, full_param_list,
+                                      has_receiver, cand, dflt_map):
+    """`obj.m(*args, name=val)` against an ordinary/chosen method: expand the
+    unknown-arity spread with the written keywords beside it.
+
+    Both spread consumers decline a node carrying written kwargs (they own
+    only the `**` spread), and the candidate builder that then runs binds
+    the `*args` container as parameter 0 and zero-pads, dropping the
+    keyword values (measured: `calc.add3(*args, c=3)` emitted the list
+    pointer cast to int64_t as `a` and literal 0 for `b`/`c`). Packing the
+    written keywords into one dict pair and presenting it as a synthesized
+    `**` spread (the node is shimmed for the expansion call and restored
+    after) gives by-name supply, multiple-values and unexpected-keyword
+    judgments from the consumer's own machinery, exactly as for a literal
+    `**{...}` beside the spread. A consumer decline (it hands the shim
+    pairs back unchanged, or the vararg binder returns None) falls back to
+    the builder's by-name overlay on the already-lowered pairs for a fixed
+    callee, reusing the keyword pairs lowered for the dict; a vararg
+    decline keeps the lowered pairs untouched (the pre-existing shape)."""
+    _pairs_s = list(arg_pairs)
+    _kinds_s = list(arg_kinds)
+    _kw_dict_s: dict = {}
+    for _kn_s, _kv_s in node.kwargs:
+        _kw_dict_s[_gmm_as_str(_kn_s)] = gen.lower_expr(_kv_s)
+    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s))
+    _pairs_s.append(_kw_pair_s)
+    _kinds_s.append('dstar')
+    _saved_kwargs_s = node.kwargs
+    _saved_args_s = node.args
+    _shim_args_s = list(_saved_args_s)
+    _dummy_op_s = _saved_args_s[0]
+    _shim_args_s.append(gimple_ctypes.UnaryOp('**', _dummy_op_s))
+    node.args = _shim_args_s
+    node.kwargs = []
+    _bound_s = _expand_method_unknown_spread(
+        gen, node, mangled, struct_name, method, _pairs_s,
+        _kinds_s, full_param_list, has_receiver, cand)
+    node.args = _saved_args_s
+    node.kwargs = _saved_kwargs_s
+    _declined_s: int = 1
+    if _bound_s is not None and _bound_s is not _pairs_s:
+        _declined_s = 0
+    if not _declined_s:
+        # The fixed-slot consumer has no leftover arm (the vararg binder
+        # raises unexpected-keyword itself): a written keyword naming no
+        # parameter of a fixed callee with no `**kwargs` slot must raise
+        # here, on a popped copy, instead of being silently dropped.
+        if cand is not None and not cand.get('has_varargs'):
+            _names_l = _slot_param_names(cand)
+            _has_kwslot_l: int = 0
+            for _nm_l in _names_l:
+                if _gmm_as_str(_nm_l).startswith('**'):
+                    _has_kwslot_l = 1
+            if not _has_kwslot_l and _names_l:
+                _left_l = gen._rt_call('MojoDict *', 'mojo_dict_copy',
+                                       [_gmm_as_str(_kw_pair_s[1])])
+                _zero_l = gen._new_val('int64_t', '0')
+                for _nl in _names_l:
+                    gen._rt_void('mojo_dict_pop_int',
+                                 [_left_l, gen._intern_string(_gmm_as_str(_nl)), _zero_l])
+                _left_n_l = gen._rt_call('int64_t', 'mojo_dict_len', [_left_l])
+                _has_left_l = gen._cmp(f"{_left_n_l}", '!=',
+                                       gen._cast('int64_t', '0'))
+                _bb_left_l, _bb_done_l = gen._new_bb(), gen._new_bb()
+                gen._cond_goto(_has_left_l, f"{_bb_left_l}", f"{_bb_done_l}")
+                gen._emit_label(_bb_left_l)
+                gen._emit_call('void', '', 'mojo_raise_unexpected_keyword',
+                               [('char *', gen._intern_string(
+                                   gimple_ctypes._c_escape(f"{struct_name}.{method}"))),
+                                ('MojoDict *', _left_l)])
+                gen._emit_label(_bb_done_l)
+        return _bound_s
+    if cand is None or cand.get('has_varargs'):
+        return arg_pairs
+    _names_s = _slot_param_names(cand)
+    _exp_s: list = []
+    _start0_s: int = 1 if has_receiver else 0
+    for _ei_s in range(_start0_s, len(full_param_list)):
+        _exp_s.append(_gmm_as_str(full_param_list[_ei_s]))
+    _out_s = list(arg_pairs)
+    for _kn_s2, _kv_s2 in _saved_kwargs_s:
+        _idx_s: int = -1
+        for _ni_s in range(len(_names_s)):
+            if _gmm_as_str(_names_s[_ni_s]) == _gmm_as_str(_kn_s2):
+                _idx_s = _ni_s
+        if _idx_s < 0:
+            continue
+        while len(_out_s) <= _idx_s:
+            _fill_s = len(_out_s)
+            _ct_s = _exp_s[_fill_s] if _fill_s < len(_exp_s) else 'int64_t'
+            _out_s.append(gen._default_expr_to_pair(
+                dflt_map.get(_names_s[_fill_s]), param_ctype=_ct_s))
+        _out_s[_idx_s] = _kw_dict_s[_gmm_as_str(_kn_s2)]
+    return _out_s
+
+
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                               virtual: bool = True) -> tuple:
     """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
@@ -12881,18 +13004,40 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # An unknown-arity spread bypasses the candidate builder (it binds
         # the container pair as parameter 0 and zero-pads): expand across
         # the chosen overload's slots instead, with the same judgments as
-        # the ordinary path. Written kwargs keep the builder (its overlay
-        # by name is the only correct handling there), as do ref-scalar
-        # parameters (the builder's per-arg conv dispatch).
+        # the ordinary path. Ref-scalar parameters keep the builder (its
+        # per-arg conv dispatch). Written kwargs beside a spread also bypass
+        # it: the builder lowered the `*args` container as parameter 0 and
+        # zero-padded the rest, dropping the keyword values outright
+        # (measured: `calc.add3(*args, c=3)` emitted the list pointer cast
+        # to int64_t as `a` and literal 0 for `b`/`c`). Instead the written
+        # keywords are packed into one dict pair and handed to the spread
+        # consumer as a synthesized `**` spread (the node is shimmed for the
+        # call and restored after), so by-name supply, multiple-values and
+        # unexpected-keyword judgments are the consumer's own, exactly as
+        # for a literal `**{...}` beside the spread.
         _use_spread_c: int = 0
-        if not _cnode.kwargs:
-            for _ac in _cnode.args:
-                if isinstance(_ac, gimple_ctypes.UnaryOp) and _as_str(_ac.op) in ('*', '**'):
-                    _use_spread_c = 1
-            _convs_c = _chosen_method.get('param_convs') or []
-            for _cv_c in _convs_c:
-                if _cv_c is not None and _cv_c != 'owned':
-                    _use_spread_c = 0
+        _kw_shim_c: int = 0
+        _has_star_c: int = 0
+        _has_dstar_c: int = 0
+        _n_kwargs_c: int = 0
+        if _cnode.kwargs is not None:
+            _n_kwargs_c = len(_cnode.kwargs)
+        for _ac in _cnode.args:
+            if isinstance(_ac, gimple_ctypes.UnaryOp) and _as_str(_ac.op) == '*':
+                _has_star_c = 1
+            if isinstance(_ac, gimple_ctypes.UnaryOp) and _as_str(_ac.op) == '**':
+                _has_dstar_c = 1
+        if _n_kwargs_c == 0 and (_has_star_c or _has_dstar_c):
+            _use_spread_c = 1
+        _convs_c = _chosen_method.get('param_convs') or []
+        for _cv_c in _convs_c:
+            if _cv_c is not None and _cv_c != 'owned':
+                _use_spread_c = 0
+        if _n_kwargs_c > 0 and _has_star_c and not _has_dstar_c:
+            _kw_shim_c = 1
+            for _cv_c2 in _convs_c:
+                if _cv_c2 is not None and _cv_c2 != 'owned':
+                    _kw_shim_c = 0
         if _use_spread_c and full_param_list:
             _lcap_c = ggc.lower_call_arg_pairs(gen, _cnode.args)
             _bound_c = _expand_method_unknown_spread(
@@ -12902,6 +13047,13 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
             if _bound_c is None:
                 _bound_c = _lcap_c[0]
             arg_pairs = _bound_c
+        elif _kw_shim_c and full_param_list:
+            _lcap_c = ggc.lower_call_arg_pairs(gen, _cnode.args)
+            arg_pairs = _expand_method_spread_with_kwargs(
+                gen, _cnode, mangled, struct_name, method, _lcap_c[0],
+                _lcap_c[1], full_param_list,
+                (not is_class_ref) or _is_cls_receiver, _chosen_method,
+                _method_dflt_map)
         else:
             arg_pairs = ggc._build_call_args_for_candidate(
                 gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
@@ -12930,12 +13082,60 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                 _cand_m = None
                 if _method_candidates is not None and len(_method_candidates) == 1:
                     _cand_m = _method_candidates[0]
-                _bound_m = _expand_method_unknown_spread(
-                    gen, _cnode, mangled, struct_name, method, arg_pairs,
-                    _arg_kinds_m, full_param_list,
-                    (not is_class_ref) or _is_cls_receiver, _cand_m)
-                if _bound_m is not None:
-                    arg_pairs = _bound_m
+                _has_star_m: int = 0
+                _has_dstar_m: int = 0
+                for _ak2_m in _arg_kinds_m:
+                    if _ak2_m == 'star':
+                        _has_star_m = 1
+                    if _ak2_m == 'dstar':
+                        _has_dstar_m = 1
+                _n_kwargs_m: int = 0
+                if _cnode.kwargs is not None:
+                    _n_kwargs_m = len(_cnode.kwargs)
+                if _has_star_m and not _has_dstar_m and _n_kwargs_m > 0:
+                    # Written keywords beside the spread: the plain consumer
+                    # declines on `node.kwargs` and hands the container back
+                    # as parameter 0 (then zero-padded below). Use the
+                    # written-kwargs shim instead.
+                    arg_pairs = _expand_method_spread_with_kwargs(
+                        gen, _cnode, mangled, struct_name, method, arg_pairs,
+                        _arg_kinds_m, full_param_list,
+                        (not is_class_ref) or _is_cls_receiver, _cand_m,
+                        _method_dflt_map)
+                else:
+                    _bound_m = _expand_method_unknown_spread(
+                        gen, _cnode, mangled, struct_name, method, arg_pairs,
+                        _arg_kinds_m, full_param_list,
+                        (not is_class_ref) or _is_cls_receiver, _cand_m)
+                    if _bound_m is not None:
+                        arg_pairs = _bound_m
+            else:
+                # A spread beside written keywords, with no unknown-arity
+                # container to expand (a literal/tuple-elem spread already
+                # lowered to positional pairs): the consumers above decline
+                # on `node.kwargs`, so the keywords were silently dropped
+                # and the slots zero-padded (measured: `calc.add3(*[1, 2],
+                # c=3)` passed c=0). Route through the same written-kwargs
+                # shim the chosen-candidate branch uses.
+                _has_star_o: int = 0
+                _has_dstar_o: int = 0
+                for _ao in _cnode.args:
+                    if isinstance(_ao, gimple_ctypes.UnaryOp) and _as_str(_ao.op) == '*':
+                        _has_star_o = 1
+                    if isinstance(_ao, gimple_ctypes.UnaryOp) and _as_str(_ao.op) == '**':
+                        _has_dstar_o = 1
+                _n_kwargs_o: int = 0
+                if _cnode.kwargs is not None:
+                    _n_kwargs_o = len(_cnode.kwargs)
+                if _n_kwargs_o > 0 and _has_star_o and not _has_dstar_o:
+                    _cand_o = None
+                    if _method_candidates is not None and len(_method_candidates) == 1:
+                        _cand_o = _method_candidates[0]
+                    arg_pairs = _expand_method_spread_with_kwargs(
+                        gen, _cnode, mangled, struct_name, method, arg_pairs,
+                        _arg_kinds_m, full_param_list,
+                        (not is_class_ref) or _is_cls_receiver, _cand_o,
+                        _method_dflt_map)
     # Static surplus judgment: a literal/elem-expanded spread (or a plain
     # over-arity call) has a compile-time argument count, and a fixed
     # method has nowhere for the surplus to go — CPython's TypeError,
@@ -13048,8 +13248,24 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # same strict-parser family _new_val's negative-literal note
         # documents). See the decl branch above + fire_runtime.c.
         _recv_pair = ('int64_t', gen._cast('int64_t', ov))
+    elif _is_cls_receiver:
+        _recv_pair = ('int64_t', ov)
+    elif (not is_class_ref
+            and f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names):
+        # A REAL @classmethod called THROUGH AN INSTANCE
+        # (`default_theme.no_colors()` in Lib/_colorize.py's top level):
+        # CPython binds `cls` to the receiver's CLASS, but the plain
+        # instance prepend below handed the method the instance POINTER
+        # as `cls` -- the body's `cls(**state)` construction then called
+        # the instance word as a function pointer (SIGBUS at load, the
+        # frame's callee address being the heap instance). Prepend the
+        # receiver struct's type tag instead, the same word the
+        # class-name call arm prepends (`(ot, ov)` there already IS the
+        # class-ref value).
+        _recv_pair = ('int64_t', gen._new_val(
+            'int64_t', f'{gimple_exprtypes._struct_type_id(struct_name)}LL'))
     else:
-        _recv_pair = ('int64_t', ov) if _is_cls_receiver else (ot, ov)
+        _recv_pair = (ot, ov)
     _prepend_recv = (not is_class_ref) or _is_cls_receiver
     # Explicit accumulation, NOT `([_recv_pair] + arg_pairs) if _prepend_recv
     # else arg_pairs`: a list-literal `+` concat is the established

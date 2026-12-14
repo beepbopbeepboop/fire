@@ -1533,13 +1533,14 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("theorem main_template_field_read_s_t_0",
                               open(p).read())
         # A store to the field before the read establishes it by the
-        # store door (round 15): generation succeeds on both
-        # backends but NO field readback is emitted (the store is an
-        # ungated occurrence in the proof scan) — halt-only, pinned
-        # so the exit is never read as a tie.  The construction
-        # evidence tombstone itself is unchanged (the ctor argument
-        # no longer counts once stored over; the STORE is the
-        # evidence now).
+        # store door (round 15), and since round 23 the proof scan
+        # agrees: a plain store of a t-string literal is gated
+        # evidence in `_tstring_field_sites`, so the field-load
+        # readback is emitted on both backends (layer 16 pins the
+        # scan, the Lean check, and the vetoing store shapes).  The
+        # construction evidence tombstone itself is unchanged (the
+        # ctor argument no longer counts once stored over; the STORE
+        # is the evidence now).
         src_field_store = ('struct S:\n    var t: Template\n'
                            '    var n: Int\n'
                            'def main(n) -> Int:\n'
@@ -1552,7 +1553,8 @@ class TestGeneratorSource(unittest.TestCase):
                 p, err = _generate(tmp, src_field_store,
                                    f"tstring_field_store_{arch}", arch=arch)
                 self.assertIsNone(err, err)
-                self.assertNotIn("_template_field_read_", open(p).read())
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
 
         # ── 15. One-field + receiver classification; helper returns ──
         # One-field holder: the rewritten bare base classifies from
@@ -1652,6 +1654,164 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("Template value read as a word", text)
             self.assertNotIn("_template_return_read_", text)
+
+        # ── 16. Store-established field readback ──
+        # A plain store of a t-string literal to a framed Template
+        # field is gated evidence (`_tstring_field_sites`' store arm):
+        # the scan no longer vetoes on it, the arrival emits the same
+        # generic conditional field readback as the construction form
+        # (layer 14 above flips its generation pin), and the plan's
+        # chunks Lean-check at 0 sorries (last here, so a missing
+        # library's skipTest cannot abandon the pins above it).
+        # Vetoes preserved, each measured: a non-Template store
+        # (`s.t = 42`) keeps the scan at None and generation
+        # halt-only; an augmented store keeps it at None; a
+        # name-valued store (`s.t = u`) refuses in the fold; a
+        # one-field store refuses at the emitter (no arrival — the
+        # ident scan governs that holder and is unchanged); a store
+        # with no construction binding establishes no arrival.
+        _items_st = parse_module(src_field_store)
+        _fn_st = [f for f in _items_st if isinstance(f, F.FunctionDef)
+                  and f.name == "main"][0]
+        _sb_st = {x.name: x for x in _items_st
+                  if type(x).__name__ == "StructDef"}
+        self.assertEqual(G._tstring_field_sites(_fn_st, "s", "t"),
+                         [("strings", 0)])
+        self.assertEqual(
+            [(r, fld, slot, sites) for r, fld, _s, slot, sites
+             in G._tstring_field_arrivals(_fn_st, _sb_st)],
+            [("s", "t", 0, [("strings", 0)])])
+        for _tag, _src_st, _want in (
+                ("int", 'struct S:\n    var t: Template\n'
+                        '    var n: Int\ndef main(n) -> Int:\n'
+                        '    s = S(t"x", 1)\n    s.t = 42\n'
+                        '    printf("[%s]", s.t.strings[0])\n'
+                        '    return 0\n', None),
+                ("aug", 'struct S:\n    var t: Template\n'
+                        '    var n: Int\ndef main(n) -> Int:\n'
+                        '    s = S(t"x", 1)\n    s.t += t"n={n}"\n'
+                        '    printf("[%s]", s.t.strings[0])\n'
+                        '    return 0\n', None),
+                ("var", 'struct S:\n    var t: Template\n'
+                        '    var n: Int\ndef main(n) -> Int:\n'
+                        '    u = t"n={n}"\n    s = S(t"x", 1)\n'
+                        '    s.t = u\n'
+                        '    printf("[%s]", s.t.strings[0])\n'
+                        '    return 0\n', None),
+                ("one", 'struct S:\n    var t: Template\n'
+                        'def main(n) -> Int:\n'
+                        '    s = S(t"x")\n    s.t = t"n={n}"\n'
+                        '    printf("[%s]", s.t.strings[0])\n'
+                        '    return 0\n', []),
+                ("noconstr", 'struct S:\n    var t: Template\n'
+                             '    var n: Int\ndef main(n) -> Int:\n'
+                             '    s.t = t"n={n}"\n'
+                             '    printf("[%s]", s.t.strings[0])\n'
+                             '    return 0\n', [])):
+            _items_v = parse_module(_src_st)
+            _fn_v = [f for f in _items_v if isinstance(f, F.FunctionDef)
+                     and f.name == "main"][0]
+            _sb_v = {x.name: x for x in _items_v
+                     if type(x).__name__ == "StructDef"}
+            if _want is None:
+                self.assertIsNone(G._tstring_field_sites(_fn_v, "s", "t"),
+                                  _tag)
+            self.assertEqual(G._tstring_field_arrivals(_fn_v, _sb_v), [],
+                             _tag)
+        src_store_int = ('struct S:\n    var t: Template\n'
+                         '    var n: Int\ndef main(n) -> Int:\n'
+                         '    s = S(t"x", 1)\n    s.t = 42\n'
+                         '    printf("[%s]", s.t.strings[0])\n'
+                         '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_store_int,
+                                   f"tstring_store_int_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertNotIn("_template_field_read_", open(p).read())
+        src_store_var = ('struct S:\n    var t: Template\n'
+                         '    var n: Int\ndef main(n) -> Int:\n'
+                         '    u = t"n={n}"\n    s = S(t"x", 1)\n'
+                         '    s.t = u\n'
+                         '    printf("[%s]", s.t.strings[0])\n'
+                         '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, src_store_var,
+                                    f"tstring_store_var_{arch}", arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("no proof was generated", err)
+        src_store_one = ('struct S:\n    var t: Template\n'
+                         'def main(n) -> Int:\n'
+                         '    s = S(t"x")\n    s.t = t"n={n}"\n'
+                         '    printf("[%s]", s.t.strings[0])\n'
+                         '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, src_store_one,
+                                    f"tstring_store_one_{arch}", arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("field access through", err)
+        # The same store arm rides the framed method-receiver scan:
+        # `self.t = t"n={1}"` then a gated read ties on x86_64 with
+        # the receiver field readback; arm64 stops at the same
+        # straight-line-leaf boundary as the construction form.
+        src_meth_store = ('struct S:\n    var t: Template\n'
+                          '    var n: Int\n'
+                          '    def put(self) -> Int:\n'
+                          '        self.t = t"n={1}"\n'
+                          '        printf("[%s]", self.t.strings[0])\n'
+                          '        return 0\n'
+                          'def main(n) -> Int:\n    s = S(t"x", 1)\n'
+                          '    return s.put()\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_meth_store, "tstring_meth_store_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_meth_store, "tstring_meth_store_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem S_put_template_field_read_self_t_0",
+                          open(p).read())
+        # The store-established plan chunks Lean-check at 0 sorries:
+        # the stored literal's Template def (the dead-binding form the
+        # store already emitted) beside the field readback theorem.
+        _scope_st = G._Scope()
+        _scope_st.structs_by_name = _sb_st
+        _scope_st.structs = _sb_st
+        for _f in [f for f in _items_st if isinstance(f, F.FunctionDef)]:
+            _scope_st[_f.name] = _f
+        _tc_st = {"typed": False, "vtypes": {},
+                  "call_types": {f.name: G.DEFAULT_INT_TYPE
+                                 for f in _items_st
+                                 if isinstance(f, F.FunctionDef)},
+                  "str_addrs": {}, "structs_by_name": _sb_st}
+        _chunks_st, _infos_st = G._tstring_template_plan(
+            _fn_st, _tc_st, _scope_st)
+        self.assertTrue(any(
+            "theorem main_template_field_read_s_t_0" in c
+            for c in _chunks_st))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            mini = "import Extern\n\n" + "\n\n".join(_chunks_st) + "\n"
+            mp = os.path.join(tmp, "store_readback.lean")
+            with open(mp, "w") as fh:
+                fh.write(mini)
+            got = _check_proof(mp)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the store-established "
+                    "readback text checks ran, but the theorems were "
+                    "not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(
+                n, 0,
+                "a store-established readback was admitted rather "
+                "than proved: " + detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
@@ -5352,13 +5512,56 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                                   f"not take the 32-bit flags")
                 self.assertIn(j, G._WORK_STEP_BY_IDX,
                               f"entry {j} has no _WORK_STEP lemma row")
-                self.assertIsNotNone(G._step_rhs_generic(j),
+                _generic = G._step_rhs_generic(j)
+                self.assertIsNotNone(_generic,
                                      f"entry {j}'s word-relative twin is missing")
+                if j >= 95:
+                    # The 32-bit truncation must mask the RESULT WORD, not
+                    # the `arm64_set_reg` application around it: application
+                    # binds tighter than `&&&`, so `(a - b) &&& 0xffffffff`
+                    # appended after the value's closing paren (the shape
+                    # `_ext_rhs` first emitted) masks an `Arm64State` and
+                    # does not elaborate -- the shard-8 SUBS32 lemmas had
+                    # the same misplacement.  Every mask in the generic
+                    # RHS must sit at paren depth >= 2 (inside the value's
+                    # own parens, not merely inside `some (`/`(if`).
+                    _depth, _mask_depths = 0, []
+                    for _n, _ch in enumerate(_generic):
+                        if _ch == "(":
+                            _depth += 1
+                        elif _ch == ")":
+                            _depth -= 1
+                        elif _generic[_n:_n + 14] == "&&& 0xffffffff":
+                            _mask_depths.append(_depth)
+                    self.assertTrue(
+                        _mask_depths
+                        and all(_d >= 2 for _d in _mask_depths),
+                        f"entry {j}'s generic RHS masks at depths "
+                        f"{_mask_depths}: the truncation binds outside the "
+                        f"value (generic: {_generic})")
                 sr = G._gen_step_result_lemmas(
                     "syn", _struct.pack("<I", word), 0x1000)
                 self.assertIn(f"exact {lemma}", sr,
                               f"entry {j}'s step-RESULT lemma does not close "
                               f"with {lemma}")
+                if j in (89, 90, 91, 98, 99, 100):
+                    # The unsigned lemmas take the `huxtx` exclusion as a
+                    # second hypothesis (their mask overlaps the same-op
+                    # UXTX branch at option=011, which the model claims
+                    # first -- without it the lemma is false, measured by
+                    # Lean's bv_decide counterexample).  Both hypotheses
+                    # are discharged on the literal word.
+                    self.assertIn("hw (by decide) (by decide)", sr,
+                                  f"entry {j}'s closer does not discharge "
+                                  f"himm+huxtx for {lemma}: {sr[-200:]}")
+                elif j in (92, 93, 94, 101, 102, 103):
+                    self.assertIn("hw (by decide)", sr,
+                                  f"entry {j}'s closer does not discharge "
+                                  f"himm for {lemma}")
+                    self.assertNotIn("hw (by decide) (by decide)", sr,
+                                     f"entry {j} is signed (bit 15 set): it "
+                                     f"cannot overlap the UXTX branch, so "
+                                     f"its closer must not supply huxtx")
 
     def test_the_fallback_covers_a_word_with_no_right_hand_side(self):
         """The guard is live code, exercised on a word with no right-hand side.

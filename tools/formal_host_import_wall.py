@@ -108,7 +108,7 @@ import tools.formal_sweep as SW      # noqa: E402
 # tool's reader rather than a second spelling of it.
 #
 # **TWO WORDINGS, and matching one of them is a bias, not a narrowing.**
-# `formal/imports.py::unresolvable_import_error` has three arms, and two of them
+# `formal/imports.py::unresolvable_import_error` has four arms, and two of them
 # name a host module: a name a tier classifies reads "is a host module (CPython
 # standard library)", while a name CPython ships that no tier classifies reads
 # "is a CPython standard-library module, which has no Mojo source in this tree

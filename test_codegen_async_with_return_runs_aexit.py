@@ -19,7 +19,6 @@ awaiting-finally region during body lowering.
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """
 import os
-import subprocess
 import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')

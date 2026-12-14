@@ -40,21 +40,24 @@ FIRE = os.path.join(HERE, 'fire.py')
 
 
 def _run(src, suffix):
-    d = tempfile.mkdtemp(prefix='interp_kw_')
-    p = os.path.join(d, 't' + suffix)
-    with open(p, 'w') as f:
-        f.write(src)
-    r = run_captured([sys.executable, FIRE, 'run', p], cwd=d, cpu_s=RUN_INTERP_CPU_S)
-    return r.returncode, r.stdout
+    with tempfile.TemporaryDirectory(prefix='interp_kw_',
+                                     ignore_cleanup_errors=True) as d:
+        p = os.path.join(d, 't' + suffix)
+        with open(p, 'w') as f:
+            f.write(src)
+        r = run_captured([sys.executable, FIRE, 'run', p], cwd=d,
+                         cpu_s=RUN_INTERP_CPU_S)
+        return r.returncode, r.stdout
 
 
 def _cpython(src):
-    d = tempfile.mkdtemp(prefix='interp_kw_ref_')
-    p = os.path.join(d, 'ref.py')
-    with open(p, 'w') as f:
-        f.write(src)
-    r = run_captured([sys.executable, '-I', p])
-    return r.returncode, r.stdout
+    with tempfile.TemporaryDirectory(prefix='interp_kw_ref_',
+                                     ignore_cleanup_errors=True) as d:
+        p = os.path.join(d, 'ref.py')
+        with open(p, 'w') as f:
+            f.write(src)
+        r = run_captured([sys.executable, '-I', p])
+        return r.returncode, r.stdout
 
 
 _KWARGS_PY = '''
@@ -113,17 +116,18 @@ class InterpreterCallAndPrintf(unittest.TestCase):
         self.assertEqual(out, 'third: 0\nn=7 s=ok\ndone\n')
 
     def _build_and_run(self, src):
-        d = tempfile.mkdtemp(prefix='printf_compiled_')
-        p = os.path.join(d, 't.mojo')
-        with open(p, 'w') as f:
-            f.write(src)
-        out = os.path.join(d, 'out')
-        b = subprocess.run([sys.executable, FIRE, 'build', '-o', out, p],
-                           capture_output=True, text=True, timeout=1800)
-        self.assertEqual(b.returncode, 0, b.stdout + b.stderr)
-        r = subprocess.run([out], capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return r.stdout
+        with tempfile.TemporaryDirectory(prefix='printf_compiled_',
+                                         ignore_cleanup_errors=True) as d:
+            p = os.path.join(d, 't.mojo')
+            with open(p, 'w') as f:
+                f.write(src)
+            out = os.path.join(d, 'out')
+            b = subprocess.run([sys.executable, FIRE, 'build', '-o', out, p],
+                               capture_output=True, text=True, timeout=1800)
+            self.assertEqual(b.returncode, 0, b.stdout + b.stderr)
+            r = subprocess.run([out], capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
 
     def test_printf_compiled_writes_its_format_with_no_newline(self):
         # The compiled twin of the interpreter case above: `_printf[...]`
@@ -194,12 +198,13 @@ class InterpreterCallAndPrintf(unittest.TestCase):
         # codegen entry point (fast, no closure build), plus one real
         # `fire.py build` below for the end-to-end shape.
         from gimple_codegen import compile_to_gimple
-        d = tempfile.mkdtemp(prefix='printf_loud_')
-        p = os.path.join(d, 't.mojo')
-        with open(p, 'w') as f:
-            f.write(src)
-        with self.assertRaises(RuntimeError) as cm:
-            compile_to_gimple(src, do_imports=False, filename=p)
+        with tempfile.TemporaryDirectory(prefix='printf_loud_',
+                                         ignore_cleanup_errors=True) as d:
+            p = os.path.join(d, 't.mojo')
+            with open(p, 'w') as f:
+                f.write(src)
+            with self.assertRaises(RuntimeError) as cm:
+                compile_to_gimple(src, do_imports=False, filename=p)
         self.assertIn(needle, str(cm.exception))
 
     def test_printf_compiled_unsupported_shapes_decline_loudly(self):

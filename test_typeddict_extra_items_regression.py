@@ -8,7 +8,6 @@ saw them. PEP 728's extra_items/closed must reach class creation.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 
 import fire_compiler as N

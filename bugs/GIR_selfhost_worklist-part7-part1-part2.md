@@ -101,3 +101,39 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   ratchet; on a mismatch, record the `.ci` diff here -- the next locus
   would be the untouched sentinel test or the `emit_calls.py` twin, filed
   separately per the Notes.
+- 2026-12-13 (quick-close respawn, branch
+  `work/a20n145-gir-selfhost-worklist-part7-pa`, base `c5351ad6a`): reference
+  half re-run at the current master base. The landed fix is still present
+  (round-1 `ed65308ad`, landed `f8d065fa4`): defaults-dict build and lookup
+  both key by `ggc._ggc_as_str` (`emit_stmts.py:7955` build, `:7997` lookup).
+  `python3 test_gir_selfhost_worklist_part7_part1_part2.py` with no
+  `SELFHOST_OUT`: structural/reference half PASS (1 defaults-dict build keyed
+  by `ggc._ggc_as_str`, 1 lookup using it, funcs/43 registered and matching
+  CPython); probe half FAILs only for unset `SELFHOST_OUT`, by design, exit 1.
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  -> `1 programs: OK 1`, exit 0, with CPython output unchanged
+  (`1 bee cee-default` / `2 bee-default cee-default` /
+  `3 mid tail-default` / `4 mid-default tail-default`).
+  One fresh self-hosted build attempt
+  (`python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): exit 1, memcap peak 19.1 GB under the 30 GB ceiling, no
+  `mojo_selfhost` produced, so no probe was run (no sibling binary used).
+  First gcc errors verbatim (paths made relative), the known fleet-wide
+  family: `fire_compiler.py:10841:31: error: expected expression before '(' token`,
+  `fire_compiler.py:10843:31: error: expected expression before '(' token`,
+  `fire_compiler.py:10967:31: error: expected expression before '(' token`,
+  `fire_compiler.py:11104:32: error: expected expression before '(' token`,
+  `fire_compiler.py:11241:1: error: invalid argument to gimple call`,
+  `gimple_codegen.py:5696:18: error: expected expression before '-' token`,
+  `gimple_codegen.py:5697:1: error: non-trivial conversion in 'integer_cst'`,
+  `myinterpreter.py:1504:5: error: '_MojoFloatLiteralType' has no member named '_clscell_infinity'`
+  (1505 `_clscell_nan`, 1506 `_clscell_negative_infinity`, 1507
+  `_clscell_negative_zero` likewise),
+  `myinterpreter.py:2608:5: error: 'frozendict' has no member named '_clscell___slots__'`,
+  `myinterpreter.py:2634:5: error: 'sentinel' has no member named '_clscell___slots__'`.
+  Remaining unchanged: a gcc-green self-hosted build at a base containing
+  `ed65308ad`/`f8d065fa4` is still owed fleet-wide; then
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  expecting `43_kwargs_statement_default_view identical`, and on green delete
+  this doc and the test's `UNREGISTERED` entry in the same commit and run the
+  dangling-refs ratchet. No code change in this round; doc retained.

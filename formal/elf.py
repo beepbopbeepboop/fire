@@ -20,21 +20,36 @@ a `GLOB_DAT` slot resolves a FUNCTION symbol exactly as it resolves `printf`,
 so the per-symbol work an ELF dylib shares with this executable is the whole of
 the extern machinery and not a second analysis of it.
 
-Layout, all after a single PT_LOAD that starts at the code:
+Layout. The FIRST PT_LOAD starts at file offset 0 and at `vaddr - text_file_offset`
+(a page boundary), so it maps the ELF header and the program headers as well as
+the body, and the code at file offset `text_file_offset` lands at `vaddr`. Both
+numbers are page multiples, which is the congruence a loadable segment must
+have (Linux's `elf_map` derives its mmap offset from the pair and refuses a
+non-page-multiple), and `AT_PHDR` — `load_bias + e_phoff` — points inside it:
 
-    ET_EXEC   .text | .dynstr | .dynsym | .dynamic | .got | .rela.dyn | [.globals]
+    ET_EXEC   .text | [.interp] | .dynstr | .dynsym | .dynamic | .got |
+              .rela.dyn | [.globals]
     ET_DYN    .text | .dynstr | .dynsym | .hash | .dynamic | .got |
               .rela.dyn | [.globals]
 
-`.rela.dyn` sits BEFORE `.globals`, and `.globals` is last. The first PT_LOAD
-covers everything up to the globals' own PT_LOAD, so the loader can read the
-relocations through it: with the relocations after the globals, the first
-PT_LOAD (sized as "everything but the globals") covered the globals' bytes and
-left the relocation table outside every segment, and the file's tail held
-non-zero bytes (`test_formal_x86_64_dylib.py`'s tail check, measured 2026-11-11).
+The `[.interp]` is present exactly when the executable is dynamic: it is the
+`PT_INTERP` string naming the loader, and without it the kernel reads the
+image as static, maps the segments and jumps straight to the entry with
+every GOT slot still zero — `DT_NEEDED`, `DT_RUNPATH` and the relocations
+are instructions to a loader that never runs. A shared object never carries
+one: the loader maps it as a dependency, it does not execute it.
 
-with a second PT_DYNAMIC program header when there is anything dynamic at all.
-The shared object adds `.hash` (a 2-bucket `DT_HASH` chain), the exported
+`.rela.dyn` sits BEFORE `.globals`, and `.globals` is last. The first PT_LOAD
+covers the whole body, so the loader can read the relocations through it: with
+the relocations after the globals, the first PT_LOAD (sized as "everything but
+the globals") covered the globals' bytes and left the relocation table outside
+every segment, and the file's tail held non-zero bytes
+(`test_formal_x86_64_dylib.py`'s tail check, measured 2026-11-11). The globals'
+own PT_LOAD maps a page-aligned file offset at the page-aligned `GLOBALS_VM`,
+with zero padding between `.rela.dyn` and the blob.
+
+A dynamic image carries a PT_DYNAMIC program header. The shared object adds
+`.hash` (a 2-bucket `DT_HASH` chain), the exported
 `STB_GLOBAL`/`STT_FUNC` entries its `.dynsym` needs to be found by name, and a
 `DT_SONAME` carrying its own install name — the three things an `ET_EXEC` does
 not have, and the three this file's `build_elf_dylib` writes.
@@ -52,6 +67,7 @@ ET_DYN = 3
 EM_X86_64 = 0x3E
 PT_LOAD = 1
 PT_DYNAMIC = 2
+PT_INTERP = 3
 PF_X = 1
 PF_W = 2
 PF_R = 4
@@ -64,8 +80,10 @@ DT_RELA = 7
 DT_RELASZ = 8
 DT_STRSZ = 10
 DT_SONAME = 14
+DT_RPATH = 15
 DT_INIT_ARRAY = 25
 DT_INIT_ARRAYSZ = 27
+DT_RUNPATH = 29
 DT_GNU_HASH = 0x6FFFFEF5
 STB_GLOBAL = 1
 STB_WEAK = 2
@@ -84,6 +102,15 @@ DEFAULT_BASE = 0x400000
 # libSystem; on Linux the symbols formal needs (exit, printf) live in libc.
 DEFAULT_LIBC = "libc.so.6"
 
+# The dynamic loader a dynamic executable names in its PT_INTERP: the glibc
+# x86-64 loader, at the path every glibc system provides. Naming it is what
+# makes the kernel hand the image to ld.so at exec time (DT_NEEDED,
+# DT_RUNPATH, the GOT relocations and the library initializers are all
+# ld.so's work); without a PT_INTERP the kernel treats the image as static
+# and none of that happens. This emitter is x86-64/glibc only — the same
+# fact `DEFAULT_LIBC` above already encodes.
+DEFAULT_INTERP = "/lib64/ld-linux-x86-64.so.2"
+
 # Where the module-global `.globals` section is MAPPED, for the same reason
 # `macho_linker.GLOBALS_VM` is fixed rather than derived: __TEXT's size is a
 # function of the code, and every access to a slot needs this address BEFORE the
@@ -100,11 +127,15 @@ GLOBALS_VM = DEFAULT_BASE + 0x400000
 # read-only mapping faults on the first one.
 GLOBALS_PF = PF_R | PF_W
 
-# sizeofcmds equivalent: one PT_LOAD with no externs, two with.
+# sizeofcmds equivalent. The program-header COUNT is not a constant here:
+# `_layout` derives it from the same facts that decide which headers
+# `_assemble` writes (the code PT_LOAD always; a globals PT_LOAD, a
+# PT_INTERP and a PT_DYNAMIC each when their feature is present), because
+# `text_file_offset` — where the code starts in the file — is computed from
+# the count, and a count that disagrees with the headers actually written
+# puts the code at a different file offset than the segment declares.
 _PHDR_SIZE = 56
 _EHDR_SIZE = 64
-_PHNUM_NOEXTERN = 1
-_PHNUM_EXTERN = 2
 # The `.dynamic` array's SIZE is not written down here: `_dynamic_tags` is the
 # list of tags, `_layout` sizes the array from that list and `_dynamic_for`
 # fills the values into the same list. A constant next to a list is an array one
@@ -138,6 +169,19 @@ _SHNDX_ABS = 0xFFF1
 # `_dynamic_for` reports it as `DT_INIT_ARRAYSZ` and those two have to be the
 # same number for a loader to call the right number of initializers.
 _PTRSZ = 8
+# The granularity at which a PT_LOAD's file offset and virtual address must
+# AGREE, and the `p_align` every PT_LOAD here names. The ELF spec requires
+# `p_vaddr ≡ p_offset (mod p_align)` for a loadable segment, and the Linux
+# loader enforces it in the only way that matters: `elf_map` derives the mmap
+# offset as `p_offset - (p_vaddr mod page)` and hands it to `vm_mmap`, which
+# refuses an unaligned offset. Both are page multiples here, so the two are
+# congruent by construction rather than by the caller's care.
+_PAGE_SIZE = 0x1000
+
+
+def _page_align(n: int) -> int:
+    """`n` rounded UP to the next `_PAGE_SIZE` multiple."""
+    return (n + _PAGE_SIZE - 1) // _PAGE_SIZE * _PAGE_SIZE
 
 
 def _ident() -> bytes:
@@ -264,9 +308,29 @@ def _build_rela_dyn(got_slots: list[tuple[str, int]],
     return bytes(buf)
 
 
+def _norm_runpaths(runpaths) -> list:
+    """The `DT_RUNPATH` directories, deduped in order, empties dropped.
+
+    One normalization, read by `_layout` (which sizes the `.dynamic` array and
+    the `.dynstr`) and by `_dynamic_for` (which writes them), because those two
+    disagreeing about how many entries there are is an image whose `PT_DYNAMIC`
+    describes bytes that are not there — the same failure `_dynamic_tags`'s
+    docstring names for `DT_NEEDED`. A duplicated directory is one loader
+    search repeated, not two, so it collapses here rather than at each caller;
+    an empty string names no directory and the loader would search the current
+    directory for it, which is a path nobody chose.
+    """
+    out = []
+    for p in runpaths or []:
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
 def _layout(code_size: int, external_syms: list[str], needed: list[str],
             soname: str = None, exports: list = None,
-            globals_size: int = 0, init_array_size: int = 0) -> dict:
+            globals_size: int = 0, init_array_size: int = 0,
+            runpaths: list = None) -> dict:
     """Every size and virtual address the image needs, in one place.
 
     `compute_got_addrs` runs BEFORE the image exists (it back-patches the call
@@ -287,6 +351,7 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     this file's audit exists to name.
     """
     dylib = soname is not None
+    runpaths = _norm_runpaths(runpaths)
     # Whether there IS a `.dynamic` at all. An executable needs one when it
     # binds an extern OR carries a dependency: a `DT_NEEDED` is the loader's
     # instruction to map that library and run its initializers, and that happens
@@ -296,28 +361,55 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # out. Computed once and used for the array, its SIZE and the `PT_DYNAMIC`
     # header, because those three disagreeing is an image whose segment
     # describes bytes that are not there.
-    dynamic = bool(external_syms) or dylib or bool(needed)
-    phnum = _PHNUM_EXTERN if dynamic else _PHNUM_NOEXTERN
-    # A `.globals` section adds a second PT_LOAD: the code segment is PF_X and a
-    # slot is WRITTEN, and a program header's flags are per-segment, so the two
-    # cannot be one mapping.
+    dynamic = bool(external_syms) or dylib or bool(needed) or bool(runpaths)
+    # The PT_INTERP string for a dynamic EXECUTABLE, and only that: a dynamic
+    # image's `.dynamic` is an instruction set for the loader, and the kernel
+    # only runs the loader when a PT_INTERP names it — an executable with
+    # externs but no PT_INTERP is read as static, jumps straight to its entry
+    # with an empty GOT, and dies at its first extern call. A static
+    # executable needs no loader, and a shared object is mapped BY a loader
+    # rather than executed, so neither carries one. Derived here, inside the
+    # one layout both `compute_got_addrs` and the builders read, so the GOT
+    # addresses a call site was patched against include these bytes exactly
+    # when the written image does.
+    interp = (DEFAULT_INTERP.encode() + b"\0"
+              if dynamic and not dylib else b"")
+    # Program headers, counted from the same facts `_assemble` writes them
+    # from: the code PT_LOAD always; a `.globals` PT_LOAD (the code segment
+    # is PF_X and a slot is WRITTEN, and a program header's flags are
+    # per-segment, so the two cannot be one mapping); PT_INTERP when there
+    # is an interp string; PT_DYNAMIC when there is a `.dynamic`.
+    phnum = 1
     if globals_size:
         phnum += 1
-    text_file_offset = _EHDR_SIZE + _PHDR_SIZE * phnum
+    if interp:
+        phnum += 1
+    if dynamic:
+        phnum += 1
+    # The body starts after the headers, ON A PAGE BOUNDARY. The first PT_LOAD
+    # covers the ELF and program headers as well as the body (see `_assemble`),
+    # and a PT_LOAD's `p_vaddr` and `p_offset` have to be congruent modulo the
+    # page size: with p_offset 0 that means the header size is rounded up to a
+    # page. The code therefore starts at `text_file_offset` in the FILE and at
+    # `vaddr` in memory, and every address the codegen computed off `vaddr`
+    # (`compute_got_addrs` included) is unchanged.
+    text_file_offset = _page_align(_EHDR_SIZE + _PHDR_SIZE * phnum)
 
     exports = list(exports or [])
     # `.dynstr` order: the undefined symbols, then the `DT_NEEDED` names, then
-    # the SONAME, then the exported names. Every string the image references is
-    # in it exactly once and in that order, which is what makes `str_offsets` a
-    # function of this list rather than of four call sites.
-    names = list(external_syms) + list(needed)
+    # the `DT_RUNPATH` directories, then the SONAME, then the exported names.
+    # Every string the image references is in it exactly once and in that
+    # order, which is what makes `str_offsets` a function of this list rather
+    # than of four call sites.
+    names = list(external_syms) + list(needed) + runpaths
     if soname:
         names.append(soname)
     names.extend(e["symbol"] for e in exports)
     dynstr_size = sum(len(n) + 1 for n in names)
     n_exported = len(exports) if dylib else 0
     dynsym_size = (1 + len(external_syms) + n_exported) * _SYMSZ
-    dynamic_size = ((len(_dynamic_tags(needed, soname, bool(init_array_size)))
+    dynamic_size = ((len(_dynamic_tags(needed, soname, bool(init_array_size),
+                                       runpaths))
                      + 1) * 16 if dynamic else 0)
     # nbucket + nchain words, the bucket heads, then one chain link per SYMBOL —
     # the exact shape `_build_hash` writes, and `_assemble` checks the emitted
@@ -336,6 +428,14 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     rela_size = _RELASZ * len(external_syms)
 
     off = code_size
+    # `.interp` sits between the code and `.dynstr`, inside the code segment:
+    # the kernel reads the loader path out of the file by the PT_INTERP
+    # segment's own offset, and every reader that translates addresses
+    # through the PT_LOAD finds the same bytes there. Its size is part of
+    # every later offset, which is why it is decided in `_layout` (above)
+    # rather than appended by a caller who might forget `compute_got_addrs`.
+    interp_off = off
+    off += len(interp)
     dynstr_off = off
     off += dynstr_size
     dynsym_off = off
@@ -364,19 +464,15 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # GLOBALS_VM, so `globals_off` (a file offset) and `GLOBALS_VM` (an address)
     # are deliberately different numbers — see GLOBALS_VM's note.
     #
-    # The offset follows the SAME convention as the code segment's, which is
-    # `text_file_offset` — "the next byte after the headers" — rather than
-    # page-aligning it. Page-aligning only THIS segment would make the two
-    # disagree about how a PT_LOAD's offset relates to its address, which is a
-    # stranger image than either convention alone. Making both congruent with
-    # p_align is a change to the existing `_layout` arithmetic and to every ELF
-    # image the tree already builds; it is not this change's, and it is recorded
-    # as an observation in `FORMAL_elf_globals_segment` rather than
-    # half-applied here.
+    # The offset is PAGE-ALIGNED for the same reason `text_file_offset` is: the
+    # segment that maps it declares `p_offset = text_file_offset +
+    # globals_off` at the page-aligned `GLOBALS_VM`, and a non-congruent pair
+    # is an mmap offset the loader refuses. `_assemble` writes the padding
+    # between `.rela.dyn` and the blob, and nothing addresses those bytes.
     rela_off = off
     off += rela_size
-    globals_off = off
-    off += globals_size
+    globals_off = _page_align(off) if globals_size else off
+    off = globals_off + globals_size
     return {
         "phnum": phnum,
         "text_file_offset": text_file_offset,
@@ -391,6 +487,9 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
         "rela_off": rela_off, "rela_size": rela_size,
         "body_size": off,
         "names": names,
+        "runpaths": runpaths,
+        "interp": interp, "interp_off": interp_off,
+        "interp_size": len(interp),
     }
 
 
@@ -399,7 +498,8 @@ def compute_got_addrs(code_size: int, external_syms: list[str],
                       lib_name: str = DEFAULT_LIBC,
                       soname: str = None, exports: list = None,
                       needed: list = None,
-                      has_init_array: bool = False) -> dict[str, int]:
+                      has_init_array: bool = False,
+                      runpaths: list = None) -> dict[str, int]:
     """Absolute virtual address of each symbol's .got slot.
 
     Must agree with `build_elf`'s and `build_elf_dylib`'s layout — all three go
@@ -415,14 +515,16 @@ def compute_got_addrs(code_size: int, external_syms: list[str],
         # `libc.so.6` is one of those dependencies rather than an implied one.
         needed = [lib_name]
     lay = _layout(code_size, external_syms, needed, soname, exports,
-                  init_array_size=_PTRSZ * (1 if has_init_array else 0))
+                  init_array_size=_PTRSZ * (1 if has_init_array else 0),
+                  runpaths=runpaths)
     base = vaddr + lay["got_off"]
     return {sym: base + i * _GOTSLOT
             for i, sym in enumerate(external_syms)}
 
 
 def _dynamic_tags(needed: list[str], soname: str = None,
-                  has_init_array: bool = False) -> list:
+                  has_init_array: bool = False,
+                  runpaths: list = None) -> list:
     """The `.dynamic` TAGS, in the order they are written.
 
     `_layout` sizes the array from this list and `_dynamic_for` fills the
@@ -437,6 +539,19 @@ def _dynamic_tags(needed: list[str], soname: str = None,
     is libc is a program that builds, passes every symbol audit, and dies at load
     with an unresolved symbol for a function its own source imports.
 
+    One `DT_RUNPATH` per search directory, right after the `DT_NEEDED`s and
+    where `ld` writes `-rpath` output: a `DT_NEEDED` naming a bare soname is
+    only half an instruction — the loader also has to be told WHERE that file
+    lives when it is not in a system directory, which for this tree's libraries
+    it never is (the runtime lives in the CAS, a module in the imports cache).
+    `DT_RUNPATH` rather than the older `DT_RPATH` because the search applies to
+    this object's direct dependencies, which is exactly the set `deps` names;
+    a transitive dependency carries its own. This is the ELF counterpart of
+    the Mach-O emitter's `LC_RPATH` entries (`macho_linker.rpath_entries`),
+    and the two are written from the same link-line facts for the same reason:
+    an image that names a library it gives the loader no way to find builds,
+    audits clean, and dies at launch with "cannot open shared object file".
+
     The hash table comes FIRST among a shared object's own tags, before
     `DT_SONAME`, because that is the order `ld` writes and a loader is entitled
     to stop reading the array at the first tag it does not recognise. The
@@ -449,6 +564,10 @@ def _dynamic_tags(needed: list[str], soname: str = None,
     module body at import.
     """
     tags = [DT_NEEDED] * len(needed)
+    # `_norm_runpaths` again so this list's length is the count `_layout`
+    # sized from even for a caller that hands `_dynamic_for` a layout built
+    # elsewhere: the tag count and the `.dynstr` must name the same strings.
+    tags += [DT_RUNPATH] * len(_norm_runpaths(runpaths))
     tags += [DT_SYMTAB, DT_STRTAB, DT_STRSZ, DT_RELA, DT_RELASZ]
     if soname:
         tags += [DT_HASH, DT_SONAME]
@@ -474,18 +593,27 @@ def _dynamic_for(lay: dict, str_offsets: dict, vaddr: int, needed: list[str],
               DT_SONAME: str_offsets[soname] if soname else 0,
               DT_INIT_ARRAY: vaddr + lay["init_array_off"],
               DT_INIT_ARRAYSZ: lay["init_array_size"]}
-    tags = _dynamic_tags(needed, soname, bool(lay["init_array_size"]))
+    runpaths = _norm_runpaths(lay.get("runpaths"))
+    tags = _dynamic_tags(needed, soname, bool(lay["init_array_size"]),
+                         runpaths)
     if tags.count(DT_NEEDED) != len(needed):
         raise ValueError("the DT_NEEDED count and the dependency list "
                          "disagree, so one of them would be written twice")
+    if tags.count(DT_RUNPATH) != len(runpaths):
+        raise ValueError("the DT_RUNPATH count and the search-path list "
+                         "disagree, so one of them would be written twice")
     entries = []
     it = iter(needed)
+    rp_it = iter(runpaths)
     for tag in tags:
         # One DT_NEEDED per dependency, in `needed`'s order, each naming its OWN
         # `.dynstr` entry — the tag is the same for all of them, so the value is
         # what distinguishes them and it cannot come from `values`.
+        # DT_RUNPATH is the same shape: one entry per directory, in order.
         if tag == DT_NEEDED:
             entries.append((tag, str_offsets[next(it)]))
+        elif tag == DT_RUNPATH:
+            entries.append((tag, str_offsets[next(rp_it)]))
         else:
             entries.append((tag, values[tag]))
     return _build_dynamic(entries)
@@ -495,14 +623,25 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
               vaddr: int = DEFAULT_BASE,
               external_syms: Optional[list[str]] = None,
               lib_name: str = DEFAULT_LIBC,
-              globals_image=None, deps: list = None) -> bytes:
+              globals_image=None, deps: list = None,
+              runpaths: list = None) -> bytes:
     """Build an x86-64 ET_EXEC image around `code`.
 
     `entry` is the process entry (the startup stub's address), which is `vaddr`
-    here because the code is the first thing in the image. PT_LOAD maps the
-    code at `vaddr` by starting its file offset at the end of the headers, so
-    every address the codegen computed off `vaddr` is the address the loader
-    gives it.
+    here because the code is the first thing in the image's BODY. The first
+    PT_LOAD starts at file offset 0 and at `vaddr - text_file_offset`, so the
+    code at file offset `text_file_offset` lands at `vaddr`, every address the
+    codegen computed off `vaddr` is the address the loader gives it, and the
+    segment's `p_offset`/`p_vaddr` pair is congruent modulo the page size (both
+    are multiples of it) with the headers inside the segment, which is where
+    the kernel's `AT_PHDR` points.
+
+    A DYNAMIC image (externs or deps to bind) also carries a PT_INTERP
+    naming `DEFAULT_INTERP`: that segment is the only thing that makes the
+    kernel run the dynamic loader, which is what fills the GOT slots and
+    opens the `DT_NEEDED` libraries — without it the kernel jumps straight to
+    `entry` with every GOT slot zero. A static image (nothing to bind)
+    carries no PT_INTERP and no `.dynamic`, exactly as before.
 
     `globals_image` is a `formal.model.GlobalDataImage` or None; non-None adds
     the module-global slot table as a second, WRITABLE PT_LOAD mapped at
@@ -516,8 +655,12 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     # `deps` is the module libraries on this image's link line, each one a
     # `DT_NEEDED`. `lib_name` is the C library and stays the fallback so a
     # caller that never heard of modules keeps its one entry.
+    # `runpaths` is where the loader finds those files: a dependency in the
+    # CAS or the imports cache is in no system directory, so a bare soname
+    # with no search path is a launch-time loader failure (see `_dynamic_tags`).
     needed = elf_needed(deps, bool(external_syms), lib_name)
-    lay = _layout(len(code), external_syms, needed, None, None, len(gblob))
+    lay = _layout(len(code), external_syms, needed, None, None, len(gblob),
+                  runpaths=runpaths)
     dynstr_data, str_offsets = _sym_name_offsets(lay["names"])
     lay["vaddr"] = vaddr
     dynsym_data = _build_dynsym(
@@ -555,12 +698,12 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
     """
     phnum = lay["phnum"]
     text_file_offset = lay["text_file_offset"]
-    code_align = 0x1000
+    code_align = _PAGE_SIZE
     vaddr = lay["vaddr"]
     dynamic = lay["dynamic_size"] > 0
 
     total_size = text_file_offset + lay["body_size"]
-    total_size_padded = (total_size + code_align - 1) // code_align * code_align
+    total_size_padded = _page_align(total_size)
 
     buf = bytearray()
 
@@ -582,30 +725,37 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
         0, 0, 0,            # e_shentsize, e_shnum, e_shstrndx
     ))
 
-    # PT_LOAD covering code + the dynamic sections. p_offset is the end of the
-    # headers so the code lands exactly at vaddr.
+    # PT_LOAD covering the ELF header, the program headers and the whole body.
     #
-    # Its p_filesz stops where the globals' own PT_LOAD begins, so no byte is
-    # claimed by two program headers — a byte claimed twice is a mapping the
-    # loader resolves by refusing to load. It runs to the END of the body rather
-    # than stopping before `.rela.dyn`, which is what it used to do: the loader
-    # reads its relocations THROUGH this mapping, so an image whose `DT_RELA`
-    # names bytes no segment covers cannot be loaded at all. Measured here as
-    # the image's own reader refusing to translate the `DT_RELA` address —
-    # `no PT_LOAD segment maps the virtual address 0x4001e3` — which is the
-    # failure in the only language a reader can use. Every byte of the image is
-    # now claimed by exactly one segment, which is the same property
+    # Its `p_offset` is 0 and its `p_vaddr` is `vaddr - text_file_offset`, so
+    # the code at FILE offset `text_file_offset` lands at exactly `vaddr` in
+    # memory — every address the codegen computed off `vaddr` is unchanged —
+    # while the two numbers stay CONGRUENT modulo the page size (both are page
+    # multiples), which a loadable segment must be. `AT_PHDR` is
+    # `load_bias + e_phoff`, so the kernel's own report of where the program
+    # headers are is an address inside this segment as well.
+    #
+    # Its p_filesz runs to the END of the body rather than stopping before
+    # `.rela.dyn`, which is what it used to do: the loader reads its
+    # relocations THROUGH this mapping, so an image whose `DT_RELA` names bytes
+    # no segment covers cannot be loaded at all. Measured here as the image's
+    # own reader refusing to translate the `DT_RELA` address — `no PT_LOAD
+    # segment maps the virtual address 0x4001e3` — which is the failure in the
+    # only language a reader can use. Every byte of the image is now claimed by
+    # exactly one segment, which is the same property
     # `test_formal_x86_64_dylib.py` asserts of the Mach-O library.
     p_flags = PF_R | PF_X
     if dynamic:
         p_flags |= PF_W        # the loader writes the .got slots
-    # The first PT_LOAD covers the entire body (code + all read-only data + rela).
-    # The second PT_LOAD (if globals present) maps just the globals for write access.
-    # They overlap; that's fine — the loader maps both, and the globals region is
-    # writable in the second mapping while read-only in the first.
-    code_and_dyn_size = lay["body_size"]
+    # The first PT_LOAD covers the headers and the entire body (code + all
+    # read-only data + rela). The second PT_LOAD (if globals present) maps just
+    # the globals for write access. They overlap in FILE bytes beyond the
+    # globals' offset; that's fine — the loader maps both, and the globals
+    # region is writable in the second mapping while read-only in the first.
+    code_and_dyn_size = text_file_offset + lay["body_size"]
+    first_vaddr = vaddr - text_file_offset
     buf.extend(struct.pack("<IIQQQQQQ",
-        PT_LOAD, p_flags, text_file_offset, vaddr, vaddr,
+        PT_LOAD, p_flags, 0, first_vaddr, first_vaddr,
         code_and_dyn_size, code_and_dyn_size, code_align,
     ))
 
@@ -621,6 +771,27 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
             lay["globals_size"], lay["globals_size"], code_align,
         ))
 
+    interp = lay.get("interp", b"")
+    if interp:
+        # The loader path, NUL-terminated, inside the code segment right
+        # after the code (the `.interp` `_layout` reserved). The kernel
+        # reads this segment's bytes from the file at exec time and runs
+        # that loader instead of jumping to `entry`; ld.so then processes
+        # this image's `.dynamic` and relocations and jumps to `entry`
+        # itself. Written between the PT_LOADs and PT_DYNAMIC, where `ld`
+        # puts it, and counted in `phnum` by `_layout` from the same fact.
+        if len(interp) != lay["interp_size"]:
+            raise ValueError(f"the PT_INTERP string is {len(interp)} bytes "
+                             f"and the layout reserved "
+                             f"{lay['interp_size']}, so the segment would "
+                             f"name the wrong bytes")
+        buf.extend(struct.pack("<IIQQQQQQ",
+            PT_INTERP, PF_R,
+            text_file_offset + lay["interp_off"],
+            vaddr + lay["interp_off"], vaddr + lay["interp_off"],
+            lay["interp_size"], lay["interp_size"], 1,
+        ))
+
     if dynamic:
         buf.extend(struct.pack("<IIQQQQQQ",
             PT_DYNAMIC, PF_R | PF_W,
@@ -629,7 +800,9 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
             lay["dynamic_size"], lay["dynamic_size"], 8,
         ))
 
+    buf.extend(b"\x00" * (text_file_offset - len(buf)))  # header page padding
     buf.extend(code)                       # .text
+    buf.extend(interp)                     # .interp (dynamic executables)
     buf.extend(dynstr_data)                # .dynstr
     buf.extend(dynsym_data)                # .dynsym
     if len(hash_data) != lay["hash_size"]:
@@ -651,6 +824,13 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
                          f"layout reserved {lay['rela_size']}, so DT_RELA and "
                          f"DT_RELASZ would name the wrong bytes")
     buf.extend(rela_data)                  # .rela.dyn, inside the first PT_LOAD
+    # Zero padding between `.rela.dyn` and the globals, so the globals segment
+    # starts at the page-aligned offset `_layout` reserved for it (its
+    # p_vaddr is the page-aligned GLOBALS_VM; a PT_LOAD's two numbers must be
+    # congruent). Nothing addresses these bytes.
+    pad = lay["globals_off"] - (lay["rela_off"] + lay["rela_size"])
+    if pad:
+        buf.extend(b"\x00" * pad)
     buf.extend(gblob)                      # .globals, the module-global slots, last
 
     buf.extend(b"\x00" * (total_size_padded - total_size))
@@ -931,6 +1111,25 @@ def elf_needed(deps: list, has_externs: bool,
     return out
 
 
+def _dt_string_names(data: bytes, path: str, tag: int) -> list:
+    """The `.dynstr` strings `data`'s `.dynamic` carries under `tag`, in order.
+
+    The one walk behind `dt_needed_names` and `dt_runpath_names`: both are a
+    repeated tag whose values are offsets into the same string table, found
+    through `PT_DYNAMIC` and translated through the `PT_LOAD` that maps it —
+    two copies of that walk would be two chances for one of them to read the
+    wrong segment. An image with no `PT_DYNAMIC` (an executable built with
+    nothing to bind through) carries neither and returns `[]`.
+    """
+    head = _read_header(data, path)
+    if not any(p[0] == PT_DYNAMIC for p in _program_headers(data, head)):
+        return []
+    dyn = _dyn_entries(data, head)
+    strs = _at_vaddr(data, head, dyn_tag(dyn, DT_STRTAB),
+                     dyn_tag(dyn, DT_STRSZ))
+    return [_st_name(strs, off) for t, off in dyn if t == tag]
+
+
 def dt_needed_names(data: bytes, path: str = "<image>") -> list:
     """The `DT_NEEDED` names of the ELF image `data`, read back from the file.
 
@@ -941,20 +1140,51 @@ def dt_needed_names(data: bytes, path: str = "<image>") -> list:
     An image with no `PT_DYNAMIC` (an executable built with nothing to bind
     through) has no `DT_NEEDED` and returns `[]`.
     """
+    return _dt_string_names(data, path, DT_NEEDED)
+
+
+def dt_runpath_names(data: bytes, path: str = "<image>") -> list:
+    """The `DT_RUNPATH` directories of the ELF image `data`, read back likewise.
+
+    The reader half of the `runpaths` argument to `build_elf` /
+    `build_elf_dylib`: the directories the loader searches for this image's
+    direct `DT_NEEDED`s, in file order. The ELF counterpart of a Mach-O
+    image's `LC_RPATH` commands (`macho_linker.load_rpaths`), and the read
+    that tells a caller whether the loader can find a library the image
+    names — a `DT_NEEDED` whose file is in none of these directories and no
+    system directory is a launch-time "cannot open shared object file".
+    Returns `[]` for an image with no `PT_DYNAMIC` or no search path.
+    """
+    return _dt_string_names(data, path, DT_RUNPATH)
+
+
+def elf_interp_name(data: bytes, path: str = "<image>") -> str:
+    """The `PT_INTERP` loader path of the ELF image `data`, read from the file.
+
+    The reader half of the PT_INTERP segment `build_elf` writes for a dynamic
+    executable: the ONE program header the kernel itself acts on, naming the
+    file it must run instead of jumping to this image's entry. Read from the
+    segment's own file offset (the kernel reads it the same way), as the
+    NUL-terminated string it is written as. Returns `""` when the image
+    carries no PT_INTERP — a static executable, which needs no loader, or a
+    shared object, which a loader maps rather than executes.
+    """
     head = _read_header(data, path)
-    if not any(p[0] == PT_DYNAMIC for p in _program_headers(data, head)):
-        return []
-    dyn = _dyn_entries(data, head)
-    strs = _at_vaddr(data, head, dyn_tag(dyn, DT_STRTAB),
-                     dyn_tag(dyn, DT_STRSZ))
-    return [_st_name(strs, off) for t, off in dyn if t == DT_NEEDED]
+    for p_type, _flags, p_offset, _p_vaddr, p_filesz, _memsz in \
+            _program_headers(data, head):
+        if p_type != PT_INTERP:
+            continue
+        raw = data[p_offset:p_offset + p_filesz]
+        return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+    return ""
 
 
 def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
                     exports: list = None, soname: str = None,
                     external_syms: list = None, deps: list = None,
                     globals_image=None, namespace: bool = False,
-                    mod_init_addrs: list = None) -> bytes:
+                    mod_init_addrs: list = None,
+                    runpaths: list = None) -> bytes:
     """An x86-64 `ET_DYN` shared object around `code`.
 
     **The ELF counterpart of `formal/macho_linker.py::build_macho_dylib`, and
@@ -986,7 +1216,11 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
     bind through it, and a `DT_NEEDED` per dependency is the whole difference
     from an executable's single one: an image whose `.dynstr` carries a module's
     exported symbol with no `DT_NEEDED` naming a provider is the silent wrong
-    image this function exists to stop producing.
+    image this function exists to stop producing. `runpaths` are the
+    directories those files live in, written as `DT_RUNPATH` — the loader
+    searches them for this object's direct dependencies, and a dependency in
+    the CAS or the imports cache is in no system directory, so without them
+    the object names libraries the loader cannot open (see `_dynamic_tags`).
 
     `base_addr` is where the code is emitted AND where the PT_LOAD maps it, for
     the reason `DYLIB_BASE` gives.
@@ -1030,7 +1264,7 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
                           for addr in (mod_init_addrs or []))
 
     lay = _layout(len(code), external_syms, needed, soname, exports, len(gblob),
-                  len(init_array))
+                  len(init_array), runpaths=runpaths)
     dynstr_data, str_offsets = _sym_name_offsets(lay["names"])
     syms = [(sym, 0, STT_NOTYPE, _STN_UNDEF) for sym in external_syms]
     # The export's `entry` is an address in the code emitter's own space, which

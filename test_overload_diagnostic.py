@@ -7,7 +7,6 @@ and caret), not as a one-line runtime TypeError.
 Expected text was captured from `tools/mojo build` on the same sources
 (DIAGNOSTICS_formatting_modular part 1, group B). Runs the interpreter only."""
 import os
-import subprocess
 import sys
 import tempfile
 

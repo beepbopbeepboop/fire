@@ -5,7 +5,6 @@ far as the static pass can tell; it must not be reported as a type mismatch
 (the member's recorded type is the empty string). Found by modular's
 defaulted_trait_method_bad_conformance.mojo, whose real error is elsewhere."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402

@@ -25,7 +25,9 @@ import os
 import sys
 import hashlib
 import platform
+import shutil
 import subprocess
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -899,6 +901,49 @@ def publish(key: str, ext: str, data: bytes) -> str:
         os.fsync(f.fileno())
     os.replace(tmp, final)   # atomic publish
     return final
+
+
+class StagingDir:
+    """A `tempfile.mkdtemp` scratch directory, removed on the way out — success
+    or raise — the staging shape for a `get_or_build` `build_fn`.
+
+    A build callback stages sources into a private directory, runs the
+    toolchain, reads the artifact bytes back, and publishes them here. The
+    directory needs to exist only for the duration of that call; leaving it
+    behind leaked one directory per build into the shared $TMPDIR — measured
+    2026-12-13: 1.7M `mojo_inst_*` directories (~100 GB) in one user's temp
+    dir, every one of them a build callback that staged, published, and
+    walked away.
+
+    `MOJO_KEEP_SCRATCH=1` skips the removal, for debugging and for tests that
+    read generated intermediates after the compile (the same kind of knob as
+    `MOJO_LINKS_DEBUG`). A FAILED build's scratch is removed the same way:
+    the diagnostics that matter travel in the exception; set the knob and
+    re-run when the unit itself must be on disk.
+
+    `ignore_errors=True` is deliberate: the failure worth raising is the
+    caller's, and a cleanup error must not mask it (the same reasoning as
+    `build_stdlib_dylib._StagingDir` and `formal.lean.scratch_dir`).
+
+    A class, not a `@contextlib.contextmanager` generator: the self-hosted
+    binary's coroutine path refuses decorated generators (the measured chain
+    is in `formal/lean.py::scratch_dir`'s docstring), and this shape must
+    survive self-hosting like every other `build_fn` does."""
+
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+        self.path = ""
+
+    def __enter__(self) -> str:
+        self.path = tempfile.mkdtemp(prefix=self.prefix)
+        return self.path
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        # Always False: an exception from the body propagates, the directory
+        # is removed either way (unless MOJO_KEEP_SCRATCH asks for retention).
+        if not os.environ.get('MOJO_KEEP_SCRATCH'):
+            shutil.rmtree(self.path, ignore_errors=True)
+        return False
 
 
 def get_or_build(key: str, ext: str, build_fn) -> tuple:

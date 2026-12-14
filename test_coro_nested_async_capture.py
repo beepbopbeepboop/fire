@@ -119,56 +119,57 @@ def check(name, cond, detail=""):
 
 
 def _build_and_run(mojo_src: str, require=('__mgco_', '__mojo_box_new_')) -> str:
-    wd = tempfile.mkdtemp(prefix='mojo_coro_capture_')
-    src_path = os.path.join(wd, 'prog.mojo')
-    with open(src_path, 'w') as f:
-        f.write(mojo_src)
+    with tempfile.TemporaryDirectory(prefix='mojo_coro_capture_',
+                                     ignore_cleanup_errors=True) as wd:
+        src_path = os.path.join(wd, 'prog.mojo')
+        with open(src_path, 'w') as f:
+            f.write(mojo_src)
 
-    c_code = gimple_codegen.compile_to_gimple(mojo_src, do_imports=False, filename=src_path)
-    for sym, why in (('__mgco_', "expected the nested async def in this source to be "
-                                 "lowered by gimple_gen_coro (stack-switch) -- no "
-                                 "__mgco_ symbols in the generated C, so this test "
-                                 "isn't exercising the code path it claims to"),
-                     ('__mojo_box_new_', "expected the captured local to be "
-                                          "heap-boxed -- no __mojo_box_new_* call in "
-                                          "the generated C, so the capture wasn't "
-                                          "actually threaded through as designed")):
-        if sym in require and sym not in c_code:
-            raise RuntimeError(why)
+        c_code = gimple_codegen.compile_to_gimple(mojo_src, do_imports=False, filename=src_path)
+        for sym, why in (('__mgco_', "expected the nested async def in this source to be "
+                                     "lowered by gimple_gen_coro (stack-switch) -- no "
+                                     "__mgco_ symbols in the generated C, so this test "
+                                     "isn't exercising the code path it claims to"),
+                         ('__mojo_box_new_', "expected the captured local to be "
+                                              "heap-boxed -- no __mojo_box_new_* call in "
+                                              "the generated C, so the capture wasn't "
+                                              "actually threaded through as designed")):
+            if sym in require and sym not in c_code:
+                raise RuntimeError(why)
 
-    c_path = os.path.join(wd, 'prog.c')
-    with open(c_path, 'w') as f:
-        f.write(c_code)
+        c_path = os.path.join(wd, 'prog.c')
+        with open(c_path, 'w') as f:
+            f.write(c_code)
 
-    objs = []
-    r = subprocess.run([GCC, '-fgimple', f'-I{RUNTIME_DIR}', '-w', '-c', '-o',
-                        os.path.join(wd, 'prog.o'), c_path],
-                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-    if r.returncode != 0:
-        raise RuntimeError(f"gcc -fgimple compile of .c failed: {r.stderr}\n---\n{c_code}")
-    objs.append(os.path.join(wd, 'prog.o'))
-
-    for i, src in enumerate(_RUNTIME_SRCS):
-        is_cpp = src.endswith('.cpp')
-        cc = GXX if is_cpp else GCC
-        extra = ['-std=c++20'] if is_cpp else []
-        o = os.path.join(wd, f'rt{i}.o')
-        r = subprocess.run([cc, *extra, f'-I{RUNTIME_DIR}', '-c', '-o', o, src],
+        objs = []
+        r = subprocess.run([GCC, '-fgimple', f'-I{RUNTIME_DIR}', '-w', '-c', '-o',
+                            os.path.join(wd, 'prog.o'), c_path],
                             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if r.returncode != 0:
-            raise RuntimeError(f"compile of {src} failed: {r.stderr}")
-        objs.append(o)
+            raise RuntimeError(f"gcc -fgimple compile of .c failed: {r.stderr}\n---\n{c_code}")
+        objs.append(os.path.join(wd, 'prog.o'))
 
-    exe = os.path.join(wd, 'prog.exe')
-    r = subprocess.run([GXX, '-o', exe, *objs], capture_output=True, text=True, timeout=LINK_TIMEOUT_S)
-    if r.returncode != 0:
-        raise RuntimeError(f"link failed: {r.stderr}")
+        for i, src in enumerate(_RUNTIME_SRCS):
+            is_cpp = src.endswith('.cpp')
+            cc = GXX if is_cpp else GCC
+            extra = ['-std=c++20'] if is_cpp else []
+            o = os.path.join(wd, f'rt{i}.o')
+            r = subprocess.run([cc, *extra, f'-I{RUNTIME_DIR}', '-c', '-o', o, src],
+                                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if r.returncode != 0:
+                raise RuntimeError(f"compile of {src} failed: {r.stderr}")
+            objs.append(o)
 
-    os.chmod(exe, 0o755)
-    r = run_captured([exe])
-    if r.returncode != 0:
-        raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
-    return r.stdout
+        exe = os.path.join(wd, 'prog.exe')
+        r = subprocess.run([GXX, '-o', exe, *objs], capture_output=True, text=True, timeout=LINK_TIMEOUT_S)
+        if r.returncode != 0:
+            raise RuntimeError(f"link failed: {r.stderr}")
+
+        os.chmod(exe, 0o755)
+        r = run_captured([exe])
+        if r.returncode != 0:
+            raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
+        return r.stdout
 
 
 def test_simple_with_lock_guard_single_task():
@@ -447,14 +448,15 @@ def _cpython_stdout(py_src: str) -> str:
     CPython-WRONG answer. The `async for` shape's failure mode is a
     SILENT wrong value, so the expected answer is the one CPython actually
     produces for the reference twin, not one written down here."""
-    wd = tempfile.mkdtemp(prefix='mojo_coro_capture_cpy_')
-    p = os.path.join(wd, 'ref.py')
-    with open(p, 'w') as f:
-        f.write(py_src)
-    r = run_captured(['python3', p])
-    if r.returncode != 0:
-        raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
-    return r.stdout
+    with tempfile.TemporaryDirectory(prefix='mojo_coro_capture_cpy_',
+                                     ignore_cleanup_errors=True) as wd:
+        p = os.path.join(wd, 'ref.py')
+        with open(p, 'w') as f:
+            f.write(py_src)
+        r = run_captured(['python3', p])
+        if r.returncode != 0:
+            raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
+        return r.stdout
 
 
 def test_nested_async_generator_driven_by_async_for():
