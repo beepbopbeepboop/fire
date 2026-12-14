@@ -4027,6 +4027,13 @@ def _selfhost_files_key(_files: list[str]) -> str:
 _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
 
+# path -> statements first parsed for it (the per-loader `_parsed` dict this
+# replaces, hoisted to module level like `_FROM_IMPORTS_MEMO` above: the
+# instance field `self._parsed: dict[str, list]` was the gcc `var_decl`
+# non-trivial-conversion locus at the self-host build, funcs_shared.py:4050).
+_CLOSURE_PARSED: dict[str, list] = {}
+
+
 def _closure_candidate_paths(gen, ref: str, importer_path: str) -> list:
     """`gen._module_candidate_paths_from(ref, importer_path)`, called from a
     module-level function so `ClosureLoader`'s field stays an opaque word. The
@@ -4057,13 +4064,12 @@ class ClosureLoader:
         # (Only the statement list is kept: the ModuleFile wrapper is built fresh per ask, exactly as
         # before; handing one stored ModuleFile back through a dict made the compiled solver's
         # `res.path` read fail with `AttributeError: path`.)
-        self._parsed: dict[str, list] = {}
 
     def _stmts_for(self, path: str) -> list:
-        if path in self._parsed:
-            return self._parsed[path]
+        if path in _CLOSURE_PARSED:
+            return _CLOSURE_PARSED[path]
         stmts: list = parse_module_file(path)
-        self._parsed[path] = stmts
+        _CLOSURE_PARSED[path] = stmts
         return stmts
 
     def resolve(self, ref: str, importer_path: str):
