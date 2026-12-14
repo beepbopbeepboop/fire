@@ -21,7 +21,7 @@ Expected: `0 undeclared`. The estate check's contract (top of `test_suite.py`): 
 
 Re-run the command above FIRST — lanes keep landing pins, so the 12 names are the 2026-12-13 snapshot, not a permanent list (master already moved once during the replan's session: a20n96 declared its own pin in the same dict, and later landings may have added or declared files since — the re-run is the authority). Then for each file the check names: register it if it wants a bucket, add an `UNREGISTERED` entry with a reason naming its subject, or let a declared family cover it where the family's reason is actually true for the file (the `^test_formal_...` family's reason is about Mach-O build-and-run suites — do not let it absorb a table pin or a text pin). `test_ab_native_registration.py` arrived with the gate-ab-native replan (its part doc says "not registered in any gate bucket" — the estate declaration was simply missed). Do NOT delete test files to make the check quiet.
 
-The `suite-self-test` job is red for a second, unrelated cause on the same date — the stale formal doc index — filed separately as `bugs/SUITE_formal_doc_index_stale.md`. This doc is only the estate row; the job goes green when both land.
+The `suite-self-test` job is red for a second, unrelated cause on the same date — the stale formal doc index — filed separately as the stale-formal-doc-index bug (fixed by regenerating the generated block in `bugs/OPEN_WORK.md` with `tools/formal_doc_index.py --write`). This doc is only the estate row; the job goes green when both land.
 
 ## Done when
 
