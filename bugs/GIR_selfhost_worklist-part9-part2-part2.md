@@ -277,3 +277,56 @@ itself is seconds once the binary exists.
     that opens this doc) and the dangling-refs ratchet at zero new (keep the
     parent test until part3, per the contradiction noted above).
   - Not run, by lane scope: gate / bootstrap / native / full check.
+- 2026-12-14 (a20n359 round 7; branch `work/a20n359-gir-selfhost-worklist-part9-pa`;
+  tree `1dde2c371`, master `40384198f`): reference half re-run fresh and green;
+  binary half not run — no gb30 build this round, gated as below. No compiler
+  code changed (docs-only), so no stdlib/test_gimple verdict is owed.
+  - Ancestor state verified: scan fix `b4c7e0669` and its landing `237042a19`
+    are ancestors of HEAD (round 6's tree at `4de5eec93` lacked both, so its
+    red build does not measure this tree); master is 2 commits ahead of this
+    tree.
+  - Regression gate: the selfhost-build-regressed doc at master still reports
+    its fleet confirmation pending (latest Status is the scan-fix landing
+    round; no fleet-green report), and the fleet-confirmation lane's branch
+    tip is still `237042a19` with no landing beyond it. This round's scope
+    permits the gb30 build only on a reported fleet green and forbids
+    duplicating a sibling confirmation on a near-current tree, so no build
+    was attempted and no ladder-binary / `chain` / `probe` verdict is claimed
+    (no sibling/CAS binary used). Latest fleet-form errors on record remain
+    the pre-scan-fix family at base `828400795`, first diagnostic verbatim
+    (clause): `'full_arg_pairs' (in _lower_outer_closure_call, line 13455):
+    a name bound to a container or pointer value ... cannot also hold a value
+    of another C type; ... refused`, followed by `Compilation failed:
+    module_aliases.py` — recorded there, NOT re-measured this round and
+    stale-base for this tree.
+  - Cheap scan-fix check at this base (new this round): per-module dump of
+    `mojo/backend_gimple/emit_calls.py` under a gb8 memslot exits 0, produces
+    a 41,509,021-byte `.ci`, stderr empty — the `full_arg_pairs` refusal does
+    not reproduce per-module on this tree. Per-module clean is not fleet
+    green; fleet-form behaviour remains the confirmation lane's to report.
+  - Reference: `test_gir_selfhost_worklist_part9_part2_ladder...test_reference_ladder`
+    PASS (1 test, 1.842 s, exit 0); `python3 tools/pydiff.py
+    tools/pydiff_corpus/funcs/32_recursion_accumulator.py` -> `1 programs: OK 1`,
+    exit 0; `fire.py run` on funcs/32 matches CPython stdout byte-for-byte
+    (`cmp` clean, 73 bytes both, both exit 0, no stderr); two consecutive
+    `fire.py --dump-full` runs of funcs/32 in temp dirs produce `cmp`-identical
+    `.ci` (120,167 bytes, sha256 `00388dab...` prefix, both runs). The named
+    funcs32 test with `SELFHOST_OUT` unset still FAILs only naming that
+    variable, by design — the binary half not run, not a reference failure.
+  - Ratchet at base, unchanged by this round: exit 0 (`--ratchet`: no file
+    gained a citation of a deleted doc; all counts at or below baseline);
+    nothing here cites any deleted doc by path.
+  - Exact next steps once fleet green is reported on master: fresh gb30 build
+    from that tree (absolute out dir, no nested memcap beyond memslot's own,
+    flags never used as the out dir; 120-minute form under load), part1 ladder
+    both halves plus the four-pair `chain` (digits:acc, flatten:acc,
+    flatten:items, sum_to:acc) all identical, then this part's funcs32
+    `identical` test; only on observed `identical` delete this doc and the
+    parent hard doc in the same commit, with the citation repairs mapped in
+    round 6 (part1 sibling doc, hard README row, doc-refs regression pin that
+    opens this doc) and the dangling-refs ratchet at zero new (keep the parent
+    test until part3, per the contradiction noted above, unless the landing
+    round decides otherwise explicitly). This doc and the parent hard doc are
+    NOT deleted this round.
+  - Not run, by lane scope: gate / bootstrap / native / full check; and no
+    gb30 build (gate above).
