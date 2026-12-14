@@ -5274,7 +5274,10 @@ int mojo_boxed_is_str(int64_t v) {
          * string", and a handle is a different answer -- the same reason the
          * containers above are excluded here, stated before the shape test
          * can change its mind about them. */
-        || mojo_is_builtin_type(v)) return 0;
+        || mojo_is_builtin_type(v)
+        /* A module object (`sys.modules[name]`) names itself too; it is a
+         * registered handle, not text. */
+        || mojo_is_module_object(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`
@@ -10447,26 +10450,146 @@ MojoDict *mojo_environ_dict(void) {
     return _mojo_environ_dict;
 }
 
-/* The `sys.modules` mapping: one process-wide dict, the os.environ
- * singleton's sibling. Compiled modules are not runtime module objects
- * in this runtime (there is no module-object heap), so the entries for
- * the monolithic dylib's CPython-Lib members are seeded with the null
- * word -- the measured reader (Lib/warnings.py's top-level
- * `_set_module(sys.modules[__name__])`, whose callee is an
- * unavailable-in-compiled-mode stub that ignores its argument) needs
- * the KEY PRESENT, not a real module object. User stores
- * (`sys.modules[name] = m`) land in this same dict, so identity and
- * mutation semantics hold for compiled code; a module object read back
- * is the seeded null word, a recorded residual. */
-static MojoDict *_mojo_sys_modules = NULL;
+/* ── Module objects and `sys.modules` ─────────────────────────────────
+ *
+ * Compiled code has no dict-of-modules: a module is a translation unit
+ * whose globals are C fields of its own `_<mod>_globals` struct. But
+ * CPython code reads and WRITES module attributes through the module
+ * object -- Lib/_py_warnings.py's `_wm = sys.modules[__name__]` then
+ * `_wm.filters`, `_wm.showwarning = ...`, deliberately dynamic so that
+ * user code reassigning `warnings.filters` is seen by the warning
+ * machinery. A COPY of the globals at registration time would make the
+ * two diverge, so the handle must read and write the module's LIVE
+ * cells; that is why each module registers a getter/setter pair (emitted
+ * by module_gen as a name switch over the module's own globals) and the
+ * handle only names the module.
+ *
+ * The handle's magic is deliberately > 0x7fffffff: `mojo_read_type_tag_safe`
+ * answers 0 for such a block, so a module handle can never be mistaken for
+ * a struct instance whose tag a `_struct_type_id` collision might claim.
+ * Identification is the `_reg_moduleobj` registry, the same discipline as
+ * `mojo_is_classobj`/`mojo_is_builtin_type` (a bare integer or a function
+ * pointer must never look like a handle).
+ *
+ * `sys.modules` is ONE process-wide dict, the os.environ singleton's
+ * sibling. It starts with the three CPython-Lib companion names seeded
+ * with the null word -- the earlier stub's shape, kept deliberately: the
+ * measured reader needs the KEY PRESENT even for a companion whose TU is
+ * not in this link (the driver dylib's `argparse` TU fails before its
+ * registration constructor can run), and a registration overwrites its
+ * seed with the live handle. User stores (`sys.modules[name] = m`) land
+ * in this same dict, so identity and mutation semantics hold. */
+typedef struct { int64_t magic; char *name; } MojoModuleObj;
+#define MOJO_MODULEOBJ_MAGIC 0x4d4d4f4431LL      /* "MMOD1" */
+static _PtrReg _reg_moduleobj;
 
-MojoDict *mojo_sys_modules(void) {
-    if (_mojo_sys_modules) return _mojo_sys_modules;
-    _mojo_sys_modules = mojo_dict_new();
-    mojo_dict_set_int(_mojo_sys_modules, "warnings", 0);
-    mojo_dict_set_int(_mojo_sys_modules, "_colorize", 0);
-    mojo_dict_set_int(_mojo_sys_modules, "argparse", 0);
-    return _mojo_sys_modules;
+typedef int (*_MojoModuleAttrGet)(char *, int64_t *);
+typedef int (*_MojoModuleAttrSet)(char *, int64_t);
+
+typedef struct _MojoModuleRec {
+    char *name;
+    _MojoModuleAttrGet get;
+    _MojoModuleAttrSet set;
+    MojoModuleObj *handle;
+} _MojoModuleRec;
+static _MojoModuleRec *_mojo_module_tab;
+static int _n_mojo_modules, _cap_mojo_modules;
+static MojoDict *_mojo_sys_modules_dict;
+
+static _MojoModuleRec *_mojo_module_find(const char *name)
+{
+    if (!name) return 0;
+    for (int i = 0; i < _n_mojo_modules; i++)
+        if (_mojo_module_tab[i].name
+                && strcmp(_mojo_module_tab[i].name, name) == 0)
+            return &_mojo_module_tab[i];
+    return 0;
+}
+
+static MojoDict *_mojo_sys_modules_dict_new(void)
+{
+    MojoDict *d = mojo_dict_new();
+    mojo_dict_set_int(d, "warnings", 0);
+    mojo_dict_set_int(d, "_colorize", 0);
+    mojo_dict_set_int(d, "argparse", 0);
+    return d;
+}
+
+/* Idempotent: a module registers from its toplevel constructor AND from
+ * the load-time `__attribute__((constructor))` the emitted block carries
+ * (the Mach-O aggregator runs a module's toplevel ctor before the
+ * registration ctors, so both are needed; the second call only fills in
+ * the same function pointers). */
+void mojo_register_module_object(const char *name,
+                                 _MojoModuleAttrGet get,
+                                 _MojoModuleAttrSet set)
+{
+    if (!name) return;
+    _MojoModuleRec *r = _mojo_module_find(name);
+    if (!r) {
+        if (_n_mojo_modules == _cap_mojo_modules) {
+            _cap_mojo_modules = _cap_mojo_modules ? _cap_mojo_modules * 2 : 32;
+            _mojo_module_tab = (_MojoModuleRec *)realloc(
+                (void *)_mojo_module_tab,
+                (size_t)_cap_mojo_modules * sizeof *_mojo_module_tab);
+        }
+        r = &_mojo_module_tab[_n_mojo_modules++];
+        r->name = strdup(name);
+        r->get = 0;
+        r->set = 0;
+        r->handle = (MojoModuleObj *)calloc(1, sizeof *r->handle);
+        r->handle->magic = MOJO_MODULEOBJ_MAGIC;
+        r->handle->name = r->name;
+        _pr_add(&_reg_moduleobj, (uint64_t)(uintptr_t)r->handle);
+        if (!_mojo_sys_modules_dict)
+            _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
+        mojo_dict_set_int(_mojo_sys_modules_dict, r->name,
+                          (int64_t)(intptr_t)r->handle);
+    }
+    if (get) r->get = get;
+    if (set) r->set = set;
+}
+
+/* `sys.modules`: ONE dict for the process, filled by the registration
+ * above (so a module registered after the first read is visible, and a
+ * user assignment to `sys.modules[...]` persists, as in CPython). */
+MojoDict *mojo_sys_modules(void)
+{
+    if (!_mojo_sys_modules_dict)
+        _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
+    return _mojo_sys_modules_dict;
+}
+
+int mojo_is_module_object(int64_t w)
+{
+    if ((uint64_t)w <= 65536) return 0;
+    return _pr_has(&_reg_moduleobj, (uint64_t)w);
+}
+
+static _MojoModuleRec *_mojo_module_rec_of(void *obj)
+{
+    int64_t w = (int64_t)(intptr_t)obj;
+    if (!mojo_is_module_object(w)) return 0;
+    return _mojo_module_find(((MojoModuleObj *)obj)->name);
+}
+
+/* Attribute get/set on a module handle. Both answer "not mine" (0) for a
+ * word that is not a module object, so `mojo_obj_getattr`/`mojo_setattr`
+ * keep their previous answers for everything else. A module that does not
+ * declare the name is a genuine `AttributeError`/miss, exactly what the
+ * caller's own fallback then reports. */
+int _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out)
+{
+    _MojoModuleRec *r = _mojo_module_rec_of(obj);
+    if (!r || !r->get) return 0;
+    return r->get(attr, out);
+}
+
+int _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val)
+{
+    _MojoModuleRec *r = _mojo_module_rec_of(obj);
+    if (!r || !r->set) return 0;
+    return r->set(attr, val);
 }
 
 /* `sys.warnoptions`: the process-wide list CPython populates from -W
@@ -19912,6 +20035,7 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
 }
 
 int64_t mojo_obj_getattr(void *obj, char *attr) {
+    { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
     { int64_t _rw; if (mojo_re_getattr_ex((int64_t)(intptr_t)obj, attr, &_rw)) return _rw; }
@@ -26301,6 +26425,7 @@ void *mojo_zip(void *a, void *b) {
  * `cls.__slot_names__ = []`-shaped code compiled but the assignment never
  * actually stuck anywhere, so a later read saw nothing. */
 void mojo_setattr(void *obj, char *attr, int64_t val) {
+    if (_mojo_moduleobj_setattr(obj, attr, val)) return;
     if (mojo_is_classobj((int64_t)(intptr_t)obj)) { mojo_classobj_setattr((int64_t)(intptr_t)obj, attr, val); return; }
     if (!_mojo_dynattr_objects) _mojo_dynattr_objects = mojo_dict_new();
     char key[32];

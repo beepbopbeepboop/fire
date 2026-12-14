@@ -9052,6 +9052,83 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
                         self._emitted_dispatch_typedefs.add(dispatch_table.name)
 
 
+def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: list) -> list[str]:
+    """The `sys.modules` half of one module: per-name get/set over its OWN
+    globals, and the registration that files them under its module name.
+
+    CPython code reaches module attributes through the module OBJECT
+    (`Lib/_py_warnings.py`'s `_wm = sys.modules[__name__]`, then
+    `_wm.filters` / `_wm.showwarning = ...`, deliberately dynamic so a
+    user's reassignment of `warnings.filters` is seen by the warning
+    machinery). Compiled globals are C fields, so the getter/setter are a
+    name switch over the LIVE cells -- a snapshot dict would diverge from
+    the module's own reads. `fire_runtime.c`'s module-object registry
+    answers `sys.modules[name]` with a handle carrying these functions.
+
+    Values convert at the module boundary the same way `_gmp_class_attr_reader_arms`
+    does for class-body attributes: a `double` boxes/unboxes as the tagged
+    word representation, a word is itself, a pointer travels through
+    `intptr_t`. Unsupported field shapes are skipped (there are none in
+    practice; a non-word non-star non-double global has no global word
+    representation anywhere else either).
+
+    `mod_str` is the module's own name (`warnings`); `safe_name` is its C
+    spelling; `globals_list` is the module's `(name, c_type, ...)` rows.
+    """
+    instance = '_' + safe_name + '_globals'
+    get_lines = ['static int _mojo_moduleattr_get_' + safe_name
+                 + ' (char *name, int64_t *out) {']
+    set_lines = ['static int _mojo_moduleattr_set_' + safe_name
+                 + ' (char *name, int64_t v) {']
+    for _gi in range(len(globals_list)):
+        gname = _as_str(globals_list[_gi][0])
+        ctype = _as_str(globals_list[_gi][1])
+        field = instance + '.' + _c_field_name(gname)
+        if gimple_ctypes.TypeLattice.is_double(ctype):
+            get_expr = 'mojo_box_from_double(' + field + ')'
+            set_expr = 'mojo_box_double(v)'
+        elif gimple_ctypes.TypeLattice.is_int(ctype):
+            # `int64_t` and the narrower C ints the globals scan emits for
+            # an `int`-typed module global (`warnings._warnings_defaults`).
+            get_expr = '(int64_t)' + field
+            set_expr = '(' + ctype + ')v'
+        elif gimple_ctypes.TypeLattice.is_word(ctype):
+            get_expr = '(int64_t)' + field
+            set_expr = 'v'
+        elif gimple_ctypes.TypeLattice.ends_with_star(ctype):
+            get_expr = '(int64_t)(intptr_t)' + field
+            set_expr = '(' + ctype + ')(intptr_t)v'
+        else:
+            continue
+        qname = '"' + _c_escape(gname) + '"'
+        get_lines.append('  if (!strcmp(name, ' + qname + ')) { *out = '
+                         + get_expr + '; return 1; }')
+        set_lines.append('  if (!strcmp(name, ' + qname + ')) { ' + field
+                         + ' = ' + set_expr + '; return 1; }')
+    get_lines.append('  (void)name; (void)out;')
+    get_lines.append('  return 0;')
+    get_lines.append('}')
+    set_lines.append('  (void)name; (void)v;')
+    set_lines.append('  return 0;')
+    set_lines.append('}')
+    lines = get_lines + set_lines
+    lines.append('static void _mojo_moduleattr_register_' + safe_name + ' (void) {')
+    lines.append('  mojo_register_module_object("' + _c_escape(mod_str)
+                 + '", _mojo_moduleattr_get_' + safe_name
+                 + ', _mojo_moduleattr_set_' + safe_name + ');')
+    lines.append('}')
+    # A load-time constructor so an INLINE build (no per-module toplevel
+    # ctor) still has every module in `sys.modules` before `main` runs; the
+    # registration is idempotent, and the per-module toplevel ctor also
+    # calls it because Mach-O may fire that ctor BEFORE this one.
+    lines.append('__attribute__((constructor)) static void _mojo_moduleattr_ctor_'
+                 + safe_name + ' (void) {')
+    lines.append('  _mojo_moduleattr_register_' + safe_name + ' ();')
+    lines.append('}')
+    lines.append('')
+    return lines
+
+
 def _gmp_class_attr_reader_arms(self) -> list[str]:
     """One reader arm per class-body attribute word: the run-time class table
     asks a reader `(tag, name) -> live word`, and this answers an attribute a
@@ -18982,6 +19059,16 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             if self.emit_registration_functions:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classattr_reader") + " ();")
+            if len(self.module_name) > 0:
+                # `sys.modules[__name__]` inside THIS module's own top level
+                # must answer this module: the Mach-O aggregator may fire
+                # this ctor before the accessor block's own registration
+                # constructor, and the registration is idempotent, so call
+                # it here as well (same file-position reason as the str-pool
+                # and class registrations above).
+                func_parts.append("  _mojo_moduleattr_register_"
+                                  + _c_field_name(self.module_name)
+                                  + " ();")
             func_parts.append(f"  {sub_fn} ();")
             func_parts.append("}")
             func_parts.append('')
@@ -29777,6 +29864,14 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
+    globals_list = []
+    _mo_acc_emitted = False
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals).
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
@@ -29858,6 +29953,14 @@ def gen_module_impl(self, stmts: list):
         globals_struct_lines.append("};")
         globals_struct_lines.append("")
 
+        if _mo_obj_name:
+            # `sys.modules`: this module's own live-globals accessors (see
+            # `_gmp_module_object_accessors`). Ride the same insert as the
+            # globals struct, so the accessors can see it.
+            globals_struct_lines.extend(
+                _gmp_module_object_accessors(_mo_obj_name, safe_name, globals_list))
+            _mo_acc_emitted = True
+
         for _gt in globals_list:
             gname = _as_str(_gt[0]); c_type = _as_str(_gt[1])
             _acc_sym = f'{safe_name}__mojo_global_get_{_c_field_name(gname)}'
@@ -29899,6 +30002,18 @@ def gen_module_impl(self, stmts: list):
             parts = parts[:insert_idx] + globals_struct_lines + parts[insert_idx:]
         else:
             parts.extend(globals_struct_lines)
+
+    if _mo_obj_name and not _mo_acc_emitted:
+        # A module with no globals of its own still has a module object:
+        # `sys.modules[__name__]` must answer it (an empty accessor pair is
+        # the honest answer -- CPython raises AttributeError for any name
+        # such a module does not bind, and this getter answers "miss").
+        _mo_lines = _gmp_module_object_accessors(_mo_obj_name, _mo_obj_safe, [])
+        insert_idx = _module_globals_insert_idx
+        if insert_idx is not None and insert_idx <= len(parts):
+            parts = parts[:insert_idx] + _mo_lines + parts[insert_idx:]
+        else:
+            parts.extend(_mo_lines)
 
     class_attr_decls = []
     class_attr_inits = []

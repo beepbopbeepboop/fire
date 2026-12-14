@@ -2128,6 +2128,17 @@ MojoDict   *mojo_environ_dict(void);
  * with the dylib's CPython-Lib member modules seeded (null-word values;
  * see mojo_sys_modules' comment in fire_runtime.c). */
 MojoDict   *mojo_sys_modules(void);
+/* Module objects (see the registry in fire_runtime.c): a compiled module
+ * registers per-name get/set accessors over its OWN globals, and
+ * `sys.modules[name]` answers a handle whose attribute reads and writes
+ * reach those live cells (the `_wm.filters` contract in Lib/_py_warnings.py).
+ * Declared here, with the MojoDict API, because the registry returns one. */
+void        mojo_register_module_object(const char *name,
+                                        int (*get)(char *, int64_t *),
+                                        int (*set)(char *, int64_t));
+int         mojo_is_module_object(int64_t w);
+int         _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out);
+int         _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val);
 /* `sys.warnoptions` as a VALUE (the list): empty singleton (no -W
  * options are parsed by this launcher). */
 MojoList   *mojo_sys_warnoptions(void);
