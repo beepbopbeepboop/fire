@@ -170,3 +170,71 @@ green probe.
   reproduce on any binary built here: failures were the three build/probe breaks
   above, each traced to root. Treat the doc's acceptance (identical verdict) as
   the bar, not crash-absence.
+
+## Status 2026-12-13 (xhard resume, branch `work/a20n75-gir-selfhost-worklist-part1`) — PLANNING, blocked on build admission
+
+Move commit: `0e87bd7a7` (this doc `bugs/xhard/` → `bugs/hard/`, alone). Base:
+master `5df4a257a`. No code change this slice; no probe/test verdict observed —
+nothing below claims one.
+
+### Established this slice (measured, not assumed)
+
+- Checkpoint `677172e68` is an ancestor of current master (`git merge-base
+  --is-ancestor` verified), so fixes 1–5 are already on master. Spot-checked in
+  the tree: 7-param `_SELFHOST_SIGS` row + comment (`gimple_codegen.py`),
+  sorted-at-end loop (`mojo/middle/types.py:3835`), `MojoSet *` rows
+  (`mojo/middle/global_ctypes.py:88,93`), `cname not in _all` membership
+  (`mojo/middle/itcursor.py:97`).
+- **Fix 6 was superseded upstream** by `776a762fc` (part9-part2 checkpoint):
+  `_known_names()` and its `|` union no longer exist. Current form is
+  `_known_name_sets()` returning a tuple of component frozensets
+  (`unknown_decl_check.py:225-236`), tested separately by the caller
+  (`:422-441`); module-level unions were likewise replaced by `update` builds
+  (`:105-130`). The `_mojo_or_word` union defect is therefore closed by
+  construction on current master, not merely patched.
+- **One residual suspect remains in that rewrite:** `_known_name_sets` still
+  does `import module_loader` + `module_loader.STDLIB_PATH` (`:232,236`) —
+  exactly the function-local module-import pattern `_compiler_runtime_names`
+  warns is a null module in the compiled compiler (`:213-217`). If the binary
+  probe still reports unknown declarations, this line is the first suspect;
+  the fix is the name import `from module_loader import STDLIB_PATH`
+  (optionally `_as_str(...)` around the argument), mirroring `:216`.
+- Admission, not code, blocked verification: a `memslot --gb 30` self-host
+  build (absolute out-dir `build/selfhost-a20n75`) queued with 20 jobs ahead
+  (FIFO head waiting since 13:57) and system used 118.7 GB against the 120 GB
+  system cap; the 8 GB reference-half tests were likewise cap-blocked (sneak
+  backfill is vetoed by the system cap). Own queued wrappers stopped by exact
+  pid after `ps` identification. Reference-half verdicts in the PARKED section
+  above remain checkpoint-tree evidence only; they were NOT re-run on current
+  master this slice.
+
+### Exact integrator steps (in order)
+
+1. Rebuild the build6-equivalent on current master (absolute out-dir
+   mandatory): `SELFHOST_PROBE_DEBUG=1 python3 tools/memslot.py --gb 30
+   --minutes 240 --label a20n75-gir-selfhost-worklist-part1 -- python3
+   tools/selfhost_probe.py build <abs>/build/selfhost-a20n75`, then confirm
+   `<abs>/build/selfhost-a20n75/mojo_selfhost` exists and `build.log` shows
+   the built line.
+2. Named test: `SELFHOST_OUT=<abs>/build/selfhost-a20n75 python3
+   tools/memslot.py --gb 8 -- python3 test_gir_selfhost_worklist_part1.py`.
+   Bar: verdict `identical`, rc=0, no `mojo_set_sorted(` in `.ref`/`.ci`.
+   - Still unknown-declaration: lldb-break at `unknown_decl_check.py:422`
+     (`known_sets`), inspect the component sets; disassemble
+     `_unknown_decl_check__known_name_sets` for the `STDLIB_PATH` read
+     lowering; apply the name-import fix above and rebuild.
+   - `KeyError: 'full'` recurs on `.py`: retest fix 5 (`itcursor.py:97`).
+3. Reference halves on current master:
+   `test_gir_selfhost_worklist_part1_part1.py`,
+   `test_gir_selfhost_worklist_part1_part2.py`, `test_unknown_decl_check.py`
+   (each under `tools/memslot.py --gb 8`).
+4. Stdlib gate for the touched closure: `python3 tools/suite.py stdlib` exit
+   0 (`MEMLIMIT_GB=8` rerun acceptable); `skip <module>:` count and
+   `FAILED: N (E expected, U unexpected)` U-count must not increase vs master.
+   No gate/bootstrap/native.
+5. Disposition on (2) identical + (4) clean: FULL FIX — delete this doc in
+   the fix commit, remove the containers/34 references in
+   `bugs/hard/GIR_selfhost_worklist.md` (the open bullet and the
+   "parked in bugs/xhard" line), and run `python3
+   tools/dangling_doc_refs.py --ratchet` to zero-NEW citations (baseline
+   `9da855206`; walker prunes xhard per `40f5fc509`; no `OPEN_WORK` regen).
