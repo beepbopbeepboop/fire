@@ -51,6 +51,7 @@ from mojo.backend_gimple.device_glue_common import (  # noqa: F401 -- re-exporte
     launch_arg_types,
     list_marshalling_definitions,
     list_marshalling_prototypes,
+    ptx_kernel_linkage_name,
 )
 from mojo.backend_gimple.device_glue_common import (
     emit_launch_wrappers as _emit_launch_wrappers,
@@ -82,7 +83,8 @@ def emit_launch_wrappers(kernels: dict, grids: dict | None = None) -> str:
     consults is `_GRID`, which `nvidia_emit_device_sidecar` fills from its own
     `grids` argument; that is the path the module takes.
     """
-    return _emit_launch_wrappers(kernels, _GRID)
+    return _emit_launch_wrappers(kernels, _GRID,
+                                 linkage_name=ptx_kernel_linkage_name)
 
 
 def ptx_module(parts: list[str]) -> str:
@@ -101,7 +103,8 @@ def nvidia_emit_device_sidecar(parts: list[str], kernel_names: list[str],
     than by re-parsing the PTX to recover which kernel is which.
     """
     return _emit_sidecar(CUDA, parts, kernel_names, kernels, module_name,
-                         grids, _GRID)
+                         grids, _GRID,
+                         linkage_name=ptx_kernel_linkage_name)
 
 
 #: The introspection entry points, for a module with NO device code at all.

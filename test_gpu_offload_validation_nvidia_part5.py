@@ -2,9 +2,10 @@
 
 `end_to_end_thunk_with_direct_compile.mojo` offloads the same kernel two ways:
 a direct `@gpu` compile and an `enqueue_function` thunk. The NVIDIA device
-sidecar must hold exactly one `.entry <kernel>` for it -- one PTX definition,
-one launch wrapper -- because Modular's requirement is that the kernel is not
-duplicated in the offload bundle.
+sidecar must hold exactly one `.visible .entry shared_kernel_<hash>` for it
+-- one PTX definition, one launch wrapper, and the host dispatch string
+agreeing with the entry's linkage name -- because Modular's requirement is
+that the kernel is not duplicated in the offload bundle.
 
 Three findings the acceptance pins, in the order they were measured:
 
@@ -16,9 +17,11 @@ Three findings the acceptance pins, in the order they were measured:
   '_mojo_gpu_kernel_count'" on the C compile. The fix is one definition per
   translation unit, finished by the outermost `gen_module` call
   (`module_gen.finish_translation_unit`).
-* Once that builds, the direct+thunk probe must carry exactly one `.entry kern`
-  (the duplication this doc names), and the thunk-only control must carry one
-  too.
+* Once that builds, the direct+thunk probe must carry exactly one
+  `.visible .entry shared_kernel_<hash>` (the duplication this doc names),
+  the thunk-only control must carry one too, and the single `_mg_run(...)`
+  dispatch name must be that entry's linkage name -- the name
+  `cuModuleGetFunction` resolves -- not the kernel's source name.
 * A kernel-free `--gpu-target nvidia` build and the host build of the same
   probe must still build and run, the host one on the CPU-simulated path.
 * Interpreted, a kernel function value answers its source name for
@@ -42,7 +45,6 @@ which do link here, are run end to end. Every subprocess goes through
 Quick test: this file only (two in-process compiles, two `fire.py build` runs).
 """
 
-import re
 import shutil
 import subprocess
 import sys
@@ -182,7 +184,6 @@ def main():
     print(gen[10].__name__)
 """
 
-ENTRY = re.compile(r"\.entry kern\(")
 # A DEFINITION (a body follows), not the preamble prototype of the same name.
 ENTRY_POINT_DEF = r"int64_t _mojo_gpu_kernel_count\(void\)\s*\{"
 
@@ -191,13 +192,15 @@ GENERATE = (
     "src = open(sys.argv[1]).read()\n"
     "c = g.compile_to_gimple(src, do_imports=True, filename=sys.argv[1],\n"
     "                        auto_gpu=False, gpu_target=sys.argv[2])\n"
-    "print(json.dumps({'entry': c.count('.entry kern('),\n"
+    "j = re.sub(r'\"\\s*\\n\\s*\"', '', c)\n"
+    "print(json.dumps({'entries': re.findall(r'\\.visible \\.entry (\\w+)\\(', j),\n"
+    "                  'run_names': re.findall(r'_mg_run\\(\"(\\w+)\"', j),\n"
     "                  'count_defs': len(re.findall(%r, c))}))\n" % ENTRY_POINT_DEF
 )
 
 
 def _generate(tmp: Path, name: str, src: str, target: str) -> dict:
-    """The generated C's `.entry kern(` and entry-point definition counts."""
+    """The generated C's entry linkage names, dispatch names and count."""
     import json
 
     source = tmp / f"{name}.mojo"
@@ -256,15 +259,23 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    def _assert_one_shared_entry(self, g: dict) -> None:
+        # Exactly one entry, under its shared-kernel linkage name, and the
+        # host dispatch names that same entry: the emitter and the launch
+        # wrapper hash one contract through one function, so the name the
+        # driver is asked for is the name that was emitted.
+        self.assertEqual(len(g["entries"]), 1, msg=g)
+        self.assertRegex(g["entries"][0], r"\Ashared_kernel_[0-9a-f]{8}\Z")
+        self.assertEqual(g["run_names"], g["entries"], msg=g)
+        self.assertEqual(g["count_defs"], 1, msg=g)
+
     def test_direct_and_thunk_kernel_has_exactly_one_entry(self) -> None:
         g = _generate(self.tmp, "both", DIRECT_AND_THUNK_SRC, "nvidia")
-        self.assertEqual(g["entry"], 1, msg=g)
-        self.assertEqual(g["count_defs"], 1, msg=g)
+        self._assert_one_shared_entry(g)
 
     def test_thunk_only_kernel_has_exactly_one_entry(self) -> None:
         g = _generate(self.tmp, "thunk", THUNK_ONLY_SRC, "nvidia")
-        self.assertEqual(g["entry"], 1, msg=g)
-        self.assertEqual(g["count_defs"], 1, msg=g)
+        self._assert_one_shared_entry(g)
 
     def test_kernel_free_nvidia_build_still_builds_and_runs(self) -> None:
         r, binary = _build(self.tmp, "free", KERNEL_FREE_SRC, ["--gpu-target", "nvidia"])
@@ -275,8 +286,7 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
 
     def test_exact_shape_nvidia_sidecar_has_exactly_one_entry(self) -> None:
         g = _generate(self.tmp, "exact", EXACT_SHAPE_SRC, "nvidia")
-        self.assertEqual(g["entry"], 1, msg=g)
-        self.assertEqual(g["count_defs"], 1, msg=g)
+        self._assert_one_shared_entry(g)
 
     def test_exact_shape_interpreter_runs_the_max_surface(self) -> None:
         # In-process (the part 7 helper's shape): the `with` block, the
