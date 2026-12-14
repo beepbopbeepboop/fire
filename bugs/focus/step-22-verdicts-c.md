@@ -325,3 +325,107 @@ parameter) before any of this reaches the file — unchanged from round 2.
 3. Row 27: comptime-parameter iteration.
 4. Row 33: by-reference frame receivers, then existential monomorphisation.
 5. Rows 23, 24, 25, 28, 30, 32: true limits as before.
+
+## 2026-12-14 (round 4): the `sqrt`/`count_leading_zeros` name special-case decided — dropped (partial)
+
+Lane `a20n408-step-22-verdicts-c` (branch
+`work/a20n408-step-22-verdicts-c`, base `e8cc867c2`, landing
+`5d4423980`). Pre-measure: rows 29 and 31 re-swept on both
+architectures before any change — both still CODEGEN with the
+documented reasons, every shape classified, no regression against
+the sweep baseline. Row dispositions are unchanged this round
+(29/31 still C; 27/33 still C; 23/24/25/28/30/32 still true
+limits); what landed is round 3's remaining item 2, the
+name-special-case decision its item 1 depends on.
+
+### The decision: drop it, keep no name list
+
+Round 3's item 2 asked for a stated decision on the
+`sqrt`/`count_leading_zeros` special case inside `instantiate`'s
+bare-value refusal (`formal/monomorph.py`, introduced in
+`efe3d942d`): keep it, or drop it with a stated reason. Measured
+this round, it decides nothing and its continuation would be
+incoherent:
+
+- It raised byte-identical text to the generic `KIND_FN` raise
+  immediately below it — same message, same exception — so no
+  caller could ever have observed it. The two demand readers that
+  consume this refusal (`_bare_call_demand`, `value_demands_for`)
+  treat any `MonomorphError` as "not a demand", for every name.
+- Its guard, `args[0].startswith("SIMD_")`, never matches the
+  bare-inferred tuple the admission test is asked with
+  (`("DType.float32", "1")`); it matches only a mangled bracket
+  spelling, where the generic raise already fired identically.
+- `sqrt` (`std/math/math.mojo`), `count_leading_zeros`
+  (`std/bit/bit.mojo`) and `isnan` (`std/utils/numerics.mojo`) are
+  the same declaration shape — `[dtype: DType, width: …, //]`
+  over `SIMD[dtype, width]`, with bodies — as a renamed
+  `probe_nan`. There is no intrinsic-by-name handling for them on
+  this path to preserve.
+
+So: **dropped.** When provenance threading admits bare-INFERRED
+value-function instantiations (remaining item 1 below), admission
+must turn on provenance alone, uniformly for every name. A kept
+name list would silently exempt `sqrt`/`count_leading_zeros`
+while admitting the identical `probe_nan` shape. If a future body
+of one of them refuses for its own construct (an intrinsic it
+uses), that refusal must name the construct, not the function.
+The decision is stated at the refusal in `formal/monomorph.py`,
+and the stale comment at `_bare_call_demand` that cited `sqrt` as
+a handled case now states the general rule (any `MonomorphError`
+from the admission test is not-a-demand; the local machinery owns
+the bracketed call, not the bare one).
+
+Pin: `test_no_sqrt_or_count_leading_zeros_name_exception`
+(`test_formal_monomorph.py`, registered): `sqrt`,
+`count_leading_zeros`, `isnan`, `probe_nan` and a `widen` control
+all refuse with one identical suffix modulo the interpolated
+`name[args]` prefix, for both the bare-inferred and the
+mangled-bracket spellings, and `value_demands_for` stays `{}`
+for each bracketed name. A future name-keyed exemption fails
+this test by construction.
+
+Verification (all under memslot gb8): the new pin plus four
+neighbours PASS (the bracket-workaround qualification, the SIMD
+inference reader, the bare-SIMD build-and-run, the
+bare-literal-is-only-a-value case); `test_formal_monomorph.py`
+in full PASS=75 FAIL=3 — the same three pre-existing failures
+named in round 3 (package re-export demand, non-conforming-struct
+refusal wording, constants-only module), now with the new pin
+making 75; `test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_run.py`
+PASS=126 FAIL=0 (including the generic/instantiation neighbours);
+`test_formal_imports.py` PASS=84 FAIL=14, with the identical 14
+names reproduced on a clean tree at base `e8cc867c2` — pre-existing
+on this base, not this change (which in any case cannot change an
+outcome: it removed a raise that was byte-identical to the one
+that remains). Post-change re-sweep of rows 29/31 on both
+architectures: unchanged CODEGEN classes and refusals. No
+compiled-path file was touched (`formal/monomorph.py` is
+formal-path tooling), so no stdlib compile is owed, as in
+rounds 2–3.
+
+Item 1 (provenance threading) was not attempted this round: no
+bounded first slice separated cleanly. `instantiation_demands`
+merges bracketed and bare-inferred demands into one
+`{name: [(args, …)]}` table with no provenance slot, so recording
+a tag without threading it through `instantiate`/
+`instantiate_all` and every consumer of that table would be
+half-threaded divergence, not a landing step. This round clears
+the name-based divergence that threading must not inherit.
+
+### Remaining, in order
+
+1. The bare-inferred value-function admission (round 3's design,
+   unchanged except that it now applies uniformly to every name,
+   `sqrt`/`count_leading_zeros` included): provenance-threaded
+   `instantiate`/`instantiate_all`, with `widen[3]`/`Pair[2]`
+   still not demands and the generic caller still refusing.
+2. Origin inference + function-typed-parameter return reading
+   for row 29.
+3. Row 31's real site: a concrete instantiation of `_write_float`
+   itself before the bare-`isnan` admission reaches the file.
+4. Row 27: comptime-parameter iteration.
+5. Row 33: by-reference frame receivers, then existential
+   monomorphisation.
+6. Rows 23, 24, 25, 28, 30, 32: true limits as before.
