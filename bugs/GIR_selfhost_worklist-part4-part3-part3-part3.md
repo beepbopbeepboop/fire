@@ -154,9 +154,9 @@ lands a tree-built `mojo_selfhost`, run the Done-when command above,
 record the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
 
-## Status — 2026-12-14 (lane a20n280-gir-selfhost-worklist-part4-pa, branch `work/a20n280-gir-selfhost-worklist-part4-pa`, base `72a82f290`): reference half re-run fresh green; single gb30 build attempt pending at this commit
+## Status — 2026-12-14 (lane a20n280-gir-selfhost-worklist-part4-pa, branch `work/a20n280-gir-selfhost-worklist-part4-pa`, base `72a82f290`): reference half re-run fresh green; single gb30 build attempt gcc-red, no `mojo_selfhost`
 
-PARTIAL / BLOCKED (pending the one build attempt below): no code was
+PARTIAL / BLOCKED: no code was
 changed this round and no `identical` probe verdict has been observed,
 so this doc and its parts are retained, not deleted. The blocker doc's
 latest Status (a20n237, 2026-12-14) records the emit_nvidia `_f8_*`
@@ -191,9 +191,36 @@ Reference half (fresh runs on this base, all exit 0):
   and the Acceptance above makes that guard conditional on quiet for
   exactly this reason.
 
-Next step unchanged: record this lane's single gb30 build attempt
-(`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
-build <dir>`, no nested memcap) in a follow-up Status entry here; when
-the blocker doc lands a tree-built `mojo_selfhost`, run the Done-when
-command, record the five binary readings per shape, and only then
+One gb30 self-host build attempt (this lane's single attempt,
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build
+<dir>`, no nested memcap): FAILED, child exit 1, peak 19.4 GB, no
+`mojo_selfhost` produced (out dir empty). First error, verbatim with
+the tree path redacted to a relative spelling:
+`# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls'`
+from `mojo/backend_gimple/emit_calls.py`: `'full_arg_pairs' (in
+_lower_outer_closure_call, line 13447): a name bound to a container or
+pointer value (container value of C type 'MojoList *') elsewhere in
+this function and also to a tagged generator word here cannot also
+hold a value of another C type; no representation holds both;
+refused`. The gcc compile of the generated `.ci` then reported 138
+diagnostic lines (`<path>.py:<line>:<col>: error:`; 33 implicit
+declaration, 67 int-conversion, 33 conflicting types), first verbatim:
+`mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration
+of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0'
+[-Wimplicit-function-declaration]`, paired at the same line with
+`assignment to 'MojoList *' from 'int' makes pointer from integer
+without a cast [-Wint-conversion]`. The a20n237 `ClosureLoader` pair
+is still present verbatim (`mojo/middle/funcs_shared.py:4050:1: error:
+non-trivial conversion in 'var_decl'` and `:4066:1: error:
+non-trivial conversion in 'component_ref'`); the emit_nvidia `_f8_*`
+family produced no error diagnostic this run, and no `link_inline`
+cpp or `myinterpreter` `(void *)` diagnostic was reported before the
+`.ci` compile failed. This is the known blocker doc's territory (its
+implicit-declaration family, now dominant at this base), not a
+literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
+the five shapes from, and no sibling/CAS binary was substituted.
+
+Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+lands a tree-built `mojo_selfhost`, run the Done-when command above,
+record the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
