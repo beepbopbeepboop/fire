@@ -26,6 +26,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p15_client
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p16_int_default
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p17_module_handle
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p18_builtin_exception
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1672,14 +1673,14 @@ def test_p16_int_default_isinstance_param_is_kind_boxed():
 #   * a negative control (a None-initialised global installed with a
 #     constant, not a parameter, is NOT a slot: no guard, stub kept);
 #   * run-side on the monolithic dylib: `_setup_defaults()` through the
-#     warnings handle REACHES `filterwarnings` (its first body call is
-#     `_wm.filterwarnings("default", category=DeprecationWarning, ...)`)
-#     and raises that definer's own TypeError — builtin exception classes
-#     lower to the placeholder word 0, so `isinstance(category, type)`
-#     answers False for every compiled `filterwarnings` call (a separate
-#     locus, sequenced in the bug docs; before this slice the call
-#     stubbed silently and raised nothing). A client `simplefilter`
-#     then populates one entry. (At load the defaults are likewise
+#     warnings handle now COMPLETES (its first body call is
+#     `_wm.filterwarnings("default", category=DeprecationWarning, ...)`):
+#     builtin exception classes carry their `_struct_type_id` tag and the
+#     runtime class table answers the definer's validation (p18's locus;
+#     before it this call raised the definer's own TypeError because
+#     every category word was the placeholder 0). Five default
+#     entries land, and a client `simplefilter` then makes six. (At load
+#     the defaults are likewise
 #     absent — warnings.py's `from _warnings import` binds extern stubs
 #     instead of raising ImportError, so `_setup_defaults` is skipped at
 #     load; also sequenced. The zero-arg delegation arms this exercises
@@ -1815,6 +1816,8 @@ def test_p17_module_handle_kwargs_calls_bind_to_definers():
         "    warnings.simplefilter('ignore')\n"
         "    print(len(w.filters))\n"
     )
+    # The TypeError arm is the pre-p18 locus (builtin exception tags);
+    # kept as the failure spelling so a regression names itself.
     with tempfile.TemporaryDirectory(prefix='p17_dylib_') as wd:
         src_path = os.path.join(wd, 'client.py')
         exe = os.path.join(wd, 'a.out')
@@ -1829,8 +1832,159 @@ def test_p17_module_handle_kwargs_calls_bind_to_definers():
         r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p17 dylib client run failed:\n' + r.stdout
+        # `_setup_defaults` inserts its five defaults (one filterwarnings
+        # + four simplefilter, all append=1); the client simplefilter
+        # then inserts a sixth at the front.
         assert r.stdout.strip().splitlines() == [
-            'setup-reached-filterwarnings-typeerror', '0', '1'], r.stdout
+            'setup-no-raise', '5', '6'], r.stdout
+
+
+# part 18 (a20n395, locus (2b) under p15/p17): builtin exception classes
+# read as VALUES carry their real `_struct_type_id` tag word (emit_exprs'
+# `builtin exception class ... as value` arm), and the runtime files the
+# whole CPython builtin hierarchy in its class table under those tags
+# (`_builtin_exc_rows` in fire_runtime.c, mirroring `_BUILTIN_EXC_PARENT`
+# in mojo/middle/types.py), which is what `mojo_isinstance_type` /
+# `mojo_issubclass_rtclass` / `mojo_is_classword` answer from. Measured
+# before: every word was the placeholder 0 — `isinstance(c, type)` and
+# `issubclass(c, Warning)` answered False/False compiled (True/True in
+# CPython), and `_py_warnings.filterwarnings`' category validation raised
+# TypeError for every compiled call, so `_setup_defaults` could not
+# complete (p17's dylib pin caught that reachability). Also pinned:
+# `isinstance(x, type)` is no longer constant-folded to 0 in modules that
+# made no run-time class — the runtime answers it (False for instances
+# and plain integers, True for builtin type handles and class tags).
+# Expected synthetic output is CPython's, verified against the
+# interpreter on the same source.
+def test_p18_builtin_exception_class_tags():
+    import subprocess
+    import tempfile
+    from mojo.middle.exprtypes import _struct_type_id
+    src = (
+        "def chk(c):\n"
+        "    print(isinstance(c, type))\n"
+        "    print(issubclass(c, Warning))\n"
+        "    print(issubclass(DeprecationWarning, Warning))\n"
+        "    print(issubclass(Warning, DeprecationWarning))\n"
+        "\n"
+        "\n"
+        "def validate(category):\n"
+        "    if not isinstance(category, type) or not issubclass(category, Warning):\n"
+        "        raise TypeError('category must be a Warning subclass')\n"
+        "    return 'ok'\n"
+        "\n"
+        "\n"
+        "def shadow_local():\n"
+        "    Warning = 41\n"
+        "    return Warning\n"
+        "\n"
+        "\n"
+        "def takes_param(Warning):\n"
+        "    return Warning\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    chk(DeprecationWarning)\n"
+        "    chk(Warning)\n"
+        "    print(validate(Warning))\n"
+        "    print(validate(DeprecationWarning))\n"
+        "    try:\n"
+        "        print(validate(ValueError))\n"
+        "    except TypeError:\n"
+        "        print('valueerror-typeerror')\n"
+        "    try:\n"
+        "        print(validate(42))\n"
+        "    except TypeError:\n"
+        "        print('int-typeerror')\n"
+        "    print(shadow_local())\n"
+        "    print(takes_param(9))\n"
+        "    print(issubclass(ValueError, Exception))\n"
+        "    print(issubclass(Warning, ValueError))\n"
+        "    print(isinstance(Warning, type))\n"
+        "    print(isinstance(5, type))\n"
+        "    try:\n"
+        "        raise ValueError('boom')\n"
+        "    except ValueError:\n"
+        "        print('raised-ok')\n"
+        "    try:\n"
+        "        raise DeprecationWarning\n"
+        "    except DeprecationWarning:\n"
+        "        print('bare-ok')\n"
+    )
+    # Compile shape: real tag words, no placeholder, runtime type query.
+    c = b.compile_module_to_c(src, os.path.join(HERE, '_p18_probe.py'),
+                              '_p18_probe', linkable=False)
+    for _nm in ('DeprecationWarning', 'Warning', 'ValueError'):
+        assert 'ct param or undeclared: %s' % _nm not in c, (
+            '%s as a value still takes the placeholder word 0:\n%s'
+            % (_nm, '\n'.join(l for l in c.splitlines()
+                               if _nm in l)[:2000]))
+    for _nm in ('DeprecationWarning', 'Warning'):
+        assert '(int64_t)%dLL' % _struct_type_id(_nm) in c, (
+            'no _struct_type_id tag word for %s in the emitted C:\n%s'
+            % (_nm, '\n'.join(l for l in c.splitlines()
+                               if 'exception class' in l)[:2000]))
+    assert 'mojo_isinstance_type' in c, (
+        'isinstance(x, type) is not lowered to the runtime query:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'isinstance' in l)[:2000])
+    # Synthetic shape, linked build+run (CPython-verified output).
+    with tempfile.TemporaryDirectory(prefix='p18_syn_') as wd:
+        src_path = os.path.join(wd, 'main.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(src)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'p18 synthetic build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p18 synthetic run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            'True', 'True', 'True', 'False',
+            'True', 'True', 'True', 'False',
+            'ok', 'ok', 'valueerror-typeerror', 'int-typeerror',
+            '41', '9', 'True', 'False', 'True', 'False',
+            'raised-ok', 'bare-ok'], r.stdout
+    # Run side on the monolithic dylib: the definer's own category
+    # validation accepts warning categories and rejects ValueError.
+    warnings_path = b._cpython_lib_module_path('warnings')
+    if not warnings_path:
+        return
+    client = (
+        "import warnings\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    warnings.filterwarnings('ignore', category=DeprecationWarning)\n"
+        "    print('dw-ok')\n"
+        "    try:\n"
+        "        warnings.filterwarnings('ignore', category=ValueError)\n"
+        "        print('ve-no-raise')\n"
+        "    except TypeError:\n"
+        "        print('ve-typeerror')\n"
+        "    warnings.simplefilter('ignore', category=UserWarning)\n"
+        "    print('uw-ok')\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p18_dylib_') as wd:
+        src_path = os.path.join(wd, 'client.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(client)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=1200)
+        assert p.returncode == 0, 'p18 dylib client build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p18 dylib client run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            'dw-ok', 've-typeerror', 'uw-ok'], r.stdout
 
 
 if __name__ == '__main__':

@@ -388,3 +388,34 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   `conflict_handler=''` locus on its own doc. Done-when unchanged:
   full run-side p13, then delete this doc and the LAND doc together
   with the ratchet.
+- 2026-12-14 (lane a20n395-land-codegen-stdlib-dylib-typi, round 9, branch
+  `work/a20n395-land-codegen-stdlib-dylib-typi`): PARTIAL — the
+  builtin-exception-tag locus landed; the doc stays open. Commit
+  `809dd0876`. Builtin exception classes read as values now lower to
+  their `_struct_type_id` tag word (`emit_exprs._lower_IdentExpr`,
+  `_KNOWN_EXCEPTION_NAMES` extended with the Warning family and the
+  rest of the hierarchy), the runtime files CPython's full builtin
+  hierarchy in its class table under those tags
+  (`_builtin_exc_rows`/`_ensure_builtin_exc_classes` in
+  `fire_runtime.c`, mirroring the now-full `_BUILTIN_EXC_PARENT` in
+  `mojo/middle/types.py`), `mojo_isinstance_type` answers class tags
+  and builtin-type handles, `_issubclass_class_name` recognises the
+  names, and `isinstance(x, type)` always asks the runtime instead of
+  constant-folding to 0. So `filterwarnings`' category validation
+  passes for warning categories (and still raises for `ValueError` /
+  plain ints), and `_setup_defaults()` completes end to end through
+  the handle. Pins `test_p18_builtin_exception_class_tags` (compile
+  shape, CPython-verified synthetic linked run incl. shadowing and
+  raise shapes, dylib filterwarnings run) and p17's updated dylib
+  expectation (`setup-no-raise`, filters 5 then 6). Verification
+  (memslot gb8): `stdlib-syntax` exit 0 with `FAILED: 0 (0 expected,
+  0 unexpected)`; `test_gimple.py` direct 504/0 (one stale `_ctor_sym`
+  expectation aligned to `79f4fc65b`'s stem-first ordering, measured
+  identical on base); header scan 102/0 after the sanctioned census
+  `--fix` (1326 -> 1331); driver rebuild 0 skips with 9 lazy `_std_`
+  refs unchanged. Remaining, in order: startup defaults (the absent
+  `_warnings` C import fake-succeeds, skipping `_setup_defaults` at
+  load), dyn-call default padding through a handle, and the
+  `conflict_handler=''` locus on its own doc. Done-when unchanged:
+  full run-side p13, then delete this doc and the LAND doc together
+  with the ratchet.

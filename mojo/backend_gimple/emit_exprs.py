@@ -1937,6 +1937,21 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         t = gen._new_temp('int64_t')
         build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_class_as_value)}LL', f'  /* class {_class_as_value} as value */')
         return 'int64_t', t
+    # A builtin EXCEPTION class used as a value (`category=DeprecationWarning`,
+    # `chk(Warning)`, a `filterwarnings` default): the same `_struct_type_id`
+    # tag word the arm above gives a declared class. The runtime files every
+    # builtin exception in its class table under this tag (with its CPython
+    # parent edges), which is what makes `isinstance(c, type)` and
+    # `issubclass(c, Warning)` answer for the word — the placeholder 0 below
+    # made `_py_warnings.filterwarnings`' validation raise for every compiled
+    # call. Gates mirror the arms around this one: a local binding shadows,
+    # and a module global this module owns (`bare_global_read_plan` wins)
+    # shadows the builtin; a sibling module's same-named global does not.
+    if (name in gen._KNOWN_EXCEPTION_NAMES and name not in gen.var_types
+            and not bare_global_read_plan(gen, name)[0]):
+        t = gen._new_temp('int64_t')
+        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(name))}LL', f'  /* builtin exception class {name} as value */')
+        return 'int64_t', t
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES)
             and name not in gen.var_types and name not in gen._global_var_types):
         # int64_t, not int: this placeholder commonly flows into a (void *)

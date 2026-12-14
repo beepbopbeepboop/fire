@@ -4332,6 +4332,25 @@ class GimpleGen:
         'StopAsyncIteration', 'GeneratorExit', 'SystemExit',
         'ArithmeticError', 'LookupError', 'OSError', 'IOError',
         'UnicodeDecodeError', 'UnicodeEncodeError', 'AssertionError',
+        # The rest of CPython's builtin hierarchy (keys and values of
+        # `_BUILTIN_EXC_PARENT` in mojo/middle/types.py, mirrored in the
+        # runtime's `_builtin_exc_rows`). The Warning family was absent:
+        # `DeprecationWarning` read as a VALUE fell to the placeholder
+        # word 0, so `_py_warnings.filterwarnings`' category validation
+        # (`isinstance(category, type)` / `issubclass(category, Warning)`)
+        # raised for every compiled call.
+        'Warning', 'DeprecationWarning', 'PendingDeprecationWarning',
+        'SyntaxWarning', 'RuntimeWarning', 'UserWarning', 'FutureWarning',
+        'ImportWarning', 'UnicodeWarning', 'BytesWarning',
+        'ResourceWarning', 'FloatingPointError', 'BufferError',
+        'MemoryError', 'ReferenceError', 'RecursionError',
+        'UnboundLocalError', 'IndentationError', 'TabError',
+        'UnicodeError', 'UnicodeTranslateError', 'PermissionError',
+        'FileExistsError', 'NotADirectoryError', 'IsADirectoryError',
+        'TimeoutError', 'BlockingIOError', 'InterruptedError',
+        'ChildProcessError', 'ProcessLookupError', 'ConnectionError',
+        'BrokenPipeError', 'ConnectionAbortedError',
+        'ConnectionRefusedError', 'ConnectionResetError',
         # A standard Python builtin exception, missing from this table:
         # `raise SyntaxError` (test_deque.py's own `fail()` generator)
         # was NOT recognized as an exception class at all — the ordinary

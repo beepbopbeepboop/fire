@@ -446,11 +446,13 @@ def test_ctor_sym_suffix_falls_through_past_empty_candidates():
     reference reaches it with an empty one and falls back to the source
     basename; every GIR probe then differed by the four registration
     names alone (`__mojo_register_getattr_` vs `..._m1`). A dots-only
-    candidate is no suffix at all, so the next candidate (the mangled
-    generic name, else the file stem) must win. Generic instances keep
-    their mangled-name suffix: it sanitizes non-empty and is reached
-    first exactly as before. A candidate that sanitizes to underscores
-    only (punctuation, a control byte) is likewise no suffix at all."""
+    candidate is no suffix at all, so the next candidate must win. The
+    candidate order is module name, then file stem, then (no stem only)
+    the mangled generic name: the stem precedes the no-mangle names
+    since `79f4fc65b` (coroutine body names leak into
+    `_extra_no_mangle` of ordinary modules). A candidate that sanitizes
+    to underscores only (punctuation, a control byte) is likewise no
+    suffix at all."""
     global _PASS, _FAIL
     name = 'ctor_sym_suffix_falls_through_past_empty_candidates'
     import mojo.backend_gimple.module_gen as gmg
@@ -459,7 +461,12 @@ def test_ctor_sym_suffix_falls_through_past_empty_candidates():
     cases = [
         ('', set(), '_m1'),
         ('', {'.'}, '_m1'),
-        ('', {'foo_int'}, '_foo_int'),
+        # The file stem precedes the no-mangle candidates (`79f4fc65b`:
+        # `_extra_no_mangle` also collects coroutine body names of an
+        # ordinary module, so reading it first named constructors after
+        # whichever lowering ran first). With a stem present it always
+        # wins; `foo_int` is reached only with no file name (below).
+        ('', {'foo_int'}, '_m1'),
         ('.', set(), '_m1'),
         ('pkg.mod', set(), '_pkg_mod'),
         # A candidate that is punctuation only (dots are the measured
@@ -483,8 +490,15 @@ def test_ctor_sym_suffix_falls_through_past_empty_candidates():
                 f'module_name={module_name!r} extra={extra!r} -> {got!r}, '
                 f'want __mojo_register_getattr{want}')
     gen.module_name = ''
-    gen._extra_no_mangle = set()
     gen._current_filename = ''
+    # No file stem: the mangled no-mangle name is the suffix (the generic
+    # instance shape this fall-through exists for).
+    gen._extra_no_mangle = {'foo_int'}
+    got = gmg._ctor_sym(gen, '__mojo_register_getattr')
+    if got != '__mojo_register_getattr_foo_int':
+        problems.append(f'no stem, extra={{"foo_int"}} -> {got!r}, '
+                        f'want __mojo_register_getattr_foo_int')
+    gen._extra_no_mangle = set()
     got = gmg._ctor_sym(gen, '__mojo_register_getattr')
     if got != '__mojo_register_getattr':
         problems.append(f'no candidate -> {got!r}, want the bare name')
