@@ -3802,6 +3802,18 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     # here exactly as the gate above resolved it.
     struct_name = ((getattr(gen, '_struct_import_aliases', None) or {})
                    .get(func.obj.name, func.obj.name))
+    # Inherited method reached through a subclass name (`Sub.no_colors()`
+    # where `no_colors` is defined on `Sub`'s base): the keys below are
+    # the DEFINING class's (see the comment above), so resolve through
+    # the MRO first — otherwise the composed symbol is the phantom
+    # `<Sub>_<method>` no TU defines, and a base @classmethod is not
+    # recognized, so its `cls` argument is never prepended either
+    # (`_colorize`'s fourteen `Section.no_colors()` sites, gcc
+    # "implicit declaration" on the whole TU). `_lmc_defining_struct`
+    # is defined below; the lookup is at call time.
+    _defining_u = _lmc_defining_struct(gen, struct_name, method)
+    if _defining_u and _defining_u != _as_str(struct_name):
+        struct_name = _defining_u
     # _static_methods is keyed by the historical BARE mangled name
     # (populated elsewhere from source, never module-qualified), so
     # the membership check below must use that bare form even though
@@ -12668,6 +12680,84 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     return _out_s
 
 
+def _lmc_struct_defines_method(gen, sname, method) -> bool:
+    """True when `sname` itself is a struct this unit knows DEFINES `method`:
+    a same-file signature candidate, a name in the parse-time method-name
+    registration (which includes grafted inherited methods when the
+    inheritance merge ran), or a home-unit signature under the method's
+    C symbol. `func_return_types` is deliberately NOT consulted: the
+    return-type inference pass registers a subclass key for an inherited
+    method whose body is never emitted under the subclass name (measured:
+    `Child_greet` present in `func_return_types` while `Child`'s
+    method-name registration holds only its own `run`), so that table
+    cannot distinguish "defines" from "inherits". The
+    `_struct_method_names` read goes through `_as_set`: on the
+    self-hosted path the bare `method in <set>` reads the set as a
+    list (see the `_methods_here` comment in `_lower_struct_method_call`)."""
+    _cands = (getattr(gen, '_struct_method_signatures', None) or {}).get(
+        _gmm_sms_key(sname, method))
+    if _cands is not None and len(_cands) > 0:
+        return True
+    _mh = (getattr(gen, '_struct_method_names', None) or {}).get(sname)
+    if _mh and method in _as_set(_mh):
+        return True
+    _cs = _gmm_as_str(_ggf._struct_method_csym(gen, sname, method, ''))
+    if _cs in (getattr(gen, '_home_struct_method_sigs', None) or {}):
+        return True
+    return False
+
+
+def _lmc_defining_struct(gen, struct_name, method):
+    """The struct in `struct_name`'s MRO that DEFINES `method`, or '' when
+    none this unit knows does. Walks `_struct_bases` depth-first in
+    declaration order (the `_gm_api_via_mro` walk); the first defining
+    struct wins, which is the MRO answer.
+
+    Why this exists: a typed call `self.inherited_method(...)` inside a
+    subclass that the inheritance MERGE could not graft (its merge aborted
+    incomplete — a base absent from the merge's by-name map, e.g.
+    `_ActionsContainer(object)` poisoning `ArgumentParser`, or
+    `ThemeSection(Mapping[str, str])` poisoning `_colorize`'s sections)
+    used to compose the callee symbol from the RECEIVER's struct name
+    (`argparse_ArgumentParser_add_argument`,
+    `_colorize_Sub_no_colors`) — a symbol no TU defines or declares, so
+    gcc refused the whole module TU (`implicit declaration`) and the
+    dylib driver skipped it. The method's body IS emitted, under its
+    defining struct (`argparse__ActionsContainer_add_argument`), and the
+    subclass layout carries the base fields first (the merged field
+    order), so binding the call to the defining struct — whose candidate
+    signature, defaults and `_recv_expect` the caller then reads — is
+    both the MRO answer and layout-correct. A subclass that OVERRIDES
+    the method defines it itself (the walk stops at the receiver), and
+    a grafted subclass defines it under its own name (the parse-time
+    registration includes grafted methods), so both keep today's
+    binding exactly."""
+    struct_name = _gmm_as_str(struct_name)
+    method = _gmm_as_str(method)
+    if not struct_name or not method:
+        return ''
+    if _lmc_struct_defines_method(gen, struct_name, method):
+        return struct_name
+    _bases_map = getattr(gen, '_struct_bases', None) or {}
+    if struct_name not in _bases_map:
+        return ''
+    _seen = set()
+    _seen.add(struct_name)
+    _stack = []
+    for _b in reversed(list(_bases_map.get(struct_name) or ())):
+        _stack.append(_as_str(_b))
+    while _stack:
+        _cur = _as_str(_stack.pop())
+        if _cur in _seen:
+            continue
+        _seen.add(_cur)
+        if _lmc_struct_defines_method(gen, _cur, method):
+            return _cur
+        for _b in reversed(list(_bases_map.get(_cur) or ())):
+            _stack.append(_as_str(_b))
+    return ''
+
+
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                               virtual: bool = True) -> tuple:
     """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
@@ -12781,6 +12871,15 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                 if func.obj.obj.name == 'self':
                     if method == 'set' and func.obj.member == 'parent':
                         struct_name = 'Scope'
+    # Inherited-method binding: when the receiver's struct does not itself
+    # define `method` but a base in its MRO does, bind to the DEFINING
+    # struct (see `_lmc_defining_struct` — the unmerged-subclass phantom
+    # symbol `Child_<inherited>` that no TU declares). Every table read
+    # below (candidates, defaults, `_recv_expect`, the virtual plan) then
+    # keys on the struct that actually carries the method.
+    _defining_struct = _lmc_defining_struct(gen, struct_name, method)
+    if _defining_struct and _defining_struct != _gmm_as_str(struct_name):
+        struct_name = _defining_struct
     # Decorated method: the class attribute is the DECORATOR'S RESULT, not
     # the raw function — `@contextual def inst_def(self)` installs
     # `contextual(inst_def)`, a closure holding the raw function, and the
