@@ -17700,6 +17700,60 @@ def _declared_module_names() -> set:
             if getattr(sym, "site", None) != "builtin"}
 
 
+def _local_import_spelling(fn, name) -> str | None:
+    """The spelling of a FUNCTION-LOCAL import that binds `name` in `fn`, or
+    None when no import statement in `fn`'s own body binds it.
+
+    A local `import os` binds `os` exactly as in CPython, but neither
+    `_names_bound_in` nor the register allocator counts an import name as a
+    local it placed: the emitters accept and ignore a local import statement,
+    and the name it binds is left with no register, spill slot or folded
+    constant. So the generic unplaced-name sentence ("the reading function
+    declares no local or parameter by that spelling") is FALSE about such a
+    read — the function plainly declares the name, by an import — and this
+    reader exists so `_why_unplaced` can say what is actually there instead.
+    Measured on `test_pin_FORMAL_declared_parameter.py` (`import ast, sys, os`
+    inside the test function, then `os.path.join(...)`): the refusal claimed
+    no local `os` while line 9 of the file imports it.
+
+    Only `fn`'s OWN body is walked (`_SKIP_DESCEND_FIELDS`): an import inside
+    a nested `def` binds in that scope, not in this one, so it cannot be the
+    reason a read HERE is unplaced. Both import shapes are read the way the
+    parser records them — `ImportStmt.module`/`alias` plus `extra` for
+    `import a, b as c`, `FromImportStmt.names` pairs for `from m import x as
+    y` — the same fields `formal/imports.py`'s readers use.
+    """
+    for stmt in M.iter_nodes(getattr(fn, "body", None) or [],
+                             skip=_SKIP_DESCEND_FIELDS):
+        if isinstance(stmt, F.ImportStmt):
+            entries = [(getattr(stmt, "module", None),
+                        getattr(stmt, "alias", None))]
+            for pair in (getattr(stmt, "extra", None) or []):
+                if isinstance(pair, (tuple, list)) and pair:
+                    entries.append((pair[0],
+                                    pair[1] if len(pair) > 1 else None))
+            for mod, alias in entries:
+                if not isinstance(mod, str) or not mod:
+                    continue
+                if (alias or mod.split(".")[0]) == name:
+                    return (f"import {mod} as {alias}" if alias
+                            else f"import {mod}")
+        elif isinstance(stmt, F.FromImportStmt):
+            module = getattr(stmt, "module", None)
+            for pair in (getattr(stmt, "names", None) or []):
+                if isinstance(pair, (tuple, list)) and pair:
+                    orig = pair[0]
+                    alias = pair[1] if len(pair) > 1 else None
+                else:
+                    orig, alias = pair, None
+                if not isinstance(orig, str):
+                    continue
+                if (alias or orig) == name:
+                    spelling = f"from {module} import {orig}"
+                    return spelling + (f" as {alias}" if alias else "")
+    return None
+
+
 def _why_unplaced(node, fn, frame_slots: dict) -> str:
     """The evidence this check had, in words, for `node`'s name.
 
@@ -17710,6 +17764,14 @@ def _why_unplaced(node, fn, frame_slots: dict) -> str:
     if sym is not None:
         return (f"it is a module-level name of this module "
                 f"({sym.site}), and its value is not one the build can fold")
+    local_import = _local_import_spelling(fn, node.name)
+    if local_import is not None:
+        return (f"the reading function binds that spelling only by a local "
+                f"import (`{local_import}`) inside its own body, and a local "
+                f"import is not a home on this path either: an import "
+                f"statement inside a function declares no register, spill "
+                f"slot or folded constant, and the imports this build "
+                f"honours are the module-level ones")
     if _declared_module_names():
         return ("this module declares no module-level name by that spelling, "
                 "and the reading function declares no local or parameter by "
@@ -22575,7 +22637,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1221 entry points, 599 of them word-shaped,
+    §3.1 for the word-shaped surface (1200 entry points, 584 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

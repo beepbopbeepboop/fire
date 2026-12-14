@@ -136,6 +136,7 @@ Usage: python3 formal/x86_64_endtoend_test.py [file.mojo ...]
 
 import os
 import re
+import subprocess
 import sys
 import tempfile
 

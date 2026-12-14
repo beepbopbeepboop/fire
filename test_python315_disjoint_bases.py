@@ -12,6 +12,7 @@ The interpreter must:
   - expose the `__disjoint_base__` marker on the decorated class
 """
 import os
+import subprocess
 import sys
 import tempfile
 import unittest

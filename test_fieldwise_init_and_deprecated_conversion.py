@@ -7,6 +7,7 @@ converted through `@implicit(deprecated=True)` is a WARNING, with the `T(  )`
 fix-it line -- warnings do not stop the program. Expected text captured from
 `tools/mojo build -I` (DIAGNOSTICS_formatting_modular part 1, groups C and D)."""
 import os
+import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402
