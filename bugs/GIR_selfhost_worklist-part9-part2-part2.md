@@ -280,3 +280,27 @@ itself is seconds once the binary exists.
     zero new, and the parent test kept until part3.
   - Not run, by lane scope: gb30 self-host build, gate / bootstrap /
     native / full check, stdlib compile (no compiled-path code changed).
+- 2026-12-14 (round 9; branch `work/bug-gir-selfhost-worklist-part9-part2-pa-2`;
+  base `745d2b138`, which is behind master): no code change. Blocker state
+  corrected: the CODEGEN gcc blocker this doc cited is gone on master —
+  `5ae9222ed` / `879acb224` record a from-tree gb30 `mojo_selfhost` build exit 0
+  with zero gcc `.ci` errors, and the CODEGEN doc is deleted. So the binary
+  half is no longer blocked by a compiler defect; it is blocked only on the
+  heavy step, the from-tree build plus `probe`/`chain` on funcs/32, which
+  light-worker scope does not allow.
+  - Measured here (`tools/memslot.py --gb 8`): `python3 -m unittest
+    test_gir_selfhost_worklist_part9_funcs32` -> 3 tests, reference test OK,
+    and both binary tests FAIL naming only the unset `SELFHOST_OUT`, by design.
+  - Not verified on master: `probe` on funcs/32 and the four-pair `chain` have
+    NOT been run against a master binary. master's green build measured only
+    `m1.mojo` identical, so the funcs32 `identical` verdict is still owed.
+  - Exact next step, unchanged in order: on master, `python3
+    tools/memslot.py --gb 30 --minutes 120 --label <label> --
+    python3 tools/selfhost_probe.py build <absolute out dir>`; then part1 ladder
+    both halves and the four-pair `chain`; then this part's funcs32 binary
+    halves. Only on an observed `identical` delete this doc and
+    `bugs/hard/GIR_selfhost_worklist-part9-part2.md` in one commit, run the
+    dangling-refs ratchet, and keep `test_gir_selfhost_worklist_part9.py` until
+    part3.
+  - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
+    stdlib compile (no compiled-path code changed).
