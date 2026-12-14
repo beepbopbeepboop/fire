@@ -209,3 +209,29 @@ the part being done; the run must happen on a Linux runner.
   - Linux step and deletion cascade unchanged from the entries above:
     on a Linux host the bind command must exit 0 printing
     `5/5 checks passed`; the darwin SKIP here does not count as done.
+- 2026-12-14 (branch `work/a20n333-formal-elf-runtime-not-built-p`, HEAD
+  `7d382b79d`, master `d957543ac`, 0 ahead / 7 behind; round-5 refresh, doc
+  stays open, no code changed): Linux execution is still the sole remainder.
+  - Ancestors re-verified vs master and HEAD: `704e9d578`, `f240fbe91`,
+    `37647af49`, `cb29f79e2`, `48e0f4552`, `a5d20eb1b`, and the `-U` fix
+    `aa4223885` landed by `d62b10b67` are all ancestors. The 7 commits
+    HEAD..master touch none of this doc, `formal/build.py`,
+    `formal/elf.py`, `build_stdlib_dylib.py`, `tools/suite.py`, or the
+    named ELF tests (diff empty for those paths).
+  - Re-measured at HEAD under `python3 tools/memslot.py --gb 8` on this
+    darwin/arm64 worker (no docker/podman/colima/lima/qemu on PATH, no
+    `~/.lima`): bind prints `SKIP host container is 'macho', not ELF`,
+    `0/0 checks passed`, exit 0 -- not done and not claimed as a pass.
+    Neighbours identical to round 4, all exit 0:
+    `test_formal_elf_runtime_run.py` 11/11 (execution half SKIP),
+    `test_formal_elf_needed_roundtrip.py` 142/142,
+    `test_formal_elf_exit_status.py` 47/47,
+    `test_formal_elf_runtime_bind_wiring.py` 9/9,
+    `test_formal_runtime_manifest_elf.py` 8/8,
+    `test_formal_elf_dylink_command.py` 38/38. No stage or suite line
+    drift since round 4; `python3 tools/dangling_doc_refs.py --ratchet`
+    exits 0. No compiled-path files were touched, so no stdlib compile
+    was owed.
+  - Linux step and deletion cascade unchanged from the entries above:
+    on a Linux host the bind command must exit 0 printing
+    `5/5 checks passed`; the darwin SKIP here does not count as done.
