@@ -13,7 +13,6 @@ Covers the whole feature this compiler implements:
     `types.LazyImportType` behave as CPython 3.15.2 does.
 """
 import os
-import subprocess
 import sys
 import tempfile
 import unittest

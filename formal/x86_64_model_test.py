@@ -30,7 +30,6 @@ Exit: 0 iff every example agrees.
 import glob
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 

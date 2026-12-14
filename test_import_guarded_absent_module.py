@@ -27,7 +27,6 @@ link-mode scan (`emit_resolve._register_link_imports`) both apply it.
 """
 
 import os
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))

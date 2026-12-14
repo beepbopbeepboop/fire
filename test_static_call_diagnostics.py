@@ -9,7 +9,6 @@ runs out at the second argument), and a struct missing a trait requirement
 after them. Expected text captured from `tools/mojo build`
 (DIAGNOSTICS_formatting_modular part 1)."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402
