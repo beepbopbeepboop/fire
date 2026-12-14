@@ -1,3 +1,5 @@
+SPLIT: FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3-part1, FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3-part2, FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3-part3
+
 # FORMAL ELF: fix a wrong exit value from the computed-case image in return handling (Linux x86_64 runner)
 
 Part 3 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md (see its SPLIT line).
