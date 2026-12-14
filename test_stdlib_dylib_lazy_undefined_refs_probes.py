@@ -980,6 +980,176 @@ def test_p13_warnings_load_chain_has_no_bare_marker_dispatch():
                     if 'not_compiled' in l)[:2000])
 
 
+# part 13b (p13 programme, second slice: locks + contextvars): the rest of
+# Lib/_py_warnings.py's module scope after `sys.modules` -- `_lock =
+# _thread.RLock()` and `_warnings_context = _contextvars.ContextVar(...)`,
+# plus the `with _wm._lock:` / `_warnings_context.get()` uses of those
+# handles later in the file. Before this slice every one of those
+# module-marker calls emitted a `mojo_module_not_compiled` raise, so the
+# module (and every dylib-linked binary loading it) aborted at load. The
+# pins are the compile shape (synthetic + the real Lib file), a C harness
+# driving the runtime handles through the same bound-method dispatch
+# `mojo_obj_getattr` answers, and a Mojo build+run exercising `with`,
+# `acquire`/`release`/`locked` and `ContextVar.get/set/reset`. The
+# `sys.flags` arm and `_py_warnings`' dylib membership are NOT asserted
+# here (later slices); the real-file compile below sets the relaxed env
+# explicitly until the Lib-relaxed rule lands.
+def test_p13b_lock_and_contextvar_lowering_emits_runtime_handles():
+    src = (
+        'import _thread\n'
+        'import threading\n'
+        'import _contextvars\n'
+        '_a = _thread.RLock()\n'
+        '_b = _thread.Lock()\n'
+        '_c = _thread.allocate_lock()\n'
+        '_d = threading.RLock()\n'
+        '_e = threading.Lock()\n'
+        "_f = _contextvars.ContextVar('warnings_context')\n")
+    c = b.compile_module_to_c(
+        src, os.path.join(HERE, 'p13b_lockctx.py'), 'p13b_lockctx',
+        linkable=False)
+    assert c.count('mojo_lock_new ()') == 5, (
+        '_thread/threading lock constructors did not all lower to '
+        'mojo_lock_new:\n'
+        + '\n'.join(l for l in c.splitlines() if 'lock' in l)[:2000])
+    assert c.count('mojo_contextvar_new (') == 1, (
+        '_contextvars.ContextVar() did not lower to mojo_contextvar_new:\n'
+        + '\n'.join(l for l in c.splitlines() if 'ontext' in l)[:2000])
+    assert 'mojo_module_not_compiled' not in c, (
+        'a lock/contextvar constructor still raises module-not-compiled:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'not_compiled' in l)[:2000])
+    # The real file this slice exists for.
+    pyw_path = b._cpython_lib_module_path('_py_warnings')
+    if not pyw_path:
+        return  # a host Lib without the warnings family: nothing more here
+    _old = os.environ.get('MOJO_DYLIB_RELAXED')
+    os.environ['MOJO_DYLIB_RELAXED'] = '1'
+    try:
+        pc = b.compile_module_to_c(open(pyw_path).read(), pyw_path,
+                                   '_py_warnings', linkable=False)
+    finally:
+        if _old is None:
+            del os.environ['MOJO_DYLIB_RELAXED']
+        else:
+            os.environ['MOJO_DYLIB_RELAXED'] = _old
+    _top = pc.split('void __py_warnings_toplevel (void)')[1].split('\nvoid ')[0]
+    assert 'mojo_lock_new ()' in _top, (
+        '_thread.RLock() did not lower at _py_warnings module scope:\n'
+        + '\n'.join(l for l in _top.splitlines() if 'RLock' in l)[:2000])
+    assert 'mojo_contextvar_new' in _top, (
+        '_contextvars.ContextVar() did not lower at _py_warnings scope')
+    assert 'mojo_module_not_compiled' not in _top, (
+        '_py_warnings module scope still raises module-not-compiled:\n'
+        + '\n'.join(l for l in _top.splitlines()
+                    if 'not_compiled' in l)[:2000])
+
+
+def test_p13b_lock_and_contextvar_handles_dispatch():
+    import subprocess
+    import tempfile
+    rt = os.path.join(HERE, 'runtime')
+    harness = r'''
+#include "fire_runtime.h"
+#include <stdio.h>
+static int64_t _call0(void *obj, char *attr) {
+    int64_t m = mojo_obj_getattr(obj, attr);
+    if (!m) return -999;
+    return mojo_fnptr_call_0((void *)(intptr_t)m);
+}
+static int64_t _call1(void *obj, char *attr, int64_t a) {
+    int64_t m = mojo_obj_getattr(obj, attr);
+    if (!m) return -999;
+    return mojo_fnptr_call_1((void *)(intptr_t)m, a);
+}
+int main(void) {
+    int64_t lk = mojo_lock_new();
+    if (!lk) return 2;
+    if (!mojo_is_lock(lk)) return 3;
+    if (mojo_is_lock(0) || mojo_is_lock(12345)) return 4;
+    if (mojo_boxed_is_str(lk)) return 5;
+    if (_call0((void *)(intptr_t)lk, "acquire") != 1) return 6;
+    if (_call0((void *)(intptr_t)lk, "locked") != 0) return 7;
+    if (_call0((void *)(intptr_t)lk, "release") != 0) return 8;
+    if (_call0((void *)(intptr_t)lk, "__enter__") != lk) return 9;
+    if (_call0((void *)(intptr_t)lk, "__exit__") != 0) return 10;
+    int64_t cv = mojo_contextvar_new("probe_ctx");
+    if (!cv) return 12;
+    if (!mojo_is_contextvar(cv)) return 13;
+    if (mojo_is_contextvar(0) || mojo_is_contextvar(12345)) return 14;
+    if (mojo_boxed_is_str(cv)) return 15;
+    if (mojo_is_lock(cv) || mojo_is_contextvar(lk)) return 16;
+    if (_call0((void *)(intptr_t)cv, "get") != 0) return 17;
+    if (_call1((void *)(intptr_t)cv, "set", 42) != 0) return 18;
+    if (_call0((void *)(intptr_t)cv, "get") != 42) return 19;
+    if (_call1((void *)(intptr_t)cv, "set", 7) != 42) return 20;
+    if (_call1((void *)(intptr_t)cv, "reset", 42) != 0) return 21;
+    if (_call0((void *)(intptr_t)cv, "get") != 42) return 22;
+    printf("lock/contextvar handles ok\n");
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory(prefix='p13b_lockctx_') as wd:
+        src = os.path.join(wd, 'lockctx_harness.c')
+        out = os.path.join(wd, 'run')
+        with open(src, 'w') as f:
+            f.write(harness)
+        cmd = ['cc', '-O0', '-w', '-I', rt, '-std=gnu23', '-o', out,
+               src, os.path.join(rt, 'fire_runtime.c')]
+        cp = subprocess.run(cmd, capture_output=True, text=True)
+        assert cp.returncode == 0, 'harness compile failed:\n' + cp.stderr
+        cp = subprocess.run([out], capture_output=True, text=True)
+        assert cp.returncode == 0, (
+            'lock/contextvar harness exited %d:\n%s%s'
+            % (cp.returncode, cp.stdout, cp.stderr))
+
+
+def test_p13b_lock_and_contextvar_in_mojo_build_and_run():
+    # Run-side, through Mojo code itself: `_thread.RLock()` /
+    # `threading.Lock()` handles support the `with` statement and the
+    # `acquire`/`locked`/`release` calls, and a `_contextvars.ContextVar`
+    # answers `get`/`set` (previous value as the token) /`reset`.
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p13b_mojo_') as wd:
+        src = os.path.join(wd, 'main.mojo')
+        exe = os.path.join(wd, 'a.out')
+        with open(src, 'w') as f:
+            f.write('import _thread\n'
+                    'import _contextvars\n'
+                    'import threading\n'
+                    '\n'
+                    'var _lock = _thread.RLock()\n'
+                    'var _lock2 = threading.Lock()\n'
+                    "var _cv = _contextvars.ContextVar('probe_ctx')\n"
+                    '\n'
+                    'def main():\n'
+                    '    print(_lock.acquire())\n'
+                    '    print(_lock.locked())\n'
+                    '    _lock.release()\n'
+                    '    with _lock:\n'
+                    '        print(41)\n'
+                    '    with _lock2:\n'
+                    '        print(42)\n'
+                    '    print(_cv.get())\n'
+                    '    var tok = _cv.set(99)\n'
+                    '    print(_cv.get())\n'
+                    '    print(tok)\n'
+                    '    _cv.reset(7)\n'
+                    '    print(_cv.get())\n')
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'lockctx build failed:\n' + p.stdout
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=600)
+        assert r.returncode == 0, 'lockctx run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            '1', '0', '41', '42', '0', '99', '0', '7'], r.stdout
+
+
 if __name__ == '__main__':
     part = sys.argv[1] if len(sys.argv) > 1 else ''
     prefix = 'test_%s_' % part if part else 'test_'

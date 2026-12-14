@@ -3491,6 +3491,16 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
         gen._goto(bb_join)
         gen._emit_label(_bb_kind)
     isobj = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', recv64)])
+    if method in ('acquire', 'release', 'locked', '__enter__', '__exit__',
+                  'get', 'set', 'reset'):
+        _is_lock = gen._call_expr('int', 'mojo_is_lock', [('int64_t', recv64)])
+        _is_cv = gen._call_expr('int', 'mojo_is_contextvar',
+                                [('int64_t', recv64)])
+        _any_handle = gen._new_temp('int')
+        gen._binop_into(_any_handle, _is_lock, '|', _is_cv)
+        _any_obj = gen._new_temp('int')
+        gen._binop_into(_any_obj, isobj, '|', _any_handle)
+        isobj = _any_obj
     gen._cond_goto(isobj, bb_obj, bb_cont)
     gen._emit_label(bb_obj)
     gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
