@@ -2594,9 +2594,37 @@ def _function_valued_comptime_params(fn) -> frozenset:
                      if _is_function_type_spelling(ann))
 
 
+#: The builtin origin aliases, as a CLOSED table -- every `comptime` origin
+#: alias `std/origin/__init__.mojo` binds (measured on that file: lines 31-130),
+#: name to the initializer it binds. This is the backing for the
+#: `'origin-alias'` kind below and for nothing else: it routes no type and
+#: binds no word, it only lets a refusal NAME what `ImmStaticOrigin` is.
+#: A name outside the table is not claimed to be anything. The MLIR-backed
+#: entries (`AnyOrigin`, `UnsafeAnyOrigin`, `UntrackedOrigin`,
+#: `ImmStaticOrigin`, and the aliases defined through them) are the ones
+#: whose module cannot build here at all -- its module-level `AnyOrigin`
+#: binding is an MLIR attribute template refused at the binding (step-22
+#: row 37) -- which is the builtin-origin gap row 40's refusal now names
+#: instead of calling the name an undecidable bare name.
+BUILTIN_ORIGIN_ALIASES = {
+    "ImmOrigin": "Origin[mut=False]",
+    "MutOrigin": "Origin[mut=True]",
+    "AnyOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
+    "ImmutAnyOrigin": "AnyOrigin[mut=False]",
+    "MutAnyOrigin": "AnyOrigin[mut=True]",
+    "UnsafeAnyOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
+    "ImmUnsafeAnyOrigin": "UnsafeAnyOrigin[mut=False]",
+    "MutUnsafeAnyOrigin": "UnsafeAnyOrigin[mut=True]",
+    "UntrackedOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
+    "ImmUntrackedOrigin": "UntrackedOrigin[mut=False]",
+    "MutUntrackedOrigin": "UntrackedOrigin[mut=True]",
+    "ImmStaticOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
+}
+
+
 def _comptime_param_element_kind(node, structs_by_name=None,
                                  function_params=()) -> str:
-    """`'type'` / `'literal'` / `'function-param'` / `'name'` — what one bracket element IS here.
+    """`'type'` / `'literal'` / `'function-param'` / `'origin-alias'` / `'name'` — what one bracket element IS here.
 
     **Only claims this call can actually keep.** `'type'` is a positive claim
     backed by a table in this file (`type_constructor_kind`,
@@ -2607,19 +2635,23 @@ def _comptime_param_element_kind(node, structs_by_name=None,
     generic's own declaration table -- the name is a comptime parameter of
     the generic the bracket belongs to, declared with a function-type
     annotation (`_function_valued_comptime_params`), which is step-22
-    row 41's `serialize_fn`. Everything else is `'name'`, which is deliberately
+    row 41's `serialize_fn`, and `'origin-alias'` is one backed by the closed
+    `BUILTIN_ORIGIN_ALIASES` table above -- the name is a builtin origin
+    alias `std/origin/__init__.mojo` binds, which is step-22 row 40's
+    `ImmStaticOrigin` in `Span[StaticString, ImmStaticOrigin]`
+    (`std/sys/arg.mojo:51`). Everything else is `'name'`, which is deliberately
     the WEAKEST answer and deliberately means "a bare name this image cannot
     resolve to a declaration" — **not** "not a type".
 
     That direction is the whole point, and it is the opposite of the reader's
-    first guess. `Span[StaticString, ImmStaticOrigin]` — the bracket
-    `std/sys/arg.mojo:51` spells — has a first element this call resolves as a
-    bare name too, and a message that said "the second is not a type" would be a
-    claim this call cannot make: it only knows the name is not in a table it
-    holds. So `'name'` says what is knowable, `_UNRESOLVABLE_NAME_SHAPES` says
-    which of the two shapes a name can be — a type this image could not resolve,
-    or a `comptime` alias whose initializer does not fold — and the second of
-    those is measured on the second element of exactly this bracket list.
+    first guess: a message that said an unresolvable element "is not a type"
+    would be a claim this call cannot make from a table it merely does not
+    hold the name in. So `'name'` says what is knowable and
+    `_UNRESOLVABLE_NAME_SHAPES` says which of the two shapes a name can be —
+    a type this image could not resolve, or a `comptime` alias whose
+    initializer does not fold. An origin alias is no longer left to that
+    clause: the table above decides it positively, the way the generic's own
+    parameter table decides row 41.
     """
     if isinstance(node, F.SubscriptExpr):
         # `subscript_is_a_type_application` is the right QUESTION and the wrong
@@ -2637,6 +2669,12 @@ def _comptime_param_element_kind(node, structs_by_name=None,
                      or _bn in POINTER_TYPE_CTORS
                      or (structs_by_name and _bn in structs_by_name))):
             return "type"
+        # A subscripted builtin origin template (`UntrackedOrigin[mut=False]`,
+        # `AnyOrigin[mut=True]` -- step-22 row 40's family): the base name is
+        # the alias the table binds, so the element is an origin alias
+        # whatever parameters the subscript carries.
+        if _bn is not None and _bn in BUILTIN_ORIGIN_ALIASES:
+            return "origin-alias"
     if isinstance(node, (F.IntLiteral, F.BoolLiteral, F.StringLiteral)):
         return "literal"
     if isinstance(node, F.BinaryOp):
@@ -2668,6 +2706,19 @@ def _comptime_param_element_kind(node, structs_by_name=None,
     # a file whose parameter list declares the name outright.
     if name is not None and name in function_params:
         return "function-param"
+    # A builtin origin alias (`ImmStaticOrigin`, `ImmOrigin` -- step-22
+    # row 40): a `comptime` alias `std/origin/__init__.mojo` binds to an
+    # `Origin[...]` value, most of them through an MLIR attribute template
+    # in a module that does not build here (row 37). Claiming either of
+    # `_UNRESOLVABLE_NAME_SHAPES`' two shapes for it -- "cannot tell them
+    # apart" -- was false in the direction row 41 measured for
+    # `serialize_fn`: the table above decides the name outright, and the
+    # missing word is the builtin-origin binding, not a declaration this
+    # unit failed to hold. Asked AFTER the type and function-param arms, so
+    # a name this unit actually declares as a type, or a generic's own
+    # function-valued parameter of the same spelling, still wins.
+    if name is not None and name in BUILTIN_ORIGIN_ALIASES:
+        return "origin-alias"
     return "name"
 
 
@@ -2677,43 +2728,39 @@ def _comptime_param_element_sentence(e, structs_by_name=None,
 
     **The sentence is emitted only when it can name a culprit**, which is the
     condition that keeps it from being a guess. It fires when at least one
-    element is a `'name'` AND at least one is positively classified, because
-    only then is the contrast informative: a list of two types says the refusal
+    element is a `'name'`, `'function-param'` or `'origin-alias'` -- the kinds
+    that name a culprit -- because only then is the contrast informative: a
+    list of two types says the refusal
     is about the LIST and not about an element (which is the `size_of[type,
     target]` case the old sentence already served correctly, and it is still
     served). **When NO element resolves there is no culprit to name, and the
     sentence says the reader has two to resolve instead** — which is the honest
-    answer and not a weaker one, because it is followed by the same
-    `_UNRESOLVABLE_NAME_SHAPES` clause either way: a bare name has exactly two
-    shapes here, and naming them is what tells the reader of
-    `Span[StaticString, ImmStaticOrigin]` that the second one may be a `comptime`
-    alias whose initializer is an MLIR attribute template in a module this build
-    cannot fold — which is the whole of what can be said about it.
+    answer when every element is a true `'name'`, because it is followed by
+    the same `_UNRESOLVABLE_NAME_SHAPES` clause either way: a bare name has
+    exactly two shapes here, and naming them is the whole of what can be said
+    about a name no table decides.
 
-    **The clause is ONE string in both branches, not one per branch.** It used to
-    live only in the mixed case, so the all-names case — which is what
-    `std/sys/arg.mojo` gets, measured, because `StaticString` is in neither
-    `type_constructor_kind` nor `POINTER_TYPE_CTORS` nor the struct table this
-    unit compiled nor the 220 structs `formal/imports.py::imported_struct_defs`
-    reaches from that file — named the two unresolved elements and stopped there.
-    The reader was left to guess which of them was the interesting one.
-
-    **A `'function-param'` element is positively classified, so it neither
-    needs nor gets the two-shapes clause.** Step-22 row 41 measured the
-    third shape a bare name can have in a bracket list: `serialize_fn` in
-    `_serialize_elements[serialize_fn, True]` is the generic's own comptime
-    parameter, declared with a function type, so calling it an unresolvable
-    name with two possible shapes was false in both directions -- it is
-    declared, and it is neither a type nor a folding alias. The clause is
-    therefore appended only when a `'name'` element remains for it to be
-    true of; with none remaining the sentence ends at the missing word,
-    which is the function parameter itself: a callable supplied at compile
-    time is not a runtime word this path can bind.
+    **A `'function-param'` or `'origin-alias'` element is positively
+    classified, so it neither needs nor gets the two-shapes clause.**
+    Step-22 row 41 measured the third shape a bare name can have in a bracket
+    list: `serialize_fn` in `_serialize_elements[serialize_fn, True]` is the
+    generic's own comptime parameter, declared with a function type, so
+    calling it an unresolvable name with two possible shapes was false in
+    both directions -- it is declared, and it is neither a type nor a folding
+    alias. Row 40 (round 4) measured the fourth: `ImmStaticOrigin` in
+    `Span[StaticString, ImmStaticOrigin]` (`std/sys/arg.mojo:51`) is a builtin
+    origin alias in the closed `BUILTIN_ORIGIN_ALIASES` table, so "cannot
+    tell them apart" was false there too -- the table decides it, and the
+    clause that is true of it is `_BUILTIN_ORIGIN_GAP`. Both clauses are
+    therefore appended only when an element of their kind remains; with no
+    true `'name'` left, the sentence ends at the missing word and that word's
+    own cause.
     """
     els = list(getattr(getattr(e, "index", None), "elements", ()) or ())
     kinds = [_comptime_param_element_kind(x, structs_by_name, function_params)
              for x in els]
-    if not kinds or ("name" not in kinds and "function-param" not in kinds):
+    if not kinds or not any(k in ("name", "function-param", "origin-alias")
+                            for k in kinds):
         return ""
     if all(k == "name" for k in kinds):
         return (f" None of its {len(kinds)} element(s) names something this "
@@ -2731,6 +2778,15 @@ def _comptime_param_element_sentence(e, structs_by_name=None,
             cls.append(f"element {i} `{_spell(x)}` is a function-valued "
                        f"comptime parameter{who}, a callable supplied at "
                        f"compile time, not a type and not a runtime word")
+        elif k == "origin-alias":
+            _bn = (_base_name(x)
+                   or (_base_name(x.obj) if isinstance(x, F.SubscriptExpr)
+                       else None))
+            cls.append(f"element {i} `{_spell(x)}` is a builtin origin alias "
+                       f"(`std/origin/__init__.mojo` binds `{_bn}` to "
+                       f"`{BUILTIN_ORIGIN_ALIASES.get(_bn, '')}`), a "
+                       f"compile-time origin token this image has no binding "
+                       f"for")
     named = [f"element {i} `{_spell(x)}`" for i, (x, k)
              in enumerate(zip(els, kinds), 1) if k == "name"]
     head = f" Of its {len(kinds)} element(s): {'; '.join(cls)}"
@@ -2739,35 +2795,56 @@ def _comptime_param_element_sentence(e, structs_by_name=None,
                  f"{'is a bare name' if len(named) == 1 else 'are bare names'}"
                  f" this image cannot resolve to a declaration")
     head += ". That is where the missing word is."
-    return head + (_UNRESOLVABLE_NAME_SHAPES if "name" in kinds else "")
+    return (head
+            + (_UNRESOLVABLE_NAME_SHAPES if "name" in kinds else "")
+            + (_BUILTIN_ORIGIN_GAP if "origin-alias" in kinds else ""))
 
 
 #: What a bare name in a comptime parameter list can BE, for a reader who has to
 #: decide what to do about it. **One string, appended in both branches of
-#: `_comptime_param_element_sentence` whenever a `'name'` element remains**
+#: `_comptime_param_element_sentence` whenever a true `'name'` element remains**
 #: (a `'function-param'` element is positively classified and needs no such
-#: clause -- step-22 row 41), because a reader who is told "element 2
-#: is unresolvable" and a reader who is told "both elements are unresolvable" are
-#: in the same position: neither this call nor this backend can say which of the
-#: two shapes the name has, and saying so is what stops the search.
+#: clause -- step-22 row 41; an `'origin-alias'` element is positively
+#: classified by `BUILTIN_ORIGIN_ALIASES` and gets `_BUILTIN_ORIGIN_GAP`
+#: instead -- step-22 row 40, round 4), because a reader who is told
+#: "element 2 is unresolvable" and a reader who is told "both elements are
+#: unresolvable" are in the same position: neither this call nor this backend
+#: can say which of the two shapes the name has, and saying so is what stops
+#: the search.
 #:
-#: The second shape is the measured one and it is a fact about a module this
-#: repository does not own: `std/sys/arg.mojo:51` spells
-#: `Span[StaticString, ImmStaticOrigin]()`, where `ImmStaticOrigin` is a
-#: `comptime` ALIAS in `std/origin/__init__.mojo` whose initializer is
-#: `Origin[_mlir_attr[...]]()` — an MLIR attribute template, and that module does
-#: not build here. So the word is missing because ANOTHER module's comptime
-#: binding cannot be folded, not because this backend lacks a capability, and a
-#: reader sent to look for a compiler limit would be looking in the wrong place.
+#: The clause used to carry one measured example -- `std/sys/arg.mojo`'s
+#: `Span[StaticString, ImmStaticOrigin]`, whose second element is an origin
+#: alias -- appended to EVERY bare-name refusal in the corpus, where it
+#: asserted that example about names it was never measured on. Row 40's
+#: round-4 classification gives that example its own clause
+#: (`_BUILTIN_ORIGIN_GAP`, appended only when an origin alias is present),
+#: so this one is generic again: two shapes, and no declaration here binds it.
 _UNRESOLVABLE_NAME_SHAPES = (
     " A bare name has two shapes here, and this path cannot tell them apart: a "
     "TYPE this unit does not declare, or a `comptime` ALIAS whose initializer "
-    "does not fold — measured on `std/sys/arg.mojo`'s "
-    "`Span[StaticString, ImmStaticOrigin]`, whose second element is exactly the "
-    "second shape, because `std/origin/__init__.mojo` binds it to "
-    "`Origin[_mlir_attr[…]]()` and that module does not build. The word is "
-    "missing because of a binding in another module, not because of a capability "
-    "here."
+    "does not fold. The word is missing because no declaration this unit "
+    "holds binds the name, not because of a capability here."
+)
+
+#: Why a builtin origin alias has no word here, appended when an
+#: `'origin-alias'` element remains (step-22 row 40). The gap is in ANOTHER
+#: module, not in the importing file: `std/origin/__init__.mojo` does not
+#: build on this path because its module-level `comptime` binding
+#: `AnyOrigin` is initialized from an MLIR attribute template and is refused
+#: at that binding (row 37), so no alias defined there -- `ImmStaticOrigin`
+#: included -- has a binding this image can use. Closing it is the row-37
+#: decision (builtin origin bindings: opaque origin tokens for these
+#: aliases, or the MLIR-attribute lowering), not a declaration to add where
+#: the name is spelled.
+_BUILTIN_ORIGIN_GAP = (
+    " That is the builtin-origin gap (step-22 rows 37/40): "
+    "`std/origin/__init__.mojo` does not build on this path -- its "
+    "module-level `comptime` binding `AnyOrigin` is initialized from an MLIR "
+    "attribute template (`__mlir_attr[...]`) and is refused at that binding "
+    "-- so no origin alias defined there has a binding this image can use. "
+    "Making such a file build needs builtin origin bindings (opaque origin "
+    "tokens for these aliases) or that MLIR-attribute lowering, not a "
+    "declaration in the importing file."
 )
 
 

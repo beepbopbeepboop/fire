@@ -8,7 +8,7 @@
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'AnyOrigin' is initialized from an MLIR attribute template: __mlir | module-level `comptime AnyOrigin = __mlir_attr[...]`: an MLIR attribute template, no MLIR on this path |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`, argument type unwritten). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
-| 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a bare comptime name from the builtin origin module that this image cannot resolve. Needs builtin origin aliases. Size M |  |
+| 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a builtin origin alias (`std/origin/__init__.mojo` binds it to `Origin[_mlir_origin=__mlir_attr[...]]()`), now NAMED as such with the builtin-origin gap (rows 37/40) instead of an undecidable bare name (round 4, 25fc064bc). The refusal itself is unchanged: making the file build needs builtin origin bindings (opaque origin tokens) or the row-37 MLIR-attribute lowering. Size M, gated on row 37 | 25fc064bc |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
 
 T=5 M=1 S=0 C=2
@@ -248,3 +248,98 @@ PASS with the pin vs 127 baseline, memslot gb8);
 `fire.py build --formal` runs above with the before/after line-diff
 described. No compiled-path file was touched (`formal/model/layout.py`
 refusal text + its pin), so no stdlib-suite run was owed.
+
+## 2026-12-14 (round 4): PARTIAL -- row 40's builtin-origin classification fixed (25fc064bc, branch work/a20n389-step-22-verdicts-d); all rows re-measured both archs, rows 34/37 verified already precise
+
+**All eight rows re-measured fresh** on this tree with `fire.py build
+--formal --no-prove --backend=arm64` and `--backend=x86_64` (memslot gb8),
+before and after this round's change, plus a pristine-HEAD baseline in a
+temp worktree (removed after). No row builds that did not build before;
+every first-construct reading is identical to round 3 except row 40's
+message text: the baseline-compare shows only row 40's refusal line
+changed (both architectures), rows 34-39 and 41 byte-identical to the
+baseline on both.
+
+**Row 40 (landed, message classification).** Before, the refusal called
+element 2 `ImmStaticOrigin` "a bare name this image cannot resolve to a
+declaration" and appended the two-shapes clause ("this path cannot tell
+them apart: a TYPE ... or a `comptime` ALIAS whose initializer does not
+fold") -- and that same clause then contradicted itself by telling the
+reader this element is exactly the second shape. Worse, the clause
+carried its `std/sys/arg.mojo` measured-on example appended to EVERY
+bare-name refusal in the corpus, whatever file raised it. Fix, in
+`formal/model/layout.py` only: `_comptime_param_element_kind` gains an
+`'origin-alias'` kind, backed by the closed `BUILTIN_ORIGIN_ALIASES` table
+(every `comptime` origin alias `std/origin/__init__.mojo` binds, measured
+lines 31-130 -- `ImmOrigin`/`MutOrigin` to `Origin[mut=...]`,
+`ImmStaticOrigin` to `Origin[_mlir_origin=__mlir_attr[...]]()`, and the
+nine between them), asked
+after the type and function-param arms so a name this unit actually
+declares still wins; `_comptime_param_element_sentence` names the alias
+and its binding, and appends `_BUILTIN_ORIGIN_GAP` (rows 37/40:
+`std/origin/__init__.mojo` does not build because its module-level
+`AnyOrigin` binding is an MLIR attribute template refused at that binding,
+so no alias defined there has a usable binding; closing it needs builtin
+origin bindings or that lowering, not a declaration in the importing
+file) instead of the two-shapes clause.
+`_UNRESOLVABLE_NAME_SHAPES` loses the hardcoded example and is generic
+again, appended only when a true `'name'` element remains. The refusal
+now reads "element 2 `ImmStaticOrigin` is a builtin origin alias
+(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to
+`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin token
+this image has no binding for ... That is the builtin-origin gap
+(step-22 rows 37/40)". The build still refuses -- `Span[...]` as a value
+has no word on this path either way; the builtin-origin bindings (opaque
+origin tokens for these aliases) vs the row-37 MLIR-attribute lowering
+remain that decision, size M, and row 40's build half is gated on it.
+
+**Rows 34/37 (verified already precise, no change this round; the
+suggested slice was already landed).** Fresh full-text readings: row 34
+refuses with "initialized from an MLIR type template: `__mlir_type.`!kgen.never`` names an MLIR TYPE, not a value", row 37 with "initialized
+from an MLIR attribute template: `__mlir_attr[...]` assembles an MLIR
+attribute ... there is no MLIR on this path". The kind word is the node's
+own (`is_mlir_type_template` -> "type", else "attribute") at the
+module-level `comptime` binding walk in `formal/model/layout.py` (the
+`kind = "type" if is_mlir_type_template(node) else "attribute"` arm), so
+the template kind is already named precisely at the refusal; what remains
+for both rows is the programme behind it (MLIR type/attribute lowering,
+or opaque bindings for the aliases/modules that spell them), not a
+classification slice. Row 37's decision gates row 40's build half.
+
+**Rows 35/36/38/39 (re-measured unchanged, programme-sized; loci for the
+next rounds).** 35: `std/format/repr.mojo:29` `value.write_repr_to(string)`
+on `repr[T: Writable](value: T)` (`repr.mojo:16`) -- a trait-bound generic
+receiver with no lowered method set in either backend; needs trait-bound
+generic-receiver lowering (the `Writable` method set instantiated per
+receiver type), not a message. 36: stops at `_alloc_bytes`'s `abort` with
+round 1's correct `std.os` re-export message; behind it
+`std/memory/alloc.mojo:741` `FormatStruct(writer, "ThinAllocation")` with
+`writer: Some[Writer]` (`alloc.mojo:735`) -- the existential is never
+bound (16e Q2, B1). 38: stops at `_user_home_path`'s `getpwnam` (round 1's
+re-export message); the chain runs `std.pwd` -> `._linux` ->
+`_DLCallable`'s `Pointer` (the `std.memory` re-export), and behind
+`getpwnam` sits the generic `stat[PathLike]` bare call in
+`os/fstat.mojo:179`. 39: next construct is still `_RandomState.random_float64`'s
+`isnan(range)` with `range`'s type unwritten -- the operator-result typing
+doctrine round recorded in round 3 (`_declared_type_of_expr`'s R1
+"declarations only" rule in `formal/monomorph.py`), the same general
+bare-call inference programme as row 38's `stat`. None of these is a ~1h
+classification slice; each is recorded here with its locus so the next
+round starts from the measurement, not a guess.
+
+**Tests run 2026-12-14 (round 4).** New pin
+`test_formal_run.py::sub_multi_index_comptime_params_names_a_builtin_origin_alias`:
+PASS (both architectures; `refuse_without:` pins the origin-alias
+classification and the builtin-origin gap present, "bare name"/"two
+shapes" absent). Neighbours direct, all PASS: the eight other
+`sub_multi_index_comptime_params*` rows (129 PASS with the pin, memslot
+gb8), including the two all-origin-alias spellings
+(`pick[ImmOrigin, ImmStaticOrigin]`) and the re-pinned all-names row,
+which now spells two true bare names (`pick[Foo, Bar]`) and pins the
+generic two-shapes clause with the arg.mojo example absent;
+`test_refusal_taxonomy.py` PASS (366/366). Live spot-checks: the sixteen
+`fire.py build --formal` runs above (8 rows x 2 architectures) with the
+before/after + temp-worktree baseline line-diff described -- only row
+40's line differs. No compiled-path file was touched
+(`formal/model/layout.py` refusal text + its pins), so no stdlib-suite
+run was owed.
