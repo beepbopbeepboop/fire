@@ -28,11 +28,26 @@ Two halves, as the doc's acceptance asks:
   functions as device `.func`s, so each refuses with its own Modular
   message instead of the file being turned away as kernel-free, and a
   good exported function emits its `.func`.
+* `compile_info`-named kernels (round 11): the
+  `compile_offload_bundle_order.mojo` shape -- a kernel named only by a
+  `compile_info[..., target=A100.target]` request. Before, `--emit asm`
+  classified it HOST (the request is vendor-specific metadata the
+  target-agnostic classifier does not read) and never ran the NVIDIA
+  refusals, so a good kernel was turned away as kernel-free and a refused
+  one was silently omitted. Now the refusals run first (mangled-name
+  order) and a good kernel emits its `.visible .entry`; a thunk-only
+  kernel (`enqueue_function[...]`, no `@gpu`) emits its entry on this
+  path too, pinned here (part 5 pins it on the sidecar path).
+* One PTX preamble per joined module (round 11): several functions under
+  `--emit asm` (and in the embedded sidecar) joined with the shared
+  `.version`/`.target` preamble emitted once -- a second `.version`
+  directive mid-module is not a compilable PTX unit.
 
 Quick test: this file only (the emitter half is instant; the build half is one
 `fire.py build` that stops at the device lowering, ~2 s).
 """
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -98,6 +113,67 @@ def add_from(dst: Pointer[Scalar[.float8_e3m4], MutAnyOrigin],
 GOOD_EXPORTED = '''@export
 def copy_one(dst: Pointer[Float32, MutAnyOrigin], src: Float32) abi("Mojo"):
     dst[0] = src
+'''
+
+# Round 11: the `compile_offload_bundle_order.mojo` shape -- kernels named
+# only by a `compile_info[..., target=A100.target]` request (no `@gpu`, no
+# registrar): one good, two refused by their false-for-NVIDIA asserts.
+GOOD_CI_KERNEL = '''from std.compile import compile_info
+from max.gpu.host.info import A100
+
+
+def good_kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    out[0] = 1.0
+
+
+def main():
+    print(compile_info[good_kern, emission_kind="llvm", target=A100.target]())
+'''
+
+BAD_CI_KERNELS = '''from std.compile import compile_info
+from std.sys.info import is_nvidia_gpu
+from max.gpu.host.info import A100
+
+
+def zebra_kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    comptime assert not is_nvidia_gpu(), "zebra_kern is not supported on NVIDIA GPU"
+    out[0] = 1.0
+
+
+def alpha_kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    comptime assert not is_nvidia_gpu(), "alpha_kern is not supported on NVIDIA GPU"
+    out[0] = 1.0
+
+
+def main():
+    print(compile_info[zebra_kern, emission_kind="llvm", target=A100.target]())
+    print(compile_info[alpha_kern, emission_kind="llvm", target=A100.target]())
+'''
+
+# Reached only through the `enqueue_function[...]` thunk (no `@gpu`): the
+# registrar classification part 5 pins on the sidecar path, on `--emit asm`.
+THUNK_ONLY_KERNEL = '''from std.gpu.host import DeviceContext
+
+
+def kern(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
+    out[0] = 1.0
+
+
+def main():
+    var ctx = DeviceContext()
+    var buf = ctx.enqueue_create_buffer[DType.float32](1)
+    ctx.enqueue_function[kern](buf, 1, grid_dim=1, block_dim=1)
+'''
+
+# Two `@gpu` kernels with distinguishable signatures, for entry order.
+TWO_GPU_KERNELS = '''@gpu
+def kern_a(out: UnsafePointer[Float32, MutAnyOrigin]):
+    out[0] = 1.0
+
+
+@gpu
+def kern_b(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
+    out[0] = 2.0
 '''
 
 CONVERSION_MESSAGE = "conversion from 'f8e3m4' to 'f32' is not implemented"
@@ -237,6 +313,30 @@ def main():
             self.assertNotIn(bad, combined, msg=combined)
 
 
+def _run_emit_asm(src: str, stem: str):
+    """`fire.py build --target-accelerator nvidia:sm_90a --emit asm` of
+    `src`, under the 8 GB memslot wrapper."""
+    (ROOT / ".tmp").mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
+    ) as f:
+        f.write(src)
+        path = Path(f.name)
+    try:
+        return subprocess.run(
+            [
+                sys.executable, "tools/memslot.py", "--gb", "8",
+                "--label", stem, "--",
+                sys.executable, "fire.py", "build",
+                "--target-accelerator", "nvidia:sm_90a",
+                "--emit", "asm", str(path),
+            ],
+            cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+        )
+    finally:
+        path.unlink(missing_ok=True)
+
+
 class TestNvidiaEmitAsmExportedFunctions(unittest.TestCase):
     """`--emit asm --target-accelerator nvidia:sm_90a` of exported functions.
 
@@ -247,25 +347,7 @@ class TestNvidiaEmitAsmExportedFunctions(unittest.TestCase):
     """
 
     def _emit_asm(self, src: str, stem: str):
-        (ROOT / ".tmp").mkdir(exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
-        ) as f:
-            f.write(src)
-            path = Path(f.name)
-        try:
-            return subprocess.run(
-                [
-                    sys.executable, "tools/memslot.py", "--gb", "8",
-                    "--label", stem, "--",
-                    sys.executable, "fire.py", "build",
-                    "--target-accelerator", "nvidia:sm_90a",
-                    "--emit", "asm", str(path),
-                ],
-                cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
-            )
-        finally:
-            path.unlink(missing_ok=True)
+        return _run_emit_asm(src, stem)
 
     def test_exact_file_shape_refuses_with_the_conversion_message(self) -> None:
         r = self._emit_asm(CAST_EXPORTED + "\n" + AUG_EXPORTED, "gpu-part4-exact")
@@ -290,6 +372,106 @@ class TestNvidiaEmitAsmExportedFunctions(unittest.TestCase):
         self.assertIn(".func copy_one(", r.stdout, msg=combined)
         self.assertNotIn(".entry", r.stdout, msg=combined)
         self.assertIn("st.global.f32", r.stdout, msg=combined)
+
+
+class TestNvidiaEmitAsmCompileInfoRouting(unittest.TestCase):
+    """`--emit asm` of `compile_info[target=A100]`-named kernels (round 11).
+
+    Before: classification put these kernels in HOST (a `compile_info`
+    NVIDIA request is vendor-specific metadata the target-agnostic
+    classifier does not read) and this path never ran the NVIDIA
+    refusals -- a good kernel exited 2 with "has no GPU kernels or
+    exported functions to emit", and refused kernels were silently
+    omitted with the same message, their `constraint failed` lines never
+    printed.
+    """
+
+    def test_good_compile_info_kernel_emits_an_entry(self) -> None:
+        r = _run_emit_asm(GOOD_CI_KERNEL, "gpu-part4-ci-good")
+        combined = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, msg=combined)
+        self.assertRegex(r.stdout, r"\.visible \.entry shared_kernel_[0-9a-f]{8}\(")
+        self.assertEqual(r.stdout.count(".version 7.7"), 1, msg=combined)
+        self.assertNotIn(".func", r.stdout, msg=combined)
+
+    def test_refused_compile_info_kernels_diagnose_in_mangled_order(self) -> None:
+        r = _run_emit_asm(BAD_CI_KERNELS, "gpu-part4-ci-bad")
+        combined = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 2, msg=combined)
+        refusals = [ln for ln in r.stderr.splitlines()
+                    if "constraint failed:" in ln]
+        self.assertEqual(refusals, [
+            "constraint failed: alpha_kern is not supported on NVIDIA GPU",
+            "constraint failed: zebra_kern is not supported on NVIDIA GPU",
+        ], msg=combined)
+        self.assertNotIn("has no GPU kernels", combined, msg=combined)
+        self.assertNotIn(".visible .entry", r.stdout, msg=combined)
+        self.assertNotIn("Traceback (most recent call last)", combined, msg=combined)
+
+    def test_thunk_only_kernel_emits_an_entry_on_emit_asm(self) -> None:
+        r = _run_emit_asm(THUNK_ONLY_KERNEL, "gpu-part4-thunk")
+        combined = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, msg=combined)
+        self.assertRegex(r.stdout, r"\.visible \.entry shared_kernel_[0-9a-f]{8}\(")
+        self.assertEqual(r.stdout.count(".version 7.7"), 1, msg=combined)
+
+    def test_two_kernels_share_one_preamble_in_declaration_order(self) -> None:
+        r = _run_emit_asm(TWO_GPU_KERNELS, "gpu-part4-two-preamble")
+        combined = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, msg=combined)
+        self.assertEqual(r.stdout.count(".version 7.7"), 1, msg=combined)
+        self.assertEqual(r.stdout.count(".target sm_"), 1, msg=combined)
+        params = re.findall(
+            r"\.visible \.entry shared_kernel_[0-9a-f]{8}\(([^)]*)\)", r.stdout)
+        self.assertEqual(params, [
+            ".param .u64 out",
+            ".param .u64 out, .param .b32 len",
+        ], msg=combined)
+
+
+class TestJoinModulePreambleOnce(unittest.TestCase):
+    """`device_glue_common.join_module` emits the shared preamble once
+    (round 11). This is the join the embedded sidecar uses for both
+    backends, so the pin covers PTX and MSL here rather than through a
+    generated sidecar."""
+
+    def test_ptx_parts_join_with_one_version_and_target(self) -> None:
+        import mojo.backend_gimple.device_glue_common as glue_common
+        import mojo.backend_gimple.device_glue_nvidia as glue_nvidia
+
+        a = emit_nvidia.emit_kernel(_parse(FLOAT32_KERNEL)[0])
+        b = emit_nvidia.emit_kernel(_parse(
+            'def kern_b(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):\n'
+            '    out[0] = 2.0\n')[0])
+        joined = glue_common.join_module([a, b])
+        self.assertEqual(joined.count(".version 7.7"), 1)
+        self.assertEqual(joined.count(".target sm_70"), 1)
+        self.assertEqual(len(re.findall(r"\.visible \.entry ", joined)), 2)
+        # The PTX spelling is the same join under its own name.
+        self.assertEqual(glue_nvidia.ptx_module([a, b]), joined)
+        # One part joins byte-identically (single-kernel output unchanged).
+        self.assertEqual(glue_common.join_module([a]), a)
+
+    def test_msl_parts_join_with_one_include(self) -> None:
+        import mojo.backend_gimple.device_glue_common as glue_common
+
+        a = emit_metal.emit_kernel(_parse(FLOAT32_KERNEL)[0])
+        b = emit_metal.emit_kernel(_parse(
+            'def kern_b(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):\n'
+            '    out[0] = 2.0\n')[0])
+        joined = glue_common.join_module([a, b])
+        self.assertEqual(joined.count("#include <metal_stdlib>"), 1)
+        self.assertEqual(joined.count("kernel void"), 2)
+
+    def test_differing_preambles_are_kept_verbatim(self) -> None:
+        import mojo.backend_gimple.device_glue_common as glue_common
+
+        a = ".version 7.7\n.target sm_70\n\nA"
+        b = ".version 8.0\n.target sm_80\n\nB"
+        self.assertEqual(glue_common.join_module([a, b]), a + "\n\n" + b)
+        # No leading block (no blank line early): plain concatenation.
+        self.assertEqual(glue_common.join_module(["a b", "c d"]), "a b\n\nc d")
+        self.assertEqual(glue_common.join_module([]), "")
 
 
 if __name__ == "__main__":
