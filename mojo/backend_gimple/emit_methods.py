@@ -8782,15 +8782,15 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
             # over a dict of Type objects then fed `_elem_name` the address as
             # text: funcs/32's compiled-compiler loop dispatch picked the
             # wrong arm and emitted `_shadow1_x = (char *) key` instead of
-            # boxing the key). Keep the raw pointer bits for every non-scalar
-            # domain; only scalar/word domains need the text conversion.
-            _val_scalar = (gimple_ctypes.TypeLattice.is_word(val_type)
-                           or gimple_ctypes.TypeLattice.is_int_word(val_type)
-                           or gimple_ctypes.TypeLattice.is_bool(val_type)
-                           or gimple_ctypes.TypeLattice.is_i32(val_type)
-                           or gimple_ctypes.TypeLattice.is_double(val_type)
-                           or gimple_ctypes.TypeLattice.is_c_float(val_type))
-            if _val_scalar:
+            # boxing the key). Detect the pointer/struct domain positively
+            # (`TypeLattice.is_pointer`, the spelling `*` test) so every
+            # scalar spelling -- including the aliases outside the ranked
+            # table, e.g. `ssize_t`/`long` -- keeps the text conversion.
+            if gimple_ctypes.TypeLattice.is_pointer(val_type):
+                _pres_word = raw
+                _raw_vp = gen._cast('void *', gen._to_int64('int64_t', raw))
+                raw = gen._cast('char *', _raw_vp)
+            else:
                 # An int-valued dict's `raw` above IS the int getter's word:
                 # reuse it. A second call would read the key again, and a
                 # container key's placeholder was consumed by the first, so the
@@ -8804,10 +8804,6 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
                         [('MojoDict *', ov), (key_type, key_val)])
                 raw = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                                      [('int64_t', _pres_word)])
-            else:
-                _pres_word = raw
-                _raw_vp = gen._cast('void *', gen._to_int64('int64_t', raw))
-                raw = gen._cast('char *', _raw_vp)
             val_type = 'char *'
         if (gimple_ctypes.TypeLattice.is_cstr(result_type) and not (gimple_ctypes.TypeLattice.is_str(default_ty) or gimple_ctypes.TypeLattice.is_cstr(default_ty))
                 and default_ty is not None):
@@ -8830,10 +8826,14 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
                 # then typed every unknown method call's result `0`.
                 _dm = gen._new_temp('char *')
                 build.assign(gen, f'{_dm}', f'(char *)0')
-            elif not _dflt_scalar:
+            elif gimple_ctypes.TypeLattice.is_pointer(default_ty):
                 # Same rule as the HIT arm above for a pointer-valued default
                 # beside a scalar/unknown value domain: keep its bits, do not
-                # spell an object pointer as its decimal address.
+                # spell an object pointer as its decimal address. Scalar
+                # defaults (including the ranked aliases such as `int32_t`
+                # that `_dflt_scalar` omits) keep the numeric text conversion
+                # below -- casting a scalar as a pointer would print its
+                # value as an address or let `print` dereference it.
                 _dval64 = gen._to_int64(default_ty, default_val)
                 _dvp = gen._cast('void *', _dval64)
                 _dm = gen._cast('char *', _dvp)

@@ -212,6 +212,29 @@ main()
     assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
 
 
+def test_get_str_dict_keeps_scalar_alias_default_as_text():
+    # A scalar default that is not one of the `int64_t`/`bool`/`double`/`str`
+    # special cases (here an `Int32` function result) must still be rendered
+    # as TEXT when the result slot is `char *`; casting its bits to `void *`
+    # makes `mojo_print` dereference the integer as an address (this exited
+    # 139 on 1234567). `mojo_print` special-cases values below 0x10000 as
+    # small ints, so use a value outside that window.
+    from test_gimple import program_stdout_linked
+    src = '''
+def g() -> Int32:
+    return 1234567
+
+def main():
+    d = {'a': 'x'}
+    print(d.get('a', g()))
+    print(d.get('z', g()))
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['x', '1234567'], stdout
+
+
 def test_runtime_get_and_pop_read_the_same_values_as_cpython():
     # The freed displays are read by the lookup/pop before the free: a linked
     # 1000-iteration run prints the CPython answers, including a pop that

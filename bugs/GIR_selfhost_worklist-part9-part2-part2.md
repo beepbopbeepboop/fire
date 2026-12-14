@@ -363,3 +363,42 @@ itself is seconds once the binary exists.
     which this round fixed.
   - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
     stdlib compile.
+- 2026-12-14 (round 11; branch `work/bug-gir-selfhost-worklist-part9-part2-pa`,
+  starting from the inherited 4 commits ending at `0fc65ce45`): corrected the
+  round-10 scalar classification in `_ldm_get_lookup` and pinned the regression;
+  binary half still owed (no gb30 build this round — light-worker gb8 scope).
+  Doc stays; nothing deleted.
+  - Round-10 flaw found and fixed: the HIT arm enumerated scalar predicates
+    (`_val_scalar`) and the DEFAULT arm tested `not _dflt_scalar`; both omit
+    scalar spellings outside `int64_t`/`bool`/`double` (e.g. `int32_t`,
+    `uint64_t`, `ssize_t`, `long`). A str-valued dict with an `Int32` default
+    above `0xffff` therefore cast the integer bits to `void *` and `print`
+    dereferenced the address: `{'a':'x'}.get('z', g())` (g -> Int32 1234567)
+    exited 139 before this round, while `d.get('a', g())` printed `x` only
+    because the hit path was not taken. Fix: both arms now detect the
+    pointer/struct domain positively with `TypeLattice.is_pointer(ty)` (the
+    single `*`-spelling test) and preserve raw pointer bits only there; every
+    scalar spelling keeps the `mojo_cstr_or_int_str` text conversion. The
+    funcs/32 `var_types` domain is `Type *`, so the pointer-preserving path
+    that rounds 10's root-cause analysis needs is unchanged.
+  - New regression test (fails before this round, passes after):
+    `test_dict_get_list_pop_free_fresh_receiver.py::test_get_str_dict_keeps_scalar_alias_default_as_text`
+    (prints `x` / `1234567`). Full file 11 tests PASS under
+    `tools/memslot.py --gb 8 --label dictget -- python3 -m pytest
+    test_dict_get_list_pop_free_fresh_receiver.py -q` (4.80 s). Reference pin
+    `test_gir_selfhost_worklist_part9_funcs32.Funcs32Selfhost.test_reference_param_chain_rows_and_dump_determinism`
+    PASS under gb8 (0.375 s).
+  - Named Done-when test with `SELFHOST_OUT` unset still reports reference ok
+    plus the two binary tests failing cleanly naming only the unset variable,
+    by design; its binary half needs the from-tree rebuild.
+  - Exact next steps unchanged: from a tree with this fix, gb30 build
+    (`tools/memslot.py --gb 30 --minutes 120 --label <label> --
+    python3 tools/selfhost_probe.py build <absolute out dir>`), then
+    `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_funcs32`
+    (probe `identical` plus four-pair `chain`), and only on observed
+    `identical` delete this doc and `bugs/hard/GIR_selfhost_worklist-part9-part2.md`
+    in one commit, run `python3 tools/dangling_doc_refs.py --ratchet`, keep the
+    parent `test_gir_selfhost_worklist_part9.py` until part3.
+  - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
+    stdlib compile (compiled-path change, so stdlib compile is owed to the
+    integrator).
