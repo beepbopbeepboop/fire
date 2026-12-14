@@ -1361,10 +1361,23 @@ def _tstring_param_arrivals(fn):
 
 def _tstring_field_sites(fn, root, field):
     """The gated read sites of `<root>.<field>` in `fn`, or None when
-    any read of that field is ungated (value position, a store, a
-    condition).  The param scan's twin (`_tstring_param_sites`) with a
-    member base: other fields of `root` are not this scan's business,
-    and a bare `root` is the holder word, never a Template read."""
+    any read of that field is ungated (value position, a condition).
+    The param scan's twin (`_tstring_param_sites`) with a member base:
+    other fields of `root` are not this scan's business, and a bare
+    `root` is the holder word, never a Template read.
+
+    A plain store of a t-string LITERAL to this field is not a read
+    and does not veto (store-established arrival, round 23): the
+    readback emitted for the reads after it is the generic
+    conditional over the loaded slot word (`hslot` + `TemplateAt`
+    hypotheses), exactly the construction-established form, so the
+    store's provenance is the emitter's nearest-preceding-store door
+    (`_template_store_established`, both backends), not this scan's
+    claim.  Only the literal store qualifies: a name-valued store
+    refuses earlier in the fold (the name is read in value position,
+    measured both backends), and any other stored value — or an
+    augmented store, which the generic walk still reads as a use —
+    vetoes to None, preserving the halt-only outcome for that shape."""
     out = []
 
     def is_base(b):
@@ -1391,6 +1404,15 @@ def _tstring_field_sites(fn, root, field):
             if g is not None:
                 out.append((g[0], g[1]))
                 return True
+        elif isinstance(node_, Assign) \
+                and is_base(getattr(node_, "target", None)):
+            # Store-established (see the docstring): a t-string literal
+            # store qualifies, its value walked in value position so a
+            # field read spelled inside it stays ungated; every other
+            # stored value vetoes the scan to None.
+            if not _is_tstring(getattr(node_, "value", None)):
+                return False
+            return walk(node_.value, None)
         elif is_base(node_):
             return False
         if isinstance(node_, ExprStmt):
@@ -1654,7 +1676,11 @@ def _tstring_field_arrivals(fn, structs_by_name):
     (`struct_frame_slot`); a one-field holder has no frame slot to
     load from memory and is absent here (its keeper refusal is the
     classification locus recorded in the doc Status).  Annotation
-    alone establishes nothing: no construction, no arrival."""
+    alone establishes nothing: no construction, no arrival.  A plain
+    store of a t-string literal to the field does not veto the
+    arrival (round 23, `_tstring_field_sites`' store arm) — the
+    construction still binds `root` exactly once (a member store is
+    not a root binding); a non-Template store still vetoes."""
     from formal import model as M
     sb = structs_by_name or {}
     ctors, binds, bind_stmts = {}, {}, {}

@@ -1446,6 +1446,78 @@ methods/subscript/containment; and the ELF container's own
 doc.  The doc stays open for this remainder; its Done-when
 remains met.
 
+### 2026-12-13 (twenty-third round, a20n98 resume): store-established framed field readback landed (item 4)
+
+Resumed on `work/a20n98-formal-pep750-tstring-proof-mo` at master
+(move commit 0dfaa3a94: `xhard/` → `hard/`).  Item 1
+(TemplateAt instantiation at call sites) remains programme-sized
+and was not started; this round lands PARKED item 4,
+store-established field readback, measured first as still bounded.
+
+Landed, in `_tstring_field_sites` (the one scan both the framed
+local-holder and framed method-receiver arrivals read;
+`formal/arm64_proof_gen.py`): a plain `Assign` whose target is
+exactly `<root>.<field>` and whose value is a t-string LITERAL is
+gated evidence, not a veto — the value is walked in value position
+first (a field read spelled inside it stays ungated), no site is
+appended for the store itself, and the reads after it emit the
+same generic conditional field readback as the construction form
+(`hslot` + `TemplateAt` hypotheses over the loaded slot word), so
+no concrete-chain claim is made for the stored literal.  Every
+other stored value still vetoes the scan to None.  The
+construction evidence rules are untouched: `root` is still bound
+exactly once by a construction (a member store is not a root
+binding), annotation alone still establishes nothing, and the
+emitter's nearest-preceding-store door remains the classification
+half.
+
+Measured per shape (generation, both backends unless noted):
+framed literal store then gated read — readback emitted both
+backends (layer 14's halt-only pin flips); framed method receiver
+(`self.t = t"n={1}"` then gated read) — x86_64 readback
+(`S_put_template_field_read_self_t_0`), arm64 at the same
+straight-line-leaf boundary as the construction form (plain
+control class, pinned).  Preserved vetoes, pinned in layer 16:
+a non-Template store (`s.t = 42`) keeps scan None, arrivals [],
+and generation halt-only; an augmented store keeps scan None
+(emitter refuses `+=` on a Template, both backends); a
+name-valued store (`s.t = u`, `u` a t-string binding) keeps scan
+None and generation refuses at the fold on both backends
+("no proof was generated" — the name is read in value position);
+a one-field store refuses at the emitter on both backends
+("field access through", measured) — the ident scan governs that
+holder and is unchanged, arrivals stay []; a store with no
+construction binding of `root` yields scan sites but no arrival
+(no provenance for the holder).  Also measured, pre-existing and
+untouched: the stored literal already emits a dead-binding
+Template def whose target is spelled as the MemberExpr source
+text (the binding analyses read a member store as a binding of
+that spelled name).
+
+Tests: readback test layers 1–16 PASS (layer 16 new: scan/arrival
+units, the veto shapes above, the receiver form, and a Lean check
+of the store-established plan chunks at 0 sorries — run against
+the built library, not skipped); dead-binding test PASS; walk
+neighbours PASS (divide-by-zero guard class, overflow-guard
+class); `test_formal_run.py` t-string set PASS=155 FAIL=0 (all
+35 `tstring_` cases with both-arch expansions, a superset of the
+recorded 24-row set).  Heavy runs under `tools/memslot.py`
+gb8 (peaks 2.6 GB / 1.0 GB; the library build under the same
+ceiling peaked 7.1 GB).  Formal-only touches; no stdlib run owed
+or run.  No gate/bootstrap/native/full check (owner's call).
+
+Still open here, in order: TemplateAt instantiation at call
+sites (binder-in-signature programme, incl. the CallView return
+contract's honest citation); forwarding/field helper-return
+compositions; the walk's non-leaf intra-image call follow;
+the remaining store shapes above (one-field emitter door,
+name-valued store fold gating, holder provenance without a
+construction); per-element container tie; the trap-stop
+terminal theorem proper; `str(t)`/`repr(t)`/`f"{t}"` spellings;
+conversion-text string methods/subscript/containment; and the
+ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
