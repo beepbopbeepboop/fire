@@ -314,9 +314,10 @@ Established this round (measured, not inferred):
   `AttributeError: __dataclass_fields__` in the stdlib `colorize`
   toplevel (`_colorize_Theme_no_colors` / `_colorize_Argparse_no_colors`
   via `libmojostdlib` initialisers), before any program code runs.
-  That is the documented master-wide remainder in
-  `bugs/hard/gate-gimple.md` (full `test_gimple.py` 498 passed / 1
-  failed, the failure being this same startup death) and
+  That is the compiled-dataclass `__dataclass_fields__` registration
+  defect (fixed by `fbd90085e`, landed `1c1b478ff`; full `test_gimple.py`
+  at the time 498 passed / 1 failed, the failure being this same startup
+  death) and
   `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`.
   The 2026-12-12 compiler 28/28 evidence above is prior-tree evidence,
   not re-claimed here. Until the colorize dylib defect lands, the
@@ -345,8 +346,9 @@ Established this round (measured, not inferred):
 Exact integrator steps remaining (in order):
 
 1. **Sequence after the colorize dylib defect lands**
-   (`CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined` /
-   `gate-gimple` remainder). First re-run the hello-world control
+   (`CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined`, the
+   compiled-dataclass `__dataclass_fields__` registration defect fixed
+   by `fbd90085e`). First re-run the hello-world control
    (`print(1+2)` via `fire.py build` + run) on the merged tree: if it
    still dies in colorize startup, compiler/probe verdicts are masked
    and are not evidence about this bug either way.
