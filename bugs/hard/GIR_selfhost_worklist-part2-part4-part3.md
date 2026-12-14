@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part2-part4-part3-part1, GIR_selfhost_worklist-part2-part4-part3-part2
+
 # GIR self-host worklist part 2 part 4 part 3: decline path `_kwp` read for `**dict` spreads
 
 Split from `GIR_selfhost_worklist-part2-part4` (hard). The `**dict` spread family in `funcs/28` crashes the self-hosted compiler. When the binder `_try_lower_call_with_dict_spreads` DECLINES (returns `None`), the call falls to `lower_call_args`, whose generic branch (lines 13199-13201) appends the `**` argument's pair, and `_expand_sole_spread_into_fixed_slots` (line 13513) then sets it aside as `_kwp[0]` and reads it by parameter name (lines 13687-13700). This part owns that `_kwp` read path.
