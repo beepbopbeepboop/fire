@@ -91,7 +91,7 @@ above; (2) factory pin prints `hello`, recording following loci
 (3) this doc's Done-when (real `summarize_stats.py` output == CPython
 on the fixture, incl. Counter) — ArgumentParser construction alone
 does not close it. LAND step 7 belongs to its holder's lane
-(`bugs/LAND-codegen-stdlib-dylib-typing-literal.md`, not edited here)
+(`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`, not edited here)
 and follows the factory pin independent of (3).
 
 ## Status (2026-12-14, lane a20n398-land-codegen-stdlib-dylib-typi, round 12 — PLANNING: locus claimed here; two-hop root cause measured; closing sequence recorded)
