@@ -10754,6 +10754,20 @@ __attribute__((weak)) int64_t _py_warnings__set_module_9f63a2(int64_t a) { (void
 __attribute__((weak)) int64_t _py_warnings__processoptions_9f63a2(int64_t a) { (void)a; return 0; }
 __attribute__((weak)) int64_t _py_warnings__setup_defaults(void) { return 0; }
 
+/* The `_warnings` C accelerator's lock primitives, which Lib/warnings.py's
+ * `_Lock` wrapper (`_lock = _Lock()` in its try-import of `_warnings`) calls
+ * from `__enter__`/`__exit__`. There is no `_warnings` C module in the
+ * compiled world, so without these the calls took the codegen's weak
+ * "unavailable in compiled mode" auto-stubs and PRINTED on every
+ * `with _wm._lock:` — `_py_warnings`' filter machinery deadlocks on that lock
+ * around every mutation. The runtime is single-threaded and cooperative and
+ * its compiled locks (`mojo_lock_new`) are uncontended handles, so the
+ * faithful primitive is a no-op pair, defined STRONG here so it overrides
+ * the per-TU weak auto-stubs (the same named-dummy pattern as the three
+ * entry points above, inverted: these must win, not yield). */
+int64_t _acquire_lock(void) { return 0; }
+int64_t _release_lock(void) { return 0; }
+
 /* Python str truthiness: "" is falsy, NULL is falsy, anything else truthy.
  * Used by _ensure_bool_cond so `if some_char_star:` matches Python semantics
  * (a pointer-nullity check alone treats a non-null empty string as truthy). */
