@@ -16,9 +16,13 @@ Delete part 7 and its two parts in one commit once funcs/26, funcs/41 and funcs/
 
 - The three probe verdicts are `identical` and are named in the closing commit message (the
   commands are parts 1 and 2's Done-when lines; do not re-run them without the integrator's binary).
-- `bugs/focus/GIR_selfhost_worklist-part7.md`, `bugs/focus/GIR_selfhost_worklist-part7-part1.md` and
-  `bugs/focus/GIR_selfhost_worklist-part7-part2.md` are `git rm`'d in that same commit — a fully fixed
-  bug's doc is deleted, per `CLAUDE.md` `## Bug docs`, not left with a Status history.
+- `bugs/focus/GIR_selfhost_worklist-part7.md` and
+  `bugs/focus/GIR_selfhost_worklist-part7-part1.md` are `git rm`'d in that same commit — a fully
+  fixed bug's doc is deleted, per `CLAUDE.md` `## Bug docs`, not left with a Status history.
+  (Part 7 part 2 closed separately on 2026-12-14, a20n400 lane: funcs/42 probed `identical`
+  from a from-tree gb30 build, its doc deleted in that commit, and this citation rewritten to
+  name the bug — keyword-name erasure on the self-hosted compiled path — instead of the
+  deleted path.)
 - `bugs/hard/README.md`'s row `` | `GIR_selfhost_worklist-part7.md` | see doc | workers | `` is
   removed, and every other citation of the three paths (`grep -rn
   "GIR_selfhost_worklist-part7" --include=*.py --include=*.md .`) is rewritten to name the bug
@@ -262,3 +266,25 @@ from `test_gir_selfhost_worklist_part7.py` (26+41),
 `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute
 the exact closing sequence steps 1–5 above, with that commit message
 naming all three verdicts.
+
+## Status 2026-12-14 (a20n400 lane — part 7 part 2 prerequisite recorded identical; this part stays open)
+
+Branch `work/a20n400-gir-selfhost-worklist-part7-pa` at base `1863d6031`.
+One prerequisite of this part's chain is now discharged; this part does
+NOT close. Part 7 part 2 (funcs/42, the `print(..., file=sys.stderr)` arm
+of `_gen_print`, fix `2fc78b771`) probed `identical`: a from-tree
+gb30/240 `tools/selfhost_probe.py build` succeeded (peak 17.9 GB, exit
+0; fleet green `3169f082c` is an ancestor of this base), then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py`
+under an 8 GB memslot printed `42_print_file_stderr ... identical`
+(structural half PASS, exit 0). Fresh reference half on this tree:
+`tools/pydiff.py` on funcs/42 printed `1 programs: OK 1`, and the
+reference `.ci` (1,599 lines) emits `mojo_print_stderr` x6 for the two
+`file=sys.stderr` statements and `mojo_print` x14 for the stdout and
+sep/end ones. Part 7 part 2's doc is deleted in this commit, its
+hard-index row removed, the parent doc's SPLIT line repaired, and the
+Acceptance citation above rewritten to name the bug (keyword-name
+erasure on the self-hosted compiled path) instead of the deleted path.
+Still owed before the closing sequence above can run: `identical` for
+funcs/26 + funcs/41, and funcs/43 per the split gap recorded in the
+2026-12-13 round. No verdict for either is claimed here.
