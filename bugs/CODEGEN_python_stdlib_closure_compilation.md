@@ -2,6 +2,84 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13 (seventh entry, resume a20n96): open — partial fix
+landed (resume item 2: the `pdb` mapping-pattern gate cleared on both
+paths).** Branch `work/a20n96-codegen-python-stdlib-closure`: doc move
+`def72ee3e`, fix `23bf69e86`.
+
+- **Compiled path** (`mojo/backend_gimple/emit_stmts.py`
+  `_match_mapping_dict`/`_match_mapping_value`, intercepted before the
+  formal model's mapping-pattern refusal exactly as class patterns
+  are): `case {"k": sub}:` gates on `isinstance(subj, dict)`
+  (skipped when statically dict-typed), presence-tests each literal
+  key, and tests each value against its sub-pattern — bare capture,
+  literal/value equality, class test `str(x)`/`list(x)`/`int()` with
+  optional capture, nested mapping. Captures copy only on the
+  fallthrough past every test. Duplicate captures refuse with
+  CPython's `multiple assignments to name 'n' in pattern`;
+  unsupported sub-shapes (sequence sub-pattern, `**rest`, class
+  pattern with kwargs/multi-arg) refuse by name.
+- **Interpreter** (`myinterpreter.py` `_match_mapping_pattern` +
+  arms in `execute_MatchStmt`/`_match_if_pattern`): bindings are
+  collected atomically and defined only on a full match. Previously
+  a mapping pattern fell to equality-eval and read capture names as
+  undeclared variables.
+- **Declaration check** (`unknown_decl_check.py`): a `DictExpr` in
+  binding position binds every name inside its pairs (mirrors the
+  Tuple/List arm), so mapping captures no longer report as unknown
+  declarations.
+- **CPython semantics measured and pinned**: a pattern that fails
+  part-way binds nothing (a pre-bound name keeps its value); a
+  guard failure KEEPS the bindings. Both twins match CPython on
+  both, including the guard-leak case.
+- **`pdb.py` standalone now compiles** (`compile_to_gimple_with_cpp`,
+  `do_imports=False`, 7,842,651 bytes of C) — previously it stopped
+  at `_PdbServer`'s mapping patterns. The single-`.ci`
+  `compile_to_gimple` still refuses companion symbols by design
+  (API boundary, not a codegen gate). Scope: the cpp
+  generator-body match emitter (`_cpp_match_stmt`) and the formal
+  path still refuse mapping patterns by name; ordinary gimple
+  bodies and the interpreter lower them.
+
+Measured this round and left refused/named:
+
+- **(1) `bpayload` — passes still disagree on master, not forced.**
+  `email/message.py` standalone still refuses `MIMEPart_get_payload`
+  line 323 (`MojoBytes *` declaration vs tagged word), verbatim.
+  The declaration-feeding scratch still types the `payload` copy
+  from the `int64_t` field while emission sees the tagged word; the
+  named next step is unchanged (plumb payload's emit-time container
+  kind into the module-pass scratch, land only with build+run
+  subclass `get_payload` decode pins). `tokenlist` refusal
+  reproduces verbatim, unchanged.
+
+Verified: `test_match_mapping_pattern.py` 12/12 (5 programs x
+interpreter+compiled vs CPython, + 2 refusals);
+`test_codegen_mixed_kind_local.py` 12/12; **cold
+`compile_stdlib.py -j8`: PASSED 610, FAILED 0 (0 expected,
+0 unexpected)**; suite `stdlib` exit 0 (`stdlib-syntax` PASS,
+`stdlib-dylib` DISABLED pre-existing); `test_unknown_decl_check`
+ok; `test_match_class_pattern_kind` PASS.
+
+**Regressions measured vs the park record (not this change):** the
+mixed-yield subset runs 50/53 here AND identically at untouched
+base `85ae1244f` (baseline worktree): `generator_tuple_yield_hole_only_param_and_receiver`
+(compiled `None` vs CPython `a`), `generator_nested_gen_capture_index`
+and `generator_nested_gen_capture_plain_outer` (emitted cpp calls
+`lst.index(x)` on a `MojoList *` — the round-6 typed-list cpp arm
+is absent). The park record measured 53/53 on the round-7 tree, so
+a landing between `cf4aa5a36` and `85ae1244f` regressed these;
+bisecting them is the next round's first target. Also:
+`test_match_class_pattern_positional`'s link-mode compiled half
+crashes in host-py3.15 stdlib-dylib global init (argparse colorize)
+identically at base; its interpreter half passes both.
+
+Remaining, in order: (0) bisect the 3 mixed-yield regressions
+above; (1) `bpayload` declaration agreement (locus above);
+(3) `tokenlist`; (4) `unittest.mock`/`asyncio.base_events`/
+`email.headerregistry`; (5) the round-2 yield-delegate runtime
+defect.
+
 **Status 2026-12-13 (sixth entry): open — partial fix landed (the pdb
 dropper was a kwarg on an awaited async-method call, not registration
 order).** Bisecting the verbatim `Pdb` class toward the full module
