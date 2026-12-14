@@ -6340,6 +6340,18 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # split's object arm would lower them generically first -- and
             # refuse shapes the specialized arm accepts.
             and _as_str(func.obj.name) not in getattr(gen, 'imported_symbols', {})
+            # A class reference (`Cls.m(...)`, and `cls.m(...)` inside a
+            # @classmethod) ALSO lowers to a plain int64_t (see
+            # `_lower_IdentExpr`'s class-ref branch), but it is not an
+            # unknown-kind word: it names the class, so the static call
+            # lowering (`is_class_ref` in `_lower_method_call`'s struct arm)
+            # owns it. Routing it here joined the call's result with a
+            # runtime tag test, so a generator method called through its
+            # class (`P.gen(...)`, `@staticmethod` / `@classmethod`
+            # generators) lost its generator type and its yields read as
+            # garbage in the consuming `for`. Same test as `is_class_ref`.
+            and _as_str(func.obj.name) not in gen.struct_field_types
+            and _as_str(func.obj.name) != 'cls'
             and not getattr(node, 'kwargs', None) and len(node.args) <= 8):
         _sp2_ot, _sp2_ov = gen.lower_expr(func.obj)
         if (gimple_ctypes.TypeLattice.is_int_word(_sp2_ot)
