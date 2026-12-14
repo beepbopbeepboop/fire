@@ -465,6 +465,151 @@ FAMILY_PROGRAMS = {
         '\n'
         'main()\n'
     ),
+    # CAPTURING nested generators (66a707efc capture-splitting, pinned
+    # 2026-12-13 a20n92): the nested gen reads `k` from the enclosing
+    # scope, so coro appends a trailing `__cap_k` box slot at every call
+    # site. The generator-start binder must split that capture arg off,
+    # bind/pad/pack the USER call, then append the capture last -- in
+    # both the binder (spread) and positional paths. Measured before the
+    # capture-splitting: gcc "too few arguments ... expected 4, have 3".
+    'capturing_plain': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        for x in xs:\n'
+        '            yield x + k\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'capturing_star_literal': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        for x in xs:\n'
+        '            yield x + k\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, *[3, 4]):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'capturing_spread': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        for x in xs:\n'
+        '            yield x + k\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, 3, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'capturing_explicit_kw': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        for x in xs:\n'
+        '            yield x + k\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, 3, a=1):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'capturing_spread_only': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        for x in xs:\n'
+        '            yield x + k\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'capturing_no_star_spread': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'capturing_in_method': (
+        'class G:\n'
+        '    def m(self):\n'
+        '        k = 10\n'
+        '        def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '            yield n + k\n'
+        '            for x in xs:\n'
+        '                yield x + k\n'
+        '            yield len(kw)\n'
+        '        for v in gen(2, 3, **{"a": 1}):\n'
+        '            print(v)\n'
+        '\n'
+        'def main():\n'
+        '    G().m()\n'
+        '\n'
+        'main()\n'
+    ),
+    # A keyword-only parameter BETWEEN the pack and the `**kw` dict,
+    # capturing (`def gen(n, *xs, b=5, **kw)`): the binder's old
+    # trailing-stars guard declined it (star slot index < name count),
+    # the positional fallback packed the spread dict into `*xs`, `b`
+    # took its default and `len(kw)` was 0 (measured `12,3,<ptr>,5,0`).
+    # The binder now maps each name to its C slot skipping the pack and
+    # dict slots (`_name_slots` in `_try_lower_call_with_dict_spreads`).
+    'capturing_kwonly_spread': (
+        'def main():\n'
+        '    k = 10\n'
+        '    def gen(n: Int, *xs: Int, b: Int = 5, **kw: Int) -> Int:\n'
+        '        yield n + k\n'
+        '        for x in xs:\n'
+        '            yield x\n'
+        '        yield b\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, 3, **{"b": 7, "a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # The same kwonly-between-pack-and-dict shape on a FREE generator
+    # and on a plain function: the free plain call used to bind `b`
+    # correctly but leak it into `**kw` too (len(kw)==2, measured).
+    'generator_kwonly_spread': (
+        'def gen(n: Int, *xs: Int, b: Int = 5, **kw: Int) -> Int:\n'
+        '    yield n\n'
+        '    for x in xs:\n'
+        '        yield x\n'
+        '    yield b\n'
+        '    yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    for v in gen(2, 3, **{"b": 7, "a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    'plain_kwonly_after_pack_spread': (
+        'def f(a, *xs, b=5, **kw):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b) + "|" + str(len(kw))\n'
+        '\n'
+        'print(f(1, 2, **{"b": 7, "a2": 1}))\n'
+        'print(f(1, 2, **{"a2": 1}))\n'
+    ),
     # str values through the spread (the char* pop accessor).
     'spread_str_values': (
         'def label(name, sep, tail):\n'

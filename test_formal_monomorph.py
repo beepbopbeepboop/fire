@@ -486,6 +486,92 @@ def test_a_bare_call_binds_the_declared_annotation_not_int(tmpdir):
         check(got == want, f"`x: {ann}` bound T to {got!r}, expected {want!r}")
 
 
+def test_a_bare_call_to_a_simd_template_binds_the_element_dtype(tmpdir):
+    """Step-22 row 31 (`isnan(value)`, `value: Scalar[dtype]` in
+    `_format_float.mojo`): the SIMD branch of `_bind_from_annotations` bound
+    the ELEMENT parameter to the argument's WHOLE annotation, so a concrete
+    `x: Scalar[DType.float32]` inferred `dtype := Scalar[DType.float32]` (and
+    width `1` even for `SIMD[DType.float32, 4]`) -- a tuple `instantiate`
+    could only refuse, so the declared-type inference the refusal message
+    promises inferred nothing for the isnan shape. It now decomposes the
+    annotation. The GENERIC caller (`Scalar[dtype]` with the caller's own
+    `dtype`) must still infer nothing: that binding is the enclosing
+    template's own parameter, which `_inferred_binding_ok` rejects -- now
+    also in its bracketed spelling, which used to slip past the exact-match
+    check and die inside `instantiate` instead."""
+    import formal.monomorph as MM
+    import fire_compiler as F
+    from fire_compiler import py_tokenize, Parser
+    from formal import model as M
+    lib = ("def isnan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+
+    def infer(prog):
+        stmts = Parser(py_tokenize(prog)).parse_module()
+        encl = stmts[0]
+        call = [n for n in M.iter_nodes(encl)
+                if isinstance(n, F.CallExpr)][-1]
+        return MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN,
+                                  None, prog)
+
+    got = infer("def main():\n"
+                "    var x: Scalar[DType.float32] = 1.0\n"
+                "    var y = isnan(x)\n")
+    check(got == ("DType.float32", "1"),
+          f"`x: Scalar[DType.float32]` bound {got!r}, expected "
+          f"('DType.float32', '1'): the whole annotation was bound as the dtype")
+    got = infer("def main():\n"
+                "    var x: SIMD[DType.float32, 4] = 1.0\n"
+                "    var y = isnan(x)\n")
+    check(got == ("DType.float32", "4"),
+          f"`x: SIMD[DType.float32, 4]` bound {got!r}, expected "
+          f"('DType.float32', '4'): the width was not read off the annotation")
+    got = infer("def f[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
+                "    return isnan(value)\n")
+    check(got is None,
+          f"a generic caller bound the enclosing template's own `dtype` "
+          f"({got!r}): that is not an instantiation this path can mangle")
+    got = infer("def f[dtype: DType, w: Int](value: SIMD[dtype, w]) -> Bool:\n"
+                "    return isnan(value)\n")
+    check(got is None,
+          f"a generic SIMD caller bound the enclosing template's own "
+          f"parameters ({got!r}), expected no inference at all")
+
+
+def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
+    """Step-22 row 31's inference branch, decision level. The isnan-shaped
+    template here carries a TYPE parameter over a SIMD parameter
+    (`[T: AnyType](v: SIMD[T, _])`), so the inferred tuple is a demand
+    `instantiate` admits and the bare call builds and runs on both
+    architectures. The real `isnan[dtype: DType, width: Int, //]` does not
+    reach this arm end to end -- its parameters are comptime VALUES, so
+    `instantiate` refuses it as a boundary symbol by design (the local
+    specialization machinery owns the BRACKETED call; a bare call has no
+    bracket to read), and `_write_float`'s own `dtype` is in any case the
+    enclosing template's parameter. What landed for row 31 is the inference
+    READER below (`test_a_bare_call_to_a_simd_template_binds_the_element_
+    dtype`); the bracket rewrite for value-parameter functions is the
+    remaining programme step, measured in the row's Status."""
+    lib = ("def probe_first[T: AnyType](v: SIMD[T, _]) -> Int:\n"
+           "    return 7\n")
+    prog = ("from nanlib import probe_first\n"
+            "\n"
+            "def main():\n"
+            "    var x: SIMD[Int, 2] = 3\n"
+            "    print(probe_first(x))\n")
+    cpython = ("def probe_first(v):\n"
+               "    return 7\n"
+               "\n"
+               "def main():\n"
+               "    x = 3\n"
+               "    print(probe_first(x))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_bare_simd", lib, prog,
+                            cpython, libname="nanlib.mojo")
+        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
+
+
 def test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct(tmpdir):
     """16e (Q2, B2 for a concrete declared struct): `greet_it(d)` with
     `d: Dog` binds `T := Dog` and `Dog` conforms to `T: Greet`."""
@@ -838,6 +924,126 @@ def test_a_type_argument_in_a_local_annotation_is_a_demand(tmpdir):
         check(got == "7\nTrue\n",
               f"[{arch}] printed {got!r}, which is neither CPython's answer nor "
               f"anything this case wrote down")
+
+
+def test_a_declared_field_type_settles_a_bare_construction(tmpdir):
+    """`self.f = Base(…)` under `var f: Base[…]` — step 22 row 39.
+
+    The field half of `test_a_type_argument_in_a_local_annotation_is_a_demand`:
+    the bracket is written in the FIELD's annotation, not a local's, and the
+    construction assigning the field is bare.  Row 39's shape is
+    `var _rng: PhiloxRandom[10]` with `self._rng = PhiloxRandom(seed=seed)`:
+    the template is IMPORTED under an alias, the type argument is a comptime
+    VALUE (`10`), and the call is keyworded — so the argument-inference
+    reader refuses it three ways over (a struct bare call with kwargs, an
+    argument that never mentions `rounds`, a callee spelling (`PhiloxRandom`)
+    that is not the defining name (`Random`)).  `annotated_construction_
+    demands` reads the field annotation as the demand, `inferred_demands_for`
+    translates the alias to the defining name for the imported half, and
+    `rewrite_instantiation_uses` resolves the call through the same table.
+
+    The unit pins are row 39's own shape, literal argument and all: the
+    reader, the own-template merge (`own_annotation_demands`, the table both
+    own paths read), and the imported entry (`inferred_demands_for`, which
+    must translate the alias `PhiloxRandom` to the defining `Random` before
+    `instantiate` is asked).  The build case is the library shape — the
+    wrapper struct beside the template it fields, constructed by a library
+    function — because a program printing the right number is the half the
+    reader alone cannot prove, and the manifest half below is the half the
+    print cannot see (the instantiation has to be a BOUNDARY symbol of the
+    library that declares the template, or there is nothing for a rewritten
+    call to bind).
+    """
+    from formal import monomorph as MM
+    from formal.build import parse_module
+    unit_src = ("struct Random[rounds: Int = 10]:\n"
+                "    var seed: Int\n"
+                "\n"
+                "struct Wrapper:\n"
+                "    var rng: Random[10]\n"
+                "\n"
+                "    def __init__(out self, seed: Int):\n"
+                "        self.rng = Random(seed=seed)\n")
+    stmts = parse_module(unit_src, filename="field_demand.mojo")
+    got = [(b, a) for b, a, _c in MM.annotated_construction_demands(stmts)]
+    check(got == [("Random", ("10",))],
+          f"the field-annotation reader did not take the literal-argument "
+          f"demand row 39 states: {got}")
+    got = MM.own_annotation_demands(unit_src, stmts)
+    check(got == {"Random": [("10",)]},
+          f"the own-template merge did not take the field demand: {got}")
+    consumer_src = ("from pairlib import Random as PhiloxRandom\n"
+                    "\n"
+                    "struct Wrapper:\n"
+                    "    var rng: PhiloxRandom[10]\n"
+                    "\n"
+                    "    def __init__(out self, seed: Int):\n"
+                    "        self.rng = PhiloxRandom(seed=seed)\n")
+    got = MM.inferred_demands_for(consumer_src, unit_src, {"Random"})
+    check(got == {"Random": [("10",)]},
+          f"the imported entry did not translate the alias to the defining "
+          f"name and admit the field demand: {got}")
+
+    lib = ("struct Pair[T]:\n"
+           "    var first: T\n"
+           "\n"
+           "    def __init__(out self, *, first: T):\n"
+           "        self.first = first\n"
+           "\n"
+           "    def get_first(self) -> T:\n"
+           "        return self.first\n"
+           "\n"
+           "struct Holder:\n"
+           "    var p: Pair[Int]\n"
+           "\n"
+           "    def reset(mut self):\n"
+           "        self.p = Pair(first=7)\n"
+           "\n"
+           "    def get(self) -> Int:\n"
+           "        return self.p.first\n"
+           "\n"
+           "def make() -> Int:\n"
+           "    var h = Holder()\n"
+           "    h.reset()\n"
+           "    return h.get()\n"
+           "\n"
+           "def helper(x: Int) -> Int:\n"
+           "    return x\n")
+    prog = ("from pairlib import make\n"
+            "\n"
+            "def main():\n"
+            "    print(make())\n")
+    cpython = ("class Pair:\n"
+               "    def __init__(self, *, first):\n"
+               "        self.first = first\n"
+               "    def get_first(self):\n"
+               "        return self.first\n"
+               "class Holder:\n"
+               "    def reset(self):\n"
+               "        self.p = Pair(first=7)\n"
+               "    def get(self):\n"
+               "        return self.p.first\n"
+               "def make():\n"
+               "    h = Holder()\n"
+               "    h.reset()\n"
+               "    return h.get()\n"
+               "def main():\n"
+               "    print(make())\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_field", lib, prog, cpython)
+        check(got == "7\n",
+              f"[{arch}] the field construction printed {got!r}")
+    found = []
+    for _base, _dirs, files in os.walk(FI.CAS_IMPORTS_ROOT):
+        for name in files:
+            if name.startswith("pairlib.") and name.endswith(".manifest.json"):
+                with open(os.path.join(_base, name)) as f:
+                    found += [e["symbol"] for e in json.load(f)["exports"]]
+    check(any(s.startswith("pairlib_Pair_1_T_3_Int_get_first")
+            for s in found),
+          f"no `pairlib_Pair_1_T_3_Int_get_first` in any pairlib dylib "
+          f"({found}) — the field demand was computed but not published")
 
 
 def test_a_bare_local_construction_with_no_annotation_is_still_refused(tmpdir):
@@ -4673,6 +4879,8 @@ TESTS = [
      test_a_type_argument_in_a_local_annotation_is_a_demand),
     ("a bare local construction with no annotation is still refused",
      test_a_bare_local_construction_with_no_annotation_is_still_refused),
+    ("a declared field type settles a bare construction",
+     test_a_declared_field_type_settles_a_bare_construction),
     ("a dotted application says which word is the module",
      test_a_dotted_application_says_which_word_is_the_module),
     ("…and its remedy is lowered, both architectures",
@@ -4711,6 +4919,10 @@ TESTS = [
      test_a_callees_own_parameter_is_not_an_inference),
     ("a bare call binds the declared annotation, not Int",
      test_a_bare_call_binds_the_declared_annotation_not_int),
+    ("a bare call to a SIMD template binds the element dtype (step-22 row 31)",
+     test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
+    ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
+     test_a_bare_simd_template_call_builds_and_runs),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

@@ -881,58 +881,46 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     _mci.mut_names = _shared_mut
 
         def _find_re_sub_callbacks(search_body, context_outer):
-            for stmt in search_body:
-                stmts_to_check = []
-                if isinstance(stmt, AssignStmt):
-                    stmts_to_check.append(stmt.value)
-                elif isinstance(stmt, ExprStmt):
-                    stmts_to_check.append(stmt.value)  # ExprStmt uses .value
-                elif isinstance(stmt, ReturnStmt):
-                    # `return re.sub(pattern, cb, string)` — the value sits
-                    # in .value exactly like ExprStmt. Before 2026-10-25
-                    # (row COMPILE_FAIL_zipfile___init__, class A) this shape
-                    # was never inspected: zipfile/_path/glob.py:101
-                    # `return re.sub(not_seps_pattern, handle_segment,
-                    # pattern)` registered the lifted closure (reference
-                    # pass, which needs no flag) but left the
-                    # is_re_sub_callback flag unset, so the prelude never
-                    # wrote the static-handle DECLARATION
-                    # `static void * _mojo_cb_<lifted> = (void *)<lifted>;`
-                    # and gcc failed at the reference with `'_mojo_cb_...'
-                    # undeclared` while the lifted fn also kept its
-                    # inferred (non-callback) param/return types.
-                    if stmt.value is not None:
-                        stmts_to_check.append(stmt.value)
-                elif hasattr(stmt, 'body'):
-                    _find_re_sub_callbacks(getattr(stmt, 'body', []), context_outer)
-                    for clause in ('orelse', 'handlers', 'finalbody'):
-                        _find_re_sub_callbacks(getattr(stmt, clause, []), context_outer)
-                for expr in stmts_to_check:
-                    if not isinstance(expr, CallExpr):
-                        continue
-                    func = expr.func
-                    # Canonical module behind the receiver spelling
-                    # (`import re as _re`): the emit-side `re.sub` arm keys
-                    # on the same resolution (emit_methods' `_canon_mod`),
-                    # so the flag and the arm must agree on aliases or the
-                    # use site writes `_mojo_cb_<lifted>` with no declaration
-                    # (measured on Lib/argparse.py's `_re.sub(fmt, colorize,
-                    # ...)` in the dylib build).
-                    _re_alias_mod = func.obj.name if isinstance(func, MemberExpr) and isinstance(func.obj, IdentExpr) else ''
-                    _re_entry = ctx.imported_symbols.get(_re_alias_mod) if isinstance(getattr(ctx, 'imported_symbols', None), dict) else None
-                    _is_re_recv = (_re_alias_mod == 're'
-                                   or (isinstance(_re_entry, dict)
-                                       and _as_str(_re_entry.get('module') or '') == 're'))
-                    if (isinstance(func, MemberExpr)
-                            and isinstance(func.obj, IdentExpr)
-                            and _is_re_recv
-                            and func.member == 'sub'
-                            and len(expr.args) >= 2):
-                        cb_arg = expr.args[1]
-                        if isinstance(cb_arg, IdentExpr):
-                            inner_map = ctx._all_closures.get(context_outer, {})
-                            if cb_arg.name in inner_map:
-                                inner_map[cb_arg.name].is_re_sub_callback = True
+            # Walk EVERY node, not just top-level call expressions in
+            # statement-value position. Two shapes the shallow scan missed
+            # (both left `is_re_sub_callback` unset, so the prelude never
+            # wrote the static-handle DECLARATION
+            # `static void * _mojo_cb_<lifted> = (void *)<lifted>;` and gcc
+            # failed at the reference with `'_mojo_cb_...' undeclared`):
+            #   * `return re.sub(pattern, cb, string)` (zipfile/_path/
+            #     glob.py:101, 2026-10-25) -- value in ReturnStmt.value.
+            #   * `return self._apply_text_markup(_re.sub(fmt, colorize,
+            #     ...))` (Lib/argparse.py:760 `_expand_help`) -- the re.sub
+            #     call NESTED as an argument of another call, so no
+            #     statement-value expr IS the re.sub call (measured in the
+            #     dylib build: 5 formatters' colorize closures undeclared,
+            #     the argparse TU skipped at gcc).
+            for expr in _walk_ast(search_body):
+                if not isinstance(expr, CallExpr):
+                    continue
+                func = expr.func
+                # Canonical module behind the receiver spelling
+                # (`import re as _re`): the emit-side `re.sub` arm keys
+                # on the same resolution (emit_methods' `_canon_mod`),
+                # so the flag and the arm must agree on aliases or the
+                # use site writes `_mojo_cb_<lifted>` with no declaration
+                # (measured on Lib/argparse.py's `_re.sub(fmt, colorize,
+                # ...)` in the dylib build).
+                _re_alias_mod = func.obj.name if isinstance(func, MemberExpr) and isinstance(func.obj, IdentExpr) else ''
+                _re_entry = ctx.imported_symbols.get(_re_alias_mod) if isinstance(getattr(ctx, 'imported_symbols', None), dict) else None
+                _is_re_recv = (_re_alias_mod == 're'
+                               or (isinstance(_re_entry, dict)
+                                   and _as_str(_re_entry.get('module') or '') == 're'))
+                if (isinstance(func, MemberExpr)
+                        and isinstance(func.obj, IdentExpr)
+                        and _is_re_recv
+                        and func.member == 'sub'
+                        and len(expr.args) >= 2):
+                    cb_arg = expr.args[1]
+                    if isinstance(cb_arg, IdentExpr):
+                        inner_map = ctx._all_closures.get(context_outer, {})
+                        if cb_arg.name in inner_map:
+                            inner_map[cb_arg.name].is_re_sub_callback = True
         _find_re_sub_callbacks(body, outer_name)
 
     for s in stmts:

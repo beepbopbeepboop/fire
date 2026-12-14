@@ -8,7 +8,6 @@ candidate, constraint, `provide evidence`, `required by trait method` and trait
 notes, and the struct named with its parameters (`S[T]`). Expected text captured
 from `tools/mojo build -I` (DIAGNOSTICS_formatting_modular part 1, group K)."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402

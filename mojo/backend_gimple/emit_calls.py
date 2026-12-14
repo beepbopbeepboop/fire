@@ -575,12 +575,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # this binder's decline path (fca35dff2), and this guard change makes the
     # star-slot paths live for the first time.
     #
-    # TRAILING-STARS condition: the fill loops below walk `param_names`
-    # positionally, so they are slot-aligned only when every star slot comes
-    # AFTER the last named parameter (`def f(a, *xs, **kw)`, the shape
-    # Python itself enforces for `**`). A pack BEFORE a named parameter
-    # (`def f(*xs, a)`) would fill the wrong slots and keeps declining to
-    # the paths that own it.
+    # TRAILING-STARS condition, relaxed (2026-12-13, a20n92): the fill loops
+    # below no longer walk `param_names` as if name index == slot index.
+    # `_name_slots` (built below, once `_var_slot` is known) maps each name
+    # to its C slot by skipping the pack and dict slots, so a keyword-only
+    # parameter BETWEEN the pack and the dict (`def gen(n, *xs, b=5, **kw)`)
+    # binds by name instead of declining to a positional fallback that
+    # packed the spread dict into `*xs` (measured: `b` took its default and
+    # the pack held the dict). A name list that still CARRIES a star
+    # spelling (`'*xs'` / `'**kw'` at its slot) is not this named-only list
+    # and keeps declining, exactly as before.
     # The `*args` slot: the caller's own when it knows it (a generator start,
     # whose def is not a free-function def `_callee_slot_layout` can find --
     # `_root_function_def` answers None for it, so the layout came back
@@ -593,15 +597,14 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                                           len(expected_params))
     _n_star_b = 0
     if _star_slot_b >= 0:
-        if _star_slot_b < len(param_names):
-            return None
         _n_star_b += 1
     if kwslot is not None and 0 <= kwslot < len(expected_params):
-        if kwslot < len(param_names):
-            return None
         _n_star_b += 1
     if len(param_names) != len(expected_params) - _n_star_b:
         return None
+    for _pn_b in param_names:
+        if _as_str(_pn_b).startswith('*'):
+            return None
     # The collapsed packing sentinel: with no pack slot identified, a `'...'`
     # in the slot list means the callee's trailing parameters collapsed into
     # the pack (`def f(a, *xs, b)` -- `_signature_ctypes` drops everything
@@ -635,6 +638,26 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         if _var_slot < 0 and _callee_has_vararg(
                 gen, fname_raw, fname, False):
             _var_slot = kwslot - 1
+    # Name -> C slot, skipping the pack (`_var_slot`) and dict (`kwslot`)
+    # slots: `param_names[i]` lives at slot `_name_slots[i]`. For the
+    # trailing-stars shapes this is the identity on the named prefix and
+    # nothing changes; for a keyword-only parameter between the pack and
+    # the dict (`def gen(n, *xs, b=5, **kw)`: names `[n, b]`, slots
+    # `[n, pack, b, dict]`) it is `[0, 2]`, which is what makes the
+    # explicit-keyword and fill loops below bind `b` at slot 2 instead of
+    # at the pack's slot 1. A count mismatch here means a slot this binder
+    # was not told about (a pack discovered by the fallback above at a
+    # position the caller's name list did not account for), so decline
+    # before anything is lowered, exactly like the guard above.
+    _name_slots = []
+    for _ms in range(len(expected_params)):
+        if kwslot is not None and 0 <= kwslot < len(expected_params) and _ms == kwslot:
+            continue
+        if _var_slot >= 0 and _ms == _var_slot:
+            continue
+        _name_slots.append(_ms)
+    if len(_name_slots) != len(param_names):
+        return None
     # The TRAILING packing sentinel: `_emit_call` packs `arg_pairs` past its
     # fixed prefix into the callee's `*args` tuple ITSELF (the trailing-'...'
     # arm), with the per-slot kinds that arm records. A pre-packed list at
@@ -679,7 +702,12 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 for _dn, _dv in defaults:
                     dflt_by_name[_as_str(_dn)] = _dv
             else:
-                _first = nparams - len(defaults)
+                # Plain default exprs belong to the trailing NAMED
+                # parameters (in slot order); counting them from the last
+                # slot (`nparams - len(defaults)`) indexed past the named
+                # list whenever a pack/dict slot trails, which dropped
+                # the default for a keyword-only parameter after `*xs`.
+                _first = len(param_names) - len(defaults)
                 for _i, _dv in enumerate(defaults):
                     _pi = _first + _i
                     if 0 <= _pi < len(param_names):
@@ -775,7 +803,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # Apply explicit keywords to named slots.
     for _k, _v in list(kw_pairs.items()):
         if _k in param_names:
-            _idx = param_names.index(_k)
+            _idx = _name_slots[param_names.index(_k)]
             if bound[_idx] is not None:
                 raise RuntimeError(
                     f"cannot compile module: multiple values for argument "
@@ -919,7 +947,8 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # spread keys that don't map to fixed params - but we must consume fixed params
     # by name. So for each fixed param slot != kwslot, if unbound, try pop from _dvar.
     # Remaining keys in _dvar plus explicit extra kw_pairs go to kwslot if present.
-    for _i, _name in enumerate(param_names):
+    for _ni, _name in enumerate(param_names):
+        _i = _name_slots[_ni]
         if kwslot is not None and _i == kwslot and kwslot >= 0:
             continue
         if bound[_i] is not None:
@@ -1041,7 +1070,10 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 bound[_i] = ('MojoList *', _pl0)
             else:
                 _pct = expected_params[_i]
-                _name_s = _as_str(param_names[_i]) if _i < len(param_names) else ''
+                _name_s = ''
+                for _ni2 in range(len(param_names)):
+                    if _name_slots[_ni2] == _i:
+                        _name_s = _as_str(param_names[_ni2])
                 _dflt_expr = dflt_by_name.get(_name_s)
                 if _dflt_expr is not None:
                     bound[_i] = gen._default_expr_to_pair(_dflt_expr, param_ctype=_pct)
@@ -1495,6 +1527,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         if _cap_tail_ok:
             _gen_cap_nodes = _gargs_all[len(_gargs_all) - _ncap:]
             node.args = _gargs_all[:len(_gargs_all) - _ncap]
+            _walk_ast_invalidate(node)
             _gen_user_expected = list(_gen_expected[:len(_gen_expected) - _ncap])
             if _gen_star is None:
                 _gen_nfixed = len(_gen_user_expected)
@@ -6941,6 +6974,96 @@ def _lower_gettext_call(gen, node, fn_name) -> tuple[str, str]:
     return 'char *', gen._select_val('char *', 'int', _cond, _sing, _plur)
 
 
+# The Mojo spelling of the process arguments: `argv()` where `argv` was
+# brought in from `sys` (`from sys import argv`, `from std.sys import
+# argv`), called through the module (`sys.argv()`), or used bare with no
+# binding at all. All three measured as the weak "argv: unavailable in
+# compiled mode" stub (or, for `sys.argv()`, a call through the MojoList
+# the `sys.argv` read lowers to) -- so Modular's
+# `sanitize_address_inlined.mojo`, which drives its out-of-bounds offset
+# from `argv()[0].byte_length()`, could never reach the store. The
+# return shape is exactly the existing `sys.argv` read arm's
+# (`emit_exprs`): the `MojoList *` from `mojo_get_argv()` with its
+# element type recorded as `char *`, so a subscript yields the string
+# and `.byte_length()` on it lowers to `mojo_strlen`.
+_SYS_ARGV_MODULES = ('sys', 'std.sys', 'std.sys.arg', 'sys.argv')
+
+
+def _sys_argv_module_of(gen, name) -> str:
+    """The canonical module `name` was imported from ('' when no resolved
+    import record names one)."""
+    _syms = getattr(gen, 'imported_symbols', None)
+    if not isinstance(_syms, dict):
+        return ''
+    _info = _syms.get(name)
+    if not isinstance(_info, dict):
+        return ''
+    return _as_str(_info.get('module') or '')
+
+
+def _is_sys_argv_call(gen, node) -> bool:
+    """Whether this call is the Mojo `argv()` spelling (see above).
+
+    Gated OFF when the name is a real binding this TU owns: a same-module
+    `def argv`, a local variable/parameter `argv`, an import from any
+    module other than the sys family, or a sibling module's `argv` the
+    tier-3 lookup would resolve -- those keep the generic dispatch."""
+    if node.args or getattr(node, 'kwargs', None):
+        return False
+    _fn = node.func
+    _var_types = getattr(gen, 'var_types', None) or {}
+    if isinstance(_fn, gimple_ctypes.MemberExpr):
+        if _as_str(_fn.member) != 'argv':
+            return False
+        if not isinstance(_fn.obj, gimple_ctypes.IdentExpr):
+            return False
+        _obj = _as_str(_fn.obj.name)
+        if _obj in _var_types:
+            return False
+        _mod = _sys_argv_module_of(gen, _obj)
+        return _mod in _SYS_ARGV_MODULES or (_mod == '' and _obj in _SYS_ARGV_MODULES)
+    if not isinstance(_fn, gimple_ctypes.IdentExpr):
+        return False
+    if _as_str(_fn.name) != 'argv':
+        return False
+    if 'argv' in (getattr(gen, '_global_inline_defs', None) or ()):
+        return False
+    if 'argv' in _var_types:
+        return False
+    _syms = getattr(gen, 'imported_symbols', None)
+    _info = _syms.get('argv') if isinstance(_syms, dict) else None
+    if isinstance(_info, dict):
+        if _as_str(_info.get('original_name') or 'argv') != 'argv':
+            return False
+        return _sys_argv_module_of(gen, 'argv') in _SYS_ARGV_MODULES
+    # `from sys import argv` lands in `_unresolved_import_aliases` when
+    # `sys` is not compiled as a module (its measured stub text says
+    # "imported from an unresolved external/relative module"): that set
+    # is the evidence this bare name was an import attempt, and `sys` is
+    # the only module whose `argv` is not a list-valued variable read.
+    _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+    if 'argv' in _unres:
+        return True
+    if gen._locally_binds_name('argv'):
+        return False
+    _home = getattr(gen, '_imported_func_home', None) or {}
+    if 'argv' in _home:
+        return False
+    _frt = getattr(gen, 'func_return_types', None) or {}
+    if 'argv' in _frt:
+        return False
+    return True
+
+
+def _lower_sys_argv_call(gen, node) -> tuple[str, str]:
+    """`argv()` -> the process argument list, the `sys.argv` read arm's
+    exact shape (see `_is_sys_argv_call`)."""
+    _t = gen._new_temp('MojoList *')
+    gen._rt_into(_t, 'mojo_get_argv', [])
+    _elem_put(gen, _t, 'char *')
+    return 'MojoList *', _t
+
+
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
@@ -6990,6 +7113,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _gt_fn = _gettext_fn_for_bare(gen, node)
     if _gt_fn:
         return _lower_gettext_call(gen, node, _gt_fn)
+    # `argv()` / `sys.argv()`: the Mojo callable spelling of the process
+    # arguments. Before this it bound to the weak "argv: unavailable in
+    # compiled mode" stub returning 0 (measured on the exact shape
+    # Modular's `sanitize_address_inlined.mojo` uses,
+    # `argv()[0].byte_length()`).
+    if _is_sys_argv_call(gen, node):
+        return _lower_sys_argv_call(gen, node)
     _c = _try_lower_constrained(gen, node)
     if _c:
         return _c
@@ -15462,6 +15592,26 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         # as positional argument 0 (`f(**{"a": 1.5, "b": 2})` against
         # `def f(a: float, b: int)` bound `a` to the dict pointer's bits).
         return arg_pairs
+    if not _has_star and _has_dstar:
+        # A DECLINED pure-`**` call to a callee that itself declares
+        # `**kwargs` is NOT a by-name fill either: the `MojoDict *` kwargs
+        # slot is a sink for the whole spread dict, not a fixed slot named
+        # by its parameter. Letting the fill below run read the slot's own
+        # name ("kwargs") out of the spread dict, missed, and bound the
+        # typed-zero NULL dict (`describe(**extra)` against
+        # `def describe(**kwargs)` printed len(kwargs) == 0, funcs/26 --
+        # the shape d50b295e2 admitted here by lifting the no-star return
+        # for the fixed-arity case above). Return the source pairs
+        # untouched, as before that change: the caller's kwargs packing
+        # binds the dict whole into the kwargs slot. The by-name fill
+        # below is only for a callee with NO kwargs slot (fixed arity),
+        # which is the shape that change was fixing. `_func_kwargs_slot`
+        # is the record (the `_bind_star_callee_spread` lookup above).
+        _kwslot_decl = gen._func_kwargs_slot.get(fname)
+        if _kwslot_decl is None:
+            _kwslot_decl = gen._func_kwargs_slot.get(fname_raw, -1)
+        if _kwslot_decl >= 0:
+            return arg_pairs
     # Pack every argument in source order into one list. A spread contributes
     # its elements, whose own kinds `mojo_args_extend_word` preserves by
     # appending each `mojo_box_word` (a str/None/bool element stays tagged);

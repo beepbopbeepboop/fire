@@ -10,7 +10,6 @@ bits (or a padded `0`), and the written `True` was lost. CPython binds
 Expected stdout is CPython's, checked 2026-12-10.
 """
 
-import subprocess
 import sys
 from pathlib import Path
 

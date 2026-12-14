@@ -8,7 +8,6 @@ evaluated from its body and reported as an ordinary violated constraint with the
 predicate spelled `pred(x)`. Expected text captured from `tools/mojo build -I`
 (DIAGNOSTICS_formatting_modular part 1, groups E/F)."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402

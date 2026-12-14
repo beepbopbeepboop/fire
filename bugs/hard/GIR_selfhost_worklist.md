@@ -112,7 +112,7 @@ form here, since scratch is not a bug queue.
 - Untyped `acc`/`items` (funcs/32, params/21) → part 9 family, live in `bugs/hard/` (part9,
   part9-part3; part9-part2 parked in `bugs/xhard/`); proving tests
   `test_gir_selfhost_worklist_part9.py`, `test_gir_selfhost_worklist_part9_first_negative.py`.
-- mojoc cwd segfault → part 10, parked in `bugs/xhard/`.
+- mojoc cwd segfault → part 10, live in `bugs/hard/`.
 
 ### Remaining programmes recorded only in this file (the reason it stays)
 
