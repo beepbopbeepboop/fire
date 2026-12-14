@@ -476,6 +476,84 @@ def test_interpreter_typed_alloc_spellings():
             raise AssertionError(f"lengthless/multi-elem alloc did not refuse: {src!r}")
 
 
+# --- Interpreter half of the `dealloc(ThinAllocation(...))` spelling (round 5) --
+# The freeing half of the typed-`alloc` token above: the compiled backend's
+# `_lower_dealloc_thin_allocation` (mojo/backend_gimple/emit_calls.py) frees
+# `p` for exactly this shape. Before: the interpreter refused at the callee
+# (`error: use of unknown declaration 'dealloc'`, exit 1), so a program that
+# allocates with the typed spelling and frees it the Modular way could not
+# run interpreted at all. Freeing here is `_MojoPointer.free()` -- a no-op,
+# Python's GC owns the buffer -- so the observable contract is that the call
+# is accepted (pointer evaluated, layout argument never evaluated) and the
+# program continues.
+INTERP_DEALLOC_THIN_PROBE = '''def main():
+    var p = alloc[Int]({length = 2}).unsafe_leak()
+    p[0] = 40
+    p[1] = 2
+    print(p[0] + p[1])
+    dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(Layout[Int](length=2)))
+    print(42)
+'''
+INTERP_DEALLOC_NO_LAYOUT_ARG_PROBE = '''def main():
+    var p = UnsafePointer[Int].alloc(2)
+    p[1] = 7
+    print(p[1])
+    dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout())
+    print(42)
+'''
+INTERP_DEALLOC_USER_SHADOW_PROBE = '''def dealloc(x):
+    return 99
+
+def main():
+    var p = UnsafePointer[Int].alloc(1)
+    print(dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(Layout[Int](length=1))))
+'''
+INTERP_DEALLOC_POSITIONAL_PROBE = '''def main():
+    var p = UnsafePointer[Int].alloc(1)
+    dealloc(ThinAllocation(p).unsafe_with_layout(Layout[Int](length=1)))
+    print(42)
+'''
+INTERP_DEALLOC_NON_POINTER_PROBE = '''def main():
+    dealloc(ThinAllocation(unsafe_owned_ptr=42).unsafe_with_layout(Layout[Int](length=1)))
+    print(42)
+'''
+
+
+def test_interpreter_dealloc_thin_allocation_spelling():
+    """The `dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(...))`
+    spelling the compiled backend lowers must run interpreted: over a typed-
+    `alloc` leak (sum 42, then continuation after the free) and over an
+    `UnsafePointer[Int].alloc` block, with and without a layout argument
+    (the compiled arm ignores that argument; evaluating `Layout[Int](...)`
+    here would lose it). Controls: a user `def dealloc` keeps the generic
+    dispatch (the inner `ThinAllocation` name then refuses, never a silent
+    free through the user's function), the positional-`ThinAllocation(p)`
+    spelling is not intercepted (NameError on `dealloc`, no guessed
+    shape), and a non-pointer `unsafe_owned_ptr` refuses with TypeError."""
+    out = _run_interp(INTERP_DEALLOC_THIN_PROBE)
+    assert out == "42\n42\n", repr(out)
+    out = _run_interp(INTERP_DEALLOC_NO_LAYOUT_ARG_PROBE)
+    assert out == "7\n42\n", repr(out)
+    try:
+        _run_interp(INTERP_DEALLOC_USER_SHADOW_PROBE)
+    except NameError as e:
+        assert 'ThinAllocation' in str(e), str(e)
+    else:
+        raise AssertionError("user-def dealloc shape was intercepted")
+    try:
+        _run_interp(INTERP_DEALLOC_POSITIONAL_PROBE)
+    except NameError as e:
+        assert 'dealloc' in str(e), str(e)
+    else:
+        raise AssertionError("positional ThinAllocation shape did not refuse")
+    try:
+        _run_interp(INTERP_DEALLOC_NON_POINTER_PROBE)
+    except TypeError as e:
+        assert 'unsafe_owned_ptr must be a pointer' in str(e), str(e)
+    else:
+        raise AssertionError("non-pointer unsafe_owned_ptr did not refuse")
+
+
 def check_plain_o3(tmp, src):
     out = os.path.join(tmp, 'probe_plain_o3')
     b = build(src, out, ['-O3'])
@@ -491,6 +569,7 @@ def main():
     test_every_run_is_cpu_bounded()
     test_interpreter_argv_spellings()
     test_interpreter_typed_alloc_spellings()
+    test_interpreter_dealloc_thin_allocation_spelling()
     try:
         require_clang()
     except Skip as e:
