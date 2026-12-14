@@ -5,6 +5,7 @@ hash(l) must lower through the struct's __hash__ (hasher protocol) so
 equal linked lists produce equal hashes and the program links.
 """
 import os
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -684,21 +684,17 @@ units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
 word row from the header scan; the exported/reachable rows are read from
 the built dylib, as before.
 
-Re-measured 2026-12-13, for the `gate-rthdrscan`/`gate-formal-doc-truth`
-census repair (one drift episode, two jobs):
+Re-measured 2026-12-13, for the `gate-formal-doc-truth` census repair:
 **599 / 520 / 444** (identically on both architectures, per
 `test_formal_runtime_link.py`'s report lines). The header census grew
-584 -> 599 word-shaped (21 declarations added to `fire_runtime.h`, none
-removed -- fifteen in the core runtime, five of them taking a `void *`
-parameter (`mojo_register_module_global`, `mojo_register_struct_alloc`,
-`mojo_struct_set_data_field`, `mojo_dc_construct_words` and
-`mojo_register_dc_construct`); see the 1080 -> 1101 rung in
-`test_runtime_header_scan.py`); the export table carries 520 of them; and
-76 take a `void *` PARAMETER the frame cannot obtain, which leaves 444
-reachable. The unexported gap is unchanged at 79: the same six optional
-units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
-word row from the header scan; the exported/reachable rows are read from
-the built dylib, as before.
+584 → 599 word-shaped (21 declarations added to `fire_runtime.h`, none
+removed — see the 1080 → 1101 rung in `test_runtime_header_scan.py`); the
+export table carries 520 of them; and 76 take a `void *` PARAMETER the
+frame cannot obtain, which leaves 444 reachable. The unexported gap is
+unchanged at 79: the same six optional units' 67 plus the twelve
+word-shaped `mojo_python_*`. `--fix` wrote the word row from the header
+scan; the exported/reachable rows are read from the built dylib, as before.
+
 *Removes:* `gimple_runtime_refusal`'s over-broad claim. No proof content yet —
 and that last clause is the honest boundary: a call that *builds, links and
 runs* is not a call a *proof* can yet follow, which is phase 3.
