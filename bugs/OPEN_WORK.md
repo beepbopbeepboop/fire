@@ -64,7 +64,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` | `a20-formal-elf-runtime-not-built-part4` | FORMAL ELF: a literal-returning word-shaped helper ELF image runs and exits with the interpreter's value (Linux runner) |
-| `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part2.md` | `bug-formal-elf-runtime-not-built-part4-p-8` | FORMAL ELF: fix exec refusal of the computed-case image at the segment table (Linux x86_64 runner) |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part2.md` | `bug-formal-elf-runtime-not-built-part4-p-8` | FORMAL ELF: fix exec refusal of the computed-case image at the segment table (Linux x86_64 runner) |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
 
 ### `formal/lean` — 14 documents, 6 claimed
