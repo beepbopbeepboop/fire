@@ -37,6 +37,47 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-10 23:15:57: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 340 behind it; task started 2026-12-10 22:46:37)
   Branch: work/bug-mid-formal-x86-endtoend-memory-ceili-6
   Conflicting files: see `git merge master`
+- 2026-12-13 (resume, branch `work/a20n74-land-mid-formal-x86-endtoend-m`,
+  base master `5df4a257a`): doc moved `bugs/xhard/` -> `bugs/hard/`
+  (`95561a13f`). The subject work is already on master, so no code is
+  re-landed here: `0106cfa79` is a master ancestor (via stack merge
+  `09a274305`), `_step_simp` is in `formal/x86_64_endtoend_test.py`, and
+  the pins were later superseded (`4054a59d8`: `wide_expr` 408831 chars /
+  194 `x86_eff_addr`; `list_literal_index` 308162). Observed and left for
+  the integrator: the `tools/suite.py` comment above
+  `formal-x86-cost-baseline` still says 423108 / `expect=`-marked, but the
+  registration carries no marker.
+  - **Verified PASS:** `formal-x86-cost-baseline` under memslot 8
+    (`tools/suite.py --no-cache -j1 formal-x86-cost-baseline`): 2 tests OK
+    in 8.313 s, peak 0.3 GB, suite tally 1 passed. Suite reported PEAK
+    DRIFT for this job (registered 0.10 GB); `--apply-peaks` is the
+    integrator's, not done here.
+  - **NOT verified:** `suite-self-test` is `disabled=` on master
+    (`bugs/gate-suite-self-test.md` owns that switch). Its driver
+    `test_suite.py` run directly under memslot 8 `--minutes 60` was killed
+    by memcap at 60 min (peak 0.4 GB) with no verdict: its internal
+    memslot fixtures waited on the 120 GB system cap while the machine sat
+    at 112-117 GB used. The doc-refs ratchet therefore also did not run
+    this session. Tree-wide `rg` for this doc's stem: zero citations; no
+    `bugs/OPEN_WORK.md` row for this doc.
+  - **Unchanged, integrator-owned:** `wide_expr` peak record is still the
+    stale 7987 MB (2026-12-10, no `text_sha256`), still no
+    `PROOF_MEMORY_MB` entry; the NOT-READY part3 siblings own that entry.
+    No stdlib run owed (no compiled-path files touched).
+  - **Integrator sequence (exact):** (1) on a machine with system used
+    comfortably under the 120 GB cap (avail >= 24 GB for an 8 GB sneak):
+    `python3 tools/memslot.py --gb 8 --minutes 240 --label <label> --
+    python3 test_suite.py` and separately `-- python3
+    tools/dangling_doc_refs.py --ratchet` (expect zero-NEW vs baseline
+    `9da855206`; walker prunes xhard per `40f5fc509`). (2) If both pass:
+    `git rm bugs/hard/LAND-mid-formal-x86-endtoend-memory-ceili-6.md` in
+    the landing commit (no citations, no OPEN_WORK regen), optionally
+    `--apply-peaks build/suite.log` for the drift above. (3) Alone, as a
+    separate integrator run:
+    `python3 tools/memslot.py --gb 8 --minutes 150 --label wide-expr-split
+    -- python3 tools/measure_proof_peaks.py wide_expr`; the resulting
+    `PROOF_MEMORY_MB` fit/gap entry belongs to the part3 sibling docs,
+    not to this LAND doc.
 
 ## PARKED 2026-12-13 (owner park directive; cold-resume state)
 
