@@ -24,6 +24,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13_warnings
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p14_inherited
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p15_client
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p16_int_default
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1423,16 +1424,19 @@ def test_p14_inherited_method_calls_bind_to_defining_struct():
 # `_wm._filters_version += 1`). The accessor now delegates: functions by
 # symbol address, classes by tag, variables through the cross-unit
 # module-global registry (live cell, width-aware). Measured run-side
-# limits this pin records honestly: the direct extern call reaches the
-# definer and dies in ITS `isinstance(lineno, int)` check on the plain
-# 0 word (the runtime answers word-0-is-None first -- the proven-int
-# parameter locus, sequenced in the bug docs, not this slice), and the
-# filters list reads empty because `_py_warnings`' internal `_wm.*`
-# calls are compile-time scalar stubs (the module-handle typing locus).
-# What this pin proves is resolution + delegation: the call REACHES the
-# definer (a TypeError from its own validation, not "module not
-# compiled"), the handle answers the re-exported names, and a write
-# through the handle lands in the definer's cell.
+# limit this pin records honestly: the filters list reads empty because
+# `_py_warnings`' internal `_wm.*` calls are compile-time scalar stubs
+# (the module-handle typing locus, sequenced in the bug docs). The
+# definer's `isinstance(lineno, int)` locus landed in the next slice
+# (a20n386): `lineno=0` kind-tested by `isinstance` is now a tagged-word
+# parameter (`param_default_int_tested_names`), the client pads the
+# omitted default as a kind-'v' box (`mojo_box_int_value`), and the
+# direct call PASSES the definer's validation (`no-raise` below) while
+# an explicit wrong-kind argument still raises its TypeError. What this
+# pin proves is resolution + delegation + that validation: the call
+# REACHES the definer and its own checks decide, the handle answers the
+# re-exported names, and a write through the handle lands in the
+# definer's cell.
 def test_p15_client_warnings_calls_resolve_and_handle_delegates():
     warnings_path = b._cpython_lib_module_path('warnings')
     if not warnings_path:
@@ -1454,6 +1458,29 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
     assert '_py_warnings_simplefilter' in c and 'extern' in c, (
         'client C has no extern for the re-exported simplefilter:\n'
         + '\n'.join(l for l in c.splitlines() if 'simplefilter' in l)[:2000])
+    assert 'mojo_box_int_value' in c, (
+        'client C pads the omitted lineno=0 default as the bare word, '
+        'which the definer\'s isinstance(lineno, int) reads as None:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'simplefilter' in l or 'box_int' in l)[:2000])
+    # The bare from-import spelling registers its rows early (link imports)
+    # and the recording pass's reset wipes them; the re-apply sweep in
+    # `_gmh_record_param_box_names` restores box/kind/defaults rows and the
+    # `_func_param_names` slot alignment. Measured before the sweep: the
+    # bare call padded the bare 0 and died in the definer like the
+    # module-qualified one used to.
+    bare_src = (
+        "from warnings import simplefilter\n"
+        "\n"
+        "def main():\n"
+        "    simplefilter('ignore')\n"
+    )
+    bare_c = b.compile_module_to_c(bare_src, os.path.join(HERE, '_p15_probe.py'),
+                                   '_p15_probe', linkable=False)
+    assert 'mojo_box_int_value' in bare_c, (
+        'bare from-import client C does not kind-box the lineno pad:\n'
+        + '\n'.join(l for l in bare_c.splitlines()
+                    if 'simplefilter' in l or 'box_int' in l)[:2000])
     # Compile shape, definer side: the warnings handle delegates its
     # from-imported names (function address / cell registry), beside its
     # own four globals.
@@ -1488,6 +1515,21 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         "        print('no-raise')\n"
         "    except TypeError:\n"
         "        print('caught-typeerror')\n"
+        "    try:\n"
+        "        warnings.simplefilter('ignore', lineno=0)\n"
+        "        print('explicit-zero-no-raise')\n"
+        "    except TypeError:\n"
+        "        print('explicit-zero-caught-typeerror')\n"
+        "    try:\n"
+        "        warnings.simplefilter('ignore', lineno='x')\n"
+        "        print('str-no-raise')\n"
+        "    except TypeError:\n"
+        "        print('str-caught-typeerror')\n"
+        "    try:\n"
+        "        warnings.simplefilter('ignore', lineno=-3)\n"
+        "        print('neg-no-raise')\n"
+        "    except ValueError:\n"
+        "        print('neg-caught-valueerror')\n"
         "    w = sys.modules['warnings']\n"
         "    print(w.defaultaction)\n"
         "    print(len(w.filters))\n"
@@ -1517,8 +1559,69 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p15 client run failed:\n' + r.stdout
         assert r.stdout.strip().splitlines() == [
-            'caught-typeerror', 'default', '0', '1', '41', '41',
+            'no-raise', 'explicit-zero-no-raise', 'str-caught-typeerror',
+            'neg-caught-valueerror', 'default', '0', '1', '41', '41',
             'handle-no-raise', 'done'], r.stdout
+
+
+# part 16 (a20n386, the general shape under p15's warnings locus): an
+# UNANNOTATED parameter with an integer-literal default that its body
+# validates with `isinstance(p, int)` and otherwise reads as a VALUE
+# (`p < 0`, `p + 1` -- so it is not a kind-only parameter and none of the
+# kind-only machinery tagged it). Measured before the fix: `chk()` died
+# in its own validation -- the omitted pad and an explicit `chk(0)` are
+# the bare word 0, which `mojo_isinstance_p` answers as None (the bare 0
+# of an absent optional). The parameter is now a tagged-word parameter:
+# integer arguments and the omitted pad arrive as kind-'v' boxes, value
+# reads unbox, and a wrong-kind argument still arrives boxed by its own
+# kind so the validation still raises, as CPython does. Expected output
+# is CPython's, verified against the interpreter on the same source.
+def test_p16_int_default_isinstance_param_is_kind_boxed():
+    import subprocess
+    import tempfile
+    src = (
+        "def chk(x=0):\n"
+        "    if not isinstance(x, int):\n"
+        "        raise TypeError('must be int')\n"
+        "    if x < 0:\n"
+        "        raise ValueError('neg')\n"
+        "    return x + 1\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    print(chk())\n"
+        "    print(chk(0))\n"
+        "    print(chk(5))\n"
+        "    try:\n"
+        "        print(chk('s'))\n"
+        "    except TypeError:\n"
+        "        print('str-typeerror')\n"
+        "    try:\n"
+        "        print(chk(None))\n"
+        "    except TypeError:\n"
+        "        print('none-typeerror')\n"
+        "    try:\n"
+        "        print(chk(-3))\n"
+        "    except ValueError:\n"
+        "        print('neg-valueerror')\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p16_') as wd:
+        src_path = os.path.join(wd, 'main.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(src)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'p16 build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p16 run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            '1', '1', '6', 'str-typeerror', 'none-typeerror',
+            'neg-valueerror'], r.stdout
 
 
 if __name__ == '__main__':

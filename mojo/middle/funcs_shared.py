@@ -1559,6 +1559,41 @@ def register_imported_symbol(gen, name: str, info: dict,
                 (' '.join(cp.split()[:-1]) if len(cp.split()) > 1 else cp)
                 for cp in (_c_params or [])
             ]
+    # The int-default kind-tested parameters (`lineno=0` validated by
+    # `isinstance(lineno, int)` in the definer): the definer's TU holds such
+    # a parameter as the tagged word, so THIS TU's call -- bare from-import
+    # name and module-qualified C symbol alike, both of which register
+    # through here -- must box an integer argument and the omitted
+    # default's pad as a kind-'v' box, or the bare 0 word reaches the
+    # definer's own kind test as None and its validation rejects its own
+    # default. Recorded under the name (or symbol) the call is emitted
+    # with; without these rows `_box_param_call_args` sees an ordinary
+    # callee. Scoped to this one evidence class off the definer's parsed
+    # FunctionDef (`fn_node`, when the export scan carried one); the
+    # definer's other tagged parameters keep their existing cross-TU
+    # answers. Local import: infra_infer reads this module at its use sites.
+    _fn_node = _info.get('fn_node')
+    if _fn_node is not None and _info.get('kind') != 'global_var':
+        try:
+            import mojo.middle.infra_infer as _ginf
+            _int_tested = _ginf.param_default_int_tested_names(
+                gen, _fn_node, _sk)
+        except Exception:
+            _int_tested = set()
+        if _int_tested:
+            for _tbl_name in ('_param_box_names', '_param_kind_names'):
+                _tbl = getattr(gen, _tbl_name, None)
+                if _tbl is not None:
+                    _as_dict(_tbl).setdefault(_sk, set()).update(_int_tested)
+            _dbt = getattr(gen, '_param_box_defaults', None)
+            if _dbt is not None:
+                _as_dict(_dbt).setdefault(_sk, {}).update(
+                    _ginf.param_tagged_defaults(_fn_node, _int_tested))
+            # The `_func_param_names` slot alignment for an imported bare
+            # name is recorded by module_gen's `_gmh_record_param_box_names`
+            # sweep (this registration can run before that table exists on
+            # this gen); the module-qualified symbol's row is written by
+            # `register_module_member_value` below.
 
 
 def register_module_member_function(gen, module_name: str, member_name: str,
