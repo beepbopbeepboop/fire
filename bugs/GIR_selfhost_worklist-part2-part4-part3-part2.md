@@ -81,7 +81,7 @@ Measured fresh on this tree today:
   tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` under an 8 GB
   memslot: `1 programs: OK 1`, peak 0.3 GB, exit 0.
 - Blocker check first, per instructions: on master at measurement time
-  (`7128b505c`) `bugs/CODEGEN_selfhost_build_gcc_failures.md` is unchanged
+  (`7128b505c`) `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` is unchanged
   (no fix landed, no Status superseding it); the a20n196 lane still owns it.
   Two other gb30 builds (including the blocker owner's) were already running
   on this machine during this round.
@@ -99,10 +99,10 @@ same first error of the tracked family:
 
 No second attempt was made: a further gb30 build would have been a second
 build this round and a third simultaneous 30 GB reservation. This is the
-fleet-wide blocker in `bugs/CODEGEN_selfhost_build_gcc_failures.md`; do not
+fleet-wide blocker in `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`; do not
 re-bisect it here and never substitute a sibling/CAS binary.
 
-Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` lands its
 fix, build once under a gb30 memslot (no nested memcap), then require
 `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
 to exit 0 with all 28 probe verdicts `identical` and rc=0; only then delete
@@ -127,7 +127,7 @@ Measured fresh on this tree today:
   tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` under an 8 GB
   memslot: `1 programs: OK 1`, peak 0.2 GB, exit 0.
 - Blocker check first, per instructions: on this tree
-  `bugs/CODEGEN_selfhost_build_gcc_failures.md` latest Status is the
+  `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` latest Status is the
   a20n221 round-2 entry (base `3a5761940`, an ancestor): locus (1) 5696
   verified fixed upstream, remaining loci named as (1) emit_nvidia `_f8_*`
   base-class resolution, (2) the `(void *)value` double conversion in
@@ -158,9 +158,9 @@ These are exactly the a20n221 remaining families (emit_nvidia `_f8_*`,
 myinterpreter void* conversion, link_inline cpp contextlib Awaiter — now
 at cpp line 376, was 374 in round 2); the 5696 / expected-expression
 families do not reappear. They belong to
-`CODEGEN_selfhost_build_gcc_failures`; do not re-bisect them here.
+`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`; do not re-bisect them here.
 
-Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` lands its
 fix, build once under a gb30 memslot (no nested memcap), then require
 `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
 to exit 0 with all 28 probe verdicts `identical` and rc=0; only then delete

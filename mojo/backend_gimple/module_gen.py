@@ -11139,6 +11139,14 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                                     or (existing_ft == s.name + ' *'
                                         and ft != existing_ft
                                         and not _annotated_self))
+                    # An explicitly annotated field (class-body VarDecl, or a
+                    # `self.f: ann = v` assign recorded above) is pinned: an
+                    # `int64_t` annotation must not be overridden to a pointer
+                    # by another method's weaker evidence (the ClosureLoader
+                    # `self.gen: object` shape -- the typedef then disagreed
+                    # with the defining gen's `int64_t` parameter).
+                    if (s.name + '.' + fn) in self._field_annotations:
+                        can_override = False
                     if fn not in self.struct_field_types[s.name] or can_override:
                         self.struct_field_types[s.name][fn] = ft
                         if fn not in already:
@@ -17407,7 +17415,8 @@ def _gmp_apply_xmod_ctor_field_hints(self) -> None:
             if _xf_hfield not in self.struct_field_types[_xf_hstruct]:
                 continue
             _xf_cur = self.struct_field_types[_xf_hstruct].get(_xf_hfield)
-            if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_cur):
+            if (gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_cur)
+                    and (_xf_hstruct + '.' + _xf_hfield) not in self._field_annotations):
                 self.struct_field_types[_xf_hstruct][_xf_hfield] = _xf_ct
 
 
@@ -26362,7 +26371,14 @@ def gen_module_impl(self, stmts: list):
                     v = node.value
                     if isinstance(v, IdentExpr) and v.name == pname:
                         _fld_types = self.struct_field_types.setdefault(_csn, {})
-                        if gimple_ctypes.TypeLattice.is_int_word_or_none(_fld_types.get(tgt.member)):
+                        # An annotated field stays annotated (see the
+                        # can_override pin in `_gmp_register_struct_fields`):
+                        # call-site evidence retyping `self.gen: object` to
+                        # `GimpleGen *` here, in the importer's gen only, is
+                        # what split the typedef from the defining gen's
+                        # `int64_t` parameter in the self-host build.
+                        if (gimple_ctypes.TypeLattice.is_int_word_or_none(_fld_types.get(tgt.member))
+                                and (_csn + '.' + _as_str(tgt.member)) not in self._field_annotations):
                             _fld_types[tgt.member] = _resolved_type
 
         # The CALLER-side twin of the same fixpoint: a free function's

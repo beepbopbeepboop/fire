@@ -79,7 +79,7 @@ A worker does not run that build (it exceeds the light-worker memory rule).
   `mojo_selfhost` produced, so neither the ladder binary half nor the
   `chain` acceptance check was run (no sibling/CAS binary used). First gcc
   errors verbatim (paths made relative), the known fleet family tracked by
-  `CODEGEN_selfhost_build_gcc_failures` (claim a20n196): `fire_compiler.py:10841`,
+  `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (claim a20n196): `fire_compiler.py:10841`,
   `:10843`, `:10967`, `:11104` `expected expression before '(' token`,
   `fire_compiler.py:11241` `invalid argument to gimple call`,
   `gimple_codegen.py:5696` `expected expression before '-' token`,
@@ -101,7 +101,7 @@ A worker does not run that build (it exceeds the light-worker memory rule).
   `work/a20n232-gir-selfhost-worklist-part9-pa`, base `5b84861ce`):
   reference halves re-verified fresh at base; the binary half is still
   blocked by the fleet-wide gcc-red self-host build. Blocker doc checked:
-  the latest in-tree Status of `CODEGEN_selfhost_build_gcc_failures` is the
+  the latest in-tree Status of `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` is the
   a20n196 partial fix (landed `c3dae5a5d`, code `e4a496d8e`: the padded
   bool-default expected-expression family fixed; its named remaining loci
   were the `gimple_codegen.py:5696` wrapper-default site, the
@@ -130,7 +130,7 @@ A worker does not run that build (it exceeds the light-worker memory rule).
   `:9288:1`, `:11983:1` `error: invalid types in conversion to integer`.
   No compiled-path code changed this round. Remaining unchanged: a gcc-green
   self-hosted build from this tree is still owed fleet-wide (tracked by
-  `CODEGEN_selfhost_build_gcc_failures`); then
+  `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`); then
   `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_part2_ladder`
   expecting both halves green, the `chain digits:acc flatten:acc flatten:items sum_to:acc`
   check identical, and the Acceptance `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`

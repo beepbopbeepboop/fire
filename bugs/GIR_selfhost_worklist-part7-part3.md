@@ -140,13 +140,13 @@ probes (funcs/26+41, 42, 43) could run and none is `identical`. First gcc diagno
     fire_compiler.py:11104:32: error: expected expression before '(' token
     fire_compiler.py:11241:1: error: invalid argument to gimple call
 
-followed by the same families as `bugs/CODEGEN_selfhost_build_gcc_failures.md` (27 distinct
+followed by the same families as `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (27 distinct
 `(file, line, message)` sites in this build: the `return self.<method>(...)` '(' / gimple-call
 sites in `fire_compiler.py`/`myinterpreter.py`, `gimple_codegen.py:5696-5697`, and the missing
 `_clscell_*` members in `myinterpreter.py`). This is the tracked fleet-wide blocker owned by
 the a20n196 lane; do not re-bisect it here and never substitute a sibling/CAS binary.
 
-Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its fix, build once
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` lands its fix, build once
 under a gb30 memslot (no nested memcap), then require `identical` from
 `test_gir_selfhost_worklist_part7.py` (26+41), `test_gir_selfhost_worklist_part7_part2.py`
 (42) and `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute the exact
