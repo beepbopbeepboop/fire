@@ -34,7 +34,7 @@ itself is seconds once the binary exists.
 - If `probe` still reports `DIFFERENT` after part 1 passes, read the diff lines before changing
   anything. The chain is the first place to look, and the parameter steps are not the suspects.
 - The parent `test_gir_selfhost_worklist_part9.py` covers `params/21` too. It stays until
-  `bugs/GIR_selfhost_worklist-part9-part3.md` also lands.
+  `bugs/hard/GIR_selfhost_worklist-part9-part3.md` also lands.
 
 ## Status
 
