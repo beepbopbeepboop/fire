@@ -220,4 +220,66 @@ that is fresh by `ran_at` alone does not count: the test compares `text_sha256`.
   only at >= 160 minutes if fleet accounting requires one), its
   harness-written record, and the `peak - 6554` MB note. Doc
   stays open.
+- 2026-12-14 (branch `work/a20n343-formal-x86-endtoend-memory-cei`,
+  base `b56e702f0`, master `44d42886e` at measurement): PLANNING
+  round 3, blocked on the integrator measurement. No Lean peak run
+  was started here, no record was hand-written, and no memclass,
+  ceiling, or emitter change was made. This entry adds only the
+  new facts below; the a20n214 integrator sequence and the a20n285
+  fit reading stand unchanged, and this entry supersedes their
+  ancestor lists and census counts where they conflict.
+- Ancestor check vs master `44d42886e` (`git merge-base
+  --is-ancestor <h> master`): every prior pin for this locus is
+  still an ancestor (`253aeeff2`, `554be63ef`, `b3b57e5f4`,
+  `925df4669`, `e9c9f0b47`/`0106cfa79`, `4054a59d8`, `110db3d1a`,
+  `7af3f6cf1`, `a9c685882`, `862df32bf`, prerequisites (a)
+  `b6c731d79`/`c0420eb41` and (b) `0caa3bc10`/`4d524a8d6`,
+  `fe31d846e`, `b40809b22`, and round-2 base `6de773074`);
+  `cd50c5232`, `ed7ef41d2`, `9b992f100` and `6cb88fc19` are still
+  not ancestors and still not relied on. Branch base `b56e702f0`
+  is an ancestor of master (master is that base plus `44d42886e`).
+  New since round 2: 154 commits in `6de773074..master`, but the
+  diff over this locus (`formal/proof_memory_peaks.json`,
+  `formal/lean.py`, `formal/x86_64_endtoend_test.py`, the three
+  named test files, `tools/measure_proof_peaks.py`) is empty; the
+  only locus-adjacent churn is `tools/suite.py`, six unrelated
+  `disabled=` removals (modcache, itcursor, pydiff-ratchet,
+  globcompiled, coro-nested-capture, module-globals-compiled),
+  none touching the `formal-x86-endtoend` row.
+- Freeze target unchanged at the new base: the `wide_expr` text
+  through the harness's own `_generate` is still 408831 chars,
+  sha256 `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk`, 1736 `all_goals sorry`. The committed record is
+  still the stale one (7987 MB, returncode 1, wall 5641.98 s,
+  `ran_at` 2026-12-10T11:57:13+00:00, no `text_sha256`);
+  `entry_ceiling_mb(rec)` is `None` and `wide_expr` is absent from
+  `PROOF_MEMORY_MB`, correctly for this part.
+- Named test verdicts re-measured 2026-12-14 at base `b56e702f0`,
+  each under `tools/memslot.py --gb 8`:
+  `test_formal_lean_proof_memory_ceiling.py`: 26 ran, 7 failures --
+  the identical set to round 2 (`test_wide_expr_record_is_fresh`,
+  `test_wide_expr_ceiling_matches_policy`, `test_bigbody_record_is_fresh`,
+  `test_list_literal_index_record_is_fresh`,
+  `test_wide_recv_record_is_fresh`, and both stems of
+  `test_over8gb_root_both_stems_elaborate_and_fit`). Cost pins
+  (`test_formal_x86_endtoend_hval_cost_baseline.py`): 2/2 OK.
+  Corpus-memory pins
+  (`test_formal_x86_64_endtoend_memory_ceiling.py`): 13/13 OK.
+  Targeted `test_suite.py` memclass checks (every compiler job
+  capped, reservation before start, exclusive reserves its class,
+  class covers measured peak and last-run peak, over-provisioning,
+  `--apply-peaks` trusts only PASSED >=2 s runs, debt-line reasons):
+  64 pass, 0 fail. `python3 tools/suite.py --list` exits 0 and
+  still shows `formal-x86-endtoend` at 6.10 GB measured ->
+  `module` (24 GB, 3.9x) with 0 over-provisioned jobs: no re-class
+  made (no MEASURED peak from a PASSED >=2 s run was taken here,
+  and a per-proof peak never backs a memclass). A `ps` walk showed
+  no `measure_proof_peaks`/`wide_expr` run in flight.
+  `python3 tools/dangling_doc_refs.py --ratchet` exits 0 before
+  this entry (no new citations).
+- NOT DONE (unchanged): the integrator-alone bare-harness run
+  `python3 tools/measure_proof_peaks.py wide_expr` (outer wrap
+  only at >= 160 minutes if fleet accounting requires one), its
+  harness-written record, and the `peak - 6554` MB note. Doc
+  stays open.
 - CONTROL-STATUS: PARTIAL
