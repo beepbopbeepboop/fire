@@ -419,3 +419,36 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   `conflict_handler=''` locus on its own doc. Done-when unchanged:
   full run-side p13, then delete this doc and the LAND doc together
   with the ratchet.
+- 2026-12-14 (lane a20n396-land-codegen-stdlib-dylib-typi, round 10, branch
+  `work/a20n396-land-codegen-stdlib-dylib-typi`): PARTIAL — the
+  startup-defaults locus landed; the doc stays open. Commit
+  `c5ae3d950`. Re-measured at load in a linked binary: p17's explicit
+  `_setup_defaults()` completes, but `len(w.filters)` still started
+  at 0 (`_filters_version` 1) because warnings.py's try-block
+  `from _warnings import` emitted no C — the try fake-succeeded,
+  `_warnings_defaults` read True, and the fallback was skipped.
+  `_gen_stmt_TryStmt` (`emit_stmts.py`) now lowers a direct try-body
+  from-import of a module with no resolvable home to a
+  `ModuleNotFoundError` raise in relaxed compiles, gated on an
+  ImportError-catching handler (`_absent_from_import_module` /
+  `_try_catches_import_error`), so warnings.py's own
+  `except ImportError` fallback runs `_setup_defaults()` at load.
+  Companion (`module_gen.py`): `warnings._lock` is rebound only
+  inside that try, so its own field stayed NULL once the try failed
+  (measured: load-time `_setup_defaults` died in
+  `mojo_dyn_cm_enter` on `with _wm._lock:`); the module-object
+  accessor's own arm now delegates to the home cell while the field
+  is zero (extras fallbacks, member×member variable homes),
+  answering `_py_warnings._lock` as CPython's fallback does. Load
+  state matches CPython with `_warnings` blocked: filters 5,
+  `_filters_version` 6, `defaultaction` `default`. Pins
+  `test_p19_startup_defaults_installed_at_load` (compile shape, the
+  three gates as negatives, linked load run) and p15/p17 updated to
+  load-installed defaults. Verification (memslot gb8):
+  `stdlib-syntax` exit 0; `test_gimple.py` direct 504/0; header scan
+  102/0 (no headers changed); forced dylib rebuild 0 skips; probes
+  p13/p13a/p15/p16/p17/p18/p19 and the neighbouring named tests
+  pass. Remaining, in order: dyn-call default padding through a
+  handle, and the `conflict_handler=''` locus on its own doc.
+  Done-when unchanged: full run-side p13, then delete this doc and
+  the LAND doc together with the ratchet.
