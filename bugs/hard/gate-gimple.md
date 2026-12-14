@@ -1,3 +1,5 @@
+SPLIT: gate-gimple-part1, gate-gimple-part2
+
 # Gate: gimple is red on master
 
 **Job:** `gimple`. Filed by the full gate at `6c7a854115`.
@@ -235,3 +237,31 @@ should pass; then finish Remaining 4: remove
 xhard path at its lines 30–33), run
 `python3 tools/dangling_doc_refs.py --ratchet` clean — all in the fix
 commit.
+
+## Status 2026-12-13 (replan, branch `work/fix-replan-gate-gimple`) — split into two easy parts
+
+What is left after the 2026-12-13 resume: the last red
+(`flagged_re_compile_is_not_lowered_as_the_bare_pattern`) was a stdlib-dylib
+startup death in `_colorize`, not a GIMPLE codegen defect. The successor defect
+the parent names as its blocker — compiled dataclasses not answering
+`__dataclass_fields__` — landed in a20n91 (`fbd90085e` code, `d4b552490`
+status, landed `1c1b478ff`): `_colorize` and `_warnings` toplevels now complete
+at load, and a hello-world linked against a fresh dylib loads and prints. So
+the remaining work is the closure plus the one checkpoint path this doc records
+as probe-only, decomposed as:
+
+- **gate-gimple-part1** (easy, `bugs/gate-gimple-part1.md`): run the job green,
+  remove `disabled='bugs/hard/gate-gimple.md'`, delete this doc in the same
+  commit, rewrite its citations, and leave the doc-refs ratchet no worse.
+  Pinned by `test_gimple.py` via `python3 tools/suite.py gimple` (the job is a
+  `check`-bucket member, 0.5 GB measured).
+- **gate-gimple-part2** (easy, `bugs/gate-gimple-part2.md`): pin
+  `monomorphize._instance_module_object`'s `.links` sidecar cache paths (memo
+  hit, hit-without-sidecar rebuild, failure memo) with a cheap unit test; the
+  parent records that only the miss path was exercised.
+
+Not a part: F4's self-hosted-compiled-path proof (`resolve_shared` qualified
+import of `_solver_local_adoption`) needs a built `mojoc` and is a heavy run,
+not a cheap test; it stays the integrator's step. The reference-path test
+`gen_taking_middle_helper_is_never_reached_by_a_local_import` already covers
+the source behaviour and passes.
