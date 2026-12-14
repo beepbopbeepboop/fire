@@ -6,7 +6,7 @@ the binder `_try_lower_call_with_dict_spreads` (`mojo/backend_gimple/emit_calls.
 keys ride in `_dvar` and already work. The EXPLICIT extra keywords do not: the merge loop
 (`emit_calls.py:1016-1033`) calls `gen._rt_void('mojo_dict_set_str'/…'_double'/…'_int', […])` with
 typed `(ctype, value)` PAIRS, but `_rt_void` takes VALUES (`emit_resolve.py:3037-3039`, and its
-`_rt_args` docstring at ~2985: "`args` are VALUES ... not `(ctype, value)` pairs"). The IR builder
+`_rt_args` docstring at `emit_resolve.py:2996-3009`: "`args` are VALUES ... not `(ctype, value)` pairs"). The IR builder
 then string-joins a tuple and the whole build dies.
 
 This is one arm of the binder, not its design: do not restructure the binder here, and do not touch
@@ -75,8 +75,9 @@ Cheap enough for the fast tier: six programs, ~10 s per `--jit` program (measure
   VALUES; `_emit_call`/`_call_expr` take `(ctype, value)` pairs. The two shapes already in this
   function are the model: `gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_dvar}"])` a few lines
   above the loop, and `gen._call_expr('int', 'mojo_dict_contains', [('MojoDict *', _dvar), ('char *', _key)])`
-  after it. Passing `_kwdict`, the `char *` literal and `_vv`/`_wv` as values lets `_repr_fix_args`
-  convert from the temps' declared types, which is the same last step `_emit_call` takes.
+  in the fill loop above it. Passing `_kwdict`, the `char *` literal and `_vv`/`_wv` as values lets
+  `_repr_fix_args` convert from the temps' declared types, which is the same last step `_emit_call`
+  takes.
 - `_wv` is already `int64_t` by construction (`_vv if is_word(_vt) else gen._cast('int64_t', _vv)`);
   keep that cast, and keep the `is_cstr`/`is_double` dispatch — the bug is the argument FORM, not the
   type selection.

@@ -2,7 +2,7 @@
 
 Split from `bugs/hard/GIR_selfhost_worklist-part2-part4-part1.md` (see its SPLIT line). The binder
 raises its missing-argument TypeError at the parameter it is filling
-(`emit_calls.py:993-1008`, one name, singular wording). CPython names every required parameter the
+(`emit_calls.py:989-1008`, one name, singular wording). CPython names every required parameter the
 call left out, with a plural message:
 
     f() missing 2 required positional arguments: 'a' and 'b'

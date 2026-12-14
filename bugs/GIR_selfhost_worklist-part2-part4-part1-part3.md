@@ -8,7 +8,7 @@ already bound: the fill loop skips bound slots (`if bound[_i] is None`), so
   raises CPython's UNEXPECTED-keyword TypeError — the wrong error (the name IS a parameter);
 - on a callee WITH a `**kwargs` slot the key is merged into `**kw` and the call runs silently with a
   duplicate binding (worst of the three); and
-- the interpreter's explicit-keyword join (`myinterpreter.py:11478`) overwrites the spread's key, so
+- the interpreter's explicit-keyword join (`myinterpreter.py:11480`) overwrites the spread's key, so
   `f(a=1, **{"a": 2})` prints `1` where CPython raises.
 
 CPython raises in every one of these: `f() got multiple values for argument 'a'` when the first
