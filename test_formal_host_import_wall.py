@@ -358,7 +358,7 @@ class TestTheSweepColumn(unittest.TestCase):
     def test_both_wordings_of_a_host_module_are_one_column(self):
         """The no-tier wording, and matching one of the two is a BIAS.
 
-        `formal/imports.py::unresolvable_import_error` has four arms and two of
+        `formal/imports.py::unresolvable_import_error` has three arms and two of
         them name a host module: a name a tier classifies, and a name CPython
         ships that no tier classifies. A pattern that knows only the first drops
         exactly the files that are in no tier, so the column would be silent

@@ -3239,60 +3239,6 @@ def host_module_advice(name: str) -> str:
         or HOST_MODULE_ADVICE.get(name.split(".")[0], "")
 
 
-def _skipped_import_candidate(source_path: str, module_name: str):
-    """(shown_path, skip_member, listing) for a FOUND but declined source, else None.
-
-    `resolve_module_path` walks the same candidate shapes in the same order
-    (pass 1 `.mojo`, then pass 3 `.py`, spelled before leaf) and returns None
-    when the file it found is in `tools/formal_sweep.py`'s SKIP_DIRS or
-    SKIP_FILES (`_is_skipped_path`) — the compiler's own sources, which this
-    backend deliberately does not compile. Re-asking that question here, over
-    the two roots both call sites always include (the importing file's own
-    directory and the repository root), is what lets
-    `unresolvable_import_error` tell "found, and declined on purpose" apart
-    from "no such file exists": measured on `test_regress_callable_ctype_param.py`
-    (`mojo.middle` → `mojo/middle/__init__.py`, SKIP_DIRS `middle`),
-    `test_regress_split_coro.py` (`mojo.backend_gimple`, SKIP_DIRS
-    `backend_gimple`) and the five root drivers stopped on `exec_budget`
-    (`exec_budget.py`, SKIP_FILES), all three were being refused with "no such
-    file exists" about files sitting in the tree. A candidate that is NOT
-    skipped answers None — that name resolves, so it is not this arm's to
-    describe — and a relative name answers None, because relative resolution
-    never consults the skip lists.
-    """
-    if not module_name or module_name.startswith("."):
-        return None
-    roots = []
-    if source_path:
-        roots.append(os.path.dirname(os.path.abspath(source_path)))
-    roots.append(_REPO_ROOT)
-    roots = list(dict.fromkeys(roots))
-    hits = []
-    for ext in (".mojo", ".py"):
-        hit = first_source(module_name, roots, ext)
-        if hit is None:
-            continue
-        if not _is_skipped_path(hit):
-            return None
-        hits.append(hit)
-    if not hits:
-        return None
-    cand = hits[0]
-    rel = os.path.relpath(cand, REPO)
-    parts = rel.split(os.sep)
-    member = next((p for p in parts if p in SKIP_DIRS), None)
-    if member is not None:
-        listing = "SKIP_DIRS"
-    elif os.path.basename(cand) in SKIP_FILES:
-        member = os.path.basename(cand)
-        listing = "SKIP_FILES"
-    else:
-        return None
-    shown = rel if rel != ".." and not rel.startswith(".." + os.sep) \
-        else os.path.basename(cand)
-    return shown, member, listing
-
-
 def unresolvable_import_error(source_path: str, module_name: str) -> str:
     """The one wording for "this import names nothing this backend can build".
 
@@ -3303,12 +3249,10 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
     reasons applies, so the wording cannot drift from the resolution it
     describes.
     """
-    # FOUR reasons now, not two, and the order is the order
+    # THREE reasons now, not two, and the order is the order
     # `resolve_module_path` tries them in: Mojo source (which returns, so it is
-    # never this function), then front-end-provided, then host module, then a
-    # source the resolver FOUND and declined as skipped (SKIP_DIRS/SKIP_FILES,
-    # `_skipped_import_candidate` below), then plain unresolvable. A
-    # front-end-provided name is listed for completeness
+    # never this function), then front-end-provided, then host module, then
+    # plain unresolvable. A front-end-provided name is listed for completeness
     # rather than because a caller reaches it — `imported_modules` filters those
     # out before anything asks — so that the set of answers this function can
     # give is the set `resolve_module_path` can return, and a future caller
@@ -3377,41 +3321,13 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
                 "implementing it would need an object this target does not "
                 "have — so nothing here can say whether it is reachable")
     else:
-        # A file the resolver found and declined on purpose, said apart from
-        # the plain-missing arm below because the two differ in everything a
-        # reader acts on: "no such file exists" sends them hunting for a
-        # module that is sitting in the tree (`mojo/middle/__init__.py`,
-        # `exec_budget.py`), while this one names the exclusion that refused
-        # it. Measured on the step-22 rows in
-        # `bugs/sweeps/step-22-verdicts-b.md`: `mojo.middle` and
-        # `mojo.backend_gimple` (SKIP_DIRS) and `exec_budget` (SKIP_FILES)
-        # all drew the plain sentence before this arm existed.
-        skipped = _skipped_import_candidate(source_path, module_name)
-        if skipped is not None:
-            shown, member, listing = skipped
-            if listing == "SKIP_DIRS":
-                kind = (f"a module whose file (`{shown}`) this backend "
-                        f"deliberately does not compile on this path: "
-                        f"`{member}` is in SKIP_DIRS in "
-                        f"`tools/formal_sweep.py`, its list of directories "
-                        f"that are not source to compile, so the resolver "
-                        f"declines the compiler's own sources instead of "
-                        f"compiling them")
-            else:
-                kind = (f"a module whose file (`{shown}`) this backend "
-                        f"deliberately does not compile on this path: "
-                        f"`{member}` is in SKIP_FILES in "
-                        f"`tools/formal_sweep.py`, its list of "
-                        f"compiler-infrastructure files, so the resolver "
-                        f"declines it instead of compiling it")
-        else:
-            kind = "not a stdlib or sibling module, and no such file exists"
+        kind = "not a stdlib or sibling module, and no such file exists"
     advice = host_module_advice(module_name)
     out = (f"{os.path.basename(source_path)} imports {module_name!r}, which "
            f"is {kind}")
     # The next step, when there is a measured one, as its own sentence.  It is
-    # appended rather than folded into `kind` so that `kind` stays within
-    # the reasons the resolver can produce and a caller matching on it — a
+    # appended rather than folded into `kind` so that `kind` stays the three
+    # reasons the resolver can produce and a caller matching on it — a
     # classifier, the sweep's `_FRAME_ESCAPES` family, a test — keeps seeing
     # the one string it was written against.
     return f"{out}; {advice}" if advice else out

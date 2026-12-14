@@ -40,13 +40,6 @@ Cases:
     `fire.py build` (the link step is what the capture fix restores;
     generation alone passed with an undeclared `Deco *` in the TU).
 
-Continuation round 6 (2026-12-13, a20n99 resume) cases, same file:
-the capture-free variadic nested closure's cpp-backend value now
-wraps as a MojoVarargFn (generation pin + build/run pin; capturing
-variadic under cpp pinned too), and capturing nested defs read as
-values from coroutine bodies stay loudly build-refused on both
-backends (eligibility boundary, measured).
-
 Continuation round 5 (2026-12-13) cases, same file: param-callee
 under the default MIXED backend (was a loud build failure); capturing
 and variadic nested closures returned as values composing under
@@ -553,124 +546,6 @@ def main():
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
-def test_variadic_nested_closure_cpp_value():
-    # (a20n99 round) The capture-free VARIADIC nested closure returned
-    # as a value crashed under the cpp backend -- and only there: the
-    # SS leg wraps the value in a MojoVarargFn at materialization
-    # (coro.register's registration), but no cpp registration pass made
-    # the matching `_variadic_func_shape[f"{base}_start"]` entry, so
-    # `_callable_value_symbol` handed out the bare packed `_start`
-    # address and generic dispatch fed it loose scalars (`len(args)`
-    # read the integer 1 as a list). The three cpp nested-registration
-    # sites now register the shape (capture-free only -- a capturing
-    # variadic's word is `{base}_make_closure`, which wraps itself).
-    # Generation pin (dirt-cheap, no link): the .ci must materialize
-    # the MojoVarargFn wrap for the returned `inner`.
-    src = '''
-import asyncio
-def make():
-    async def inner(*args, **kwds):
-        return len(args) + len(kwds)
-    return inner
-async def main_async():
-    f = make()
-    r = await f(1, 2, k=3)
-    print(r)
-def main():
-    asyncio.run(main_async())
-'''
-    try:
-        with coro.pinned('cpp'):
-            _ci, _cpp = gimple_codegen.compile_to_gimple_with_cpp(
-                src, do_imports=False, filename='variadic_shape.mojo')
-        check('variadic nested closure value wraps as MojoVarargFn (cpp generation)',
-              'mojo_vararg_fn_new' in (_ci or ''),
-              f'ci_len={len(_ci or "")}')
-    except Exception as e:
-        check('variadic nested closure value wraps as MojoVarargFn (cpp generation)',
-              False, f'exception: {str(e)[:300]}')
-    # Build+run pin== CPython (3). NOTE (measured 2026-12-13 on this
-    # host): every fire.py-built program currently dies in the
-    # dylib's dyld initializer (colorize Theme __dataclass_fields__)
-    # before main, on the UNEDITED baseline tree too -- pre-existing
-    # master breakage, baseline-identical; this check is the pin for
-    # a healthy tree.
-    brc, rrc, out, err = _fire_build_run(src, 'cpp')
-    check('variadic nested closure composes under cpp',
-          brc == 0 and rrc == 0 and out == '3\n',
-          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-    # Capturing + variadic under cpp: make_closure wraps vararg itself;
-    # pinned build+run == CPython (40 + 1 arg + 1 kwarg).
-    src2 = '''
-import asyncio
-def make(n):
-    async def inner(*args, **kwds):
-        return len(args) + len(kwds) + n
-    return inner
-async def main_async():
-    f = make(40)
-    r = await f(1, k=3)
-    print(r)
-def main():
-    asyncio.run(main_async())
-'''
-    brc, rrc, out, err = _fire_build_run(src2, 'cpp')
-    check('capturing variadic nested closure composes under cpp',
-          brc == 0 and rrc == 0 and out == '42\n',
-          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-
-
-def test_capturing_nested_read_from_cpp_body_stays_loud():
-    # (a20n99 round) A capturing nested def bound/read as a value from
-    # inside an ASYNC (coroutine) body: `f = inner; await f(1)` and
-    # `return inner` awaited through the value in the caller. Measured
-    # 2026-12-13: both shapes are refused LOUDLY at build time on BOTH
-    # backends (eligibility: coro._async_awaits_ok's bound-callee arm /
-    # _dyn_value_call_ok's call-bound provenance does not admit a local
-    # bound from a nested def name or from an awaited factory) -- never
-    # a stubbed or wrong-value program. The SS materialization
-    # (make_closure at the .ci read site) exists for sync enclosing
-    # bodies; extending composition to coroutine-body reads is the
-    # named remainder in the doc Status.
-    src_read = '''
-import asyncio
-async def outer(n):
-    async def inner(x):
-        return x + n
-    f = inner
-    r = await f(1)
-    print(r)
-async def main_async():
-    await outer(41)
-def main():
-    asyncio.run(main_async())
-'''
-    src_ret = '''
-import asyncio
-async def outer(n):
-    async def inner(x):
-        return x + n
-    return inner
-async def main_async():
-    f = await outer(41)
-    r = await f(1)
-    print(r)
-def main():
-    asyncio.run(main_async())
-'''
-    # Generation-level refusal (the build-level refusal was measured
-    # with the same message on both backends; the generation pin
-    # carries the full exception text, where the build harness's
-    # 400-char tail can cut the needle off a two-function message).
-    for shape_name, shape_src in (('capturing nested read in coroutine body',
-                                   src_read),
-                                  ('capturing nested returned from coroutine body',
-                                   src_ret)):
-        for mode in ('stackswitch', 'cpp'):
-            _expect_refused(f'{shape_name} refused loudly under {mode}',
-                            shape_src, mode, 'Unsupported shape')
-
-
 def test_cross_scheduler_parking_stays_loud():
     # (5.3) Bounded alternation attempt measured: an SS callee parked
     # on a Future only a C++ task completes does NOT complete -- the
@@ -719,8 +594,6 @@ def run_all():
     test_async_with_method_produced_manager_dispatches()
     test_param_callee_mixed_mode()
     test_capturing_nested_closure_composition()
-    test_variadic_nested_closure_cpp_value()
-    test_capturing_nested_read_from_cpp_body_stays_loud()
     test_cross_scheduler_parking_stays_loud()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
     return _FAIL == 0

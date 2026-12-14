@@ -3104,26 +3104,10 @@ def _emit_reflection_dispatch(self, parts):
                 # `mojo_obj_getattr`, the same answer an absent arm has.
                 if _mm_sym not in _emitted_txt:
                     continue
-                # A REAL @classmethod's bound receiver is the CLASS tag,
-                # not the instance (CPython binds `cls` to the type):
-                # binding the instance here made an instance-called
-                # classmethod observe the instance pointer as `cls`
-                # (Lib/_colorize.py's `default_theme.no_colors()` --
-                # its body's `cls(**state)` then called the instance
-                # word as a function pointer). `_classmethod_names` keys
-                # are the bare `<Struct>_<method>` spellings (see the
-                # registration beside func_return_types above); the
-                # qualified C symbol is also tested for mirror structs.
-                _mm_recv = '(void *)obj'
-                _cm_names = getattr(self, '_classmethod_names', None) or ()
-                if (_as_str(sn) + '_' + _mm_attr in _cm_names
-                        or _mm_sym in _cm_names):
-                    _mm_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
-                    f'(void *){_mm_sym}, {_mm_recv});')
+                    f'(void *){_mm_sym}, (void *)obj);')
         # A `@property` read on an erased receiver must answer the getter's
         # RESULT — the same value a typed receiver's read produces (the
         # getter's own compiled body, called with `obj` as its implicit
@@ -3158,21 +3142,6 @@ def _emit_reflection_dispatch(self, parts):
                 get_lines.append(
                     f'  if (strcmp(attr, "{_dc_attr}") == 0) '
                     f'return {_as_str(_dc_arms[_dc_attr])}();')
-        # `__dataclass_fields__` on an ERASED receiver: the dispatch lands
-        # here on the instance's tag, and a struct with no minted
-        # `__dataclass_fields__` slot has no field arm to answer (a struct
-        # WITH the slot answers from `_init_<S>`'s seeding -- the field
-        # arm above, first as in CPython's class-attribute lookup order
-        # for a plain slot). The builder is emitted by
-        # `_gmp_emit_struct_accessors` ahead of this dispatch, but only
-        # for structs that got an accessor, so the arm exists only when
-        # this TU emitted one (`_emitted_allocs`, filled before the
-        # reflection pass runs).
-        if (_struct_has_dataclass_decorator(self, sn)
-                and _as_str(sn) in (getattr(self, '_emitted_allocs', None) or ())):
-            get_lines.append(
-                f'  if (strcmp(attr, "__dataclass_fields__") == 0) '
-                f'return (int64_t)(intptr_t)_mojo_dataclass_fields_{sn}();')
         # Inlined `_fieldnames_append_lines` (was a separate function
         # taking `name_lits: list`, called once, at the single call site
         # below) — self-hosted codegen has no mechanism that carries a
@@ -8395,118 +8364,6 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     return 'dataclass' in _decs
 
 
-def _dc_field_names(self, sn: str) -> list:
-    """The ordered dataclass field names of decorated struct `sn` -- the
-    KEYS of the mapping CPython's `@dataclass` decorator installs as
-    `Cls.__dataclass_fields__`.
-
-    Dataclass-decorated bases contribute their fields first (recursively);
-    a non-dataclass base contributes nothing (CPython's decorator only
-    collects fields from dataclass bases and the class's own annotated
-    declarations). `sn`'s own declarations are the TAIL of its merged
-    `.fields` (`_merge_struct_inheritance` puts base declarations first,
-    own last -- the same positional fact `_own_class_field_index` reads),
-    so the own slice starts after every base's merged declaration count.
-    An own declaration counts only when annotated (a dataclass field
-    requires an annotation in CPython); the compiler-minted pseudo-fields
-    (`__mojo_type_id`, presence fields) carry no annotation entry of their
-    own... except that the merged `.fields` walk at registration keys
-    `_field_annotations` by the SUBCLASS name for inherited records too,
-    which is exactly why the own slice is positional rather than
-    annotation-filtered over the whole list. `__dataclass_fields__` itself
-    is never a key. Diamond hierarchies miscount the own slice (the merge
-    shares base declarations); the merge itself documents non-diamond
-    MRO order, so this inherits that assumption."""
-    out = []
-    _owners = getattr(self, '_struct_name_owner', None) or {}
-    _sd = _owners.get(_as_str(sn))
-    if _sd is None:
-        return out
-    _bases = _as_list(getattr(_sd, 'bases', None))
-    _own_start = 0
-    for _bi in range(len(_bases)):
-        _bn = _as_str(_bases[_bi])
-        _bsd = _owners.get(_bn)
-        if _bsd is None:
-            continue
-        _own_start += len(_as_list(getattr(_bsd, 'fields', None)))
-        if _struct_has_dataclass_decorator(self, _bn):
-            for _bf in _dc_field_names(self, _bn):
-                if _as_str(_bf) not in out:
-                    out.append(_as_str(_bf))
-    _fields = _as_list(getattr(_sd, 'fields', None))
-    _ann = getattr(self, '_field_annotations', None) or {}
-    for _fi in range(_own_start, len(_fields)):
-        _fd = _fields[_fi]
-        _cfd = _class_field_decl(_fd)
-        if _cfd is not None:
-            _fn = _as_str(_cfd[0])
-        elif getattr(_fd, 'name', None):
-            _fn = _as_str(_fd.name)
-        elif getattr(getattr(_fd, 'target', None), 'name', None):
-            _fn = _as_str(_fd.target.name)
-        else:
-            continue
-        if _fn in ('__mojo_type_id', '__mojo_present', '__dataclass_fields__'):
-            continue
-        if not _as_str(_ann.get(_as_str(sn) + '.' + _fn)):
-            continue
-        if _fn not in out:
-            out.append(_fn)
-    return out
-
-
-def _dc_dict_setters(self, sn: str, varname: str) -> str:
-    """C statements storing `sn`'s dataclass field names into the MojoDict
-    named `varname`: `varname["usage"] = "usage";` per field.
-
-    The VALUE is the field-name string itself -- the same fake-Field
-    spelling `dataclasses.fields(x)` interceptions already use (a
-    list of names where the loop var's used attribute is `.name`; see
-    emit_methods). CPython's values are `dataclasses.Field` objects, so
-    `Cls.__dataclass_fields__['x'].name` answers the string here and then
-    misses `.name` on it -- a recorded residual; every measured consumer
-    (Lib/_colorize.py's ThemeSection) iterates KEYS / takes len only."""
-    _txt = ''
-    for _fn in _dc_field_names(self, sn):
-        _e = _c_escape(_as_str(_fn))
-        _txt += f'mojo_dict_set_str({varname}, "{_e}", "{_e}"); '
-    return _txt
-
-
-def _dc_construct_setters(self, sn: str) -> str:
-    """C statements applying positional/keyword arguments to a fresh
-    `<sn> *_p` in CPython's dataclass `__init__` order: argument words
-    (positional by index, keyword by field name) cast to each field's
-    declared C type. A keyword naming no field is IGNORED here (CPython
-    raises TypeError) -- recorded residual, the measured callers
-    (`cls(**state)` with state built from `__dataclass_fields__` keys)
-    cannot produce one. Array-typed fields keep their `_init_<S>`
-    default: a scalar word cannot fill them."""
-    _txt = ''
-    _fmap = self.struct_field_types.get(_as_str(sn), {}) or {}
-    _idx = 0
-    for _fn0 in _dc_field_names(self, sn):
-        _fn = _as_str(_fn0)
-        _ft = _as_str(_fmap.get(_fn, 'int64_t'))
-        _idx += 1
-        if re.match(r'^.+\[\d+\]$', _ft):
-            continue
-        _dst = f'_p->{_safe_field(_fn)}'
-        _e = _c_escape(_fn)
-        if gimple_ctypes.TypeLattice.is_double(_ft):
-            _txt += (f'  if (_args && mojo_list_len(_args) > {_idx - 1}) '
-                     f'{_dst} = mojo_list_get_double(_args, {_idx - 1});\n'
-                     f'  if (_kw && mojo_dict_contains(_kw, "{_e}")) '
-                     f'{_dst} = mojo_dict_get_double(_kw, "{_e}");\n')
-        else:
-            _txt += (f'  if (_args && mojo_list_len(_args) > {_idx - 1}) '
-                     f'{_dst} = ({_ft})(intptr_t)mojo_list_get_int(_args, {_idx - 1});\n'
-                     f'  if (_kw && mojo_dict_contains(_kw, "{_e}")) '
-                     f'{_dst} = ({_ft})(intptr_t)mojo_dict_get_int(_kw, "{_e}");\n')
-    return _txt
-
-
 def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_def_names: set) -> None:
     """Emit a prototype for every top-level function this module defines.
 
@@ -8739,48 +8596,6 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"  if (!_tag_noted) {{ _tag_noted = 1; mojo_struct_tag_register ((int64_t){_struct_type_id(sn)}); }}\n"
         )
         _sys_attr_inits = '' if _is_system_struct else attr_inits
-        # `__dataclass_fields__` for a decorated struct: CPython's
-        # `@dataclass` installs the field-name mapping as a CLASS
-        # attribute, so every read -- typed instance (`self.__dataclass_fields__`
-        # in a `__post_init__`), erased instance (dynamic getattr), and
-        # class (`Cls.__dataclass_fields__`, a classmethod's
-        # `cls.__dataclass_fields__`) -- must answer it. None of the three
-        # paths answered: the typed read hit the compiler-minted
-        # `__dataclass_fields__` SLOT (declared by closure over the read
-        # sites) whose presence bit nothing ever set, the erased read fell
-        # through `_mojo_getattr_<S>` to a raise, and the class read
-        # reached `_class_lookup` with no reader arm -- `AttributeError:
-        # __dataclass_fields__` inside Lib/_colorize.py's module init
-        # (`Theme.no_colors` -> `Argparse.no_colors` ->
-        # `cls.__dataclass_fields__`), aborting every dylib-linked binary
-        # at load once the `_typing_Literal` dyld abort was fixed.
-        # The builder is a cached singleton (CPython shares ONE dict per
-        # class); `_init_<S>` seeds the minted slot from it when the
-        # struct has one, the reflection getattr arm (same TU, emitted
-        # later) calls it for slotless structs, and the classattr reader
-        # inlines the same setters for class reads. Emitted HERE, ahead
-        # of `_init_<S>`, so both later sites see the definition.
-        _dcf_on = (not _is_system_struct
-                   and _struct_has_dataclass_decorator(self, sn))
-        _dcf_seed = ''
-        if _dcf_on:
-            parts.append(
-                f"static MojoDict * _mojo_dataclass_fields_{sn} (void) {{\n"
-                f"  static MojoDict *_dcf = 0;\n"
-                f"  if (_dcf) return _dcf;\n"
-                f"  _dcf = mojo_dict_new();\n"
-                f"  {_dc_dict_setters(self, sn, '_dcf')}"
-                f"return _dcf;\n"
-                f"}}\n")
-            parts.append('')
-            if '__dataclass_fields__' in field_map:
-                _dcf_seed = (f"  _p->__dataclass_fields__ = "
-                             f"(int64_t)(intptr_t)_mojo_dataclass_fields_{sn}();\n")
-                _dcf_sd = (getattr(self, '_struct_name_owner', None) or {}).get(sn)
-                _dcf_pb = presence_bit(_dcf_sd, '__dataclass_fields__')
-                if _dcf_pb is not None:
-                    _dcf_seed += (f"  _p->{PRESENCE_WORD}[{_dcf_pb[0]}] |= "
-                                  f"(uint64_t)1 << {_dcf_pb[1]};\n")
         # `memset` MUST precede the tag write: it zeroes the whole object,
         # `__mojo_type_id` included, so a tag written first is erased and the
         # runtime can no longer resolve the struct -- attribute reads off such
@@ -8796,7 +8611,6 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"{_tag_lines}"
             f"{_dsub_init}"
             f"{_sys_attr_inits}"
-            f"{_dcf_seed}"
             f"}}"
         )
         parts.append('')
@@ -8835,23 +8649,6 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             parts.append(
                 f"__attribute__((constructor)) static void _mojo_reg_alloc_{sn} (void) "
                 f"{{ mojo_register_struct_alloc ((int64_t){_struct_type_id(sn)}, (void *)_alloc_{sn}); }}")
-            parts.append('')
-        # Construction through a class VALUE (`cls(**state)` in a
-        # classmethod, `type(self)(...)` in `copy_with`): the callee word
-        # is the bare type tag, which `mojo_dyn_call` routes to this
-        # builder by tag (runtime `_dc_construct_by_tag`). Emitted AFTER
-        # `_alloc_<sn>` above -- the builder calls it. `_alloc_<sn>` runs
-        # `_init_<sn>` first, so omitted fields keep their declared
-        # defaults exactly as CPython's generated `__init__` leaves them.
-        if _dcf_on:
-            parts.append(
-                f"static int64_t _mojo_dc_construct_{sn} (MojoList *_args, MojoDict *_kw) {{\n"
-                f"  {sn} *_p = _alloc_{sn} ();\n"
-                f"{_dc_construct_setters(self, sn)}"
-                f"  return (int64_t)(intptr_t)_p;\n"
-                f"}}\n"
-                f"__attribute__((constructor)) static void _mojo_reg_dc_construct_{sn} (void) "
-                f"{{ mojo_register_dc_construct ((int64_t){_struct_type_id(sn)}, (void *)_mojo_dc_construct_{sn}); }}\n")
             parts.append('')
 
 
@@ -9053,23 +8850,6 @@ def _gmp_class_attr_reader_arms(self) -> list[str]:
         out.append(f'    if (tag == {gimple_exprtypes._struct_type_id(_dsn)}LL '
                    f'&& !strcmp(name, "__dict__")) '
                    f'{{ MojoDict *_cd = mojo_dict_new(); {_as_str(_dict_setters[_di])}'
-                   f'*out = (int64_t)(intptr_t)_cd; return 1; }}')
-    # `Cls.__dataclass_fields__` / `cls.__dataclass_fields__` (a classmethod's
-    # cls word IS the class tag): both reach `_class_lookup`, which consults
-    # these readers before its missing-record bail -- the same route the
-    # `__dict__` arms above take. One arm per dataclass-decorated struct,
-    # inlining the field-name setters (a fresh dict per class read; the
-    # identity `Cls.__dataclass_fields__ is obj.__dataclass_fields__` is a
-    # recorded residual -- key iteration and len, the shapes Lib/_colorize
-    # uses, answer identically).
-    for _dsn2 in self.struct_field_types:
-        _dsn2 = _as_str(_dsn2)
-        if not _struct_has_dataclass_decorator(self, _dsn2):
-            continue
-        out.append(f'    if (tag == {gimple_exprtypes._struct_type_id(_dsn2)}LL '
-                   f'&& !strcmp(name, "__dataclass_fields__")) '
-                   f'{{ MojoDict *_cd = mojo_dict_new(); '
-                   f'{_dc_dict_setters(self, _dsn2, "_cd")}'
                    f'*out = (int64_t)(intptr_t)_cd; return 1; }}')
     return out
 
@@ -26917,27 +26697,6 @@ def gen_module_impl(self, stmts: list):
                     'captures': _extra2,
                     'comptime_params': list(_inner.comptime_params),
                 }
-                # A CAPTURE-FREE variadic nested def handed out AS A VALUE
-                # (`return inner` in the enclosing sync factory): its
-                # `_start` takes the packed `(MojoList *, MojoDict *)`
-                # pair, so the bare address cannot be called through
-                # generic dispatch -- `mojo_dyn_call` would feed it loose
-                # scalars positionally and the callee's `len(args)` would
-                # read the first scalar as a list (measured: AttributeError
-                # from the len dispatch, no output, on a program whose
-                # CPython answer is the sum). Register the shape under the
-                # `_start` target so `_callable_value_symbol`'s variadic
-                # arm wraps the value in a `MojoVarargFn` -- the same
-                # registration `coro.register` makes for stack-switch
-                # nested defs, and for the same reason. Capture-free only
-                # (here: no comptime bracket params either, which ride in
-                # `_extra2`): a capturing variadic's value word already
-                # comes from `{base}_make_closure`, which wraps itself.
-                if not _extra2:
-                    _vnf2, _vkind2 = _variadic_param_shape(
-                        [_pn3 for _pn3, _pt3 in (_inner.params or [])])
-                    if _vkind2 >= 0 and _vnf2 <= 4:
-                        self._variadic_func_shape[f"{base}_start"] = (_vnf2, _vkind2)
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
@@ -27018,21 +26777,6 @@ def gen_module_impl(self, stmts: list):
                     'params': param_ctypes, 'param_names': _apnames3,
                     'captures': _captures,
                 }
-                # The capture-free variadic registration of the
-                # nested-in-top-level-function pass above, repeated at
-                # this nested-in-method site for the identical reason:
-                # a variadic nested def read AS A VALUE from the
-                # enclosing (sync) method body must reach the caller as
-                # a `MojoVarargFn` wrap of its packed `_start`, never the
-                # bare address. Capture-free only -- a capturing one's
-                # value word is `{base}_make_closure`, which wraps itself
-                # (contextlib's `inner`, which captures `self`, is that
-                # shape and is unaffected).
-                if not _captures:
-                    _vnf3, _vkind3 = _variadic_param_shape(
-                        [_pn4 for _pn4, _pt4 in (_inner.params or [])])
-                    if _vkind3 >= 0 and _vnf3 <= 4:
-                        self._variadic_func_shape[f"{base}_start"] = (_vnf3, _vkind3)
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
@@ -29143,49 +28887,6 @@ def gen_module_impl(self, stmts: list):
             _argstr = 'void'
         parts.append(f'extern {_as_str(_eret)} {_ecname} ({_argstr});')
 
-    # The accessor name set, computed HERE (ahead of the reflection
-    # forward declarations below) rather than at the accessor emission
-    # site: `_reflect_struct_names` filters on `_struct_allocs_needed`,
-    # and a library unit's widened structs (every struct it defines --
-    # the widening block at the accessor site) must be in that set
-    # BEFORE the reflect cache is computed, or a struct never
-    # constructed inside its own TU (Lib/argparse.py's ArgumentParser,
-    # built only through class values by subparsers) registers its
-    # allocator by tag but gets NO `_mojo_getattr_<S>` -- and a
-    # cross-unit construction's `__init__` dispatch on it misses every
-    # dispatcher and falls to the module-not-compiled raise. The
-    # accessor site below reuses this list. Filter + `_as_str` BEFORE
-    # any set op, not inside the loop: the compiled backend erased
-    # `_struct_allocs_needed`'s `set[str]` element type to int64_t, and
-    # some entries are genuinely uninitialised heap bytes / NULL (a
-    # `MojoSet` slot never stored with the right accessor; see
-    # SESSION-19 `T\xf3\xcc0`) -- `_ptr_slot_in_range` drops those.
-    _sa_names = []
-    for _sx in self._struct_allocs_needed:
-        if _ptr_slot_in_range(_sx):
-            _sa_names.append(_as_str(_sx))
-    # A LIBRARY unit (dylib module compile: no entry points) must emit
-    # the allocator + alloc-by-tag registration for EVERY struct it
-    # defines, not only the ones constructed inside its own TU: an
-    # importing program allocates the tagged struct through the
-    # registry and dispatches `__init__`
-    # (emit_calls._lower_imported_struct_ctor). Lib/argparse.py's
-    # ArgumentParser is never constructed inside its own TU
-    # (subparsers build it through a class VALUE), so it registered
-    # nothing and cross-unit construction fell to the
-    # module-not-compiled raise. Gated on the library shape so
-    # executable TUs keep today's needed-only set; `_emitted_allocs`
-    # dedups. The names ALSO join `_struct_allocs_needed` (above), so
-    # the reflection set computed below includes them.
-    if not self.emit_entry_points:
-        for _sdsa in stmts:
-            if isinstance(_sdsa, StructDef) and not _is_enum_class_def(_sdsa):
-                _sdsa_name = _as_str(_sdsa.name)
-                if (_sdsa_name in self.struct_field_types
-                        and _sdsa_name not in _sa_names):
-                    _sa_names.append(_sdsa_name)
-                    self._struct_allocs_needed.add(_sdsa_name)
-
     # Every declaration the reflection block's definitions need, BEFORE the
     # imported modules' code goes in below. That code CALLS those helpers by
     # name from its own function bodies, and C has no two-pass declarations,
@@ -29702,10 +29403,37 @@ def gen_module_impl(self, stmts: list):
 
     _gmp_emit_struct_typedefs(self, stmts, imported_stmts, parts)
 
-    # `_sa_names` was computed ahead of the reflection forward
-    # declarations above (it also seeds `_struct_allocs_needed` there,
-    # whose reflect-set filter must see the library widening before the
-    # reflect cache is computed).
+    # Filter + `_as_str` BEFORE `sorted()`, not inside the loop: the
+    # compiled backend erased `_struct_allocs_needed`'s `set[str]` element
+    # type to int64_t, and some entries are genuinely uninitialised heap
+    # bytes / NULL (a `MojoSet` slot never stored with the right accessor;
+    # see SESSION-19 `T\xf3\xcc0`). `sorted()` lowers to `mojo_list_sorted_
+    # str`, whose `strcmp` hits a NULL entry and SEGFAULTs before any
+    # per-element `_ptr_slot_in_range` guard in the loop body could skip it
+    # — the `mojo_list_sorted_str + 112` crash on `MOJO_NO_SHIM=1 --dump-
+    # full fire.py`. Mirror the same pre-sort clean-list pattern already
+    # used for `_mojo_at_<T>` emission.
+    _sa_names = []
+    for _sx in self._struct_allocs_needed:
+        if _ptr_slot_in_range(_sx):
+            _sa_names.append(_as_str(_sx))
+    # A LIBRARY unit (dylib module compile: no entry points) must emit the
+    # allocator + alloc-by-tag registration for EVERY struct it defines,
+    # not only the ones constructed inside its own TU: an importing
+    # program allocates the tagged struct through the registry and
+    # dispatches `__init__` (emit_calls._lower_imported_struct_ctor).
+    # Lib/argparse.py's ArgumentParser is never constructed inside its
+    # own TU (subparsers build it through a class VALUE), so it
+    # registered nothing and cross-unit construction fell to the
+    # module-not-compiled raise. Gated on the library shape so executable
+    # TUs keep today's needed-only set; `_emitted_allocs` dedups.
+    if not self.emit_entry_points:
+        for _sdsa in stmts:
+            if isinstance(_sdsa, StructDef) and not _is_enum_class_def(_sdsa):
+                _sdsa_name = _as_str(_sdsa.name)
+                if (_sdsa_name in self.struct_field_types
+                        and _sdsa_name not in _sa_names):
+                    _sa_names.append(_sdsa_name)
     _gmp_emit_struct_accessors(self, _sa_names, parts)
 
     # The StructDefs whose METHODS get a C prototype, and — the same walk —

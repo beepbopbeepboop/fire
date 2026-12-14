@@ -9466,96 +9466,7 @@ class Interpreter:
                 self.execute(stmt)
         return None
     
-    def _match_mapping_bind(self, bindings, seen, name, val):
-        if name == '_':
-            return True
-        if name in seen:
-            raise SyntaxError(
-                f"multiple assignments to name '{name}' in pattern")
-        seen.add(name)
-        bindings[name] = val
-        return True
-
-    def _match_mapping_value(self, subpat, val, bindings, seen):
-        if self._is_instance(subpat, 'IdentExpr'):
-            return self._match_mapping_bind(bindings, seen, subpat.name, val)
-        if self._is_instance(subpat, 'DictExpr'):
-            return self._match_mapping_dict(subpat, val, bindings, seen)
-        if self._is_instance(subpat, 'CallExpr'):
-            args = getattr(subpat, 'args', []) or []
-            if getattr(subpat, 'kwargs', []) or len(args) > 1:
-                return False
-            try:
-                _cls = self.eval_expr(subpat.func)
-            except Exception:
-                return False
-            if not isinstance(_cls, type):
-                return False
-            if not isinstance(val, _cls):
-                return False
-            if args:
-                if not self._is_instance(args[0], 'IdentExpr'):
-                    return False
-                return self._match_mapping_bind(
-                    bindings, seen, args[0].name, val)
-            return True
-        if (self._is_instance(subpat, 'StringLiteral')
-                or self._is_instance(subpat, 'IntLiteral')
-                or self._is_instance(subpat, 'FloatLiteral')
-                or self._is_instance(subpat, 'BoolLiteral')
-                or self._is_instance(subpat, 'NoneLiteral')
-                or self._is_instance(subpat, 'MemberExpr')
-                or self._is_instance(subpat, 'DottedLiteral')
-                or self._is_instance(subpat, 'UnaryOp')):
-            try:
-                return self.eval_expr(subpat) == val
-            except Exception:
-                return False
-        return False
-
-    def _match_mapping_dict(self, pattern, value, bindings, seen):
-        if not isinstance(value, dict):
-            return False
-        pairs = getattr(pattern, 'pairs', None) or []
-        for _i in range(len(pairs)):
-            _pair = pairs[_i]
-            try:
-                _key = self.eval_expr(_pair[0])
-            except Exception:
-                return False
-            if _key not in value:
-                return False
-            if not self._match_mapping_value(
-                    _pair[1], value[_key], bindings, seen):
-                return False
-        return True
-
-    def _match_mapping_pattern(self, pattern, value):
-        """Bindings for a mapping pattern `case {"k": sub}:`, or None when
-        it does not match. Atomic: bindings are collected into a dict and
-        defined by the caller only on a full match, so a failed key test
-        binds nothing (CPython). Extra subject keys are allowed."""
-        if not isinstance(value, dict):
-            return None
-        bindings = {}
-        seen = set()
-        if self._match_mapping_dict(pattern, value, bindings, seen):
-            return bindings
-        return None
-
     def _match_if_pattern(self, pattern, value):
-        # Mapping pattern `case {"k": sub}:` — atomic bindings, defined
-        # only on a full match (see `_match_mapping_pattern`).
-        if self._is_instance(pattern, 'DictExpr'):
-            _mb = self._match_mapping_pattern(pattern, value)
-            if _mb is None:
-                return False
-            for _mn in list(_mb.keys()):
-                try:
-                    self.scope.define(_mn, _mb[_mn])
-                except Exception:
-                    self.scope.set(_mn, _mb[_mn])
-            return True
         # Try to match patterns like .Some(x), [a,b,c], etc.
         try:
             CONV_KWS = {'ref', 'out', 'mut', 'var', 'deinit', 'read', 'inout', 'borrowed', 'owned', 'imm'}
@@ -9938,26 +9849,6 @@ class Interpreter:
                     # a pre-existing constant and wrongly fall through to
                     # equality-dispatch instead of re-capturing.
                     self.scope.define(pattern.name, subject)
-                    matched = True
-                    break
-                # Mapping pattern: `case {"k": sub}:` — key lookups with
-                # capture/literal/class sub-patterns, bound atomically on
-                # a full match only (see `_match_mapping_pattern`). Never
-                # equality-eval the pattern: its capture names are reads
-                # of nothing, and CPython evaluates it as a pattern.
-                if self._is_instance(pattern, 'DictExpr'):
-                    _mb = self._match_mapping_pattern(pattern, subject)
-                    if _mb is None:
-                        matched = False
-                        break
-                    for _mn in list(_mb.keys()):
-                        try:
-                            self.scope.define(_mn, _mb[_mn])
-                        except Exception:
-                            try:
-                                self.scope.set(_mn, _mb[_mn])
-                            except Exception:
-                                pass
                     matched = True
                     break
                 # Class pattern: `case C():` or `case C(x):` — isinstance

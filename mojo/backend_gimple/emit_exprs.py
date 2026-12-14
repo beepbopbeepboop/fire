@@ -3290,87 +3290,6 @@ def _resolve_module_globals_name(gen, bound_mod: str) -> str:
     return _mod
 
 
-def _lower_super_value(gen, node):
-    """`super(...).method` read as a VALUE (not called at this site):
-    bind the first base's definition of `method` to `self` and answer
-    the bound-method value -- the value-position twin of
-    `_lmc_super_call` (emit_methods), with the same declaration-order
-    base walk. Returns None when no base defines the method (the
-    caller keeps the generic lowering). The explicit
-    `super(Type, self)` spelling starts the walk AFTER `Type` (CPython
-    MRO semantics); the zero-arg form walks the enclosing struct's
-    bases."""
-    _cur = getattr(gen, '_current_struct_name', None)
-    _start = _cur
-    _sargs = getattr(node.obj, 'args', None) or []
-    _self_expr = None
-    if len(_sargs) >= 2:
-        _self_expr = _sargs[1]
-    elif len(_sargs) == 1 and isinstance(_sargs[0], gimple_ctypes.IdentExpr):
-        _start = _as_str(_sargs[0].name)
-    if _self_expr is None:
-        _self_expr = gimple_ctypes.IdentExpr(
-            name='self', line=getattr(node, 'line', 0))
-    if not _start:
-        return None
-    _stype, _sval = gen.lower_expr(_self_expr)
-    _derived = gen._ensure_local(_stype, _sval)
-    for _b in (gen._struct_bases.get(_as_str(_start)) or []):
-        _b = _as_str(_b)
-        if _b not in gen.struct_field_types:
-            continue
-        if (f"{_b}_{gimple_ctypes._safe_name(_as_str(node.member))}"
-                in gen.func_return_types
-                or _sms_key(_b, _as_str(node.member)) in gen._struct_method_signatures):
-            _fake_t = f"{_b} *"
-            _recv = _derived if _stype == _fake_t else gen._cast(_fake_t, _derived)
-            if _as_str(node.member) == '__init__':
-                # The derived-presence fixup `_lmc_super_call` applies
-                # after a CALL-position `super().__init__(...)`: the base
-                # constructor's stores write through its own (base-typed)
-                # emission and never set the DERIVED struct's presence
-                # bits for inherited fields, so a derived-typed read
-                # (`self.conflict_handler` in ArgumentParser._get_handler,
-                # reached from _ActionsContainer.__init__'s register()
-                # call) raised AttributeError on a field the base just
-                # assigned. The value-position binding cannot defer the
-                # fixup to call time (the bound value is called through
-                # the generic bound-call path), so it lands HERE, at the
-                # binding point -- the accepted deviation of the
-                # call-position twin (bits set for every field the base
-                # __init__ assigns anywhere in its body), only timed at
-                # the bind instead of after the call.
-                _sd6 = (getattr(gen, '_struct_def_nodes', None) or {}).get(_as_str(_start))
-                _base_sd6 = (getattr(gen, '_struct_def_nodes', None) or {}).get(_b)
-                if _sd6 is not None and _base_sd6 is not None:
-                    for _bm6 in _base_sd6.methods:
-                        if _as_str(getattr(_bm6, 'name', '')) != '__init__':
-                            continue
-                        _assigned6 = set()
-                        for _n6 in gimple_exprtypes._walk_ast(_bm6.body):
-                            _tgts6 = []
-                            if isinstance(_n6, AssignStmt):
-                                _tgts6 = [_n6.target]
-                            elif isinstance(_n6, MultiAssignStmt):
-                                _tgts6 = list(_n6.targets)
-                            for _t6 in _tgts6:
-                                _leaves6 = [_t6]
-                                if isinstance(_t6, (TupleExpr, ListExpr)):
-                                    _leaves6 = list(_t6.elements)
-                                for _lf6 in _leaves6:
-                                    if (isinstance(_lf6, MemberExpr)
-                                            and isinstance(_lf6.obj, IdentExpr)
-                                            and _as_str(_lf6.obj.name) == 'self'):
-                                        _assigned6.add(_as_str(_lf6.member))
-                        for _f6 in sorted(_assigned6):
-                            gimple_ctypes.presence_set_emit(
-                                gen, _sd6, _f6, f"{_derived}", '->')
-                        break
-            return gmp._lower_bound_method_value(
-                gen, _b, _as_str(node.member), _fake_t, _recv)
-    return None
-
-
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # `type(x).__name__` first: it must lower its ARGUMENT, not the
     # `type(...)` result, or the value that decides the answer is gone (see
@@ -3386,23 +3305,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         _rn = _lme_type_call_name(gen, node.obj.args[0])
         if _rn is not None:
             return _rn
-    # `super(...).method` as a VALUE (not called at this site):
-    # `superinit = super(ArgumentParser, self).__init__` in
-    # Lib/argparse.py's ArgumentParser.__init__. Bind the resolved
-    # base method (see `_lower_super_value`); without this the receiver
-    # lowered through the weak unavailable-stub `super` function
-    # (returns 0) and the member read dispatched on 0 --
-    # `AttributeError: __init__` inside every ArgumentParser
-    # construction. The CALL spelling is `_lmc_super_call`'s arm in
-    # emit_methods.
-    if (isinstance(node.obj, gimple_ctypes.CallExpr)
-            and isinstance(node.obj.func, gimple_ctypes.IdentExpr)
-            and _as_str(node.obj.func.name) == 'super'
-            and len(getattr(node.obj, 'args', None) or []) <= 2
-            and not gen._locally_binds_name('super')):
-        _sv = _lower_super_value(gen, node)
-        if _sv is not None:
-            return _sv
     # `logging` LEVELS and `raiseExceptions`: stdlib constants with no
     # compiled module behind them (the runtime shim keeps the process-wide
     # threshold, so these are plain words). `raiseExceptions` reads as True;
@@ -4127,19 +4029,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             gen._dict_val_types[t] = 'char *'
             return gimple_ctypes._module_attr_ctype(_canon, node.member), t
 
-        # `sys.modules` as a VALUE (the mapping): the one live dict the
-        # runtime singleton holds (dylib-member keys seeded; see
-        # mojo_sys_modules in fire_runtime.c). Lib/warnings.py's top
-        # level reads `sys.modules[__name__]` while the dylib loads --
-        # the generic module-attr fallthrough raised
-        # `AttributeError: modules` on the module marker.
-        if _canon == 'sys' and node.member == 'modules':
-            t = gen._rt_call('MojoDict *', 'mojo_sys_modules', [])
-            return 'MojoDict *', t
-        if _canon == 'sys' and node.member == 'warnoptions':
-            t = gen._rt_call('MojoList *', 'mojo_sys_warnoptions', [])
-            return 'MojoList *', t
-
         # os.sep / os.pathsep / os.curdir / os.pardir / os.linesep —
         # this platform is always POSIX ('/'), so all five are genuine
         # A compile-time constant a module MARKER exports (`os.linesep`,
@@ -4234,23 +4123,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                     _elem_put(gen, _gv, _ge)
                     gen._actual_types[_gv] = 'MojoList *'
                 return gtype, _gv
-            # `Cls.__dataclass_fields__`: CPython's `@dataclass` installs
-            # the field-name mapping as a class attribute of every
-            # decorated class. It is not a class-body global (no
-            # `_classattr_` entry above answers it) and the minted instance
-            # SLOT of the same name makes the dynamic-getattr branch below
-            # skip this member (`not in struct_field_types` fails), so the
-            # read stubbed to 0 -- `len(Arg.__dataclass_fields__)` raised
-            # TypeError on an int. Route it through the run-time class
-            # table, whose classattr reader answers the mapping per
-            # decorated struct (module_gen `_gmp_class_attr_reader_arms`).
-            if node.member == '__dataclass_fields__':
-                from mojo.backend_gimple.module_gen import (
-                    _struct_has_dataclass_decorator as _dcf__is_dataclass)
-                if _dcf__is_dataclass(gen, _cls_name):
-                    return _lower_class_dyn_getattr(
-                        gen, gmp._resolve_fn_scoped_struct_name(gen, _cls_name),
-                        node.member)
             # Not declared in the class body: an attribute installed at run time
             # (`setattr(Cls, ..)` / `Cls.x = v` / a metaclass) lives in the run-time class table.
             _rt_struct = gmp._resolve_fn_scoped_struct_name(gen, _cls_name)

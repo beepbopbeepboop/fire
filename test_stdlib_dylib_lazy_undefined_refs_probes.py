@@ -626,55 +626,6 @@ def test_p10_typing_literal_subscript_emits_no_undefined_funcptr():
     assert '__mojo_register_classattr_reader__colorize ();' in _ctor_body, _ctor_body
     assert (_ctor_body.index('__mojo_register_classes__colorize ();')
             < _ctor_body.index('__colorize_toplevel ();')), _ctor_body
-    # The load-time successor the `__dict__` fix unmasked (a20n91):
-    # `_colorize`'s top level constructs `Theme()` and then
-    # `default_theme.no_colors()`, whose `ThemeSection.no_colors` reads
-    # `cls.__dataclass_fields__` -- reaching `_mojo_dispatch_getattr` on
-    # the class-tag word and raising `AttributeError:
-    # __dataclass_fields__` inside `__colorize_toplevel` (every
-    # dylib-linked binary still died at load). CPython's `@dataclass`
-    # installs the field-name mapping as a class attribute; the emitter
-    # now builds it per decorated struct (`_mojo_dataclass_fields_<S>`,
-    # cached singleton), seeds the minted instance slot in `_init_<S>`,
-    # answers erased instance reads in `_mojo_getattr_<S>`, and inlines
-    # the same setters in the classattr reader for class/cls reads.
-    assert '_mojo_dataclass_fields_Argparse (void)' in c, (
-        '_colorize C has no __dataclass_fields__ builder for Argparse:\n'
-        + '\n'.join(l for l in c.splitlines()
-                     if '__dataclass_fields__' in l)[:2000])
-    _b_at = c.find('_mojo_dataclass_fields_Argparse (void)')
-    _b_body = c[_b_at:c.find('\n}\n', _b_at)]
-    assert 'mojo_dict_set_str(_dcf, "usage", "usage")' in _b_body, _b_body[:800]
-    assert 'mojo_dict_set_str(_dcf, "reset", "reset")' in _b_body, _b_body[:800]
-    assert '_name_to_value' not in _b_body, (
-        'the non-dataclass base field leaked into the dataclass-fields '
-        'dict:\n' + _b_body[:800])
-    assert ('_p->__dataclass_fields__ = (int64_t)(intptr_t)'
-            '_mojo_dataclass_fields_Argparse();') in c, (
-        '_init_Argparse does not seed the __dataclass_fields__ slot:\n'
-        + '\n'.join(l for l in c.splitlines()
-                     if '_mojo_dataclass_fields_Argparse' in l)[:2000])
-    assert '!strcmp(name, "__dataclass_fields__")' in c, (
-        '_colorize C has no __dataclass_fields__ classattr-reader arm\n'
-        '(the cls.__dataclass_fields__ load path):\n'
-        + '\n'.join(l for l in c.splitlines()
-                     if '__dataclass_fields__' in l)[:2000])
-    # Past the fields read, `ThemeSection.no_colors` constructs through
-    # the class VALUE: `return cls(**color_state)`. The callee word is
-    # the bare type tag, which `mojo_dyn_call` used to call as a function
-    # pointer (signal addr == tag). Each decorated struct now registers
-    # a tag builder (`_mojo_dc_construct_<S>`, defaults from `_alloc_<S>`
-    # plus positional/keyword field stores) that `mojo_dyn_call`
-    # consults for tag-range words before the fnptr dispatch.
-    assert '_mojo_dc_construct_Argparse (MojoList *_args, MojoDict *_kw)' in c, (
-        '_colorize C has no dc-construct builder for Argparse:\n'
-        + '\n'.join(l for l in c.splitlines()
-                     if '_dc_construct' in l)[:2000])
-    assert ('mojo_register_dc_construct ((int64_t)' in c
-            and '_mojo_dc_construct_Argparse' in c), (
-        'the dc-construct registration for Argparse is missing:\n'
-        + '\n'.join(l for l in c.splitlines()
-                     if 'dc_construct' in l)[:2000])
 
 
 # part 9 (fixed by build_stdlib_dylib._generic_instance_requests): a generic
