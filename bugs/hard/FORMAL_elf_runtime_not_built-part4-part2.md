@@ -162,3 +162,30 @@ part being done; the run must happen on a Linux runner.
     if any deleted doc is indexed. Do not hand-edit `bugs/OPEN_WORK.md` (the
     landing index regenerates it) and do not delete the umbrella or any
     sibling doc from this part's commit alone.
+- 2026-12-14 (branch `work/a20n290-formal-elf-runtime-not-built-p`, at master
+  base `95d583e9f` where HEAD == master; short refresh, doc stays open,
+  nothing code-changed): the Linux Stage-A `-Wl,-U` blocker recorded
+  host-independently by the sibling bind chain is fixed on master --
+  `aa4223885` (`_dylink` speaks GNU `--undefined` off Darwin; ld64 `-U`
+  stays Darwin-only) landed via `d62b10b67`. Ancestor-checked this round
+  (`git merge-base --is-ancestor`, all YES): the a20n217 list above plus
+  `aa4223885` and `d62b10b67`. Measured this round on this darwin/arm64
+  worker under `python3 tools/memslot.py --gb 8 --label formal-elf-run`
+  (execution halves SKIP on darwin and are never claimed as pass):
+  `test_formal_elf_runtime_run.py` `11/11 checks passed` exit 0 (execution
+  half SKIP: `host container is 'macho', not ELF`);
+  `test_formal_elf_runtime_bind.py` SKIP `0/0 checks passed` exit 0;
+  `test_formal_elf_needed_roundtrip.py` `142/142`;
+  `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+  `test_formal_runtime_manifest_elf.py` 8/8 (`PASS=8 FAIL=0`);
+  `test_formal_elf_dylink_command.py` `38/38` (the `-U`-fix pin).
+  No Linux avenue on this worker (Darwin arm64; no docker/podman/colima/
+  orb/qemu/`ld.lld`/`x86_64-linux-gnu-gcc` on PATH, no `~/.lima`).
+  Sole remainder is unchanged in kind: the real Linux bind + execution
+  run (steps 1-2 above, exact commands and counts there). The `-U`
+  unblock removes the known Stage-A link-flag rejection in principle;
+  the pin above is host-independent argv evidence, not an observed
+  Linux Stage-A bind, so Done-when is still NOT met and this doc is
+  kept. No compiled-path files were touched, so no stdlib compile was
+  owed.
