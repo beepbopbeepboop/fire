@@ -17,9 +17,7 @@ build, because the host's own reference will disagree and the disagreement
 will be attributed to the GPU.
 
 Emission targets ``.entry`` kernel entry points, which is what a compute
-kernel is -- spelled ``.visible .entry shared_kernel_<hash>`` (see
-``device_glue_common.ptx_kernel_linkage_name``); a device-internal function
-(``kernel=False``) is a PTX ``.func`` under its source name.
+kernel is; PTX also has ``.func``, which this does not model.
 """
 
 from __future__ import annotations
@@ -34,7 +32,6 @@ from fire_compiler import (
     WhileStmt, _as_str,
 )
 import mojo.middle.nvidia_ops as nops
-import mojo.backend_gimple.device_glue_common as device_glue_common
 from mojo.backend_gimple.device_float8 import Float8DeviceRefusals
 import gimple_codegen as gimple_ctypes
 
@@ -1363,27 +1360,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # (see nvidia_ops.INDEX_SPECIAL_REGISTERS).
         for _rname, _init in nops.INDEX_SPECIAL_REGISTERS:
             self._ptypes[_rname] = '.b32'
-        if not self.kernel:
-            # A device-internal function: called from PTX by its source
-            # name, so the source name is its linkage name.
-            return f'.func {self.name}({", ".join(buffers + scalars)})'
-        # An ENTRY point is entered by the driver under its linkage name,
-        # not its source name: `.visible .entry shared_kernel_<hash>`.
-        # The hash (device_glue_common.ptx_kernel_linkage_name) is over
-        # the launch contract both sides derive through `launch_arg_types`
-        # -- the same call module_gen's metadata pass makes on these same
-        # params -- so the host wrapper's `_mg_run("<linkage>", ...)`
-        # resolves the entry written here. Computing it from anything
-        # else would let the two sides hash different contracts and
-        # dispatch a name that is not in the module.
-        _launch_params = []
-        for _lpn, _lpt in self.params:
-            _launch_params.append((_as_str(_lpn), _as_str(_lpt)))
-        _launch_args, _count_idx = device_glue_common.launch_arg_types(
-            _launch_params)
-        _linkage = device_glue_common.ptx_kernel_linkage_name(
-            self.name, _launch_args)
-        return f'.visible .entry {_linkage}({", ".join(buffers + scalars)})'
+        kw = '.entry ' if self.kernel else '.func '
+        return f'{kw}{self.name}({", ".join(buffers + scalars)})'
 
     def _param_type(self, pname: str, ptype) -> ParamType:
         """PTX type for a kernel parameter, pointer-ness included.

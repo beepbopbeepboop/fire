@@ -40,7 +40,7 @@ itself is seconds once the binary exists.
 
 - 2026-12-13 (a20n199; branch `work/a20n199-gir-selfhost-worklist-part9-pa`; base
   `773783934`): reference half fresh green; binary half unrun — blocked by
-  `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`, whose fix a20n196 owns. No compiler
+  `bugs/CODEGEN_selfhost_build_gcc_failures.md`, whose fix a20n196 owns. No compiler
   code changed this round (docs-only), so no stdlib/test_gimple verdict is owed.
   - Ancestor state: master split the old part9-part2 into part1/part2 at `d6de6f11e`;
     this doc is part2. The part1 ladder test named in the part1 doc
@@ -81,7 +81,7 @@ itself is seconds once the binary exists.
   - Not run, by lane scope: gate / bootstrap / native / full check.
 - 2026-12-13 (a20n219 round 3; branch `work/a20n219-gir-selfhost-worklist-part9-pa`;
   base `89021f3c4`): reference half re-run fresh and green; binary half still
-  blocked by `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (no landing Status
+  blocked by `bugs/CODEGEN_selfhost_build_gcc_failures.md` (no landing Status
   in that doc at base; sibling part1's ladder test from a20n202 is present).
   No compiler code changed.
   - Reference: `test_gir_selfhost_worklist_part9_part2_ladder...test_reference_ladder`
@@ -121,7 +121,7 @@ itself is seconds once the binary exists.
   - Not run, by lane scope: gate / bootstrap / native / full check.
 - 2026-12-14 (a20n241 round 4; branch `work/a20n241-gir-selfhost-worklist-part9-pa`;
   base `cb29f79e2`): reference half re-run fresh and green; binary half still
-  blocked by `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`. At this base that
+  blocked by `bugs/CODEGEN_selfhost_build_gcc_failures.md`. At this base that
   doc's latest Status is a20n221's (emit_nvidia `_f8_*` base-class resolution,
   then the `(void *)` double conversion in `_declared_conversion`'s callers);
   no a20n237 landing is present in this tree. No compiler code changed this
@@ -153,6 +153,64 @@ itself is seconds once the binary exists.
     three loci a20n221 measured — no locus closed and no new locus at this
     base; the emit_nvidia locus is a20n237's to land. Not bisected here
     (single-attempt scope spent).
+  - Exact next steps unchanged once the CODEGEN fix lands: fresh gb30 build,
+    part1 ladder (both halves) plus the four-pair `chain`, then this part's
+    funcs32 `identical` test; only on observed `identical` delete this doc
+    and the parent hard doc in the same commit with the dangling-refs ratchet
+    clean (and keep the parent test until part3, per the contradiction noted
+    above).
+  - Not run, by lane scope: gate / bootstrap / native / full check.
+- 2026-12-14 (a20n289 round 5; branch `work/a20n289-gir-selfhost-worklist-part9-pa`;
+  base `96baa8f2d`): reference half re-run fresh and green; binary half still
+  blocked by the CODEGEN selfhost gcc failures doc (no absolute paths here).
+  At this base that doc's latest Status is a20n237's (emit_nvidia `_f8_*`
+  landed `c07ef39f6`; funcs_shared ClosureLoader typing named next); the
+  a20n253 funcs_shared fix (`0df15425b`) is not an ancestor of this tree.
+  No compiler code changed this round (docs-only), so no
+  stdlib/test_gimple verdict is owed.
+  - Reference: `test_gir_selfhost_worklist_part9_part2_ladder...test_reference_ladder`
+    PASS (1 test, 4.085 s, exit 0); `python3 tools/pydiff.py
+    tools/pydiff_corpus/funcs/32_recursion_accumulator.py` -> `1 programs: OK 1`,
+    exit 0; `fire.py run` on funcs/32 matches CPython stdout byte-for-byte
+    (`cmp` clean, 73 bytes both, both exit 0, no stderr); two consecutive
+    `fire.py --dump-full` runs of funcs/32 in temp dirs produce
+    `cmp`-identical `.ci` (120,166 bytes, sha256 `e3859bd4...` prefix, both runs).
+  - The named test without `SELFHOST_OUT`
+    (`test_gir_selfhost_worklist_part9_funcs32`) FAILs only naming that unset
+    variable, by design — the binary half not run, not a reference failure.
+  - One permitted gb30 build attempt from this tree
+    (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <absolute out dir>`,
+    no nested memcap beyond memslot's own, flags never used as the out dir):
+    exit 1, peak 19.4 GB, no `mojo_selfhost` produced (out dir empty), so
+    neither the ladder binary half nor `probe`/`chain` was run (no
+    sibling/CAS binary used). 136 real gcc error lines (echoed source lines
+    excluded). First real gcc errors verbatim (paths relative):
+    `mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0'`;
+    `:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast`;
+    `mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'`;
+    `:4893:10` `mojo_middle_resolve_shared__is_none_literal_9f63a2` implicit likewise;
+    `mojo/backend_gimple/emit_stmts.py:937:12` `..._emit_exprs__const_int_fold_text_ba2192` implicit likewise;
+    `:1846:11` `..._emit_methods__is_frame_expr_ba2192` implicit likewise;
+    `mojo/backend_gimple/module_gen.py:8084:12` `..._emit_funcs__imported_def_pts_74ddf0` implicit likewise.
+    By file: module_gen 61, emit_stmts 44, methods_shared 10, emit_methods 7,
+    emit_resolve 5, emit_funcs 5, cpp_core 2, funcs_shared 2 (33 implicit
+    declarations, 67 pointer-from-int assignments, plus conflicting-types
+    lines where a definition is emitted under another module's name, e.g.
+    `emit_funcs.py:4883` defining `..._emit_exprs__const_int_fold_text_...`
+    and `methods_shared.py:1153` conflicting-types for
+    `mojo_middle_resolve_shared__is_none_literal_9f63a2`).
+  - Locus comparison vs round 4: the emit_nvidia `_f8_*` family is absent
+    (a20n237's landing is an ancestor here, as measured); the round-4
+    `myinterpreter.py:9237/9288/11983` "invalid types in conversion to
+    integer" errors are absent as errors this run (only unused-but-set
+    warnings at those lines) and no `link_inline_module.cpp:376`
+    `__mgco_contextlib__run_word_Awaiter` error line appears (only echoed
+    source mentions) — for the CODEGEN owner to confirm as closed vs masked
+    by this run's earlier `.ci` failure; `funcs_shared.py:4050:1: error:
+    non-trivial conversion in 'var_decl'` and `:4066:1` in `component_ref`
+    are unchanged (a20n253's locus 1b). The widened implicit/conflicting
+    family above is new-or-unmasked at this base relative to round 4's
+    eight lines. Not bisected here (single-attempt scope spent).
   - Exact next steps unchanged once the CODEGEN fix lands: fresh gb30 build,
     part1 ladder (both halves) plus the four-pair `chain`, then this part's
     funcs32 `identical` test; only on observed `identical` delete this doc

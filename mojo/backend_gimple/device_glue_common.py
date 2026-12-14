@@ -216,60 +216,7 @@ def element_count_index(kernel: str, count_idx: int) -> int:
     return count_idx
 
 
-def ptx_kernel_linkage_name(kernel: str, params) -> str:
-    """The PTX `.entry` linkage name of a kernel: `shared_kernel_<hash>`.
-
-    Modular's FileCheck spelling for a kernel entry point is
-    `.visible .entry shared_kernel_<hash>(...)` -- the entry is named by a
-    hash of the kernel it belongs to, not by its source name. The name a
-    Mojo program reads back (`f.__name__`) stays the SOURCE name; the
-    linkage name is the one the CUDA driver resolves
-    (`cuModuleGetFunction(module, name)` in runtime/fire_cuda.c), so the
-    emitter and the host launch wrapper must agree on it exactly -- which
-    is why there is ONE function here and both call it: `emit_nvidia` for
-    the `.entry` line, and `emit_launch_wrappers` (through its
-    `linkage_name` argument, passed only by the NVIDIA backend) for the
-    `_mg_run("...", ...)` dispatch string.
-
-    The hash covers the kernel's source name plus its launch contract
-    (each parameter's name, C type, buffer/scalar kind, scalar width and
-    writability -- the `LaunchArg` fields both sides already derive from
-    the same FunctionDef through `launch_arg_types`), so two overloads of
-    one source name link distinct entries while the same kernel hashed on
-    either side agrees. Hand-rolled polynomial hash with chr()-built hex
-    digits, the `_struct_type_id` shape in emit_funcs.py: neither hashlib
-    nor zlib.crc32 is available in the self-hosted runtime (both stub to
-    0 there, which would mangle every kernel to one name), and compiled
-    char* subscription yields a byte value, not a 1-char string."""
-    _pieces = []
-    for _a in params:
-        if _a.is_buffer:
-            _kind = 'b' + ('w' if _a.writable else 'r')
-        else:
-            _kind = 's' + str(_a.width) + ('w' if _a.writable else 'r')
-        _pieces.append(_a.name + ':' + _a.ctype + ':' + _kind)
-    _s = kernel + '(' + ','.join(_pieces) + ')'
-    _h = 0
-    _i = 0
-    _sn = len(_s)
-    while _i < _sn:
-        _h = (_h * 31 + ord(_s[_i])) & 0x7FFFFFFF
-        _i = _i + 1
-    _out = ''
-    _k = 0
-    while _k < 8:
-        _d = _h % 16
-        _h = _h // 16
-        if _d < 10:
-            _out = chr(48 + _d) + _out
-        else:
-            _out = chr(87 + _d) + _out
-        _k = _k + 1
-    return 'shared_kernel_' + _out
-
-
-def emit_launch_wrappers(kernels: dict, grid_table: dict,
-                         linkage_name=None) -> str:
+def emit_launch_wrappers(kernels: dict, grid_table: dict) -> str:
     """The per-kernel host wrapper each host call site targets.
 
     `kernels` maps kernel name -> (params, count index) as produced by
@@ -282,15 +229,6 @@ def emit_launch_wrappers(kernels: dict, grid_table: dict,
     ordinary function call (`_mg_launch_vec_add(a, b, out, n)`) while the
     marshalling -- buffer table, length table, scalar narrowing to the width
     the device declares -- happens exactly once, here.
-
-    `linkage_name`, when given, maps (kernel name, launch params) to the
-    name the device side actually entered the kernel under -- the string
-    the runtime resolves (`cuModuleGetFunction` on CUDA). The NVIDIA
-    backend passes `ptx_kernel_linkage_name`, so its `_mg_run` names the
-    `shared_kernel_<hash>` entry the PTX emitter wrote; Metal passes
-    nothing and keeps the source name, which is its lookup key. The
-    `_mg_launch_<name>` C symbol stays the source name either way: it is a
-    host-side name with no device meaning.
     """
     lines: list[str] = []
     for _kn, (params, count_idx) in kernels.items():
@@ -352,10 +290,9 @@ def emit_launch_wrappers(kernels: dict, grid_table: dict,
                      % ', '.join(str(x) for x in _wr))
         _grid = grid_table.get(_kn)
         _d0, _d1 = _grid if _grid else (0, 0)
-        _run_name = linkage_name(_kn, params) if linkage_name else _kn
         lines.append('    _mg_run("%s", %d, _mg_bufs, _mg_sizes, %d, _mg_scalars,'
                      ' _mg_widths, _mg_writable, %s, %s);'
-                     % (_run_name, len(_bufs), len(_scals), _d0, _d1))
+                     % (_kn, len(_bufs), len(_scals), _d0, _d1))
         lines.append('}')
         lines.append('')
     return '\n'.join(lines)
@@ -532,7 +469,7 @@ class SidecarBackend(NamedTuple):
 def emit_sidecar(backend: SidecarBackend, parts: list[str],
                  kernel_names: list[str], kernels: dict | None,
                  module_name: str, grids: dict | None,
-                 grid_table: dict, linkage_name=None) -> str:
+                 grid_table: dict) -> str:
     """The whole device sidecar as C text, ready to append to the module.
 
     `parts` and `kernel_names` are in the SAME order -- `module_gen` builds
@@ -542,9 +479,6 @@ def emit_sidecar(backend: SidecarBackend, parts: list[str],
     `grid_table` is the backend's own per-kernel grid registry; `grids` is
     merged into it when the module has kernels, so a grid set by the
     synthesiser reaches `emit_launch_wrappers` for this backend only.
-    `linkage_name` is forwarded to `emit_launch_wrappers` unchanged (see
-    there); `kernel_names` stays the SOURCE names either way, so the
-    `_mg_kernels` table keeps answering the names a program knows.
     """
     sfx = c_suffix(module_name)
     kind = backend.kind
@@ -617,8 +551,7 @@ def emit_sidecar(backend: SidecarBackend, parts: list[str],
         # preamble, next to the `_mojo_at_<T>` pointer helpers, because a call
         # site in an ordinary function body needs them and those bodies are
         # emitted before this tail.
-        lines.append(emit_launch_wrappers(kernels, grid_table,
-                                          linkage_name=linkage_name))
+        lines.append(emit_launch_wrappers(kernels, grid_table))
     lines.append('/* The device kernels this module contains. Lets a host program, or a')
     lines.append('   test, ask what was offloaded instead of guessing. */')
     lines.append('static const char *_mg_kernels[] = {')

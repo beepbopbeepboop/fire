@@ -13459,17 +13459,6 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _dm = _dflt_map or {}
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
-            # A spread binder already put a TAGGED word in this slot
-            # (`mojo_dict_pop_tagged`'s result, marked by
-            # `_pop_spread_param`): the word IS the box the callee
-            # reads -- value or default, by kind -- so boxing it again
-            # by the default node double-boxes it (a False box's
-            # pointer is nonzero, so it read back True; params/30's
-            # `verbose=False` under `**{"x": 1}`).
-            if gen._word_is_tagged(_av):
-                gen._tagged_call_arg_vals.add(_as_str(_av))
-                out.append((_at, _av))
-                continue
             if _has_pdef:
                 if (_as_str(callee) + '\x1f' + _pn) in _as_dict(gen._param_none_defaults):
                     _bv = gen._call_expr('int64_t', 'mojo_box_none', [])
