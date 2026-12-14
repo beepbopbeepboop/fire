@@ -7,12 +7,12 @@
 | 14 | test_formal_os_backing.py | T | build: test_formal_os_backing.py imports 2 modules this backend cannot build, and every one of them | Was a parser bug (see Status 2026-12-13): parses now; blockers named: `exec_budget` (SKIP_FILES skipped source) and `socket` (host module, unreachable tier). | 96ab5174c |
 | 15 | test_formal_shlex.py | T | build: test_formal_shlex.py imports 2 modules this backend cannot build, and every one of them i | Was a parser bug (see Status 2026-12-13): parses now; both blockers named skipped sources (SKIP_FILES): `exec_budget`, `formal.imports`. | 96ab5174c |
 | 16 | test_formal_str_methods.py | T | build: test_formal_str_methods.py imports 'exec_budget', which is a module whose file (`exec_budget. | Was a parser bug (see Status 2026-12-13): parses now; refusal now names the skipped source (`exec_budget.py`, SKIP_FILES; round 2, see Status). | 96ab5174c |
-| 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-13 (see Status round 2). | 3484a6f6e |
+| 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-14 on both backends (see Status round 5). | 3484a6f6e |
 | 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: the reading function binds that spelli | Still refused 2026-12-13 round 3, now honestly: `os` is bound only by the function-local `import ast, sys, os`, and the refusal names that local import instead of claiming no local `os` exists (see Status round 3). | 2201eacd9 |
 | 19 | test_regress_callable_ctype_param.py | T | build: test_regress_callable_ctype_param.py imports 'mojo.middle', which is a module whose file (`mo | `middle` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/middle/__init__.py` (round 2, see Status). | 96ab5174c |
 | 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is a | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); refusal now honest (round 4): `sys` publishes `path_get` and no `path_insert`, so no published `path_*` function spells `insert` (see Status round 4). | 4c8bc9e7f |
 | 21 | test_regress_split_coro.py | T | build: test_regress_split_coro.py imports 'mojo.backend_gimple', which is a module whose file (`mojo | `backend_gimple` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/backend_gimple/__init__.py` (round 2, see Status). | 96ab5174c |
-| 22 | test_regress_stale_budget_literal_fix.py | T | build: `isinstance(...)` is not lowered on this path, and the reason is a property of the NAME r | Formal path refuses `isinstance` (a run-time type question) in the Python test body; message changed since 2026-11-07. | 2c0f32aaf |
+| 22 | test_regress_stale_budget_literal_fix.py | T | build: `isinstance(...)` is not lowered on this path, and the reason is a property of the NAME r | Formal path refuses `isinstance` (a run-time type question) in the Python test body; message true and word-pinned, still refused 2026-12-14 on both backends (see Status round 5). | 2c0f32aaf |
 
 T=11 M=0 S=0 C=0
 
@@ -187,4 +187,96 @@ dylib boundary (the module-state programme), which the admitted empty
 honestly classified refusals but still T, and only re-enter any census
 if root test drivers are re-scoped into the sweep, which
 `e66a345f1` deliberately ended.
+
+## 2026-12-14 round 5: rows 17/22 re-measured both backends; both programmes, plan below (planning round)
+
+Branch `work/a20n316-step-22-verdicts-b` at `8ee46cfac`; no code change
+this round (this doc's update rides its own commit on the same branch).
+Rows 17 and 22 were rebuilt with `fire.py build --formal --no-prove` on
+2026-12-14 under `tools/memslot.py --gb 8`, arm64 and x86_64 each: both
+refuse (exit 1), byte-identical text across backends, and the table's
+first-100 messages are unchanged. T=11 is unchanged. Neighbours under
+the same reservation: `test_formal_run.py` subset
+(`repeat_refuses_a_count_it_cannot_read`,
+`repeat_refuses_two_containers`,
+`byref_refuse_getattr_names_the_builtin`) PASS=123 FAIL=0;
+`test_formal_builtin_refusal_wording.py` 5 tests OK.
+`tools/dangling_doc_refs.py --ratchet` exit 0 before and after.
+
+No bounded honest-classification slice was taken, for measured reasons.
+
+Row 17: both backends ask the same syntactic reader — arm64's repetition
+arm (`formal/arm64_codegen.py:10748`) and x86_64's
+(`formal/x86_64_codegen.py:10934`) call `_static_int`, which is
+`model.integer_literal_value` (`formal/model/types.py:2868`), documented
+syntactic-only ("`n - 1` is not a literal even when `n` is a constant").
+Folding the literal assignments at `dumb_gemm.mojo:45-47` into `m * k`
+therefore needs a new control-flow-sound constant environment (invalidated
+by any write, loop entry or call), not a wording repair — and it would
+not close the row: three 4096-element lists are 96 KiB plus count words
+against `X86_64_CONTAINER_BUDGET` 16 KiB (`formal/model/values.py:235-239`),
+so x86_64 would next refuse at `frame_blob_refusal`
+(`formal/model/values.py:268`); arm64's 128 KiB scratch might fit, spill
+bytes included (`_blob_cap`, `formal/arm64_codegen.py:1809`), which a
+future round must measure rather than assume. The true close is dynamic
+frame slots: reservations are build-time today (`_reserve_blob` at
+`formal/arm64_codegen.py:14159` / `formal/x86_64_codegen.py:4695`, the
+`_list_cursor` ledger), and the Lean frame-bound/stack-floor lemmas are
+stated over those static budgets.
+
+Row 22: the message was re-verified true against its producer — the
+`NOT_LOWERED_BUILTINS` row (`formal/model/builtins.py:146-149`) quoted
+verbatim by the `not_lowered_builtin_refusal` pre-pass
+(`formal/model/builtins.py:532-541`) — and its wording is already pinned
+for EVERY row including `isinstance` by
+`test_formal_builtin_refusal_wording.py:115-132` (5 tests OK above), so
+there is no pin gap to close. Lowering it is the type-identity programme:
+values are one word with no type tag (`FORMAL_the_value_model_is_one_word`,
+cited at `formal/model/builtins.py:102`), and this file needs three
+measured impossibilities at once, documented in
+`formal/hostmods/ast.mojo:28-62` — a tree is not a value, a type object
+has no storage, attribute access on a word is refused — while the hostmod
+provides only the tokenizer/syntax-check subset (`parse(src)` returns
+0/1, no tree, no `walk`). A build-time fold for literal receivers
+(`isinstance(3, int)`) would not move this file: its receiver is `node`
+from `ast.walk(tree)`, heterogeneous by construction.
+
+Decisions needed before either programme starts, with the exact sequence
+for whoever takes it:
+
+- Row 17: choose (a) the fold-locals slice first, or (b) the
+  dynamic-slots programme proper. Recommend (a) only if a census-visible
+  file needs it (measure with `tools/formal_sweep.py` first); (a) must
+  not be claimed as closing this row. Sequence for (a): one shared reader
+  in `formal/model/` beside `integer_literal_value`, asked by BOTH
+  `_static_int` copies (never a per-backend spelling); emitter-side
+  constant environment invalidated at writes, loop entries and calls;
+  pins beside `REPEAT_REFUSALS` (`test_formal_run.py:19207`) — a parameter
+  count still refuses (existing pin), a literal-assigned count
+  builds+runs vs CPython on both architectures, an oversized folded
+  count refuses at `frame_blob_refusal`; then re-measure `dumb_gemm` on
+  both backends, arm64 spill bytes included, before claiming any verdict
+  change. Sequence for (b): model statement of the dynamic reservation
+  and its run-time guard, then both `_emit_list_repeat` arms
+  (`formal/arm64_codegen.py:16533`, `formal/x86_64_codegen.py:9206`)
+  growing the frame at run time, then the Lean frame lemmas, then the
+  same pins plus a `dumb_gemm` checksum against the interpreter.
+- Row 22: first measure whether any census-visible file refuses on
+  `isinstance` (`tools/formal_sweep.py` census) — this file is a root
+  test driver, out of sweep scope since `e66a345f1`, so a fold landed
+  for it alone serves no census row. If a consumer exists, the build-time
+  fold is the first slice: prove the receiver's source classification
+  single-valued at the call (the build already classifies from
+  annotations/literals/constructions) and the type argument a plain
+  builtin name resolved at build time — no type-object storage is needed
+  when both sides are build facts — and refuse with today's sentence
+  otherwise; pins in `test_formal_run.py`: literal-receiver positives
+  build+run on both architectures, parameter/walk receivers keep the
+  refusal. Tree-valued `ast` (parse/walk) is the later, larger half and
+  is what this file would still need after any fold.
+
+What remains, unchanged in substance: rows 17 and 22 as planned above.
+Rows 12–16, 18, 19, 20 and 21 are honestly classified refusals but still
+T, and only re-enter any census if root test drivers are re-scoped into
+the sweep, which `e66a345f1` deliberately ended.
 
