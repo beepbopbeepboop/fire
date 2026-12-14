@@ -227,3 +227,113 @@ the live part docs (part 4/5/6/7/8/9 families and their leaves in `bugs/` and `b
 still await their `SELFHOST_OUT` probe verdicts. The next round that can move this file is the
 integrator's binary build: build once from master, run the part proving tests listed above,
 record each verdict on its own part doc, and only then prune lines here.
+
+## Status 2026-12-14 (a20n365 umbrella reconcile, branch `work/a20n365-gir-selfhost-worklist`, base `0a371f02a` = master): programmes A–D all remain; 11 part leaves deleted since a20n05; doc stays
+
+Planning round, no code changed. Reconciles the a20n05 mapping above against
+current master (`0a371f02a`). The blocker for every remaining item is still the
+same fleet-form gb30 self-host build: the scan fix `b4c7e0669` (lane a20n304)
+is landed on master in `237042a19` (ancestry verified, as is the earlier green
+base `879acb224`), but the confirmation lane (a20n320) still tips at
+`237042a19` with no fleet-green report on master, so no `SELFHOST_OUT` verdict
+exists for any live part below. Sibling/CAS binaries are not proof and none was
+used; no gb30 build was duplicated this round.
+
+### Landed and deleted since a20n05 (11 leaves, absent at `0a371f02a`)
+
+- part2-part1-part2-part1 — `c4a4be87b` (a20n353; the `full_arg_pairs` refusal,
+  already fixed upstream in `b4c7e0669`).
+- part2-part1-part2-part2 — `88e94a165` (a20n349 round 2).
+- part2-part1-part2-part3 — `f3a3958c3` (a20n351).
+- part2-part4-part1-part1 — `91520fc68` (a20n223, explicit kw beside `**spread`).
+- part2-part4-part1-part2 — `61818e598` (a20n236, nested closure spreads).
+- part2-part4-part1-part3 — `58c41fc0e` (a20n230, spread/pound collision).
+- part2-part4-part1-part4 — `a1a86efc2` (non-string `**` keys raise TypeError).
+- part2-part4-part1-part5 — `ab517ad58` (a20n231, omitted-params naming).
+- part2-part4-part2-part1 — `c9b2f2ded` (binder literal-`*` arm pin).
+- part4-part3-part3-part1 — `8ee031ff6` (a20n224, `is_none_literal_expr` route).
+- part4-part3-part3-part2 — `210674c0d` (a20n218, per-shape kinds rows).
+
+### Still live (37 part files; reference halves green, binary verdicts owed)
+
+Every family root remains live in `bugs/` or `bugs/hard/`: part1
+(containers/34), the part2 tree (funcs/28 add3 leaf part2-part1-part2-part4
+still live, a20n362 round 3; part2-part2-part2 still live, its a20n194 gb30
+attempt recorded gcc-red on the pre-scan-fix tree), part4 + part4-part2 +
+part4-part3 tree, part5, part6, part7 + part7-part1/part7-part2/part7-part3
+(funcs/26 closer still live), part8, part9 + part9-part2/part9-part3, part10.
+The Dec-14 rounds on these docs (lanes a20n259–a20n363, e.g. part8 in
+`e11c0197a`, part7 in `4448f7437`) uniformly record: reference half fresh-green,
+per-module `emit_calls` dump clean where measured, no gb30 run, fleet green
+unreported, doc stays. The top-of-file open lines therefore keep their a20n05
+dispositions unchanged; the params/41 refusal half stays closed by
+`273c9e9e8` (its compile half is programme A below).
+
+Fresh measurement this round (the umbrella-level quick test named above):
+`tools/memslot.py --gb 8 -- python3 tools/pydiff.py` over the same 16 corpus
+programs a20n05 measured (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32,
+41, 42; params/21, 30, 33; containers/34; flow/14) prints `16 programs: OK 16`,
+exit 0, peak 2.1 GB at `0a371f02a`. So the reference halves of parts 1, 4, 5, 6,
+7, 8, 9 remain landed and correct; only the self-hosted verdicts are owed.
+
+### Programmes A–D: all still unlanded (re-verified in code at `0a371f02a`)
+
+- **A. params/41 compile half** — unchanged shape. `_refuse_dropped_companion`
+  still fires (`gimple_codegen.py:8740`, called at :8685/:8730);
+  `_default_is_faithful_literal` (`mojo/middle/coro.py:3211`) still accepts only
+  scalar literals and module-function refs, gated by `_unrepresentable_kwonly`
+  (coro.py:3262, called :3817/:5502); `_mojo_dflt_` cells exist only on the
+  non-generator path (`mojo/backend_gimple/module_gen.py:18884`). Not a bounded
+  slice: carrying container defaults onto the lowered generator body (or
+  registering their cells from coro meta) is coro-lowering work, and relaxing
+  `_default_is_faithful_literal` alone is known-harmful (a20n05). Proving test
+  `test_params41_reference_refusal.py` still pins the refusal.
+- **B. Undeclared GimpleGen attributes** — unchanged. `_intu_local_copy_structs`
+  is still MIXED and undeclared: reader default `()` at
+  `mojo/backend_gimple/emit_methods.py:3677`, default `None` (then a fresh set
+  stored) at `mojo/backend_gimple/elab_intu.py:5114`, no declaration in
+  `GimpleGen` (`gimple_codegen.py`). Next step stands: re-derive the candidate
+  census from current `getattr(gen, ...)` readers, classify per reader default,
+  declare in small groups matching each default — each group owes stdlib
+  compile plus a self-host rebuild, so it cannot complete before the fleet
+  binary below exists.
+- **C. Scan seeding + cpp_core word-slot cures** — unchanged.
+  `_selfhost_gen_self_param_ctype` is still absent from
+  `mojo/middle/resolve_shared.py` (no hit; `git log -S` for that file empty)
+  although the symbol exists in other modules, `b-scan-seeding.patch` is still
+  at the tree root, and the `cpp_core.py` dict-get word slots it would cure are
+  still live (e.g. `getattr(gen, '_cpp_generator_var_api', {}).get(...)` at
+  :1069/:2814/:7279, `gen._generator_api.get` :3190, `gen._generator_home_api`
+  :3213, `_cpp_tagged_next_api` :3896). Next step stands: land seeding together
+  with `: int` annotations or split names, enumerating instances by repeated
+  monolith build-fix cycles.
+- **D. mojoc104 non-SAME remainder with no part doc** — unchanged and still
+  binary-blocked: strings/32, flow/14, params/33 (reference halves OK in the
+  fresh 16/16 above) plus classes/07, flow/24, flow/35, funcs/09, funcs/14,
+  funcs/22, funcs/27, funcs/40, min/big_int_bitwise, min/ptr_print,
+  min/sort_tuples, params/32. Localise each by a `cmp_one`-style diff
+  (self-hosted vs reference `.ci`) once a from-tree binary exists.
+
+### Exact next sequence
+
+1. The a20n320 fleet gb30 confirmation for `b4c7e0669`/`237042a19` reports green
+   on master (build exit 0, ladder prints 1, one GIR probe `identical` through
+   that from-tree binary). Do not duplicate its build.
+2. From that tree, build once fleet-form and run every live part's proving test
+   with `SELFHOST_OUT` set (part4/5/6/7/8/9/10 families and their leaves);
+   record each verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+3. Re-measure the corpus SAME count against the recorded baselines (mojoc104:
+   276, mojoc122: 279 — both stale, pre-regression) and localise programme D by
+   `.ci` diffs.
+4. Then programmes A, B, C above, in that order or as interleaved by the
+   integrator; A flips `test_params41_reference_refusal.py` to a
+   compile-success pin, B and C each owe stdlib compile per group.
+
+### Done when (unchanged)
+
+Delete this file when empty. It is not empty: 37 live part files await binary
+verdicts and programmes A–D remain, all recorded above with their loci. This
+round lands no code, so no stdlib/test_gimple verdict is owed (docs-only);
+the dangling-refs ratchet is kept at zero NEW citations (fixes named by hash,
+never by a deleted doc's path).
