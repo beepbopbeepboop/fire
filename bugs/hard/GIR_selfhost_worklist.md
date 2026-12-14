@@ -26,6 +26,32 @@ Master-tip self-host build break (2026-12-11): after master absorbed other lanes
 
 Scan/emission agreement for `gen`/`self` params exposes more of the same class (2026-12-11): seeding the scan's unannotated `gen`/`self` first params from `_selfhost_gen_self_param_ctype` (`resolve_shared._infer_return_elem_type` + `_infer_local_var_types_core`; patch preserved at tree root `b-scan-seeding.patch`, NOT landed) makes the scan type receivers `GimpleGen *` as emission does — but in a monolith build it then refuses `cpp_core` (bisected: with seeding, 2 refusals and the module dropped from `fire.ci`; without, clean). Mechanism: dict-get bindings off `gen` (`gen._generator_api.get(...)` cpp_core.py:2792, `getattr(gen, '_cpp_generator_var_api', {}).get(...)` :1060/:2441/:6734, `_generator_home_api.get` :2815/:13145, and `_cpp_tagged_next_api`'s triple-bound `api` :3481-3485) scan-type `MojoDict *` instead of the int64 word the slot historically carried, and the tagged-word store refusal (emit_stmts) fires. Cure per the landed pattern above (`_star: int = -1` slots, no-rebind helpers): annotate the word-slot locals `: int` or split names per binding; instance count unenumerated (the compile aborts at the first). Land the seeding together with those cures. (The `-Wint-conversion` build break that prompted this investigation is fixed without it: the frozen GimpleGen sigs now agree with the definitions — `emit_funcs._sgfs_inferred_ret` presence seeding plus word-annotation preference, and the `GimpleGen._get_fn_body -> list` annotation; gcc-verified.)
 
+## Status 2026-12-13 (gir-build round 2: three more self-host build breaks fixed; fourth build owed)
+
+`python3 fire.py build fire.py` on master d0b3d0951 (builds mojoc132 killed, mojoc133, mojoc134, all <= 16.1 GB). Each
+stage exposed the next break; four root causes fixed at their emitters (no skip lists):
+
+1. `cpp_core._cpp_async_api_is_foreign`: an `__mgco_` (stack-switch) callee has no C++ `{base}_Awaiter`/`_impl`, only
+   the extern "C" `_start`. The protocol bridge's `AsyncExitStack.__aexit__` unit (contextlib host shim, link-inline) awaited
+   `_run_word` through a typed `__mgco_*_Awaiter`; g++ refused the unit and the link then lacked every nested closure's
+   `_make_closure`. Now composes via `_start` + DynAwaiter. Repro 1.6 s: `shim_main.py` over a copy of
+   `runtime/host_shims/contextlib.mojo`. Test: `test_regress_codegen_ss_callee_awaited_from_cpp_bridge.py`.
+2. `myinterpreter.py`: `_MojoScalarType.__call__`, `_coerce_to_declared_type`, `_declared_conversion`,
+   `execute_VarDecl`, `execute_AugAssignStmt`, `_apply_augassign_op` return mixed int/float/object, so inference joined the
+   return (and `value` param) to `double` and gcc died "invalid types in conversion to integer" (module `skip` in the
+   build). Annotated `-> object`.
+3. `gimple_codegen._merge_struct_inheritance`: a module imported by two siblings (`Float8DeviceRefusals` by emit_metal then
+   emit_nvidia) is compiled once, so the second sibling's merge found no base and dropped inherited methods
+   (`NvidiaEmitter__f8_init` implicit declaration). New `base_pool` parameter (structs of earlier-compiled modules; only
+   answers a lookup the module's own view cannot). Test: `test_regress_codegen_shared_mixin_two_sibling_importers.py`.
+4. `_SELFHOST_SIGS['_merge_struct_inheritance']` row updated to 3 params (the mojoc134 build died "conflicting types
+   for '_merge_struct_inheritance'" until the row matched).
+
+Verified before each build: compile_stdlib FAILED 0, dylib skip 0, test_tsolve 0, test_gir_build_gimple_operands OK.
+NOT measured: the fourth build (item 4 unverified end-to-end) and the corpus count; the round's 3-build cap was reached.
+Next: one `python3 tools/memcap.py --limit-gb 40 --time-limit-min 90 -- python3 fire.py build fire.py -o <bin>`
+(script: gir-artifacts/build/run_build.sh N), then the cmp_one3.sh corpus vs prog/same122.txt. Notes: gir-artifacts/patches/build2.md.
+
 ## Status 2026-12-13 (gir-build: master self-host build unblocked in pieces; binary NOT yet produced)
 
 `python3 fire.py build fire.py` on master 09013261b failed in gcc. Measured causes, each fixed at its
