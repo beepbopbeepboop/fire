@@ -250,12 +250,12 @@ at load, and a hello-world linked against a fresh dylib loads and prints. So
 the remaining work is the closure plus the one checkpoint path this doc records
 as probe-only, decomposed as:
 
-- **gate-gimple-part1** (easy, `bugs/gate-gimple-part1.md`): run the job green,
+- **gate-gimple-part1** (easy, its own part doc): run the job green,
   remove `disabled='bugs/hard/gate-gimple.md'`, delete this doc in the same
   commit, rewrite its citations, and leave the doc-refs ratchet no worse.
   Pinned by `test_gimple.py` via `python3 tools/suite.py gimple` (the job is a
   `check`-bucket member, 0.5 GB measured).
-- **gate-gimple-part2** (easy, `bugs/gate-gimple-part2.md`): pin
+- **gate-gimple-part2** (easy, its own part doc): pin
   `monomorphize._instance_module_object`'s `.links` sidecar cache paths (memo
   hit, hit-without-sidecar rebuild, failure memo) with a cheap unit test; the
   parent records that only the miss path was exercised.

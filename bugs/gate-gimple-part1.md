@@ -19,7 +19,9 @@ Close the job out:
    own doc and is named in this doc's Status.
 2. When the file is green, remove the `disabled='bugs/hard/gate-gimple.md'` argument from the registration.
 3. Delete `bugs/hard/gate-gimple.md` in the SAME commit. `tools/suite.py` refuses to load while a disabled test's
-   doc is gone, so marker removal and doc deletion cannot be separate commits.
+   doc is gone, so marker removal and doc deletion cannot be separate commits. Delete this part doc
+   (`bugs/gate-gimple-part1.md`) in that commit too: a landed part's doc is deleted, and this doc cites the parent
+   by path itself.
 4. Fix every real citation of the doc in that commit:
    - `bugs/hard/GIR_selfhost_worklist-part2-part4-part3.md` (~line 316) cites `bugs/hard/gate-gimple.md` and says
      the colorize startup death is this doc's remainder. Name the defect instead (the compiled-dataclass

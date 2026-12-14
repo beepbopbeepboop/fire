@@ -1,6 +1,6 @@
 # gate-gimple part2: pin the `_instance_module_object` `.links` sidecar cache paths
 
-Parent: `bugs/hard/gate-gimple.md` (its SPLIT line names this part).
+Parent: the `gate-gimple` gate doc in `bugs/hard/` (its SPLIT line names this part).
 
 ## Goal
 
@@ -60,4 +60,4 @@ exits 0 with all four cases PASS.
 
 ## Status
 
-Created 2026-12-13 by the replan of `bugs/hard/gate-gimple.md`. Nothing landed yet.
+Created 2026-12-13 by the replan of the `gate-gimple` gate doc. Nothing landed yet.
