@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part9-part2-part1, GIR_selfhost_worklist-part9-part2-part2
+
 # GIR self-host worklist part 9 part 2: `digits(n, acc)` in funcs/32 keeps its `MojoList *` type in the self-hosted binary
 
 Split from `bugs/hard/GIR_selfhost_worklist-part9.md` (hard). The reference path already types
