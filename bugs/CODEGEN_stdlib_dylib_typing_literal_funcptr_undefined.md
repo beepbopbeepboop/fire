@@ -355,3 +355,36 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   and the `conflict_handler=''` locus on its own doc. Done-when
   unchanged: full run-side p13, then delete this doc and the LAND doc
   together with the ratchet.
+- 2026-12-14 (lane a20n392-land-codegen-stdlib-dylib-typi, round 8, branch
+  `work/a20n392-land-codegen-stdlib-dylib-typi`): PARTIAL — the
+  module-handle locus landed; the doc stays open. Commit `b849c423b`.
+  `_py_warnings`' keyword calls through its `_wm` handle now bind to
+  this TU's definers at compile time under a run-time
+  `mojo_is_module_object` guard (`_lmc_module_handle_call`, gated by the
+  `_mh_slots_and_defs` handle-slot analysis: None-initialised global
+  installed only by parameter-storing setters), so `_add_filter`'s
+  `*item, append` packing and `simplefilter`/`filterwarnings` defaults
+  bind by signature instead of stubbing on the scalar receiver; calls
+  without keywords keep the round-6 handle dispatch. Two companions the
+  first run-side execution exposed: the round-6 accessor extras dropped
+  every zero-arg re-export (`bool(_pts)` conflated a genuine `[]`
+  signature with unknown — `_get_filters` et al. now answer), and
+  warnings' `_Lock.__enter__` printed the weak auto-stub line via
+  `_acquire_lock` (strong no-op lock primitives now in
+  `fire_runtime.c`). Pins `test_p15_*` (extended: `len(w.filters)` 1,
+  `_filters_version` 3 after client calls; handle probe is zero-arg
+  `resetwarnings`) and `test_p17_module_handle_kwargs_calls_bind_to_definers`
+  (real-TU compile shape, synthetic linked shape, negative control,
+  `_setup_defaults` reachability). Verification (memslot gb8):
+  `stdlib-syntax` exit 0; `test_gimple.py` direct 504/0; header scan
+  102/0 after the sanctioned census `--fix`; driver-built dylib carries
+  all companions with 9 lazy `_std_` refs unchanged (forced standalone
+  build dies identically on base `bc0a84014`, pre-existing).
+  Remaining, in order: builtin exception class tags (placeholder 0, so
+  `filterwarnings`' category validation always raises and
+  `_setup_defaults` cannot complete), startup defaults (the absent
+  `_warnings` C import fake-succeeds, skipping `_setup_defaults` at
+  load), dyn-call default padding through a handle, and the
+  `conflict_handler=''` locus on its own doc. Done-when unchanged:
+  full run-side p13, then delete this doc and the LAND doc together
+  with the ratchet.

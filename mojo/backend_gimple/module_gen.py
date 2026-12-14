@@ -9398,9 +9398,20 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                         _pts = gen._home_signature_ctypes(_definer, _fs)
                     except Exception:
                         _pts = None
+                # A genuine zero-parameter definer commits an EMPTY list
+                # (tier 0) or types to one (the signature fallback over its
+                # real FunctionDef); only `None` — neither tier resolved —
+                # is unknown. `bool(_pts)` conflated the two and dropped
+                # every zero-arg re-export (`_py_warnings._get_filters`,
+                # `_get_context`, `_filters_mutated_lock_held`, ...), so the
+                # handle answered AttributeError for exactly the calls
+                # `_py_warnings`' own machinery makes through `_wm`
+                # (measured run-side a20n392: `_add_filter` died on
+                # `_wm._get_filters()` the first time its body ran).
+                _pts_found = _pts is not None
                 _pts = [_as_str(_p) for _p in (_pts or [])]
                 _pts_mapped = []
-                _pts_ok = bool(_pts)
+                _pts_ok = _pts_found
                 for _pi in range(len(_pts)):
                     _pt = _pts[_pi]
                     if _pt == '...' and _pi < len(_pts) - 1:

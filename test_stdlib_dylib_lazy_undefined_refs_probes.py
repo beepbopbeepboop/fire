@@ -25,6 +25,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p14_inherited
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p15_client
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p16_int_default
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p17_module_handle
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1437,6 +1438,18 @@ def test_p14_inherited_method_calls_bind_to_defining_struct():
 # REACHES the definer and its own checks decide, the handle answers the
 # re-exported names, and a write through the handle lands in the
 # definer's cell.
+#
+# a20n392 (module-handle slice): the internal `_wm.*` KEYWORD calls now
+# bind to `_py_warnings`' own definers at compile time under a run-time
+# `mojo_is_module_object` guard (`_lmc_module_handle_call` in
+# emit_methods.py), so the client's `simplefilter` calls populate the
+# filters list through `_wm._add_filter` — `len(w.filters)` reads 1
+# below (the one deduplicated `ignore` entry), where it read 0 while
+# the calls stubbed. The five startup defaults CPython pre-populates
+# still do not appear at load (warnings.py's `from _warnings import`
+# binds extern stubs instead of raising, so `_setup_defaults` is
+# skipped at load) — sequenced in the bug docs; p17 pins that calling
+# `_setup_defaults` explicitly populates them.
 def test_p15_client_warnings_calls_resolve_and_handle_delegates():
     warnings_path = b._cpython_lib_module_path('warnings')
     if not warnings_path:
@@ -1538,10 +1551,11 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         "    print(w._filters_version)\n"
         "    print(sys.modules['_py_warnings']._filters_version)\n"
         "    try:\n"
-        "        w.simplefilter('ignore')\n"
-        "        print('handle-no-raise')\n"
+        "        w.resetwarnings()\n"
+        "        print('handle-reset-ok')\n"
         "    except TypeError:\n"
         "        print('handle-caught-typeerror')\n"
+        "    print(len(w.filters))\n"
         "    print('done')\n"
     )
     with tempfile.TemporaryDirectory(prefix='p15_client_') as wd:
@@ -1558,10 +1572,24 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p15 client run failed:\n' + r.stdout
+        # len(w.filters) == 1: the two successful client `simplefilter`
+        # calls deduplicate to one entry through `_wm._add_filter`.
+        # _filters_version == 3: its initial 1 plus one increment per
+        # successful `_add_filter` (both calls), where the stubbed calls
+        # left it at 1. The handle write then lands in the definer's cell.
+        # The handle call is the zero-parameter `resetwarnings`: a dynamic
+        # call through the handle answers a bare fnptr, which carries no
+        # signature to pad omitted defaults from (the standing dyn-call
+        # limitation — `w.simplefilter('ignore')` through the handle reads
+        # garbage lineno/append slots and raises the definer's TypeError,
+        # measured a20n392; the round-7 `handle-no-raise` pin passed only
+        # on register luck). `resetwarnings` needs no padding, reaches the
+        # definer through the same dispatch, and proves the filters it
+        # cleared really were the populated list (len reads 0 after).
         assert r.stdout.strip().splitlines() == [
             'no-raise', 'explicit-zero-no-raise', 'str-caught-typeerror',
-            'neg-caught-valueerror', 'default', '0', '1', '41', '41',
-            'handle-no-raise', 'done'], r.stdout
+            'neg-caught-valueerror', 'default', '1', '3', '41', '41',
+            'handle-reset-ok', '0', 'done'], r.stdout
 
 
 # part 16 (a20n386, the general shape under p15's warnings locus): an
@@ -1622,6 +1650,187 @@ def test_p16_int_default_isinstance_param_is_kind_boxed():
         assert r.stdout.strip().splitlines() == [
             '1', '1', '6', 'str-typeerror', 'none-typeerror',
             'neg-valueerror'], r.stdout
+
+
+# part 17 (a20n392, the module-handle typing locus under p15/p16): the
+# `_py_warnings` internal `_wm.<name>(..., kw=...)` calls used to stub on
+# the scalar receiver (`int64_t._add_filter() stubbed`), so no filter was
+# ever inserted through `simplefilter`/`filterwarnings`/`_setup_defaults`
+# in a compiled binary. `_wm` is a module-handle SLOT (None-initialised
+# global installed by a parameter-storing setter, `_set_module`);
+# `_lmc_module_handle_call` in emit_methods.py now binds such keyword
+# calls to this TU's own definer at compile time (kwargs, `*args`
+# packing and defaults bound by the definer's signature — the bare-name
+# lowering), guarded at run time by `mojo_is_module_object` on the
+# receiver word, with the previous lowering as the else arm. Calls
+# WITHOUT keywords keep their dynamic dispatch through the handle
+# (round-6 delegation). This pin covers all three surfaces:
+#   * compile shape on the real _py_warnings TU (guard + direct definer
+#     calls at the nine formerly-stubbed sites);
+#   * the general synthetic shape, built+run linked (a slot module whose
+#     `simplefilter`/`populate` reach `_add_filter` only through `_wm`);
+#   * a negative control (a None-initialised global installed with a
+#     constant, not a parameter, is NOT a slot: no guard, stub kept);
+#   * run-side on the monolithic dylib: `_setup_defaults()` through the
+#     warnings handle REACHES `filterwarnings` (its first body call is
+#     `_wm.filterwarnings("default", category=DeprecationWarning, ...)`)
+#     and raises that definer's own TypeError — builtin exception classes
+#     lower to the placeholder word 0, so `isinstance(category, type)`
+#     answers False for every compiled `filterwarnings` call (a separate
+#     locus, sequenced in the bug docs; before this slice the call
+#     stubbed silently and raised nothing). A client `simplefilter`
+#     then populates one entry. (At load the defaults are likewise
+#     absent — warnings.py's `from _warnings import` binds extern stubs
+#     instead of raising ImportError, so `_setup_defaults` is skipped at
+#     load; also sequenced. The zero-arg delegation arms this exercises
+#     — `_get_filters`, `_filters_mutated_lock_held`, `_setup_defaults`
+#     itself — were dropped by the round-6 extras' `bool(_pts)` check
+#     and are pinned present here too.)
+def test_p17_module_handle_kwargs_calls_bind_to_definers():
+    import subprocess
+    import tempfile
+    # Compile shape, real TU.
+    pyw_path = b._cpython_lib_module_path('_py_warnings')
+    if pyw_path:
+        pc = b.compile_module_to_c(open(pyw_path).read(), pyw_path,
+                                   '_py_warnings', linkable=False)
+        assert 'mojo_is_module_object' in pc, (
+            '_py_warnings C has no module-object guard; the _wm calls '
+            'still take the scalar stub path:\n'
+            + '\n'.join(l for l in pc.splitlines()
+                        if 'stubbed' in l)[:2000])
+        for _sym in (r'_py_warnings__add_filter \(_t',
+                     r'_py_warnings_simplefilter_\w+ \(_t',
+                     r'_py_warnings_filterwarnings_\w+ \(_t',
+                     r'_py_warnings_warn_explicit_\w+ \(',
+                     r'_alloc_WarningMessage \('):
+            assert re.search(_sym, pc), (
+                '_py_warnings C has no direct definer call for %s:\n%s'
+                % (_sym, '\n'.join(l for l in pc.splitlines()
+                                   if '_wm' in l)[:2000]))
+    # Negative control: a setter that stores a constant is not a slot.
+    _ctrl = (
+        "_wm = None\n"
+        "\n"
+        "def _install():\n"
+        "    global _wm\n"
+        "    _wm = 41\n"
+        "\n"
+        "def target(a=0):\n"
+        "    return a + 1\n"
+        "\n"
+        "def caller():\n"
+        "    return _wm.target(1, a=2)\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p17_ctrl_') as wd:
+        _cpath = os.path.join(wd, 'ctrl17.py')
+        open(_cpath, 'w').write(_ctrl)
+        _cc = b.compile_module_to_c(_ctrl, _cpath, 'ctrl17', linkable=False)
+    assert 'mojo_is_module_object' not in _cc, (
+        'a constant-storing setter was classified as a module-handle '
+        'slot; the direct bind must stay narrow:\n'
+        + '\n'.join(l for l in _cc.splitlines()
+                    if 'target' in l)[:2000])
+    # Synthetic general shape, linked build+run.
+    wmprobe = (
+        "import sys\n"
+        "\n"
+        "_wm = None\n"
+        "filters = []\n"
+        "\n"
+        "\n"
+        "def _set_module(m):\n"
+        "    global _wm\n"
+        "    _wm = m\n"
+        "\n"
+        "\n"
+        "def _add_filter(*item, append):\n"
+        "    filters.append(item)\n"
+        "\n"
+        "\n"
+        "def simplefilter(action, category=None, lineno=0, append=False):\n"
+        "    _wm._add_filter(action, None, category, lineno, append=append)\n"
+        "\n"
+        "\n"
+        "def populate():\n"
+        "    _wm.simplefilter('always', append=1)\n"
+        "    _wm.simplefilter('ignore', append=1)\n"
+        "\n"
+        "\n"
+        "_set_module(sys.modules[__name__])\n"
+    )
+    client = (
+        "import wmprobe\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    wmprobe.simplefilter('ignore')\n"
+        "    print(len(wmprobe.filters))\n"
+        "    wmprobe.populate()\n"
+        "    print(len(wmprobe.filters))\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p17_syn_') as wd:
+        with open(os.path.join(wd, 'wmprobe.py'), 'w') as f:
+            f.write(wmprobe)
+        src_path = os.path.join(wd, 'main.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(client)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'p17 synthetic build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p17 synthetic run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == ['1', '3'], r.stdout
+    # Run side on the monolithic dylib: _setup_defaults end to end.
+    warnings_path = b._cpython_lib_module_path('warnings')
+    if not warnings_path:
+        return
+    wc = b.compile_module_to_c(open(warnings_path).read(), warnings_path,
+                               'warnings', linkable=False)
+    for _want in ('"_get_filters"', '"_get_context"',
+                  '"_filters_mutated_lock_held"', '"_setup_defaults"'):
+        assert _want in wc, (
+            'warnings accessor has no delegation arm for the zero-arg '
+            '%s (round-6 extras bool(_pts) drop):\n' % _want
+            + '\n'.join(l for l in wc.splitlines()
+                        if 'moduleattr_get_warnings' in l)[:2000])
+    client2 = (
+        "import sys\n"
+        "import warnings\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    w = sys.modules['warnings']\n"
+        "    try:\n"
+        "        w._setup_defaults()\n"
+        "        print('setup-no-raise')\n"
+        "    except TypeError:\n"
+        "        print('setup-reached-filterwarnings-typeerror')\n"
+        "    print(len(w.filters))\n"
+        "    warnings.simplefilter('ignore')\n"
+        "    print(len(w.filters))\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p17_dylib_') as wd:
+        src_path = os.path.join(wd, 'client.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(client2)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=1200)
+        assert p.returncode == 0, 'p17 dylib client build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p17 dylib client run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            'setup-reached-filterwarnings-typeerror', '0', '1'], r.stdout
 
 
 if __name__ == '__main__':
