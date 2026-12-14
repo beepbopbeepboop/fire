@@ -137,3 +137,57 @@ A worker does not run that build (it exceeds the light-worker memory rule).
   run (still owed). On green, delete this doc and the ladder test's
   `UNREGISTERED` entry in the same commit and run the dangling-refs ratchet.
   Doc retained.
+- 2026-12-14 (quick-close round 3, branch
+  `work/a20n264-gir-selfhost-worklist-part9-pa`, base `84e1c2656`):
+  reference halves re-verified fresh at base; the binary half is still
+  blocked by the gcc-red self-host build. Blocker doc checked: the latest
+  in-tree Status of `CODEGEN_selfhost_build_gcc_failures` is the a20n237
+  round-3 entry (emit_nvidia `_f8_*` locus fixed, landed `443d52136`;
+  remaining loci named there were the funcs_shared `ClosureLoader` typing
+  (1b), the `myinterpreter.py` `(void *)` conversion, and the link-inline
+  cpp Awaiter declaration). Reference runs at base:
+  `test_gir_selfhost_worklist_part9_part2_ladder.Part9Part2Ladder.test_reference_ladder`
+  PASS (1 ran, OK; all five shapes exit 0 twice, `print(zzz)` exits 1 with
+  `use of unknown declaration 'zzz'`);
+  `test_gir_selfhost_worklist_part9_part2` plus
+  `test_gir_selfhost_worklist_part9_part1` PASS (10 ran, OK);
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/32_recursion_accumulator.py`
+  -> `1 programs: OK 1`, exit 0 (matches CPython). The full ladder test with
+  `SELFHOST_OUT` unset still FAILs only on its binary half naming the unset
+  variable, by design. One fresh gb30 self-host build attempt
+  (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): exit 1, memcap peak 18.6 GB under the 30 GB ceiling, no
+  `mojo_selfhost` produced (out dir empty), so neither the ladder binary half
+  nor the `chain` acceptance check was run (no sibling/CAS binary used).
+  First gcc errors verbatim (paths made relative): generation began with
+  `# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' ...
+  'full_arg_pairs' (in _lower_outer_closure_call, line 13447): a name bound
+  to a container or pointer value ... cannot also hold a value of another
+  C type; ... refused` (twice), then gcc diagnostics headed by
+  `mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of
+  function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0'`,
+  `mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration
+  of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'`,
+  `mojo/backend_gimple/emit_resolve.py:4893:10: error: implicit declaration
+  of function 'mojo_middle_resolve_shared__is_none_literal_9f63a2'`, and
+  `mojo/backend_gimple/emit_stmts.py:937:12: error: implicit declaration of
+  function 'mojo_backend_gimple_emit_exprs__const_int_fold_text_ba2192'`
+  (each paired with an assignment-from-`int` diagnostic, and the family
+  continuing through `emit_stmts.py`/`module_gen.py`). The funcs_shared
+  ClosureLoader loci from the blocker doc were still reported:
+  `mojo/middle/funcs_shared.py:4050:1: error: non-trivial conversion in
+  'var_decl'` and `:4066:1` in `'component_ref'`. Not reported anywhere in
+  this build's log: the round-2 loci `link_inline_module.cpp:376`
+  (`__mgco_contextlib__run_word_Awaiter`), the emit_nvidia `_f8_*` family,
+  and the `myinterpreter.py` `invalid types in conversion to integer` sites
+  (`:9237`/`:9288`/`:11983`) -- absence in this log is recorded as measured,
+  not claimed as fixed (the `.ci` compile failed before any cpp unit could
+  be evidenced). No compiled-path code changed this round. Remaining
+  unchanged: a gcc-green self-hosted build from this tree is still owed
+  fleet-wide (tracked by `CODEGEN_selfhost_build_gcc_failures`); then
+  `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_part2_ladder`
+  expecting both halves green, the `chain digits:acc flatten:acc flatten:items sum_to:acc`
+  check identical, and the Acceptance `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`
+  run (still owed). On green, delete this doc and the ladder test's
+  `UNREGISTERED` entry in the same commit and run the dangling-refs ratchet.
+  Doc retained.
