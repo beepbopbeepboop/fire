@@ -216,3 +216,70 @@ build break repros with the build command above and greps the log for
 from-tree build is green again, run step 3-4 of the 2026-12-13 plan verbatim
 (Done-when test under `SELFHOST_OUT`, then delete this doc + README row +
 citation repairs + ratchet zero-NEW).
+
+## Status (2026-12-14, lane a20n338-gir-selfhost-worklist-part4-pa, round 3): reference halves fresh-green, no gb30 (fleet green still unreported, a20n320 in flight), doc stays
+
+Branch `work/a20n338-gir-selfhost-worklist-part4-pa` at base `38cab2a46`.
+No code changed in this lane; the only edit is this Status. The landed
+reference half is unchanged and present: all three `_lower_tuple_literal`
+arms in `emit_exprs.py` pair their `_RuntimeKinded` placeholder with
+`gen._word_mark_runtime_kinded(t)` on the same `t` (lines 14072, 14083,
+14100), and the read-side marker condition carries the list twin's
+`'n' in _tkinds` arm (line 14203). The earlier green-baseline build fix
+`0df15425b` is an ancestor of this base (named by hash only; that
+deleted doc's path is not cited here).
+
+Regression check first, per scope: the regressed-build doc's latest
+Status (a20n304 round 1) records the scan fix `b4c7e0669` landed on
+master via `237042a19` (verified an ancestor of this base), the
+per-module `full_arg_pairs` refusal gone, pin/neighbours/`stdlib-syntax`
+green — but the fleet gb30 confirmation still pending, the doc not
+deleted, and no fleet green reported. The sibling confirmation lane
+a20n320's branch sits at that same land commit `237042a19` with no
+confirming commit yet, so its gb30 build is still in flight on this
+base lineage. Per scope the gb30 build is therefore NOT run this
+round (it runs only once the regression doc reports fleet green on
+master; running it now would duplicate the sibling lane's in-flight
+same-base build). No probe verdict is claimed.
+
+For the record, the still-unconfirmed regression's first diagnostic
+verbatim (lane a20n296 measurement at base `828400795`, as filed in
+that doc; not re-measured here because no build was run):
+
+```
+# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+```
+
+Reference halves re-measured fresh on this tree today, unchanged:
+
+- `python3 test_gimple_list_repr_precedence.py`: PASS, exit 0
+  (`PASS: list repr precedence`; cases (a)–(i) including (e) the
+  `(None,)` runtime-kinded mark and (f) routing with the isinstance
+  tag blinded).
+- `python3 tools/pydiff.py tools/pydiff_corpus/strings/20_tuple_repr.py`
+  under an 8 GB memslot: `1 programs: OK 1`, exit 0, peak 0.2 GB —
+  the reference-compiled program matches CPython on `repr((None,))`,
+  `repr((True, 2.5))`, `repr((1, (2,), [3]))` and
+  `str(make_pair(3, "x"))` in that corpus file.
+- `python3 test_gir_selfhost_worklist_part4_part2.py` with
+  `SELFHOST_OUT` unset still FAILs naming `SELFHOST_OUT`, exit 1, as
+  designed (2 failures, both on the unset-variable assertion).
+
+Next step, unchanged and still exactly one build + probe once the
+upstream self-host build is reported fleet green again (fix owned
+outside this doc): rebuild with the fleet gb30 form
+(`python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <abs-out>`,
+no nested `memcap.py` wrapper), then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part2.py`
+requiring `identical` for `20_tuple_repr` and at least 2
+`mojo_repr_list_kinds (` calls in its probe `.ci` (the `(None,)` and
+`(True, 2.5)` values). Only on that observed verdict: delete this
+doc in the same commit, drop its row from the hard index, repair
+citations, and run `python3 tools/dangling_doc_refs.py --ratchet`
+to zero NEW citations.
+
+No behaviour was changed in this lane (the tuple-literal pairing landed
+earlier); this entry records the fresh reference verdicts and why no
+gb30 build was run. No compiled-path code was touched, so no
+stdlib/test_gimple run is owed.
