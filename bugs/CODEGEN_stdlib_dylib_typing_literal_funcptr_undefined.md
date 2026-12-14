@@ -110,3 +110,58 @@ link path, since both concern undefined references from the stdlib dylib.
   HEAD-built repros print `13` / `37` / `121` with the pre-regression dylib
   swapped in. The bisect above is still the next step; this bug remains open
   and is NOT fixed by the commit that lands this doc.
+- 2026-12-13 (lane a20n58-codegen-stdlib-dylib-typing-li, branch
+  `work/a20n58-codegen-stdlib-dylib-typing-li`): PARTIAL fix landed in this
+  commit; the doc stays open. Bisect candidate `ffedede62` confirmed by
+  locus (not by building `ffedede62^`): it adds `_colorize` to
+  `CPYTHON_DYLIB_MODULES`, and host Lib `_colorize.py` line 12 spells
+  `type BackgroundStyle = Literal["dark", "light"]`. The parser reads that
+  as a stray `type` expression plus `BackgroundStyle = Literal[...]`, and
+  lowering the subscript read the typing-imported `Literal` as a callable
+  VALUE, registering `typing_Literal` in `_funcptr_builtins_needed` — the
+  data-relocation funcptr static against a symbol no dylib TU defines.
+  Landed:
+  1. `mojo/backend_gimple/emit_calls.py` `_lower_subscript`: a typing-home
+     `Literal[...]` (bare via `_top_from_import_homes`/`imported_symbols`,
+     or `typing.Literal` qualified) answers the inert placeholder word
+     WITHOUT lowering object or index — no extern, no funcptr static.
+     A user-defined `Literal` generic still instantiates (verified).
+  2. Removing the dyld abort unmasked the next load-time defect in the
+     same TU: `_colorize`'s top level iterates
+     `ANSIColors.__dict__.items()`. Fixed in `module_gen.py`: per-struct
+     `__dict__` arms in `_gmp_class_attr_reader_arms` (class-body
+     attribute words only — methods/dunders NOT included), unconditional
+     (under `emit_struct_defs`) register-classes/reader emitters, and
+     explicit registration calls from `<mod>_toplevel_ctor` before the
+     top-level body (the Mach-O aggregator measured on `_colorize.o`
+     runs the toplevel ctor BEFORE both registration ctors; the
+     str-pool precedent in `_gmp_emit_toplevel_function`).
+  3. `runtime/fire_runtime.c` `_class_lookup`: consult classattr readers
+     before the missing-record bail.
+  4. Pin: `test_p10_typing_literal_subscript_emits_no_undefined_funcptr`
+     in `test_stdlib_dylib_lazy_undefined_refs_probes.py` (compiles host
+     `_colorize.py` through the dylib per-module path; asserts no
+     `typing_Literal`, the `__dict__` arm, and ctor registration order).
+  Measured after the fix: pre/post `nm` on the `_colorize` object and on
+  the full driver-built dylib — `U _typing_Literal` and
+  `d __funcptr_typing_Literal` both gone (only weak `_typing_init`
+  remains). The repro binary now LOADS past dyld binding and reaches
+  `__colorize_toplevel`, where it dies on the NEXT defect: `Unhandled
+  exception: AttributeError: __dataclass_fields__` via
+  `_colorize_Theme_no_colors` → `_colorize_Argparse_no_colors` →
+  `_mojo_dispatch_getattr` during `__colorize_toplevel` (dataclass
+  `__dataclass_fields__` registration for the compiled Theme/dataclass
+  classes — investigate where compiled dataclasses register that
+  attribute and why dispatch getattr on it raises). The named test
+  `test_nested_bracketed_call_in_instantiation_is_materialized` builds
+  rc 0 and fails at run with that same AttributeError (no longer the
+  dyld abort). Also measured: the `argparse` TU gcc skip
+  (`_mojo_cb_*_expand_help_colorize` undeclared) is identical at base
+  `c702cbcfd` in a fresh worktree — pre-existing, skip count unchanged
+  (1 module skipped in driver dylib builds before and after).
+  Verification: p10 probe passes; `python3 tools/suite.py stdlib` exit 0
+  re-run after all changes (stdlib-syntax passed, peak 4.4 GB;
+  stdlib-dylib disabled-known); `test_casesgen_dataclass_ctor_literal_union.py`
+  passes. Done-when for full fix: `_colorize` top level completes
+  (dataclass-fields defect above, then `Theme()`/`set_theme` at import),
+  repro prints `13`, named test passes — then delete this doc.

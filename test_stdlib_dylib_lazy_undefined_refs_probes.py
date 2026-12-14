@@ -17,6 +17,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p7_struct
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p8_overload
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p9_generic
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p10_typing
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -555,6 +556,76 @@ def test_p8_overload_same_name_free_functions_get_their_own_symbols():
             assert not still, (
                 '%s leaves %s undefined; %s defines no symbol the caller can '
                 'resolve' % (caller, ', '.join(still), definer))
+
+
+# part 10 (fixed 2026-12-13; the stdlib-dylib `_typing_Literal`
+# flat-namespace load abort): `typing.Literal[...]` in VALUE position (the
+# PEP 695 `type BackgroundStyle = Literal["dark", "light"]` in CPython
+# Lib/_colorize.py, a monolithic-dylib member since ffedede62) lowered
+# the imported name as a callable value, registering `typing_Literal`
+# in `_funcptr_builtins_needed`. The emitted
+# `static void * _funcptr_typing_Literal = (void *)typing_Literal;` is
+# a data relocation against a symbol no dylib TU defines (typing is
+# not a dylib member), which aborted EVERY binary linked to the dylib
+# at load (`dyld: symbol not found in flat namespace '_typing_Literal'`).
+# `_lower_subscript` now answers a typing-home `Literal[...]` with the
+# inert placeholder word WITHOUT lowering the object, so no extern and
+# no funcptr static is emitted. Removing that abort unmasked the next
+# load-time defect in the same TU: `_colorize`'s top-level
+# `ANSIColors.__dict__.items()` iteration raised AttributeError inside
+# the module-init constructor (no classattr reader arm answered
+# "__dict__"); `_gmp_class_attr_reader_arms` now emits a per-struct
+# `__dict__` arm from the class-body attribute words -- and the arms
+# still could not answer, because the Mach-O aggregator runs a
+# module's toplevel ctor BEFORE its register-classes /
+# register-reader ctors, so the ctor body now registers both first
+# (`_gmp_emit_toplevel_function`, the str-pool precedent) and
+# `_class_lookup` consults readers before the missing-record bail.
+# The probe
+# compiles the real locus --
+# host _colorize.py through the same per-module path the dylib build
+# uses -- and asserts the symbol is gone while the alias global stays.
+def test_p10_typing_literal_subscript_emits_no_undefined_funcptr():
+    import sysconfig
+    path = os.path.join(sysconfig.get_path('stdlib'), '_colorize.py')
+    if not os.path.exists(path):
+        return  # host Lib without _colorize: nothing to pin here
+    src = open(path).read()
+    assert 'Literal[' in src, 'probe is stale: host _colorize.py spells no Literal[...] subscript'
+    c = b.compile_module_to_c(src, path, '_colorize', linkable=False)
+    assert '__colorize_globals.BackgroundStyle' in c, (
+        'the type-alias global vanished from _colorize C; probe is stale')
+    assert 'typing_Literal' not in c, (
+        '_colorize C still names typing_Literal (extern/funcptr data '
+        'relocation against a symbol no dylib TU defines):\n'
+        + '\n'.join(l for l in c.splitlines() if 'typing_Literal' in l))
+    # The load-time successor defect the dyld abort was masking:
+    # `_colorize`'s top level iterates `ANSIColors.__dict__.items()`,
+    # which reached `mojo_class_getattr` with no reader arm matching
+    # "__dict__" and raised AttributeError inside the module-init
+    # constructor -- every dylib-linked binary still died at load.
+    # The classattr reader now answers "__dict__" per struct from its
+    # class-body attribute words (`_gmp_class_attr_reader_arms`).
+    assert '!strcmp(name, "__dict__")' in c, (
+        '_colorize C has no __dict__ classattr-reader arm:\n'
+        + '\n'.join(l for l in c.splitlines() if '__dict__' in l)[:2000])
+    assert 'mojo_dict_set_str(_cd, "RESET", _classattr_ANSIColors__RESET)' in c, (
+        'the ANSIColors __dict__ arm does not carry its string class '
+        'attributes as strings:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'mojo_dict_set_str(_cd, "RESET"' in l)[:2000])
+    # And the registrations must RUN before the top level: the Mach-O
+    # aggregator calls `<mod>_toplevel_ctor` before the
+    # register-classes / register-reader constructors (measured on
+    # _colorize.o), so the ctor body itself registers both first
+    # (the str-pool precedent in `_gmp_emit_toplevel_function`).
+    _ctor_at = c.find('__colorize_toplevel_ctor (void)')
+    assert _ctor_at > 0, 'no _colorize toplevel ctor in generated C'
+    _ctor_body = c[_ctor_at:_ctor_at + 600]
+    assert '__mojo_register_classes__colorize ();' in _ctor_body, _ctor_body
+    assert '__mojo_register_classattr_reader__colorize ();' in _ctor_body, _ctor_body
+    assert (_ctor_body.index('__mojo_register_classes__colorize ();')
+            < _ctor_body.index('__colorize_toplevel ();')), _ctor_body
 
 
 # part 9 (fixed by build_stdlib_dylib._generic_instance_requests): a generic

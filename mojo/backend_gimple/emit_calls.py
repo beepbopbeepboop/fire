@@ -21186,6 +21186,50 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
                 _walk_ast_invalidate(_attr_val)
                 return gen._lower_slice(_attr_val)
 
+    # `typing.Literal[...]` (bare or module-qualified) is a TYPE
+    # expression, not a runtime subscript of the `Literal` callable: in
+    # annotation position it never reaches a value lowering at all
+    # (`_mojo_type` maps `Literal["a", ...]` to `char *` over string
+    # elements -- mojo/middle/types.py), and in value position it only
+    # ever spells a type alias (`type BackgroundStyle =
+    # Literal["dark", "light"]` in CPython's Lib/_colorize.py, which
+    # ffedede62 put in the monolithic stdlib dylib). Lowering the object
+    # read the imported name as a callable VALUE, which registered
+    # `typing_Literal` in `_funcptr_builtins_needed`: the emitted
+    # `static void * _funcptr_typing_Literal = (void *)typing_Literal;`
+    # is a DATA relocation against a symbol no dylib TU defines (typing
+    # is not a dylib member), and a data relocation against an undefined
+    # symbol aborts every binary linked to the dylib at load under the
+    # flat namespace -- before any code runs. Answer the same inert
+    # placeholder word an undeclared name gets, WITHOUT lowering the
+    # object or the index, so no funcptr static (and no extern) is ever
+    # emitted for it. Gated on import-home evidence (`typing.Literal`
+    # specifically, bare via `_top_from_import_homes` /
+    # `imported_symbols`, qualified via the module alias's home), so a
+    # user-defined `Literal` generic function keeps its instantiation.
+    _is_typing_literal = False
+    if isinstance(node.obj, gimple_ctypes.IdentExpr):
+        _lt_nm = _as_str(node.obj.name)
+        if _lt_nm == 'Literal' and _lt_nm not in getattr(gen, 'var_types', ()):
+            _lt_edge = (getattr(gen, '_top_from_import_homes', None) or {}).get(_lt_nm)
+            if _lt_edge:
+                _lt_mod, _lt_orig = _lt_edge
+                _is_typing_literal = (_as_str(_lt_mod) == 'typing'
+                                      and _as_str(_lt_orig) == 'Literal')
+            if not _is_typing_literal and isinstance(getattr(gen, 'imported_symbols', None), dict):
+                _is_typing_literal = _as_str(
+                    gen.imported_symbols.get(_lt_nm, {}).get('module') or '') == 'typing'
+    elif (isinstance(node.obj, gimple_ctypes.MemberExpr)
+            and isinstance(node.obj.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.obj.member) == 'Literal'
+            and _as_str(node.obj.obj.name) not in getattr(gen, 'var_types', ())):
+        _lt_mod = _as_str(node.obj.obj.name)
+        if isinstance(getattr(gen, 'imported_symbols', None), dict):
+            _lt_mod = _as_str(gen.imported_symbols.get(_lt_mod, {}).get('module') or _lt_mod)
+        _is_typing_literal = _lt_mod == 'typing'
+    if _is_typing_literal:
+        return 'int64_t', gen._new_val('int64_t', '0')
+
     # `x[slice(a, b, c)]` — the parser cannot fold this into a SliceExpr
     # (the bounds are runtime values), so the index arrives as a call to the
     # `slice` builtin. Without this arm it fell through to the scalar-index

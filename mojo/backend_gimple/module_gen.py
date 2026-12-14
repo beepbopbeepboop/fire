@@ -8789,8 +8789,23 @@ def _gmp_class_attr_reader_arms(self) -> list[str]:
     Shared by the owning unit's full reader and the per-module reader an
     imported temp gen emits (both built by `_gmp_emit_classattr_reader`):
     two spellings of this arm loop drifted before, and the value a reader hands
-    back must be the SAME word the class-body store wrote."""
+    back must be the SAME word the class-body store wrote.
+
+    One further arm per struct with class-body attributes answers
+    `name == "__dict__"` with a fresh dict of those attributes (the live
+    `_classattr_` globals under their source names): `SomeClass.__dict__`
+    reached `mojo_class_getattr` with no arm matching and raised
+    `AttributeError: __dict__` -- at LOAD time for Lib/_colorize.py,
+    whose top level iterates `ANSIColors.__dict__.items()` to build
+    `ColorCodes` (every dylib-linked binary therefore died in
+    `_colorize`'s module-init constructor). Methods and dunder entries
+    (`__module__` et al.) are NOT in this dict -- it is the class-body
+    attribute namespace only -- so a reader of `__dict__['some_method']`
+    still misses; naming the method directly keeps answering through
+    the method entries / classattr readers as before."""
     out = []
+    _dict_structs: list = []        # struct names, first-seen order
+    _dict_setters: list = []        # parallel: setter C text per struct
     for _wn, _wa, _wm, _wt, _wf in (getattr(self, '_class_attr_words', None) or []):
         _wn = _as_str(_wn)
         if _wf is not None:
@@ -8798,17 +8813,44 @@ def _gmp_class_attr_reader_arms(self) -> list[str]:
             # `double` expression (decimal point, exponent, or INFINITY/NAN) —
             # no suffixing needed here.
             _wexpr = f'mojo_box_from_double({_wf})'
+            _setter = f'mojo_dict_set_double(_cd, "{_c_escape(_as_str(_wa))}", {_wf}); '
         elif gimple_ctypes.TypeLattice.is_word(_wt):
             _wexpr = _wm
+            _setter = f'mojo_dict_set_int(_cd, "{_c_escape(_as_str(_wa))}", {_wm}); '
         elif gimple_ctypes.TypeLattice.is_double(_wt):
             _wexpr = f'mojo_box_from_double({_wm})'
+            _setter = f'mojo_dict_set_double(_cd, "{_c_escape(_as_str(_wa))}", {_wm}); '
         elif gimple_ctypes.TypeLattice.ends_with_star(_wt):
             _wexpr = f'(int64_t)(intptr_t){_wm}'
+            if _as_str(_wt) == 'char *':
+                _setter = f'mojo_dict_set_str(_cd, "{_c_escape(_as_str(_wa))}", {_wm}); '
+            else:
+                _setter = f'mojo_dict_set_int(_cd, "{_c_escape(_as_str(_wa))}", (int64_t)(intptr_t){_wm}); '
         else:
             continue
         out.append(f'    if (tag == {gimple_exprtypes._struct_type_id(_wn)}LL '
                    f'&& !strcmp(name, "{_c_escape(_as_str(_wa))}")) '
                    f'{{ *out = {_wexpr}; return 1; }}')
+        # Accumulate this word into its struct's __dict__ setter text.
+        # Parallel LISTS + index loop, never a dict: a dict's iteration
+        # order / tuple unpack under the self-hosted compiler is exactly
+        # what this file's other loops avoid (see `_gmp_class_attr_globals`).
+        _di = -1
+        for _dj in range(len(_dict_structs)):
+            if _as_str(_dict_structs[_dj]) == _wn:
+                _di = _dj
+                break
+        if _di < 0:
+            _dict_structs.append(_wn)
+            _dict_setters.append(_setter)
+        else:
+            _dict_setters[_di] = _as_str(_dict_setters[_di]) + _setter
+    for _di in range(len(_dict_structs)):
+        _dsn = _as_str(_dict_structs[_di])
+        out.append(f'    if (tag == {gimple_exprtypes._struct_type_id(_dsn)}LL '
+                   f'&& !strcmp(name, "__dict__")) '
+                   f'{{ MojoDict *_cd = mojo_dict_new(); {_as_str(_dict_setters[_di])}'
+                   f'*out = (int64_t)(intptr_t)_cd; return 1; }}')
     return out
 
 
@@ -18552,11 +18594,38 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # a harmless no-op. The forward declaration is emitted in the
             # early decl block (`_gmp_emit_str_pool_registration`'s twin below)
             # so this use of the still-undefined symbol is valid C.
+            #
+            # The class registrations get the same treatment, for the same
+            # file-position reason: this ctor is emitted (in func_parts)
+            # BEFORE the `__mojo_register_classes` /
+            # `__mojo_register_classattr_reader` constructors (emitted
+            # after func_parts), and the Mach-O aggregator measured on
+            # Lib/_colorize.py's object calls this toplevel ctor BEFORE
+            # either registration -- so a top-level dynamic class-attribute
+            # read (`ANSIColors.__dict__` in _colorize's own top level)
+            # reached `mojo_class_getattr` with no class record and no
+            # reader registered and raised AttributeError at load. Both
+            # registrations are idempotent (`mojo_class_register` dedups
+            # bases/names; `mojo_register_classattr_reader` dedups by
+            # function pointer), so the startup constructors that still
+            # run afterwards are harmless no-ops. The emitters below are
+            # unconditional under `emit_struct_defs` (an empty body when
+            # the module declares no classes) so these calls always name
+            # a defined symbol; the forward declarations ride in
+            # func_parts immediately ahead of the ctor for the same
+            # reason the str-pool twin's ride in the early decl block.
+            if self.emit_struct_defs:
+                func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
+                func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
+                func_parts.append('')
             func_parts.append(f"__attribute__((constructor)) static void {sub_fn}_ctor (void)")
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
+            if self.emit_struct_defs:
+                func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
+                func_parts.append("  " + _ctor_sym(self, "__mojo_register_classattr_reader") + " ();")
             func_parts.append(f"  {sub_fn} ();")
             func_parts.append("}")
             func_parts.append('')
@@ -19700,24 +19769,29 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     The owning unit emits one static `_mojo_classattr_read` (attributes, then the
     `method_entries` the collector built); an imported temp gen emits a per-module
     reader with a unique name, attributes only, so no symbol this unit does not
-    define is referenced there."""
+    define is referenced there.
+
+    Emitted unconditionally under `emit_struct_defs` (a reader answering
+    0 for every name when the module declares no class attributes or
+    methods) so the toplevel constructor can call its registration by
+    name before the module's own top-level statements run -- see
+    `_gmp_emit_toplevel_function`."""
     if self.emit_struct_defs:
         _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
-        if _has_classattr_words or method_entries:
-            # The reader the run-time class table asks for an attribute a class BODY declares:
-            # the live global, as one word (a float boxed, a string/container by address).
-            parts.append('static int _mojo_classattr_read(int64_t tag, char *name, int64_t *out) {')
-            if _has_classattr_words:
-                parts.extend(_gmp_class_attr_reader_arms(self))
-            for _me_line in method_entries:
-                parts.append(_me_line)
-            parts.append('    return 0;')
-            parts.append('}')
-            parts.append('void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) __attribute__((constructor, used));\n'
-            'void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) {')
-            parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
-            parts.append('}')
-            parts.append('')
+        # The reader the run-time class table asks for an attribute a class BODY declares:
+        # the live global, as one word (a float boxed, a string/container by address).
+        parts.append('static int _mojo_classattr_read(int64_t tag, char *name, int64_t *out) {')
+        if _has_classattr_words:
+            parts.extend(_gmp_class_attr_reader_arms(self))
+        for _me_line in method_entries:
+            parts.append(_me_line)
+        parts.append('    return 0;')
+        parts.append('}')
+        parts.append('void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) __attribute__((constructor, used));\n'
+        'void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) {')
+        parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
+        parts.append('}')
+        parts.append('')
     elif getattr(self, '_class_attr_words', None):
         # A per-module reader for an IMPORTED module's class-body
         # attributes. The reader above is emitted only where
@@ -19755,8 +19829,13 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
 def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) -> None:
     """Every class announces itself (type tag, bases) to the run-time class table, so setattr(cls, ...) and cls.attr reads of attributes the class body never declared find them through the bases (mojo_class_getattr). One of gen_module_impl's passes: moved whole, byte-identical statement.
 
-    One pass of `gen_module_impl`, which calls this once."""
-    if self.emit_struct_defs and self._struct_bases:
+    One pass of `gen_module_impl`, which calls this once.
+
+    Emitted unconditionally under `emit_struct_defs` (an empty body
+    when the module declares no classes) so the toplevel constructor
+    can call it by name before the module's own top-level statements
+    run -- see `_gmp_emit_toplevel_function`."""
+    if self.emit_struct_defs:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
         # declared find them through the bases (`mojo_class_getattr`).
