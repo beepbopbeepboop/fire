@@ -9084,7 +9084,8 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
 
 
 def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: list,
-                                 extra_decls: list = None, extra_arms: list = None) -> list[str]:
+                                 extra_decls: list = None, extra_arms: list = None,
+                                 own_fallbacks: list = None) -> list[str]:
     """The `sys.modules` half of one module: per-name get/set over its OWN
     globals, and the registration that files them under its module name.
 
@@ -9150,6 +9151,26 @@ def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: lis
             set_expr = '(' + ctype + ')(intptr_t)v'
         else:
             continue
+        # A from-imported name this module also REBINDS at top level is
+        # own-field backed (`warnings._lock`: `from _py_warnings import
+        # _lock`, rebound only inside the `_warnings` try). The field
+        # zero-inits, so until a rebind stores, the import binding is
+        # the live value -- CPython semantics, and load-bearing once
+        # the try no longer fake-succeeds: the unstored field read as
+        # NULL and `_wm._lock` died in mojo_dyn_cm_enter during
+        # `_setup_defaults` at load. A zero field therefore delegates
+        # to the home cell (`own_fallbacks`, from the extras walk); a
+        # later rebind -- including through this setter -- wins. The
+        # zero-init cannot distinguish "rebound to 0/None" from "not
+        # yet rebound": that spelling falls back too, the narrow
+        # member-x-member scope (see the extras walk) bounding it to
+        # names like `_lock` today.
+        _fb = own_fallbacks or []
+        for _fi2 in range(0, len(_fb) - 1, 2):
+            if _as_str(_fb[_fi2]) == gname:
+                get_expr = '(' + field + ' ? ' + get_expr + ' : ' \
+                    + _as_str(_fb[_fi2 + 1]) + ')'
+                break
         qname = '"' + _c_escape(gname) + '"'
         get_lines.append('  if (!strcmp(name, ' + qname + ')) { *out = '
                          + get_expr + '; return 1; }')
@@ -9289,10 +9310,13 @@ def _gmp_spell_home_struct_pts(gen, module, pts):
 
 
 def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
-    """`(decl_lines, flat_arms)` for the from-imported names `stmts` binds
-    at module level and its globals struct does not own -- the handle
-    arms `_gmp_module_object_accessors` appends after the own-globals
-    arms. Resolution per name, first-wins across the module's own
+    """`(decl_lines, flat_arms, flat_fallbacks)` for the from-imported
+    names `stmts` binds at module level and its globals struct does not
+    own -- the handle arms `_gmp_module_object_accessors` appends after
+    the own-globals arms -- plus, for own-field names a from-import also
+    binds, the `(name, get_expr)` fallbacks the own arms consult while
+    their field is still zero (see the own-arm comment there).
+    Resolution per name, first-wins across the module's own
     from-import statements (a later `from _warnings import warn` whose
     home does not resolve here does not shadow the earlier
     `from _py_warnings import warn`):
@@ -9331,7 +9355,9 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
     compile-time walk does not model)."""
     decls: list = []
     arms: list = []
+    fallbacks: list = []
     seen: list = []
+    fb_seen: list = []
     _members = []
     try:
         import build_stdlib_dylib as _bsdm_x
@@ -9341,7 +9367,7 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
         _members = []
     _tu = _as_str(tu_mod or '').lstrip('.')
     if _tu not in _members and _tu.split('.')[-1] not in _members:
-        return decls, arms
+        return decls, arms, fallbacks
     for _st in (stmts or []):
         if not isinstance(_st, gimple_ctypes.FromImportStmt):
             continue
@@ -9354,7 +9380,27 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
             _orig = gimple_ctypes._fi_name(_fip)
             _alias = gimple_ctypes._fi_alias(_fip)
             _local = _alias if _alias else _orig
-            if not _local or _local in own_names or _local in seen:
+            if not _local or _local in seen:
+                continue
+            if _local in own_names:
+                # Own-field backed (rebound at top level): no extra arm
+                # (the own arm matches first), but a VARIABLE home
+                # becomes the own arm's zero-field fallback -- the
+                # import binding until a rebind stores (`warnings._lock`
+                # = `_py_warnings`' RLock while its `_Lock()` rebind sits
+                # in the now-failing `_warnings` try). Function/struct
+                # homes keep the own field alone.
+                if _local in fb_seen:
+                    continue
+                _fbhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
+                if _fbhome:
+                    _fhvm = _fbhome.lstrip('.')
+                    if _fhvm in _members or _fhvm.split('.')[-1] in _members:
+                        fb_seen.append(_local)
+                        fallbacks.append(_local)
+                        fallbacks.append('mojo_module_global_try_get("'
+                                         + _c_escape(_fhvm) + '", "'
+                                         + _c_escape(_orig) + '")')
                 continue
             _get = ''
             _set = ''
@@ -9466,7 +9512,7 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
             arms.append(_local)
             arms.append(_get)
             arms.append(_set)
-    return decls, arms
+    return decls, arms, fallbacks
 
 
 def _gmp_class_attr_reader_arms(self) -> list[str]:
@@ -30448,10 +30494,10 @@ def gen_module_impl(self, stmts: list):
             # name, including the ones `_py_warnings`' machinery reads
             # back through the handle.
             _mo_own = [_as_str(_gt2[0]) for _gt2 in globals_list]
-            _mo_decls, _mo_arms = _gmp_from_import_accessor_extras(self, stmts, _mo_own, _mo_obj_name)
+            _mo_decls, _mo_arms, _mo_fbs = _gmp_from_import_accessor_extras(self, stmts, _mo_own, _mo_obj_name)
             globals_struct_lines.extend(
                 _gmp_module_object_accessors(_mo_obj_name, safe_name, globals_list,
-                                             _mo_decls, _mo_arms))
+                                             _mo_decls, _mo_arms, _mo_fbs))
             _mo_acc_emitted = True
 
         for _gt in globals_list:
@@ -30510,9 +30556,9 @@ def gen_module_impl(self, stmts: list):
         # `sys.modules[__name__]` must answer it (an empty accessor pair is
         # the honest answer -- CPython raises AttributeError for any name
         # such a module does not bind, and this getter answers "miss").
-        _mo_decls, _mo_arms = _gmp_from_import_accessor_extras(self, stmts, [], _mo_obj_name)
+        _mo_decls, _mo_arms, _mo_fbs = _gmp_from_import_accessor_extras(self, stmts, [], _mo_obj_name)
         _mo_lines = _gmp_module_object_accessors(_mo_obj_name, _mo_obj_safe, [],
-                                                 _mo_decls, _mo_arms)
+                                                 _mo_decls, _mo_arms, _mo_fbs)
         insert_idx = _module_globals_insert_idx
         if insert_idx is not None and insert_idx <= len(parts):
             parts = parts[:insert_idx] + _mo_lines + parts[insert_idx:]
