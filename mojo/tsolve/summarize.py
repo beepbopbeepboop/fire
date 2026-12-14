@@ -48,7 +48,7 @@ class _Mod:
     def __init__(self, path: str, stmts: list):
         self.path: str = path
         self.stmts: list = stmts
-        self.names: dict = {}        # name -> _Binding (module level)
+        self.top_names: dict = {}    # name -> _Binding (module level; NOT `names`: another class here has a list field `names`, and the compiled attribute typing is per bare name)
         self.imports: dict = {}      # module ref -> abspath, or '' when external
         self.wildcards: list = []    # abspaths of `from m import *`
         self.submods: dict = {}      # `from pkg import sub`: local name -> abspath of pkg.sub
@@ -590,7 +590,7 @@ class _Summarizer:
             elif isinstance(st, N.StructDef):
                 self._declare_struct(mod, st)
             elif isinstance(st, N.ImportStmt):
-                self._bind_import(mod.names, mod, st)
+                self._bind_import(mod.top_names, mod, st)
             elif isinstance(st, N.FromImportStmt):
                 path = mod.imports.get(st.module, '')
                 if st.wildcard:
@@ -599,12 +599,12 @@ class _Summarizer:
                 for pair in st.names:
                     local = pair[1] if pair[1] else pair[0]
                     if path:
-                        mod.names[local] = _Binding('alias', '', -1, path, pair[0])
+                        mod.top_names[local] = _Binding('alias', '', -1, path, pair[0])
                         sub = mod.imports.get(st.module + '.' + pair[0], '')
                         if sub:
                             mod.submods[local] = sub
                     else:
-                        mod.names[local] = _Binding('extern', st.module + '.' + pair[0], -1, '', '')
+                        mod.top_names[local] = _Binding('extern', st.module + '.' + pair[0], -1, '', '')
             elif isinstance(st, N.AssignStmt):
                 if isinstance(st.target, N.IdentExpr):
                     self._declare_module_var(mod, st.target.name, st.type_ann)
@@ -634,28 +634,28 @@ class _Summarizer:
             names[name] = _Binding('dyn', '', -1, '', '')
 
     def _declare_module_var(self, mod: _Mod, name: str, ann) -> None:
-        b = _bind(mod.names.get(name))
+        b = _bind(mod.top_names.get(name))
         if b is not None and b.kind == 'var':
             return
         var = self.prog.new_var(name)
         if ann:
             self.prog.pin_ann(var, ann, self._names_for(mod))
-        mod.names[name] = _Binding('var', '', var, '', '')
+        mod.top_names[name] = _Binding('var', '', var, '', '')
 
     def _declare_module_fn(self, mod: _Mod, node) -> None:
         key = func_key(mod.path, node.name)
-        prev = _bind(mod.names.get(node.name))
+        prev = _bind(mod.top_names.get(node.name))
         if prev is not None and prev.kind == 'func':
             # A second definition of one name: an overload set. Both are undecidable.
             self.prog.fns[prev.key].decidable = False
-            mod.names[node.name] = _Binding('dyn', '', -1, '', '')
+            mod.top_names[node.name] = _Binding('dyn', '', -1, '', '')
             fs = self._new_fn(mod.path, node.name, '', node, '', self._names_for(mod))
             fs.decidable = False
             self.pending.append((fs, node, mod, None))
             return
         fs = self._new_fn(mod.path, node.name, '', node, key, self._names_for(mod))
         self.prog.fns[key] = fs
-        mod.names[node.name] = _Binding('func', key, -1, '', '')
+        mod.top_names[node.name] = _Binding('func', key, -1, '', '')
         self.pending.append((fs, node, mod, None))
 
     def _declare_struct(self, mod: _Mod, node) -> None:
@@ -671,7 +671,7 @@ class _Summarizer:
             cs.unique = False
         else:
             self.prog.classes[name] = cs
-        mod.names[name] = _Binding('class', name, -1, '', '')
+        mod.top_names[name] = _Binding('class', name, -1, '', '')
         for f in node.fields:
             if isinstance(f, N.VarDecl):
                 var = self.prog.new_var(f.name)
@@ -745,16 +745,16 @@ class _Summarizer:
                 continue
             target: _Mod = self.mods[path]
             for name in target.names:
-                if name.startswith('_') or name in mod.names:
+                if name.startswith('_') or name in mod.top_names:
                     continue
-                mod.names[name] = _Binding('alias', '', -1, path, name)
+                mod.top_names[name] = _Binding('alias', '', -1, path, name)
         # `from pkg import sub` names the submodule when `pkg` has no such name.
         for name in mod.submods:
-            b = _bind(mod.names.get(name))
+            b = _bind(mod.top_names.get(name))
             if b is None or b.kind != 'alias':
                 continue
             if self.resolve_name(b.src_mod, b.src_name) is None:
-                mod.names[name] = _Binding('module', mod.submods[name], -1, '', '')
+                mod.top_names[name] = _Binding('module', mod.submods[name], -1, '', '')
 
     def _names_for(self, mod: _Mod) -> dict:
         """The annotation names visible in `mod`: every unique closure class by its bare name,
@@ -786,9 +786,9 @@ class _Summarizer:
         if path not in self.mods or depth > 32:
             return None
         mod: _Mod = self.mods[path]
-        if name not in mod.names:
+        if name not in mod.top_names:
             return None
-        b: _Binding = _bind(mod.names[name])
+        b: _Binding = _bind(mod.top_names[name])
         if b.kind == 'alias':
             if not b.src_mod:
                 return None
@@ -1249,18 +1249,18 @@ class _Summarizer:
     def _local_var(self, scope: _Scope, name: str) -> int:
         """The variable an assignment to `name` writes."""
         if scope.fn is None:
-            b = scope.mod.names.get(name)
+            b = scope.mod.top_names.get(name)
             if b is not None and b.kind == 'var':
                 return b.var
             var = self.prog.new_var(name)
-            scope.mod.names[name] = _Binding('var', '', var, '', '')
+            scope.mod.top_names[name] = _Binding('var', '', var, '', '')
             return var
         if name in scope.globals:
-            b = scope.mod.names.get(name)
+            b = scope.mod.top_names.get(name)
             if b is not None and b.kind == 'var':
                 return b.var
             var = self.prog.new_var(name)
-            scope.mod.names[name] = _Binding('var', '', var, '', '')
+            scope.mod.top_names[name] = _Binding('var', '', var, '', '')
             return var
         if name in scope.nonlocals:
             s = scope.parent
