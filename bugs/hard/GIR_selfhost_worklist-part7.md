@@ -176,3 +176,50 @@ Landed on branch `work/a20n21-gir-selfhost-worklist-part7`, commit a17a11b0d. Pa
 2. On a green probe, `git rm` this doc and run `python3 tools/dangling_doc_refs.py --ratchet`.
 3. Untouched, separate docs: the padding loop's default-name `_as_str` sites
    (part7-part1-part2) and the part3 bookkeeping deletion of the three hard docs.
+
+### 2026-12-14 round (a20n309): reference half fresh green; probe still blocked by the self-host regression — no build attempted
+
+Branch `work/a20n309-gir-selfhost-worklist-part7`, base `66623db7a`.
+Partial round; the doc stays open. No code change: the reference half
+needs none, and the self-host half is blocked outside this lane.
+
+- Regression check first (per lane scope, before any build decision):
+  the a20n304 bisect lane's latest status is `3e199e994` on its own
+  branch (not on master): its scan fix `b4c7e0669` landed there with
+  the per-module `full_arg_pairs` refusal gone and pin/neighbours/
+  stdlib-syntax green, but the fleet-form gb30 confirmation is still
+  pending. Master tip `66623db7a` (a20n299 landed) still records the
+  build red at the `emit_calls` `full_arg_pairs` refusal. The earlier
+  green baseline `879acb224` rests on fix `0df15425b` (already an
+  ancestor here). Since the regression lane does not report the
+  build green again, no gb30 build was attempted this round.
+- Reference half, fresh (gb8 `tools/memslot.py` wrappers):
+  `tools/pydiff.py` on funcs/26 + funcs/41: `2 programs: OK 2`;
+  neighbours funcs/25, 27, 28, 29, 41, 42, 43 + params/07: OK 8;
+  params/20, 30, 31 (correct corpus names): `3 programs: OK 3`.
+  Pins: `test_gir_selfhost_worklist_part7_stmt_dstar.py` PASS,
+  `..._part1.py` PASS, `..._part2_part1.py` PASS;
+  `..._part1_part2.py` and `..._part2.py` pass their reference halves
+  and then fail only at the probe half with the intended
+  `SELFHOST_OUT is unset` message (exit 1). `python3 fire.py run
+  test_kwargs_stmt.py` exits 0. The named test
+  `test_gir_selfhost_worklist_part7.py` with `SELFHOST_OUT` unset
+  fails with the intended message (exit 1).
+- No reference fix owed: the statement-kwarg normalisation
+  (`254d330b8`), the item-4 `_gen_print` normalisation, and the
+  statement `f(**extra)` expansion fix (`a17a11b0d`) are all
+  ancestors of this base, and the reference already matches CPython
+  on every case above. No compiled-path file was touched this round,
+  so no stdlib-syntax run was owed.
+
+**Still missing (unchanged next step):**
+
+1. After the a20n304 scan fix lands on master and its fleet gb30
+   confirmation reports green: one from-tree build
+   (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
+   build <dir>`, no nested memcap), then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`
+   must print `identical` for funcs/26 and funcs/41. Sibling/CAS
+   binaries are never proof.
+2. On a green probe, `git rm` this doc in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` (zero NEW).
