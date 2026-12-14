@@ -915,6 +915,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_raise_key_error_none': ['void'],
     'mojo_raise_key_error_str': ['void', 'char *'],
     'mojo_raise_lookup_error': ['void', 'char *'],
+    'mojo_raise_missing_required': ['void', 'char *', 'char *', 'MojoList *', 'MojoDict *'],
     'mojo_raise_name_error': ['void', 'char *'],
     'mojo_raise_not_implemented': ['void', 'char *'],
     'mojo_raise_overflow_error': ['void', 'char *'],
