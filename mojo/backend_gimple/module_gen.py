@@ -18940,7 +18940,6 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # a defined symbol; the forward declarations ride in
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
-            print(f"DEBUG _emit_reflection_fwd_decls ENTRY: emit_registration_functions={getattr(self, 'emit_registration_functions', 'NOT_SET')}, emit_struct_defs={getattr(self, 'emit_struct_defs', 'NOT_SET')}, module_name={getattr(self, 'module_name', 'NOT_SET')}, no_mangle={getattr(self, '_extra_no_mangle', 'NOT_SET')}", file=sys.stderr)
             if self.emit_registration_functions:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
@@ -20175,7 +20174,6 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
     when the module declares no classes) so the toplevel constructor
     can call it by name before the module's own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
-    print(f"DEBUG _gmp_emit_class_registration: emit_registration_functions={self.emit_registration_functions}, module_name={getattr(self, 'module_name', 'NOT_SET')}", file=sys.stderr)
     if self.emit_registration_functions:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
@@ -30349,8 +30347,6 @@ def gen_module_impl(self, stmts: list):
     try:
         result = self._dedup_variadic_externs(_drop_unreferenced_unimpl_stubs(_drop_unreachable_repr_cluster(parts)))
     except Exception as e:
-        import sys
-        print(f"DEBUG: module_gen exception: {type(e).__name__}: {e}", file=sys.stderr)
         result = None
     if result is not None:
         try:

@@ -2340,7 +2340,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _idx_by_path[_row[0]] = _i
             for _ipath in sorted(instance_jobs):
                 _inst = instance_jobs[_ipath]
-                print(f"DEBUG: instance job for {_ipath}, instances={list(_inst.keys())}", file=sys.stderr)
                 _ires = _compile_module_job(
                         _ipath, workdir, use_cache, objflags, known_structs,
                         dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
