@@ -680,3 +680,82 @@ step 1 of "Exact remaining steps" from a fresh master and delete this
 doc only in the commit where `19_repr_containers.py` probes
 `identical`.
 
+## Status (2026-12-14, a20n296-gir-selfhost-worklist-part4-pa ROUND 2) — fresh gb30 build RED at a new locus; doc NOT deleted
+
+Verdict: partial/blocked (build-red round). No code changed. Done-when
+is NOT met: no self-host binary was produced from this tree, so no
+probe verdict (`identical` or per-shape `mojo_list_set_kinds` reading)
+exists and this doc is retained, not deleted. Claim
+`a20n296-gir-selfhost-worklist-part4-pa`, branch
+`work/a20n296-gir-selfhost-worklist-part4-pa`, base HEAD `828400795`.
+
+### Build (measured, from this tree only)
+
+One fresh build, correct fleet form, absolute out dir under this
+worktree's `build/`:
+
+    python3 tools/memslot.py --gb 30 --minutes 60 --label a20n296-gir-selfhost-worklist-part4-pa -- python3 tools/selfhost_probe.py build <abs-out-dir>
+
+Admitted after a WAIT (at enqueue: 96.0 of 96.0 GB in use, 0 ahead in
+line; ceiling 30.0 GB). Result: `build failed`, child exit 1, peak
+19.6 GB, out dir empty — no `mojo_selfhost` binary. No sibling or CAS
+binary was substituted as proof.
+
+This contradicts the green-build state recorded for `879acb224`
+(a20n253): on this HEAD the build now fails earlier and elsewhere.
+`git log 879acb224..HEAD -- mojo/backend_gimple/emit_calls.py` names
+`2e6305b70` (gate pydiff-ratchet three binder fixes) and its landing
+`828400795`; the failing locus is in that file, not in the
+literal-slot arms this doc owns.
+
+First diagnostics, verbatim (absolute source-dir prefix shortened to
+the repo-relative file path; wording otherwise exact):
+
+    # ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+
+That refusal prints twice, then `Compilation failed:`. Subsequent
+gcc diagnostics in the generated closure, verbatim (repo-relative):
+
+    mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+    mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+    mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_resolve.py:4893:10: error: implicit declaration of function 'mojo_middle_resolve_shared__is_none_literal_9f63a2'; did you mean 'mojo_middle_module_shared__gmi_as_str_9f63a2'? [-Wimplicit-function-declaration]
+
+Measured locus in this tree: `_lower_outer_closure_call`
+(`mojo/backend_gimple/emit_calls.py:13455`) binds `full_arg_pairs`
+both to a list comprehension headed by the env-struct pair
+(`[(f'{ci.env_struct} *', ...)] + arg_pairs`) and to bare
+`arg_pairs` in the `else` arm.
+
+### Reference half, run fresh this round (exit 0 each)
+
+    python3 test_gir_selfhost_worklist_part4_part3_part2.py
+    PASS mixed-none-bool ['ipnb'] / nested-none ['n'] / bool-pair ['bb'] / int-control ['ii']
+    python3 test_gir_selfhost_worklist_part4_part3_part3.py
+    PASS: _bool_valued keys by name text on both sides (compiled-path model flips; reference path unchanged)
+    python3 test_gir_selfhost_worklist_part4_part3_part3_part2.py
+    PASS none-single ['n'] / true-single ['b'] / name-bound-bool ['b'] / mixed-none-bool ['ipnb'] / dict-nested-none ['n'] / none-name-control ['o'] / int-control ['ii'] / corpus ['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']
+
+No compiled-path code was touched this round, so no stdlib-syntax /
+test_gimple delta is owed by this round; those remain owed by any
+future code change below.
+
+### Exact remaining steps (unchanged)
+
+1. Once the fleet self-host build is green again on a fresh master
+   (the `emit_calls` locus above belongs to that lane, not this doc;
+   do not fix it here), rebuild from that tree: gb30 fleet form above.
+2. Probe the four shapes plus the corpus file, read
+   `mojo_list_set_kinds` per shape (`[None]` -> `n`, `[True]` -> `b`,
+   `x = True; [x]` -> `b`, `[1, "two", None, True]` -> `ipnb`, corpus
+   row `n` for the dict-nested inner `[None]`), then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`
+   must pass with verdict `identical`.
+3. Only in that identical-observed commit: delete this doc, repair
+   citations of it, and run the dangling-refs ratchet to zero NEW.
+   Failure branches remain the decision table above (`[x]`=`i` ->
+   `_bool_valued` reach; `[True]`=`i` -> bare `BoolLiteral` arm;
+   `[None]`=`i` -> `'n'` arm; singles right/composite wrong -> slot
+   order). Do not touch the long-form slot-kind tables unless the
+   runtime row alone cannot carry a shape.
+
