@@ -5807,7 +5807,10 @@ test('reg-mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'
 test('reg-nested-generator-for-in-coroutine', [PY, 'test_nested_generator_for_in_coroutine.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator_yield_from_in_coroutine.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-13)')
+     desc='yield from a captured nested generator inside a coroutine-path '
+          'generator matches CPython; unclaimed nested-generator shapes '
+          '(rebound / nonlocal / kwarg call) stay refused with the '
+          'not-registered-yet + no-capture refusal')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
@@ -6620,6 +6623,15 @@ test('gir-part4-part3-part3-bool-valued',
      desc='the _bool_valued record and lookup sides key by the name text '
           '(modelled compiled path flips i->b; reference path unchanged)')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
+
+# reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
+# alone: its negative pin went stale unobserved because no gate ran it
+# (bug doc deleted with the re-pin, 2026-12-14). Measured bare under
+# `tools/memslot.py --gb 8` on this tree: 2.2 s warm, 0.1 GB peak across the
+# tree (cold, the shared stdlib-dylib build dominates: 2m50 s, 1.0 GB peak;
+# the stamp answers every later build), so `tiny` and in `check`, the
+# everyday loop. It stays in `regressions` too.
+BUCKETS['check'].append('reg-nested-generator-yield-from-in-coroutine')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,
