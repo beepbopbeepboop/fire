@@ -402,3 +402,41 @@ itself is seconds once the binary exists.
   - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
     stdlib compile (compiled-path change, so stdlib compile is owed to the
     integrator).
+- 2026-12-14 (round 12; branch `work/bug-gir-selfhost-worklist-part9-part2-pa-2`,
+  starting from the inherited 5 commits ending at `e432b71a7`): completed the
+  `dict.get` pointer-preservation fix across the cross-call dict-value
+  contract; binary half still owed (no gb30 build this round — light-worker
+  gb8 scope). Doc stays; nothing deleted.
+  - Residual from round 10 fixed: a dict built as `d = {}; d[k] = SomeStruct()`
+    and passed to a callee (`def pick(d, k): return d.get(k, 'char *')`) kept
+    the empty-literal `int64_t` storage marker in `_scan_container_elems`'s
+    cross-call dict-value map (`dict_val.setdefault(v, vt)`), so the callee
+    parameter was recorded as known `int64_t` and the round-10 pointer arm
+    did not fire: the struct pointer still went through
+    `mojo_cstr_or_int_str` and printed as its decimal address. Fix in
+    `mojo/middle/infra_infer.py` mirrors `_join_dict_store`'s rule that an
+    `int64_t` marker is not evidence against a struct-pointer store: a
+    pointer `vt` now replaces an already-default `int64_t` entry.
+  - New regression test (fails before, passes after):
+    `test_dict_get_list_pop_free_fresh_receiver.py::test_get_preserves_struct_pointer_through_dict_parameter_with_string_default`
+    (prints `int64_t` / `True`; before the fix the same source printed the
+    pointer decimal / `False`). Full file 12 tests PASS under
+    `tools/memslot.py --gb 8 --label dictget -- python3 -m pytest
+    test_dict_get_list_pop_free_fresh_receiver.py -q` (8.85 s).
+    `test_dict_mixed_join.py` 6/6 PASS under gb8; reference pin
+    `test_gir_selfhost_worklist_part9_funcs32.Funcs32Selfhost.test_reference_param_chain_rows_and_dump_determinism`
+    PASS under gb8.
+  - Named Done-when test with `SELFHOST_OUT` unset still reports reference ok
+    plus the two binary tests failing cleanly naming only the unset variable,
+    by design; its binary half still needs the from-tree rebuild.
+  - Exact next steps unchanged: from a tree with these fixes, gb30 build
+    (`tools/memslot.py --gb 30 --minutes 120 --label <label> --
+    python3 tools/selfhost_probe.py build <absolute out dir>`), then
+    `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_funcs32`
+    (probe `identical` plus four-pair `chain`), and only on observed
+    `identical` delete this doc and `bugs/hard/GIR_selfhost_worklist-part9-part2.md`
+    in one commit, run `python3 tools/dangling_doc_refs.py --ratchet`, keep the
+    parent `test_gir_selfhost_worklist_part9.py` until part3.
+  - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
+    stdlib compile (compiled-path change, so stdlib compile is owed to the
+    integrator).

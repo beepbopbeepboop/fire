@@ -212,6 +212,42 @@ main()
     assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
 
 
+def test_get_preserves_struct_pointer_through_dict_parameter_with_string_default():
+    # Same pointer-preserving `dict.get` contract through a FUNCTION
+    # PARAMETER: `d = {}; d['x'] = Type(...)` is an empty-literal default
+    # (`int64_t` storage marker) followed by a struct-pointer store. The
+    # cross-call dict-value scan must let the pointer replace that marker
+    # (the same rule `_join_dict_store` applies at codegen time), or the
+    # callee's parameter is typed int64_t and `d.get(k, 'char *')` goes
+    # through `mojo_cstr_or_int_str`, printing the object pointer's decimal
+    # address where CPython returns the object.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def pick(d, k):
+    return d.get(k, 'char *')
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    var_types = {}
+    var_types['x'] = Type('int64_t')
+    vt = _elem_name(pick(var_types, 'x'))
+    print(vt)
+    print(vt == 'int64_t')
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
+
+
 def test_get_str_dict_keeps_scalar_alias_default_as_text():
     # A scalar default that is not one of the `int64_t`/`bool`/`double`/`str`
     # special cases (here an `Int32` function result) must still be rendered
