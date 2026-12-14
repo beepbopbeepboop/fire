@@ -220,7 +220,74 @@ implicit-declaration family, now dominant at this base), not a
 literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
 the five shapes from, and no sibling/CAS binary was substituted.
 
-Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
-lands a tree-built `mojo_selfhost`, run the Done-when command above,
-record the five binary readings per shape in this Status, and only then
+Next step unchanged: when the self-host gcc blocker fixed in
+`0df15425b` (landed `879acb224`) lands a tree-built `mojo_selfhost`,
+run the Done-when command above, record the five binary readings per
+shape in this Status, and only then delete this doc plus its parts in
+the passing commit.
+
+## Status - 2026-12-14 (lane a20n301-gir-selfhost-worklist-part4-pa, branch `work/a20n301-gir-selfhost-worklist-part4-pa`, base `f06e95406`): single gb30 build red at a post-green regression locus; no `mojo_selfhost`
+
+PARTIAL / BLOCKED: no code was changed this round and no `identical`
+probe verdict was observed, so this doc and its parts are retained,
+not deleted. No sibling/CAS binary was substituted.
+
+Ancestry verified on this tree (`git merge-base --is-ancestor` vs
+HEAD `f06e95406`): `879acb224` YES, `0df15425b` YES. HEAD is an
+ancestor of master `db613fd63` at check time. The green measurement
+at `879acb224` does not transfer to this base: `52c18ea01` is an
+ancestor of HEAD but NOT an ancestor of `879acb224` (both verified),
+and it closed a `parts.append(...)` in
+`mojo/backend_gimple/module_gen.py` `_emit_reflection_dispatch`
+(line 3674 here) before the dispatcher strings, leaving the
+following `+ (...)` at line 3675 as a unary plus on a string when
+`emit_registration_functions` is set. Master's fix `be0babcb7`
+(close `parts.append` over the dispatcher strings) is NOT an
+ancestor of HEAD (verified) and is on master.
+
+One gb30 self-host build attempt (this lane's single attempt,
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
+build <dir>`, no nested memcap): FAILED, child exit 1, peak
+14.3 GB, no `mojo_selfhost` produced (out dir empty). First errors,
+verbatim with the tree path redacted to a relative spelling:
+
+`# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls'
+from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in
+_lower_outer_closure_call, line 13455): a name bound to a container
+or pointer value (container value of C type 'MojoList *') elsewhere
+in this function and also to a tagged generator word here cannot
+also hold a value of another C type; no representation holds both;
+refused` (printed twice), then
+`Error building: bad operand type for unary +: 'str'`, traceback
+`File "mojo/backend_gimple/module_gen.py", line 3675, in
+_emit_reflection_dispatch` ending `TypeError: bad operand type for
+unary +: 'str'`, then `build failed` /
+`memcap: done, peak 14.3 GB across up to 1 procs (ceiling 30.0 GB),
+child exit 1`. No binary `.ci` exists to read the five shapes from;
+this is not a literal-lowering (`'i'`-slot) reading.
+
+Reference guards fresh on this base, splitting exactly on the same
+locus at `module_gen.py:3675`:
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: FAIL exit 1,
+  `TypeError: bad operand type for unary +: 'str'` at
+  `module_gen.py:3675` in `_emit_reflection_dispatch`.
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: FAIL
+  exit 1, same `TypeError` at `module_gen.py:3675`.
+- `test_rowless_list_repr.py`: FAIL exit 1, same `TypeError` at
+  `module_gen.py:3675`.
+- `test_ptr_registry.py --group kinds_table`: PASS 4/4.
+- Done-when test without `SELFHOST_OUT` fails as designed, not
+  skipped: `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round: the
+  machine was not quiet (memslot budget heavily reserved by other
+  lanes' builds).
+
+Next step: bring this branch to master at or after `be0babcb7`
+(verified on master `db613fd63`, not an ancestor of `f06e95406`),
+then rerun the single gb30 build and the Done-when probe, record
+the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
