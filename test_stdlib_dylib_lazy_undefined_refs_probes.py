@@ -23,6 +23,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13a_lock
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13_warnings
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p14_inherited
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p15_client
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1407,6 +1408,117 @@ def test_p14_inherited_method_calls_bind_to_defining_struct():
                     'the subclass, defined nowhere):\n' % _phantom
                     + '\n'.join(l for l in _cc.splitlines()
                                 if _phantom in l)[:2000])
+
+
+# part 15 (a20n382, the run-side loci round 5 sequenced): a CLIENT TU's
+# `warnings.simplefilter(...)` used to take the module-not-compiled marker
+# stub -- the re-exported `_py_warnings` free-function home was not
+# resolved for Lib-member module calls in link mode, because a client
+# outside a CPython checkout resolves no source for `warnings` at all
+# (`_module_candidate_paths` now appends the host Lib roots for dylib-
+# member names only). And the `sys.modules["warnings"]` handle missed
+# every from-imported name: the per-module accessor carried only
+# warnings' own globals, while `_py_warnings`' machinery reads back
+# through that handle (`_wm.filters`, `_wm._add_filter(...)`,
+# `_wm._filters_version += 1`). The accessor now delegates: functions by
+# symbol address, classes by tag, variables through the cross-unit
+# module-global registry (live cell, width-aware). Measured run-side
+# limits this pin records honestly: the direct extern call reaches the
+# definer and dies in ITS `isinstance(lineno, int)` check on the plain
+# 0 word (the runtime answers word-0-is-None first -- the proven-int
+# parameter locus, sequenced in the bug docs, not this slice), and the
+# filters list reads empty because `_py_warnings`' internal `_wm.*`
+# calls are compile-time scalar stubs (the module-handle typing locus).
+# What this pin proves is resolution + delegation: the call REACHES the
+# definer (a TypeError from its own validation, not "module not
+# compiled"), the handle answers the re-exported names, and a write
+# through the handle lands in the definer's cell.
+def test_p15_client_warnings_calls_resolve_and_handle_delegates():
+    warnings_path = b._cpython_lib_module_path('warnings')
+    if not warnings_path:
+        return  # a host Lib without the warnings family: nothing to pin here
+    # Compile shape, client side: no marker stub, a real extern to the
+    # defining module's symbol.
+    src = (
+        "import warnings\n"
+        "\n"
+        "def main():\n"
+        "    warnings.simplefilter('ignore')\n"
+    )
+    c = b.compile_module_to_c(src, os.path.join(HERE, '_p15_probe.py'),
+                              '_p15_probe', linkable=False)
+    assert 'mojo_module_not_compiled' not in c, (
+        'client warnings.simplefilter still takes the module-not-compiled '
+        'marker stub:\n'
+        + '\n'.join(l for l in c.splitlines() if 'not_compiled' in l)[:2000])
+    assert '_py_warnings_simplefilter' in c and 'extern' in c, (
+        'client C has no extern for the re-exported simplefilter:\n'
+        + '\n'.join(l for l in c.splitlines() if 'simplefilter' in l)[:2000])
+    # Compile shape, definer side: the warnings handle delegates its
+    # from-imported names (function address / cell registry), beside its
+    # own four globals.
+    wc = b.compile_module_to_c(open(warnings_path).read(), warnings_path,
+                               'warnings', linkable=False)
+    for _want in ('"filters"', '"simplefilter"', '"_filters_version"',
+                  '"_add_filter"', '"defaultaction"', '"catch_warnings"',
+                  '"WarningMessage"'):
+        assert _want in wc, (
+            'warnings accessor has no arm for the re-exported %s:\n' % _want
+            + '\n'.join(l for l in wc.splitlines()
+                        if 'moduleattr_get_warnings' in l)[:2000])
+    assert 'mojo_module_global_try_get("_py_warnings", "filters")' in wc, (
+        'warnings accessor does not delegate filters to the _py_warnings '
+        'cell:\n' + '\n'.join(l for l in wc.splitlines()
+                               if 'try_get' in l)[:2000])
+    assert 'mojo_module_global_try_set("_py_warnings", "_filters_version", v)' in wc, (
+        'warnings accessor has no cell setter for _filters_version:\n'
+        + '\n'.join(l for l in wc.splitlines() if 'try_set' in l)[:2000])
+    # Run side, linked against the monolithic dylib (the driver builds it
+    # on demand, as in test_p13a_module_object_handle_shares_live_cells_in_mojo).
+    import subprocess
+    import tempfile
+    client = (
+        "import sys\n"
+        "import warnings\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    try:\n"
+        "        warnings.simplefilter('ignore')\n"
+        "        print('no-raise')\n"
+        "    except TypeError:\n"
+        "        print('caught-typeerror')\n"
+        "    w = sys.modules['warnings']\n"
+        "    print(w.defaultaction)\n"
+        "    print(len(w.filters))\n"
+        "    print(w._filters_version)\n"
+        "    w._filters_version = 41\n"
+        "    print(w._filters_version)\n"
+        "    print(sys.modules['_py_warnings']._filters_version)\n"
+        "    try:\n"
+        "        w.simplefilter('ignore')\n"
+        "        print('handle-no-raise')\n"
+        "    except TypeError:\n"
+        "        print('handle-caught-typeerror')\n"
+        "    print('done')\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p15_client_') as wd:
+        src_path = os.path.join(wd, 'client.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(client)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=1200)
+        assert p.returncode == 0, 'p15 client build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p15 client run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            'caught-typeerror', 'default', '0', '1', '41', '41',
+            'handle-no-raise', 'done'], r.stdout
 
 
 if __name__ == '__main__':
