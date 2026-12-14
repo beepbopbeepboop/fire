@@ -379,7 +379,9 @@ LEAN_MEMORY_MB = 6144          # one generated proof
 LIBRARY_MEMORY_MB = 12288      # one lib/*.olean build
 LEAN_HEARTBEATS = 200000
 #: Per-proof ceiling overrides: example stem -> `-M` in MB.
-#: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
+#: `proof_memory_mb()` (a proof FILE) and `proof_memory_mb_for_stem()` (the
+#: stem alone, for a caller holding proof TEXT -- the x86 end-to-end corpus)
+#: consult it; everything else keeps `LEAN_MEMORY_MB`.
 #: Policy (2026-12-11, the part-2 decision): an entry is derived from a
 #: record of a run that elaborated the file (`returncode` 0), at exactly
 #: `proof_ceiling_mb(peak_rss_mb)` -- read through `entry_ceiling_mb`
@@ -499,16 +501,34 @@ def lean_flags(mem_mb: int | None = None, heartbeats: int | None = None,
 
 
 def proof_memory_mb(proof_path: str) -> int:
-    """The `-M` ceiling for ONE generated proof, by its stem.
+    """The `-M` ceiling for ONE generated proof, by its FILE.
 
-    `PROOF_MEMORY_MB[stem]` when the stem has an entry (a proof that measured
-    over the corpus default), else `LEAN_MEMORY_MB`.  This is the ONE place a
-    proof file is mapped to its `-M`: every `mem_mb is None` caller goes
-    through here, so a raised value cannot be replayed under an old ceiling
-    (`proof_verdict_key` folds it in) and an explicit `mem_mb` still wins
-    because callers resolve it themselves and never reach here.
+    The table is keyed by the stem (`proof_memory_mb_for_stem`), so a proof
+    path is reduced to its basename's stem and looked up there.  This is the
+    ONE place a proof file is mapped to its `-M`: every `mem_mb is None`
+    caller goes through here, so a raised value cannot be replayed under an
+    old ceiling (`proof_verdict_key` folds it in) and an explicit `mem_mb`
+    still wins because callers resolve it themselves and never reach here.
     """
     stem = os.path.splitext(os.path.basename(proof_path))[0]
+    return proof_memory_mb_for_stem(stem)
+
+
+def proof_memory_mb_for_stem(stem: str) -> int:
+    """The `-M` ceiling for ONE generated proof, by its STEM.
+
+    `PROOF_MEMORY_MB[stem]` when the stem has an entry (a proof that measured
+    over the corpus default), else `LEAN_MEMORY_MB`.  The stem is the key the
+    peak harness records (`tools/measure_proof_peaks.py`): an example's name,
+    or the bridge lane's `<name>_proof`.
+
+    A caller that holds the proof TEXT rather than a file on disk has no path
+    to hand `proof_memory_mb`, and the x86 end-to-end corpus is exactly that
+    caller (`formal/x86_64_endtoend_test.py::_run_lean` writes the text to a
+    temp file, whose name is not the example's): it passes the example's stem
+    here instead.  Both entry points are this one dict lookup -- there is no
+    second policy.
+    """
     return int(PROOF_MEMORY_MB.get(stem, LEAN_MEMORY_MB))
 
 

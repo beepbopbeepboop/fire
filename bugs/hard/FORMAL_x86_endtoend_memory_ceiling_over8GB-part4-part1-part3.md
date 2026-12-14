@@ -89,3 +89,119 @@ recorded gap and the filed next part, and the controller keeps this doc open.
     doc, file `…-part4-part1-part4.md`.
   - Note: a stale record with returncode 1 cannot be used as a fit input even at
     7987 MB; the fingerprint test exists to stop exactly that.
+- 2026-12-13, branch `work/a20n228-formal-x86-endtoend-memory-cei`
+  (base `b87e0ed60`, equal to master at round start): REAL PARTIAL,
+  `CONTROL-STATUS: PARTIAL`. Prerequisite (b) landed here, adapted to the
+  current tree (not cherry-picked); prerequisite (a) was already landed by
+  a20n226 (`b6c731d79`, landed `c0420eb41`). The fit/gap decision itself has
+  NOT been taken: the fresh measurement is still owed and is an integrator
+  run alone, not started here. No `PROOF_MEMORY_MB` value, `CEILING_MAX_MB`,
+  `formal/proof_memory_peaks.json` record, emitter text, or `tools/suite.py`
+  registration/marker was changed; no memclass was re-classed, no record was
+  hand-written, and no Lean peak or corpus run was started.
+- Ancestor check against this base (prior rounds' pins): LANDED -- the
+  Decision B split, the harness text fingerprint and freshness check, the
+  shared-simp hoist, the bigbody record and entry (`PROOF_MEMORY_MB` is
+  `wide_recv` and `bigbody_proof`, both 8192), a20n225's planning round for
+  part3-part3 (`46afc719a`, in `61864d0e5`), and a20n226's prerequisite (a)
+  (`b6c731d79`/`c0420eb41`: `entry_ceiling_mb` is the one record->entry
+  reading). NOT ancestors, not relied on as landed: `cd50c5232` (a prior
+  round of prerequisite (b), corpus consults the table; adapted below against
+  a tree that has since gained the bigbody entry and `entry_ceiling_mb`),
+  `f0a8dc7be` (superseded by (a)), `fa1ffbddd`, and `6cb88fc19` (an attempted
+  peak run that recorded nothing).
+- Ownership of (b), stated once: the a20n226 round recorded (b) as the
+  part3-part3 sibling's locus and did not duplicate it in part 1. It lands
+  HERE as this parent doc's next landable step (step 1 of the integrator
+  sequences in part 1 and in part3-part3), because without it a fit entry
+  decided by this doc would be dead: the corpus would still run the case at
+  `-M 6144`. Part3-part3 remains the owner of the `formal-x86-endtoend`
+  `expect=` reconciliation only; it must not re-land (b).
+- Precondition re-measured 2026-12-13 before any edit, under
+  `tools/memslot.py --gb 8`: `test_wide_expr_record_is_fresh` and
+  `test_wide_expr_ceiling_matches_policy` FAIL, both exactly at the missing
+  `text_sha256`; `test_table_matches_the_measured_peaks` and
+  `test_resolver_reads_the_table` pass (12 ran incl. the corpus-memory file,
+  2 failures). The committed record is still the stale one (peak 7987 MB,
+  returncode 1, wall 5641.98 s, `ran_at` 2026-12-10T11:57:13Z, no
+  `text_sha256`), so no FIT/GAP/REFUSED verdict on the current text exists.
+  The current emitter's `wide_expr` text through the harness's own
+  `_generate` is unchanged by this round: 408831 chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk` runs -- identical to the a20n214/a20n225/a20n226 probes.
+  Before the fix, `proof_memory_mb_for_stem` did not exist and
+  `_run_lean`'s signature was `(text)` only.
+- What landed (prerequisite (b), this doc's locus):
+  `formal.lean.proof_memory_mb_for_stem(stem)` is now the ONE table lookup
+  (stem -> entry or `LEAN_MEMORY_MB`); `proof_memory_mb(proof_path)` reduces
+  a path to its stem and delegates, so there is still exactly one place that
+  maps a proof to a ceiling. `formal/x86_64_endtoend_test.py::_run_lean`
+  takes `source_path=None` and, when a corpus example is passed, resolves
+  `mem_mb` through that lookup and hands it to `run_lean`; both corpus call
+  sites pass the example (main's terminates run, `_check`'s value run).
+  `None` keeps the `lean_flags` default for synthetic texts a caller/test
+  assembles, so every existing one-argument caller is unchanged.
+  `_probe_input_independent` deliberately keeps the default `-M` (it is a
+  small `native_decide` probe, not the case's generated proof; stated in its
+  docstring). Pins (all pure Python, no Lean): the new
+  `TestCorpusUsesPerProofCeiling` in
+  `test_formal_x86_64_endtoend_memory_ceiling.py` (table entry reaches the
+  terminates run at 8192; absent stem stays at `LEAN_MEMORY_MB`; synthetic
+  text passes no `mem_mb`; both corpus call sites named by source
+  inspection; the value run carries the same ceiling), and
+  `test_for_stem_resolver_is_the_one_table_lookup` in
+  `TestPerProofMemoryCeiling` (stem and path resolvers agree for a table
+  entry and for an absent stem, incl. a directory-qualified path). Before
+  the fix these fail at the missing function / one-argument signature.
+- Effect to watch, no action taken here: the corpus now runs `wide_recv`
+  at its landed 8192 entry instead of 6144, so the next
+  `formal-x86-endtoend` run's peak/wall may drift from its recorded
+  6.10 GB / `module` class. That is handled only by `--apply-peaks` from a
+  PASSED run of at least 2 s; `tools/suite.py --list` still loads and shows
+  `formal-x86-endtoend` unchanged (`mem=module`, EXPECTED-FAIL), and no
+  memclass was re-classed from a per-proof peak.
+- Verification after the change (all under `--gb 8`, no Lean elaboration,
+  no stdlib sweep owed -- no compiler or emitter text was touched, and the
+  `wide_expr` text sha above is unchanged): targeted run (new corpus pins +
+  `TestPerProofMemoryCeiling` + resolver + fresh/policy/table):
+  14 ran, 2 failures, exactly the freshness reds above.
+  `test_formal_x86_64_endtoend_memory_ceiling` +
+  `test_measure_proof_peaks`: 41 ran, OK.
+  `python3 test_formal_lean_proof_memory_ceiling.py`: 26 ran, 7 failures --
+  the identical set to the a20n225/a20n226 census (`wide_expr` fresh+policy,
+  `wide_recv` fresh, `bigbody_proof` fresh, `list_literal_index` fresh, and
+  the root both-stems conjunction on both stems); the two new pins pass.
+  The one-argument synthetic caller
+  `test_a_dead_lean_is_not_reported_as_a_proof`: OK.
+- Integrator steps, in order (supersedes the filed next step):
+  1. Freeze the emitter and confirm the `wide_expr` text sha256 still
+     equals the one recorded above; if it differs, stop. Run the measurement
+     ALONE, harness-direct (bare invocation books its own 8 GB reservation,
+     inner cap 149 minutes around `lean -M 8192`, 9000 s wall budget):
+     `python3 tools/measure_proof_peaks.py wide_expr`. Do not use an outer
+     `--minutes 150` wrap; if fleet accounting requires a wrap, use >= 160.
+     The harness writes the record itself; never hand-write one.
+  2. Rerun `test_wide_expr_record_is_fresh` and
+     `test_wide_expr_ceiling_matches_policy` under `--gb 8` and take exactly
+     one row via `entry_ceiling_mb(rec)` (prerequisite (a), landed):
+     FIT (returncode 0 and ceiling not `None`) -- enter
+     `PROOF_MEMORY_MB["wide_expr"]` at that ceiling in `formal/lean.py`,
+     update the policy comment so it no longer claims `wide_expr` exceeds
+     the ceiling, do not raise `CEILING_MAX_MB`, rerun the policy test
+     green (the strict in-table assertion of the filed Acceptance is
+     subsumed by the branch-complete policy test on this branch -- see the
+     a20n226 round in part 1), then the post-entry corpus verdict decides
+     the `formal-x86-endtoend` `expect=` count in part3-part3; only on that
+     completed branch is this doc deleted, in the same commit as the entry.
+     GAP (returncode 0, ceiling `None`, peak > 6554 MB) or REFUSED
+     (returncode != 0, any peak) -- make no `formal/lean.py` table change,
+     record peak, `peak - 6554` MB and the % still needed (gap) or
+     returncode/`error`/peak (refused) here, close the fit part
+     inapplicable per its Acceptance, with part 2 owning the
+     gap/reduction. Do not delete this doc or its SPLIT line.
+- NOT DONE: the fresh `wide_expr` measurement (step 1, integrator alone);
+  the FIT/GAP/REFUSED classification and any `wide_expr` table entry
+  (step 2); the post-entry corpus verdict and any `formal-x86-endtoend`
+  marker edit (part3-part3). No gate/bootstrap/native/full-check run was
+  made.
+- CONTROL-STATUS: PARTIAL

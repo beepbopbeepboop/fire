@@ -4910,6 +4910,11 @@ def _probe_input_independent(path):
 
     This costs a second Lean invocation, so it only runs for a file whose
     theorem has already failed.
+
+    It deliberately keeps the corpus default `-M`: it is not the case's
+    generated proof (which `_run_lean` gives `PROOF_MEMORY_MB`'s ceiling) but
+    a small `native_decide` probe over two initial states, and the peak the
+    table records says nothing about it.
     """
     r = B.compile_formal(path, prove=False, check=False, arch="x86_64")
     code, info = r["code"], r["info"]
@@ -5335,8 +5340,23 @@ def admitted_phrase(n_admitted, names, n_guarded=None, live=None):
     return out
 
 
-def _run_lean(text):
+def _run_lean(text, source_path=None):
     """`(ok, n_admitted, fired, first_error, live)` for one generated Lean file.
+
+    `source_path` is the EXAMPLE the text was emitted from, and it is not
+    cosmetic: the proof is this example's proof, so its `-M` comes from that
+    example's entry in `PROOF_MEMORY_MB` (`formal.lean.proof_memory_mb_for_stem`).
+    The temp file below cannot carry that name, and passing no `mem_mb` at all
+    -- the corpus' behaviour until prerequisite (b) of
+    `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3` landed --
+    meant every case ran at `LEAN_MEMORY_MB` (6144) and the table could not
+    change a single corpus verdict: a future `wide_expr` fit entry would have
+    been dead on arrival, `wide_recv`'s landed 8192 entry already was.
+
+    `None` means "a proof that belongs to no corpus case" (a synthetic text a
+    test assembles, or a probe): it keeps `LEAN_MEMORY_MB`, because there is no
+    stem to look up.  The corpus' own two call sites (`main`'s terminates run
+    and `_check`'s value run) always pass the example.
 
     `n_admitted` is `admitted_facts`' count of the holes THIS emitter opened
     with nothing attempted above them, and `fired` is the one number only Lean
@@ -5382,8 +5402,12 @@ def _run_lean(text):
             return (False, 0, False, "lib/*.olean is not current: %s" % exc,
                     None)
         env = dict(os.environ, LEAN_PATH=LEAN_PATH)
+        mem_mb = None
+        if source_path is not None:
+            stem = os.path.splitext(os.path.basename(source_path))[0]
+            mem_mb = L.proof_memory_mb_for_stem(stem)
         p = L.run_lean(LEAN_BIN, [tmp], env=env, wall_s=PROOF_WALL_S,
-                       cpu_s=PROOF_CPU_S)
+                       cpu_s=PROOF_CPU_S, mem_mb=mem_mb)
         if p.exceeded:
             # NOT `(False, 0, "…")`: a killed elaboration is not a refutation,
             # it is an absence of one, and this file's caller prints the third
@@ -5439,7 +5463,7 @@ def _run_lean(text):
 
 def _check(path, expected):
     """`_run_lean`'s five-tuple for the value theorem."""
-    return _run_lean(emit(path, expected))
+    return _run_lean(emit(path, expected), path)
 
 
 def main(argv):
@@ -5555,7 +5579,7 @@ def main(argv):
         # --- the termination theorem ---
         try:
             text = emit_terminates(t)
-            ok, sorries, fired, err, live = _run_lean(text)
+            ok, sorries, fired, err, live = _run_lean(text, t)
             # The NAMES, not just the number, because the number alone cannot be
             # acted on: `admitted_facts`' docstring has the measurement that Lean
             # reports one line per DECLARATION, so four `hpop`s read as one gap.
