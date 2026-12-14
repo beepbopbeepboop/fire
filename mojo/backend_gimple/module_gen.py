@@ -8642,6 +8642,229 @@ def _gmp_emit_fnptr_defaults_registration(self, stmts, parts: list[str]) -> None
     parts.append('')
 
 
+def _gmp_method_sig_default_word(self, _node, _boxed: bool, _kind: bool,
+                                 _none_default: bool, _struct_names):
+    """The C spelling of one struct-method parameter's declared default AS
+    A WORD for the method-signature registry, or None when this spelling
+    cannot state it (the caller then declines the whole row). The literal
+    spellings are `_gmp_fnptr_default_word`'s; two more the bound-keyword
+    shapes need: an IdentExpr naming a TU struct answers its
+    `_struct_type_id` tag word (`formatter_class=HelpFormatter`), and an
+    EMPTY list/dict literal answers one registration-time
+    `mojo_list_new()`/`mojo_dict_new()` word (`parents=[]` -- one shared
+    default object, as CPython evaluates a default once; identity against
+    a direct call's `_mojo_dflt_` cell differs). A non-empty container
+    literal declines: its shared cell is a def-time statement this
+    load-time constructor cannot spell."""
+    if isinstance(_node, ListExpr):
+        if not (getattr(_node, 'elements', None) or []):
+            return '(int64_t)(intptr_t)mojo_list_new ()'
+        return None
+    if isinstance(_node, DictExpr):
+        if not (getattr(_node, 'pairs', None) or []) \
+                and not (getattr(_node, 'struct_fields', None) or []):
+            return '(int64_t)(intptr_t)mojo_dict_new ()'
+        return None
+    if isinstance(_node, IdentExpr):
+        _nm = _as_str(getattr(_node, 'name', ''))
+        if _nm in _struct_names:
+            return f'(int64_t){_struct_type_id(_nm)}LL'
+    return _gmp_fnptr_default_word(_node, _boxed, _kind, _none_default)
+
+
+def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
+    """`(csym, [param names], [default words], [has-default flags])` for
+    one struct method's bound-keyword signature, or None when the method
+    stays unregistered (a keyword call through its bound value then keeps
+    today's positional-only behaviour). Names are the C-slot parameter
+    names excluding the receiver and a bare `*`; the signature is what
+    `mojo_bound_method_call_kw` binds a packed kwargs dict against, so
+    REQUIRED parameters register too (no defaults row alone can state
+    `_ActionsContainer.__init__`'s four). Declines, each a shape the
+    word-ABI registry cannot state honestly: a named `*args`/`**kwargs`
+    anywhere (the C slots pack them mid-list), more than 24 parameters
+    excluding the receiver (the registry's bound), a generator/async
+    definer (its csym has no plain body to call -- the plain row's
+    `_generator_api`/`_async_value_api` checks, plus the
+    `_generator_method_api` (struct, name) key), a `@staticmethod` (its C
+    function takes no receiver slot to prepend), a float/double-typed
+    DEFAULTED parameter (no word spelling), and a non-literal default
+    (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:
+    the `_param_box_names` / `_param_box_defaults` / `_param_kind_names`
+    / `_param_none_defaults` rows, consulted under every key a method
+    registers under (bare method name, `Struct_method`, that plus the
+    overload id, and the full csym)."""
+    _sname = _as_str(getattr(_sdef, 'name', ''))
+    _mname = _as_str(getattr(_mdef, 'name', ''))
+    if not _sname or not _mname:
+        return None
+    if _mname == '__new__':
+        # `__new__` is not emitted as an ordinary prototyped function (a
+        # bytes/str subclass's is folded into allocation), so there is no
+        # symbol for the constructor to name -- and a keyword call through
+        # a bound `__new__` value is not a shape Python programs make.
+        return None
+    for _dec in (getattr(_mdef, 'decorators', None) or []):
+        try:
+            _dec_name = _as_str(ast_rewriter._decorator_name(_dec))
+        except Exception:
+            _dec_name = _as_str(_dec)
+        if _dec_name == 'staticmethod':
+            return None
+    try:
+        _csym = _as_str(self._struct_method_csym(_sname, _mname, _oid))
+    except Exception:
+        return None
+    if not _csym or _csym in _C_RESERVED_FUNCS:
+        return None
+    _gma = getattr(self, '_generator_method_api', None) or {}
+    try:
+        if (_sname, _mname) in _gma:
+            return None
+    except Exception:
+        pass
+    for _gfn in (getattr(self, '_generator_api', None) or {}):
+        try:
+            if _as_str(self._func_csym(_gfn)) == _csym:
+                return None
+        except Exception:
+            continue
+    try:
+        if _async_value_api(self, _csym) is not None:
+            return None
+    except Exception:
+        pass
+    _params = getattr(_mdef, 'params', None) or []
+    _defaults = getattr(_mdef, 'param_defaults', None) or {}
+    _all_names = []
+    for _pn_raw, _pt_raw in _params:
+        _pn_s = _as_str(_pn_raw)
+        if _pn_s == '*':
+            continue
+        if _pn_s.startswith('*'):
+            return None
+        _all_names.append(_pn_s)
+    if len(_all_names) < 2:
+        return None
+    _names = _all_names[1:]
+    if len(_names) > 24:
+        return None
+    _bare = _sname + '_' + _mname
+    _ctypes = None
+    _msct = getattr(self, '_mangled_signature_ctypes', None) or {}
+    _fpt = getattr(self, 'func_param_types', None) or {}
+    for _ck in (_bare + _oid, _csym, _bare):
+        _cv = _msct.get(_ck) or _fpt.get(_ck)
+        if _cv:
+            _ctypes = _cv
+            break
+    _box_names = set()
+    _kind_names = set()
+    for _key in (_mname, _bare, _bare + _oid, _csym):
+        for _x in ((getattr(self, '_param_box_names', None) or {}).get(_key) or ()):
+            _box_names.add(_as_str(_x))
+        _bd = (getattr(self, '_param_box_defaults', None) or {}).get(_key) or {}
+        for _bk in _bd:
+            _box_names.add(_as_str(_bk))
+        for _x in ((getattr(self, '_param_kind_names', None) or {}).get(_key) or ()):
+            _kind_names.add(_as_str(_x))
+    _none_defaults = getattr(self, '_param_none_defaults', None) or {}
+    _words = []
+    _has = []
+    for _pi in range(len(_names)):
+        _pn = _names[_pi]
+        if _pn not in _defaults:
+            _words.append('(int64_t)0')
+            _has.append(0)
+            continue
+        _ct = ''
+        if _ctypes and _pi + 1 < len(_ctypes):
+            _ct = _as_str(_ctypes[_pi + 1])
+        if _ct and (gimple_ctypes.TypeLattice.is_double(_ct)
+                    or gimple_ctypes.TypeLattice.is_c_float(_ct)):
+            return None
+        _is_word_slot = (not _ct) or gimple_ctypes.TypeLattice.is_word(_ct)
+        _boxed = _is_word_slot and (_pn in _box_names or _pn in _kind_names)
+        _none_d = False
+        for _key in (_mname, _bare, _bare + _oid, _csym):
+            if (_key + '\x1f' + _pn) in _none_defaults:
+                _none_d = True
+                break
+        _w = _gmp_method_sig_default_word(
+            self, _defaults.get(_pn), _boxed,
+            _pn in _kind_names and _is_word_slot,
+            _none_d and _is_word_slot, _struct_names)
+        if _w is None:
+            return None
+        _words.append(_w)
+        _has.append(1)
+    return (_csym, _names, _words, _has)
+
+
+def _gmp_emit_method_sig_registration(self, stmts, parts: list[str]) -> None:
+    """Emit the load-time constructor registering this TU's struct
+    methods' bound-keyword signatures (`mojo_method_sig_register` in
+    fire_runtime.h), beside `_gmp_emit_fnptr_defaults_registration` and
+    after `func_parts`, where the method symbols are declared.
+    Registration is idempotent (a TU built twice, or a definer reached
+    through two importers, rewrites the same row)."""
+    _struct_names = set()
+    for _st0 in (stmts or []):
+        if isinstance(_st0, StructDef):
+            _struct_names.add(_as_str(getattr(_st0, 'name', '')))
+    _rows = []
+    for _si in range(len(stmts or [])):
+        _st = stmts[_si]
+        if not isinstance(_st, StructDef):
+            continue
+        _sd = _as_structdef_node(_st)
+        try:
+            _oids = self._struct_method_overload_ids(_sd)
+        except Exception:
+            _oids = []
+        _methods = getattr(_sd, 'methods', None) or []
+        for _mi in range(len(_methods)):
+            _m = _as_funcdef_node(_methods[_mi])
+            if not isinstance(_m, FunctionDef):
+                continue
+            _oid = _as_str(_oids[_mi]) if _mi < len(_oids) else ''
+            try:
+                _row = _gmp_method_sig_row(self, _sd, _m, _oid, _struct_names)
+            except Exception:
+                _row = None
+            if _row is not None:
+                _rows.append(_row)
+    if not _rows:
+        return
+    _ms_sym = _ctor_sym(self, '__mojo_register_method_sigs')
+    parts.append(f"void {_ms_sym} (void) __attribute__((constructor, used));")
+    parts.append(f"void {_ms_sym} (void) {{")
+    for _ri in range(len(_rows)):
+        _csym = _as_str(_rows[_ri][0])
+        _names = _rows[_ri][1]
+        _words = _rows[_ri][2]
+        _has = _rows[_ri][3]
+        _names_c = ''
+        for _ni in range(len(_names)):
+            if _ni:
+                _names_c += ', '
+            _names_c += '"' + gimple_ctypes._c_escape(_as_str(_names[_ni])) + '"'
+        _dflt_c = ''
+        _has_c = ''
+        for _ni in range(len(_names)):
+            if _ni:
+                _dflt_c += ', '
+                _has_c += ', '
+            _dflt_c += _words[_ni]
+            _has_c += '1' if _has[_ni] else '0'
+        parts.append(f"  {{ const char *_names[] = {{ {_names_c} }}; "
+                     f"int64_t _dflt[] = {{ {_dflt_c} }}; "
+                     f"int64_t _has[] = {{ {_has_c} }}; "
+                     f"mojo_method_sig_register ((void *){_csym}, {len(_names)}, _names, _dflt, _has); }}")
+    parts.append("}")
+    parts.append('')
+
+
 def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     """Is struct `sn` decorated `@dataclass`?
 
@@ -31189,6 +31412,7 @@ def gen_module_impl(self, stmts: list):
     # function symbols, whose prototypes ride `func_parts` -- emitted here
     # they are declared (the funcptr-builtins point above is not).
     _gmp_emit_fnptr_defaults_registration(self, stmts, parts)
+    _gmp_emit_method_sig_registration(self, stmts, parts)
     _gmp_emit_str_pool_registration(self, parts)
 
     if (not self.emit_struct_defs) and self._struct_bases and self.emit_registration_functions:

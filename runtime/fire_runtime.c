@@ -27173,6 +27173,116 @@ int64_t mojo_fnptr_call_padded(void *fp, int64_t n, int64_t *args)
     }
 }
 
+/* Bound-method signatures by keyword (see fire_runtime.h): parameter names
+ * and default words keyed by the method's C symbol, registered by the
+ * defining module at load. Mirrors the _FnDefaults table above (open
+ * addressing, rows only inserted/replaced at load, lookup stops at the
+ * first empty slot), sized for up to 24 parameters excluding the receiver.
+ * The names are COPIED in (the emission spells them as a constructor-local
+ * array, whose stack storage dies when the constructor returns); the
+ * default words are copied in too. The copies live for the process. */
+typedef struct { void *fn; int64_t n_params; const char **names;
+                 int64_t defaults[24]; int64_t has_default[24]; } _MethodSig;
+static _MethodSig *_method_sig_tab = 0;
+static int64_t _method_sig_cap = 0;
+static int64_t _method_sig_n = 0;
+
+static _MethodSig *_method_sig_slot(void *fn, int64_t cap, _MethodSig *tab)
+{
+    uintptr_t h = (uintptr_t)fn >> 4;
+    h *= (uintptr_t)0x9E3779B97F4A7C15ULL;
+    int64_t i = (int64_t)(h & (uintptr_t)(cap - 1));
+    while (tab[i].fn && tab[i].fn != fn) i = (i + 1) & (cap - 1);
+    return &tab[i];
+}
+
+static int64_t _method_sig_grow(void)
+{
+    int64_t ncap = _method_sig_cap ? _method_sig_cap * 2 : 1024;
+    _MethodSig *nt = (_MethodSig *)calloc((size_t)ncap, sizeof(_MethodSig));
+    if (!nt) return 0;
+    for (int64_t i = 0; i < _method_sig_cap; i++) {
+        if (_method_sig_tab[i].fn)
+            *_method_sig_slot(_method_sig_tab[i].fn, ncap, nt) = _method_sig_tab[i];
+    }
+    free(_method_sig_tab);
+    _method_sig_tab = nt;
+    _method_sig_cap = ncap;
+    return 1;
+}
+
+void mojo_method_sig_register(void *fn, int64_t n_params, const char **names,
+                              int64_t *defaults, int64_t *has_default)
+{
+    if (!fn || n_params <= 0 || n_params > 24 || !names) return;
+    if (!_method_sig_tab || (_method_sig_n + 1) * 10 > _method_sig_cap * 7) {
+        if (!_method_sig_grow()) return;
+    }
+    const char **copy = (const char **)malloc((size_t)n_params * sizeof(const char *));
+    if (!copy) return;
+    for (int64_t i = 0; i < n_params; i++) copy[i] = names[i] ? strdup(names[i]) : 0;
+    _MethodSig *e = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
+    if (!e->fn) _method_sig_n++;
+    e->fn = fn;
+    e->n_params = n_params;
+    e->names = copy;
+    for (int64_t i = 0; i < 24; i++) { e->defaults[i] = 0; e->has_default[i] = 0; }
+    for (int64_t i = 0; i < n_params; i++) {
+        if (defaults) e->defaults[i] = defaults[i];
+        if (has_default) e->has_default[i] = has_default[i];
+    }
+}
+
+int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)
+{
+    void *fn = bm->fn;
+    _MethodSig *e = 0;
+    if (fn && _method_sig_tab) {
+        _MethodSig *s = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
+        if (s->fn == fn) e = s;
+    }
+    int64_t n_params = e ? e->n_params : 0;
+    int64_t total = n_pos > n_params ? n_pos : n_params;
+    if (total > 24) total = 24;
+    int64_t v[25];
+    v[0] = (int64_t)(intptr_t)bm->self;
+    for (int64_t i = 0; i < total; i++) {
+        if (i < n_pos) v[i + 1] = pos[i];
+        else if (e && i < n_params && kw && e->names[i]
+                 && mojo_dict_contains((MojoDict *)kw, (char *)e->names[i]))
+            v[i + 1] = mojo_dict_get_boxed((MojoDict *)kw, (char *)e->names[i]);
+        else if (e && i < n_params && e->has_default[i]) v[i + 1] = e->defaults[i];
+        else v[i + 1] = 0;
+    }
+    switch (total + 1) {
+    case 1: return ((int64_t (*)(int64_t))fn)(v[0]);
+    case 2: return ((int64_t (*)(int64_t, int64_t))fn)(v[0], v[1]);
+    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2]);
+    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3]);
+    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4]);
+    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5]);
+    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    case 8: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    case 9: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
+    case 10: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+    case 11: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
+    case 12: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+    case 13: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]);
+    case 14: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]);
+    case 15: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14]);
+    case 16: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
+    case 17: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]);
+    case 18: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17]);
+    case 19: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18]);
+    case 20: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19]);
+    case 21: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20]);
+    case 22: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21]);
+    case 23: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22]);
+    case 24: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23]);
+    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23], v[24]);
+    }
+}
+
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;
