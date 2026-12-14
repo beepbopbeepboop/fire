@@ -216,3 +216,112 @@ multi-field receiver (steps 18a–d) — so neither half alone closes it.
 3. Row 27: comptime-parameter iteration.
 4. Row 33: by-reference frame receivers, then existential monomorphisation.
 5. Rows 23, 24, 25, 28, 30, 32: true limits as before.
+
+## 2026-12-14 (round 3): the bracket-rewrite mechanism measured and falsified; the generic refusal's bracket promise qualified to types (partial)
+
+Lane `a20n339-step-22-verdicts-c` (branch `work/a20n339-step-22-verdicts-c`,
+base `5cab8ff7b`). All seven stdlib rows (27–33) re-swept on current master
+before any change: all seven still CODEGEN with the documented reasons, every
+shape classified, no regression against the sweep baseline. Row 26
+(`unescape_c.py`) re-swept: PASS (1/1). Rows 23/24's files are still absent;
+row 25's round-1 disposition stands.
+
+### What landed (message slice, rows 29/31)
+
+The generic-template refusal told every bare-call reader: "Spelling it
+`name[<a type>](...)` will carry the instantiation, and is a workaround for
+this gap". Measured this round, that promise is false for a comptime-VALUE
+function template across a module boundary. Landed in `6c961424e`: both
+copies of the tail (`formal/model/module.py::_generic_inference_tail` and
+the generic branch of `_imported_callee_refusal`) now say the bracket carries
+**when it names types**, and that a bracket naming values of an imported
+function template is refused on this path — the comptime-specialization
+machinery answers such a call only in the module that defines the template —
+so for those the bracket is no workaround either. The producer docstring
+records the measurement beside the sentence.
+
+Pin: `test_the_bracket_workaround_is_qualified_to_types`
+(`test_formal_monomorph.py`, both architectures): the imported isnan-shaped
+bare call's refusal carries the qualified promise and not the unqualified
+one. Verification (all under memslot gb8): `test_formal_monomorph.py`
+PASS=74 FAIL=3 against a same-day pre-change baseline of PASS=73 FAIL=3 —
+the same three pre-existing failures (package re-export demand,
+non-conforming-struct refusal wording, constants-only module), named
+identically before and after; `test_refusal_taxonomy.py` 366/366;
+`test_formal_specialization.py` PASS=23 FAIL=0; `test_formal_run.py` generic
+neighbours PASS=123 FAIL=0. Re-sweep of rows 27/29/31/33 after the change:
+unchanged CODEGEN classes, sweep regression check clean, and the qualified
+sentence present in the row 29 and row 31 refusals. No compiled-path file
+was touched (`formal/model/module.py` is formal-path tooling), so no stdlib
+compile is owed for this slice, as in round 2.
+
+### Round 2's remaining step 1, measured: the bracket rewrite cannot work
+
+Round 2's plan was: when inference succeeds but `instantiate` refuses as a
+comptime specialization, rewrite the bare call to the bracketed spelling
+(`probe_nan[DType.float32, 1](x)`) and let the specialization machinery bind
+it. Measured this round (arm64, imported `probe_nan[dtype: DType, width:
+Int, //](val: SIMD[dtype, width])` shape, `x: Scalar[DType.float32]`):
+
+- imported **bracketed** `probe_nan[DType.float32, 1](x)`: REFUSED — read as
+  a tuple-index subscript, not a specialization at all;
+- imported **bare** `probe_nan(x)`: refused with the generic-template
+  message (today's sweep row 31);
+- same-module **bare** `probe_nan(x)`: builds and runs (prints 7) — the
+  local machinery does answer a bare call to a template this unit defines;
+- same-module **bracketed**: refused (a stdlib binding error behind it).
+
+And the cross-module value bracket is a *pinned* refusal:
+`test_formal_specialization.py`'s `widen[3](5)` case (green today, 23/0)
+asserts "brackets cannot be bound … a value rather than a type", on the
+ground that the specialization machinery answers value brackets only where
+the template is defined. So rewriting bare→bracketed would trade row 31's
+refusal for the tuple-subscript refusal, not for a build. The round-2
+wording of step 1 is superseded by the design below.
+
+### The corrected next step for rows 29/31 (exact locus)
+
+Admit a bare-INFERRED comptime-value function instantiation as a boundary
+symbol — publish the mangled body in the defining module's library and
+rewrite the bare call to the mangled name (that last arm already exists:
+`rewrite_instantiation_uses`'s bare-call arm rewrites to the sole demap
+candidate). The pieces, in order:
+
+1. `formal/monomorph.py::instantiate` (~line 930): the `KIND_FN` bare-literal
+   refusal is the wall. It must be lifted **only for the bare-inferred
+   provenance** — `value_demands_for`'s admission test uses the same refusal
+   to keep bracketed `widen[3]`/`tile[2, 3]` non-demands, and those pins
+   (`test_formal_monomorph.py` ×2, `test_formal_specialization.py`) must
+   stay refused. So the admission in `_bare_call_demand` (~line 1741, today:
+   "`instantiate` … `MonomorphError` → not a demand") needs a provenance
+   flag threaded through `instantiate` and `instantiate_all` (~line 2110),
+   whose `wanted` dict today merges bracketed and bare-inferred demands
+   indistinguishably at `formal/imports.py::instantiation_demands`
+   (~line 2666). That threading is the programme, not a one-line lift.
+2. Decide the `sqrt`/`count_leading_zeros` name special-case inside that
+   refusal (~line 938): keep it (bare-inferred sqrt stays a non-demand,
+   matching the comment at `_bare_call_demand`) or drop it with a stated
+   reason. Do not let it fall out by accident.
+3. Proving test when built: the imported `probe_nan` bare shape above
+   builds and runs on both architectures (CPython differential); the
+   imported bracketed form is still refused; the generic caller
+   (`Scalar[dtype]`, row 31's real site) still refuses; `widen[3]` and
+   `Pair[2]` are still not demands.
+4. Row 29 then needs, additionally, origin inference for `keep`'s
+   `origin: Origin` parameter (no source in declared types today) and the
+   function-typed-parameter return read at the real site — unchanged from
+   round 2. The message landed this round at least no longer tells row 29's
+   reader that spelling an origin in brackets is a workaround.
+
+Real row 31 (`_format_float.mojo`) still needs a concrete instantiation of
+`_write_float` itself (`value: Scalar[dtype]` is `_write_float`'s own
+parameter) before any of this reaches the file — unchanged from round 2.
+
+### Remaining, in order
+
+1. The bare-inferred value-function admission above (provenance-threaded
+   `instantiate`/`instantiate_all`): completes row 31's concrete case.
+2. Origin inference + function-typed-parameter return reading for row 29.
+3. Row 27: comptime-parameter iteration.
+4. Row 33: by-reference frame receivers, then existential monomorphisation.
+5. Rows 23, 24, 25, 28, 30, 32: true limits as before.
