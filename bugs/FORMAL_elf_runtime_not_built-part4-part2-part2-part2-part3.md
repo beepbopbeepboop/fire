@@ -120,3 +120,32 @@ separate open problem).
   `python3 tools/formal_doc_index.py --write` if any deleted doc is in the formal
   index. Do not regen `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
   No compiled-path files were touched this round, so no stdlib compile was owed.
+- 2026-12-13 (branch `work/a20n242-formal-elf-runtime-not-built-p`; round-2
+  refresh, doc stays open, nothing code-changed — sole remainder is still
+  Linux execution): HEAD is `1f6d68255`, identical to `master` (`HEAD
+  ancestor of master YES`, `master ancestor of HEAD YES`); the landed parts
+  named above (`c74d0e1ce` … `182972f06`, plus `16d440fa5`) are all ancestors
+  of HEAD/master this round. Part1's Linux verdict still does not exist on
+  master: its doc's last touch is `2d541bef3` (the a20n233 darwin-SKIP
+  refresh) and the doc is still present, so this contingency is neither
+  activated (no wrong-exit evidence) nor void (no green Linux run) — do not
+  invent a fix on a darwin SKIP. Since `7493f6fcd` (the a20n210 round above),
+  `test_formal_elf_runtime_run.py`, `test_formal_elf_exit_status.py`,
+  `test_formal_elf_needed_roundtrip.py`, `formal/elf.py` and
+  `formal/x86_64_codegen.py` are unchanged; the only change to
+  `formal/build.py` is a docstring count (`1221` → `1222` entry points, in
+  `a1a86efc2`), which touches no exit tail, GOT binding or codegen.
+- Measured this round on `Darwin 27.2.0 arm64` (no `docker`/`podman`/
+  `colima`/`lima`/`qemu-x86_64` on PATH, no `~/.lima` — no Linux avenue on
+  this host), under `tools/memslot.py --gb 8`:
+  `test_formal_elf_runtime_run.py` prints the macho SKIP then
+  `10/10 checks passed`, exit 0, peak 0.1 GB (host-independent half only);
+  `test_formal_elf_exit_status.py` 47/47 exit 0;
+  `test_formal_elf_needed_roundtrip.py` 49/49 exit 0; companion
+  `test_formal_elf_runtime_bind.py` SKIP `0/0 checks passed` exit 0. The
+  execution-half SKIP is NOT this part being done and NOT evidence for or
+  against a wrong exit value. Exact remaining step unchanged from the
+  a20n210 entry above: the Linux x86_64 Done-when run in its Status, then
+  localize/fix only on wrong-exit evidence, or delete this doc as void only
+  in a green-Linux-run commit (deletion cascade unchanged). No
+  compiled-path files were touched this round, so no stdlib compile was owed.
