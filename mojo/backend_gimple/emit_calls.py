@@ -444,6 +444,14 @@ def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw,
         _val = gen._call_expr('int64_t', 'mojo_dict_pop_tagged',
                               [('MojoDict *', dvar), ('char *', _key),
                                ('int64_t', _dcv)])
+        # The pop already answers a TAGGED word (the stored value boxed
+        # by kind, or the already-boxed fallback on a miss): mark it, so
+        # a downstream boxing pass (`_box_param_call_args`'s omitted arm,
+        # `_emit_call`'s unboxer) knows the box is already in place
+        # instead of boxing the box pointer again -- a nonzero pointer
+        # read back as `True`, so `verbose=False` under a `**` spread
+        # printed True (params/30).
+        gen._word_mark_tagged(_val)
         return ('int64_t', _val)
     if gimple_ctypes.TypeLattice.is_cstr(pct):
         _dcv = dv_pair[1]

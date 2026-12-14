@@ -12367,6 +12367,15 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         helpers = {}
         gen._virt_dispatch_helpers = helpers
     helper = '_mojo_virt_' + base_csym
+    # Compute the helper's actual return type BEFORE the registration
+    # branch: a second call for the same base method finds the helper
+    # already registered and must return the same type (the unbound
+    # `_helper_ret` here was the classes/18 + classes/36 ERRORs).
+    _boxed_word_types = {
+        'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+        'MojoTStrTemplate *', 'MojoExc *',
+    }
+    _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
     if helper not in helpers:
         _pct = [self_ctype]
         for _x in base_p[1:]:
@@ -12386,11 +12395,6 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         # Store the helper's return type in func_return_types so call sites
         # can look it up. For boxed word types (MojoBoundMethod *, etc.),
         # the ABI uses int64_t (the erased word), so store int64_t there.
-        _boxed_word_types = {
-            'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
-            'MojoTStrTemplate *', 'MojoExc *',
-        }
-        _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
         gen.func_return_types[helper] = _helper_ret
     # Return the helper's ACTUAL return type (int64_t for boxed word types)
     # so call sites use the correct type. The plan stores base_ret in 'ret'
