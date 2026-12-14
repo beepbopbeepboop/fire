@@ -556,12 +556,16 @@ def stale_parked_citations(root=None, citers=None, have=None,
     """[(citer, lineno, cited_name, live_path)] — a live file citing a doc at
     its PARKED path when that doc is no longer parked.
 
-    A doc is parked by moving it under `bugs/xhard/` and resumes by a hand
-    move back to a class directory; nothing rewrites citers on the way back
+    A doc is parked by moving it under `bugs/xhard/` and resumes by moving
+    back to a class directory; a hand move rewrites no citer on the way back
     (`tools/swarm.py`'s `apply_moves` rewrites citers for ITS moves but
-    excludes parked docs from its candidates, and there is no sanctioned
-    unpark command), so a resume leaves every parked-path citation pointing
-    at a file that is no longer there. For a `.md`/`.py` citer `--ratchet`
+    excludes parked docs from its candidates). The sanctioned resume is
+    `tools/control.py unpark`, which delegates to `tools/swarm.py`'s
+    `unpark_doc` (move, live-citer rewrite and hard-index sync in one
+    commit, classified by this very function against the simulated
+    post-move tree); this guard is what catches a resume that bypassed it,
+    so a hand resume leaves every parked-path citation pointing at a file
+    that is no longer there until its citers are retargeted here. For a `.md`/`.py` citer `--ratchet`
     also goes red on that (the citation becomes dangling); for a `.mojo` or
     `.lean` citer `find()` never scans the file at all, which is where the
     measured live case sat.
