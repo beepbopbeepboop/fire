@@ -8788,6 +8788,17 @@ def _cpp_async_api_is_foreign(gen, api) -> bool:
     produced for callees in the emitting module itself."""
     if not isinstance(api, dict):
         return False
+    # A stack-switch-lowered unit (`__mgco_*` base, the A3 backend's
+    # `_generator_api` entry) has NO C++ `{base}_Awaiter`/`{base}_impl` at
+    # all, in this module or any other: the only thing it exports is the
+    # extern "C" `{base}_start` handle constructor, so a C++ body (the
+    # protocol bridge's `__aexit__` unit awaiting the shim's module-level
+    # `_run_word`) must compose through `_start` + DynAwaiter exactly like
+    # a cross-module callee ("'__mgco_<m>__run_word_Awaiter' was not
+    # declared in this scope", which also took the whole companion unit --
+    # and with it every nested closure's `_make_closure` -- down at link).
+    if gimple_ctypes._as_str(api.get('base') or '').startswith('__mgco_'):
+        return True
     _mod = api.get('module')
     return _mod is not None and _mod != (getattr(gen, 'module_name', '') or '')
 
