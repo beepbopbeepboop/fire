@@ -22908,7 +22908,13 @@ def gen_module_impl(self, stmts: list):
     # `elab_intu.run` appends this TU's materialized instantiations
     # (which `_materialize` rewrites the same way, on its way in).
     _elab_intu.rewrite_product_next_templates(stmts)
-    stmts = list(stmts) + _elab_intu.run(self, stmts)
+    # A typed `list` local for the pass's extras: `list(stmts) + <erased call result>` made
+    # `stmts` a garbage word in the compiled compiler (every program faulted in `mojo_list_len`).
+    _intu_extra: list = _as_list(_elab_intu.run(self, stmts))
+    _stmts_all: list = list(stmts)
+    for _ie in range(len(_intu_extra)):
+        _stmts_all.append(_intu_extra[_ie])
+    stmts = _stmts_all
 
     for _s in stmts:
         if isinstance(_s, ComptimeVarStmt) and isinstance(_s.value, ListExpr):
