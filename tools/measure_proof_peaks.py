@@ -409,22 +409,46 @@ def registration_line(stem, record):
     The record says what Lean COST; the table is what a proof is LAUNCHED with,
     and it stays explicit because raising a bound is a decision a test checks
     (`test_formal_lean_proof_memory_ceiling.py`), not something a harness may do
-    behind the operator's back. What the harness can do is name the decision:
-    either the exact entry the measured peak requires, or the fact that the peak
-    is over `CEILING_MAX_MB` and the stem must stay OUT of the table (its
-    residual is a separate bug, not a table entry). Printing it is what stops a
-    measured stem from silently being checked at `LEAN_MEMORY_MB`.
+    behind the operator's back. What the harness can do is name the decision.
+    Printing it is what stops a measured stem from silently being checked at
+    `LEAN_MEMORY_MB`.
+
+    The decision is `formal.lean.entry_ceiling_mb`'s and nowhere else's: this
+    line and the strict per-stem policy tests must not be two readings of one
+    record, or the harness can print an instruction the tests forbid. The
+    outcomes differ in what a later reader must do, and all are stated:
+
+      * a derived ceiling -- name the exact entry the record requires;
+      * an elaborated peak over `CEILING_MAX_MB` -- the stem must stay OUT
+        of the table (its residual is a separate bug, not a table entry);
+      * a REFUSED record (`returncode` != 0) -- it backs no entry WHATEVER
+        its peak, because its `peak_rss_mb` is how far Lean got before it
+        died, not what the proof costs. The refusal is named (its `error`)
+        so the next step is the parent gap cost reduction, not an entry.
+        An existing entry for the stem is reported unchanged (it predates
+        this rule and is another line's to revisit), never re-derived here.
     """
     peak = record["peak_rss_mb"]
-    ceiling = L.proof_ceiling_mb(peak)
+    rc = record.get("returncode")
+    ceiling = L.entry_ceiling_mb(record)
+    current = L.PROOF_MEMORY_MB.get(stem)
     if ceiling is None:
+        if rc != 0:
+            line = ("%s: registration: stays out of PROOF_MEMORY_MB (the run "
+                    "did not elaborate the file: returncode %r, peak %d MB as "
+                    "reached; it named: %s)"
+                    % (stem, rc, peak, record.get("error") or "<nothing>"))
+            if current is not None:
+                line += ('; the existing PROOF_MEMORY_MB["%s"] = %d predates '
+                         "this rule and is unchanged, not re-derived from a "
+                         "refused peak" % (stem, current))
+            return line
         return ("%s: registration: stays out of PROOF_MEMORY_MB (peak %d MB "
                 "needs more than CEILING_MAX_MB %d MB)"
                 % (stem, peak, L.CEILING_MAX_MB))
     line = ('%s: registration: PROOF_MEMORY_MB["%s"] = %d (peak %d MB * %.2f, '
             "ceil_to_512, floor %d)"
             % (stem, stem, ceiling, peak, L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
-    current = L.PROOF_MEMORY_MB.get(stem)
     if current != ceiling:
         line += ("; formal/lean.py currently has %r -- register the record "
                  "before it is used" % (current,))

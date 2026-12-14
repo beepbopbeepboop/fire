@@ -391,7 +391,12 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         before its peak may decide anything: a peak above the fit line
         (> 6554 MB) keeps the stem out of `PROOF_MEMORY_MB`, where the
         resolver falls back to `LEAN_MEMORY_MB`; a peak that fits requires
-        the entry at exactly the derived ceiling.
+        the entry at exactly the derived ceiling. A REFUSED record
+        (`returncode` != 0) requires the stem absent whatever its peak --
+        the decision is `formal.lean.entry_ceiling_mb(rec)`, the one rule
+        the 2026-12-11 part-2 decision states, and the regression
+        `test_refused_record_backs_no_entry_whatever_its_peak` pins that
+        third outcome.
 
         Branch-complete on purpose, so a later fit does not leave this
         passing vacuously. RED until the fresh measurement of the split text
@@ -409,12 +414,13 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         rec = record["wide_expr"]
         self._check_record_fresh("wide_expr", rec)
         peak = rec["peak_rss_mb"]
-        ceiling = L.proof_ceiling_mb(peak)
+        ceiling = L.entry_ceiling_mb(rec)
         if ceiling is None:
             self.assertNotIn(
                 "wide_expr", L.PROOF_MEMORY_MB,
-                "wide_expr needs more than %d MB (peak %d MB); it must stay "
-                "out of the table" % (L.CEILING_MAX_MB, peak))
+                "wide_expr's record backs no entry (returncode %r, peak "
+                "%d MB); it must stay out of the table"
+                % (rec.get("returncode"), peak))
             self.assertEqual(L.proof_memory_mb("wide_expr.lean"),
                              L.LEAN_MEMORY_MB)
         else:
@@ -425,6 +431,40 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                 % (L.PROOF_MEMORY_MB.get("wide_expr"), ceiling, peak,
                    L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
             self.assertEqual(L.proof_memory_mb("wide_expr.lean"), ceiling)
+
+    def test_refused_record_backs_no_entry_whatever_its_peak(self):
+        """Regression: a REFUSED fresh record must not be read as a FIT.
+
+        Before `entry_ceiling_mb` the per-stem policy tests decided the
+        entry by `proof_ceiling_mb(peak)` alone, so a run Lean REFUSED
+        after dying at a low peak (a heartbeat timeout at 5000 MB, say --
+        `proof_ceiling_mb(5000)` is 6656) became a FIT and the strict test
+        demanded a `PROOF_MEMORY_MB` entry derived from a peak that is how
+        far the proof got, not what it costs. That is the mistake the
+        part-2 decision (2026-12-11) removed `list_literal_index`'s 6656
+        entry for, and it contradicts the rule this same file already
+        applies through `_pinning_records` (only `returncode` 0 records
+        pin the table) and the `formal/lean.py` policy comment.
+
+        Fails before the fix: `entry_ceiling_mb` did not exist, so a
+        caller had only `proof_ceiling_mb(peak)` to decide the entry by.
+        Pure Python; no record or Lean is touched.
+        """
+        refused = {"returncode": 1, "peak_rss_mb": 5000,
+                   "error": "maximum heartbeats exceeded"}
+        self.assertIsNone(
+            L.entry_ceiling_mb(refused),
+            "a refused record backs no entry, even at a peak that derives "
+            "one (5000 MB -> %r)" % L.proof_ceiling_mb(5000))
+        # The same peak backs that ceiling only when the run ELABORATED
+        # the file, so the branch above is the refusal's doing, not a
+        # dead rule.
+        self.assertEqual(
+            L.entry_ceiling_mb({"returncode": 0, "peak_rss_mb": 5000}),
+            L.proof_ceiling_mb(5000))
+        # An elaborated run past the ceiling maximum still backs none.
+        self.assertIsNone(
+            L.entry_ceiling_mb({"returncode": 0, "peak_rss_mb": 7987}))
 
     def test_wide_recv_record_is_fresh(self):
         """Bug FORMAL_x86_endtoend_memory_ceiling.
