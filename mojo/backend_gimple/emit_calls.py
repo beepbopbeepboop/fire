@@ -16883,7 +16883,17 @@ def _spread_default_value(gen, dflt, ptype: str) -> str:
     callee prints it as a bool and not as `0`."""
     _dtp, _dval = gen._default_expr_to_pair(dflt, param_ctype=ptype)
     if gimple_ctypes.TypeLattice.is_bool(_dtp) and gimple_ctypes.TypeLattice.is_word(ptype):
-        return f"{gen._rt_call('int64_t', 'mojo_box_from_bool', [f'(int64_t){_dval}'])}"
+        # The bool reaches the box call as a TEMP, never as inline
+        # `(int64_t)0` text: a casted literal is not a legal GIMPLE call
+        # argument, and gcc rejected the whole self-host closure with
+        # "expected expression before '(' token" at every omitted
+        # `=False` default padded into a word slot (measured 2026-12-13:
+        # fire_compiler.py:10841 et al. -- `_t499 = mojo_box_from_bool
+        # ((int64_t)0);`). `_to_int64` is the one conversion every
+        # int64_t consumer goes through, so an explicit argument, which
+        # lowers its literal to a temp first, and a padded default land
+        # in the same shape.
+        return f"{gen._rt_call('int64_t', 'mojo_box_from_bool', [gen._to_int64(_dtp, _dval)])}"
     return f"{_dval}"
 
 
