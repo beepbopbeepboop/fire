@@ -177,3 +177,23 @@ It must exit 0 on a Linux host.
      exec refusal activates the `...-part2-part2-part2-part2`
      contingency doc; a run reaching `main` with a wrong value
      activates `...-part3` — do not work them speculatively.
+- 2026-12-14 (branch `work/a20n311-formal-elf-runtime-not-built-p`;
+  round-2 refresh at HEAD `027e81546`, master `fd2aa7d34`, doc kept):
+  sole remainder is still Linux execution (and the Linux bind run);
+  no darwin result below closes any of it. Ancestor-checked vs master:
+  every hash in the 2026-12-13 entry above is still an ancestor of
+  master, including the Linux Stage-A `-U` fix `aa4223885` and its
+  landing `d62b10b67` (both also ancestors of HEAD); HEAD is itself an
+  ancestor of master and the HEAD..master diff is doc-only (no code,
+  not this doc), so the runs below are master-code runs. Host rechecked:
+  `Darwin arm64`, no docker/podman/colima/lima/qemu-x86_64/`ld.lld`/
+  x86_64 cross-gcc and no lima home. Under `tools/memslot.py --gb 8`
+  (peaks 0.0-0.1 GB, all exit 0): `test_formal_elf_runtime_bind.py`
+  SKIP `0/0` (honest, never a pass); `test_formal_elf_runtime_run.py`
+  `11/11` (execution half SKIP); `test_formal_elf_needed_roundtrip.py`
+  `142/142`; `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+  `test_formal_runtime_manifest_elf.py` 8/8;
+  `test_formal_elf_dylink_command.py` `38/38`. Doc-only round, no
+  compiled-path files touched. Exact Linux steps unchanged from the
+  2026-12-13 entry above.
