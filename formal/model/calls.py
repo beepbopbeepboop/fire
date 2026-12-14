@@ -4317,6 +4317,18 @@ def dylib_value_member_refusal(name: str, module: str, leaf: str,
     publishes nothing of the sort produces an empty list, which is reported as
     such rather than left out.
 
+    **A PREFIXED NAME THAT DOES NOT SPELL THE MEMBER IS NOT THE REPAIR.** The
+    list being non-empty says the module publishes *some* operation spelled
+    `attr_*`; it does not say any of them spells the member the source wrote.
+    `sys.path.insert(0, '.')` is the measured instance: `sys` publishes
+    `path_get` — a zero-argument reader that hands back the admitted empty
+    list — and no `path_insert`, so telling that reader to call `path_get` to
+    insert is a repair that does not exist, the same defect the empty-list
+    half exists to avoid one step along. `_value_operations_repair` therefore
+    asks the sharper question when the member is known: is `attr_leaf`
+    itself published? If not, the message lists what *is* published and says
+    none of it spells `leaf`, rather than handing the list over as the answer.
+
     None when `attr` is not an export of the parent, which is the two cases this
     must not touch: `pkg.sub.twice(…)` (a SUBMODULE with its own library, so the
     arms above already answered it) and `pkg.nosuchattribute.twice(…)` (nothing
@@ -4331,15 +4343,6 @@ def dylib_value_member_refusal(name: str, module: str, leaf: str,
     ops |= set(dylib_export_module(forwarded, parent) if forwarded else ())
     if attr not in ops:
         return None
-    related = sorted(n for n in ops if n.startswith(attr + "_"))
-    if related:
-        shown = ", ".join(related[:8])
-        if len(related) > 8:
-            shown += ", …"
-        repair = (f"the operations on it are published as FUNCTIONS of "
-                  f"`{parent}`, and those beginning `{attr}_` are they: "
-                  f"{shown} — call one of those, passing whatever the "
-                  f"`{attr}`-returning function hands back")
     repair = _value_operations_repair(parent, attr, ops, leaf)
     return (f"{name}(): `{module}` is not a module with a library on this "
             f"link line — `{attr}` is a FUNCTION of `{parent}`, so "
@@ -4351,7 +4354,8 @@ def dylib_value_member_refusal(name: str, module: str, leaf: str,
             f"cannot cross a dylib boundary at all")
 
 
-def _value_operations_repair(module: str, attr: str, published, leaf: str) -> str:
+def _value_operations_repair(module: str, attr: str, published,
+                             leaf: str | None) -> str:
     """The REPAIR half of the call-through-a-value refusal, from one place.
 
     **One reader, and it is the substantive half.** A module that publishes `foo`
@@ -4370,13 +4374,34 @@ def _value_operations_repair(module: str, attr: str, published, leaf: str) -> st
     `environ.get(k)`). Before this was shared they were two sentences about one
     capability, which is how the second came to claim a function had "nowhere to
     live" while the first named it correctly.
+
+    `leaf` is the MEMBER the source wrote (`insert` in `sys.path.insert(…)`),
+    or None when this chokepoint does not know it — the imported spelling is
+    detected at the unplaced name, before any member is read. The distinction
+    is load-bearing in the middle case: a non-empty `attr_*` list whose names
+    do not include `attr_leaf` (`sys` publishes `path_get` and no
+    `path_insert`) is NOT a repair for `leaf`, and saying "call one of those"
+    about it is false in exactly the way the empty list was. So the known-leaf
+    spelling asks whether `attr_leaf` itself is published; the unknown-leaf
+    caller keeps the generic list, because it cannot ask.
     """
     ops = sorted(n for n in published if n.startswith(attr + "_"))
     if not ops:
+        if leaf is None:
+            return (f"`{module}` publishes no function whose name begins "
+                    f"`{attr}_`, so it publishes no operation on it at all, "
+                    f"and there is no spelling of an operation on it for "
+                    f"this path")
         return (f"`{module}` publishes no function whose name begins "
                 f"`{attr}_`, so it publishes no operation on it at all, and "
                 f"there is no spelling of `{leaf}` for this path")
     shown = ", ".join(ops[:8]) + (", …" if len(ops) > 8 else "")
+    if leaf is not None and f"{attr}_{leaf}" not in ops:
+        return (f"`{module}` publishes no function that spells `{leaf}` on "
+                f"this value: the functions it publishes beginning "
+                f"`{attr}_` are {shown}, and there is no `{attr}_{leaf}` "
+                f"among them, so none of them is the `{leaf}` operation "
+                f"and there is no spelling of `{leaf}` for this path")
     return (f"the operations on it are published as FUNCTIONS of "
             f"`{module}`, and those beginning `{attr}_` are they: {shown} — "
             f"call one of those, passing whatever the `{attr}`-returning "
@@ -4420,7 +4445,11 @@ def imported_function_as_a_value_refusal(name: str, mod: str, fn_name: str,
     if not published or key not in published:
         return None
     ops = set(published)
-    repair = _value_operations_repair(mod, key, ops, f"{name}.…")
+    # The member this operation names is not known at this chokepoint (the
+    # caller detected the unplaced imported name, not the member read), so
+    # `leaf` is None: the repair lists the published operations generically
+    # rather than claiming any one of them spells that member.
+    repair = _value_operations_repair(mod, key, ops, None)
     who = f"{fn_name}: " if fn_name else ""
     aliased = (f" under the name `{key}`" if key != name else "")
     return (f"{who}{name!r} is imported from `{mod}`{aliased}, and it is one of "

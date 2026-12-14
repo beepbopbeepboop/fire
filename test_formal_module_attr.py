@@ -887,6 +887,46 @@ def test_a_value_with_no_published_operation_says_so(
               f"does not exist: {text.strip()[-400:]}")
 
 
+def test_a_value_whose_published_operations_do_not_spell_the_member_says_so(
+        tmpdir, _shared, verbose):
+    """`mylib.thing.insert(t, 1)` where `mylib` publishes `thing_get`/`thing_len`.
+
+    The MIDDLE case between the two above, and the measured instance is
+    `sys.path.insert(0, '.')`: `sys` publishes `path_get` (a zero-argument
+    reader handing back the admitted empty list) and no `path_insert`, yet the
+    refusal told the reader to call `path_get`, passing whatever `path` hands
+    back, to perform an INSERT. A non-empty `thing_*` list says only that the
+    module publishes *some* operations on the value; it does not say any of
+    them spells the member written. So the refusal must list them and say
+    none spells `insert` — there is no `thing_insert` — rather than handing
+    the list over as the repair. The exact-spelling half is the row above:
+    `thing.get` with `thing_get` published still names it as the operation.
+    """
+    prog = ("import mylib\n\n"
+            "def main():\n"
+            "  t = mylib.thing()\n"
+            "  printf(\"%d@@\", mylib.thing.insert(t, 1))\n"
+            "  return 0\n")
+    root = os.path.join(tmpdir, "value_member_unspelled")
+    os.makedirs(root)
+    write_tree(root, {"mylib.mojo": THING, "prog.mojo": prog})
+    for arch in ARCHES:
+        text = build_expecting_refusal(root, "prog", arch)
+        check("mylib.thing.insert" in text and "VALUE" in text
+              and "thing_get" in text and "thing_len" in text,
+              f"{arch}: the refusal must still name the chain and list what "
+              f"the module does publish: {text.strip()[-400:]}")
+        check("no `thing_insert`" in text
+              and "no spelling of `insert`" in text,
+              f"{arch}: the refusal must say no published function spells "
+              f"`insert`, or the list is handed over as a repair that does "
+              f"not exist: {text.strip()[-400:]}")
+        check("call one of those, passing whatever" not in text,
+              f"{arch}: the refusal must not tell the reader to call a "
+              f"`thing_*` function to perform `insert`: "
+              f"{text.strip()[-400:]}")
+
+
 def test_the_imported_spelling_of_a_call_through_a_value_says_the_same(
         tmpdir, _shared, verbose):
     """`from mylib import thing` then `thing.get(t, k)` — the SAME fact.
@@ -2005,6 +2045,8 @@ TESTS = [
      test_an_imported_name_the_module_does_not_publish_keeps_the_old_arm),
     ("a value with no published operation is reported as having none",
      test_a_value_with_no_published_operation_says_so),
+    ("published operations that do not spell the member say so",
+     test_a_value_whose_published_operations_do_not_spell_the_member_says_so),
     ("a published constant reads in EVERY position, including a store's value",
      test_a_published_constant_is_readable_in_every_position),
     ("every store kind tests its VALUE side, and a module store stays a store",
