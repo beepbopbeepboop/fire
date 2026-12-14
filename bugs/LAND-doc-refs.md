@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-14 00:59:20: conflicts with master (last commit 2026-12-14, first unlanded commit 2026-12-14; 1 commit(s) ahead of master, 3 behind it; task started 2026-12-14 00:46:19)
   Branch: work/fix-gate-doc-refs
-  Conflicting files: bugs/GIR_selfhost_worklist-part2-part2-part2.md, bugs/QA_formal_postcheckin-part1.md, bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md, bugs/hard/GATE_red_recover-land_2026-11-02-part5-part2.md, test_instance_module_object_links_sidecar.py, tools/suite.py
+  Conflicting files: bugs/GIR_selfhost_worklist-part2-part2-part2.md, the QA formal postcheckin part-1 doc (since deleted with its peak-row refresh), bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md, bugs/hard/GATE_red_recover-land_2026-11-02-part5-part2.md, test_instance_module_object_links_sidecar.py, tools/suite.py
