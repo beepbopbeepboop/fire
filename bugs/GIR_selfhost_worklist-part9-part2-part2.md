@@ -79,3 +79,20 @@ itself is seconds once the binary exists.
     say it stays until part3 lands — Notes also say it still covers `params/21`, so keep
     the test file until part3 unless the landing round decides otherwise explicitly.
   - Not run, by lane scope: gate / bootstrap / native / full check.
+- 2026-12-13 (a20n219 round 3; branch `work/a20n219-gir-selfhost-worklist-part9-pa`;
+  base `89021f3c4`): reference half re-run fresh and green; binary half still
+  blocked by `bugs/CODEGEN_selfhost_build_gcc_failures.md` (no landing Status
+  in that doc at base; sibling part1's ladder test from a20n202 is present).
+  No compiler code changed.
+  - Reference: `test_gir_selfhost_worklist_part9_part2_ladder...test_reference_ladder`
+    PASS (1 test, 3.2 s, exit 0); `python3 tools/pydiff.py
+    tools/pydiff_corpus/funcs/32_recursion_accumulator.py` -> `1 programs: OK 1`,
+    exit 0; `fire.py run` on funcs/32 matches CPython stdout byte-for-byte, both
+    exit 0, no stderr; two `fire.py --dump-full` runs in a temp dir produce
+    `cmp`-identical `.ci` (120,166 bytes, sha256 `46a7edcc...` prefix).
+  - The named test without `SELFHOST_OUT`
+    (`test_gir_selfhost_worklist_part9_funcs32`) FAILs only naming that unset
+    variable, by design — the binary half not run, not a reference failure.
+  - One permitted gb30 build attempt follows in this round (see next entry /
+    commit if it lands); no sibling/CAS binary is used as proof.
+  - Not run, by lane scope: gate / bootstrap / native / full check.
