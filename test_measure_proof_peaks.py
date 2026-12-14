@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -333,6 +334,144 @@ class TestRegistrationVerdict(unittest.TestCase):
     def test_a_peak_under_the_corpus_default_is_floored(self):
         self.assertIn('PROOF_MEMORY_MB["small_proof"] = 6144',
                       self._line("small_proof", 1))
+
+
+class TestTheRunOwnsItsReservation(unittest.TestCase):
+    """The harness books what its run actually does, and only once.
+
+    Bug: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1-part1.
+    The one remaining step for `bigbody_proof` is a heavy measurement, and both
+    halves of its launch were wrong: the docs wrapped the harness in
+    `memslot --gb 8`, which (a) caps the whole tree with memcap's DEFAULT
+    20-minute wall limit — shorter than every measured stem — and (b) is 1 GB
+    short of the cold `lib/*.olean` build the run performs in this same process
+    before the proof starts (measured cold peak 9.0 GB under the suite's
+    `prooflib` job). The harness now books its own run and says how it must be
+    launched, so a bare invocation is the correct one.
+    """
+
+    def test_a_cold_bridge_run_books_the_library_builds_class(self):
+        self.assertEqual(M.reservation_gb("bigbody_proof", False), 8)
+        self.assertEqual(M.reservation_gb("bigbody_proof", True),
+                         M.LIBRARY_BUILD_GB)
+        # The class the suite gives the same build, and it has to cover the
+        # measured cold peak (`prooflib`: 9.0 GB across 5 procs).
+        self.assertGreaterEqual(M.LIBRARY_BUILD_GB, 9.0)
+        # An x86 stem's prerequisite is not this library; its booking is the
+        # proof's own ceiling either way.
+        self.assertEqual(M.reservation_gb("wide_expr", True), 8)
+
+    def test_library_needs_build_is_the_read_only_half_of_the_build_decision(self):
+        """`library_needs_build` answers the question `ensure_library` acts on.
+
+        Same two checks (`_library_is_current`, then the pre-stamp acceptance),
+        so the booking above cannot drift from the build that will really run.
+        """
+        from formal import lean as L
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "FakeMod.lean")
+            olean = os.path.join(d, "FakeMod.olean")
+            stamp = olean + ".srcsha256"
+            with open(src, "w") as f:
+                f.write("theorem fake : 1 = 1 := by rfl\n")
+            with mock.patch.object(L, "LIBRARY_MODULES", ("FakeMod",)):
+                # No .olean at all: the build would run.
+                self.assertEqual(L.library_needs_build(d), ["FakeMod"])
+                # A pre-stamp .olean newer than its source (a fresh clone, or a
+                # Makefile build): accepted, so nothing is built.
+                with open(olean, "wb") as f:
+                    f.write(b"olean bytes")
+                future = time.time() + 60
+                os.utime(olean, (future, future))
+                self.assertEqual(L.library_needs_build(d), [])
+                # A stamped .olean whose stamp names exactly these bytes: current.
+                digest = L._effective_digest("FakeMod", d)
+                with open(stamp, "w") as f:
+                    f.write("%s %s\n" % (digest, L._digest(olean).hex()))
+                self.assertEqual(L.library_needs_build(d), [])
+                # A stamp from other source bytes: the build would run again.
+                with open(stamp, "w") as f:
+                    f.write("%s %s\n" % ("0" * 64, L._digest(olean).hex()))
+                self.assertEqual(L.library_needs_build(d), ["FakeMod"])
+
+    def _measure_with_fake_slot(self, gb, covered=False, environ=None):
+        """Run `measure()` with the ledger and the process faked out."""
+        seen = {}
+
+        class FakeSlot:
+            covered_here = covered
+
+            def __init__(self, reserve_gb, label):
+                seen["gb"] = reserve_gb
+                seen["label"] = label
+                self.covered = FakeSlot.covered_here
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                seen["exited"] = True
+                return False
+
+            def note_job(self, pid):
+                seen["note_job"] = pid
+
+        class FakeProc:
+            pid = 4242
+
+            def wait(self, timeout=None):
+                seen["wait_timeout"] = timeout
+                return 0
+
+        def fake_popen(argv, **kw):
+            seen["argv"] = argv
+            seen["env"] = kw["env"]
+            kw["stdout"].write(b"memcap: done, peak 4.2 GB across up to 1 procs "
+                               b"(ceiling 8.0 GB), child exit 0\n")
+            return FakeProc()
+
+        with mock.patch.object(M.memslot, "Slot", FakeSlot), \
+                mock.patch.object(M.subprocess, "Popen", side_effect=fake_popen), \
+                mock.patch.object(M.L, "lean_version", return_value="Lean (fake)"), \
+                mock.patch.object(M.L, "scratch_dir",
+                                  lambda name: tempfile.TemporaryDirectory()), \
+                mock.patch.object(M, "_generate",
+                                  lambda stem: (lambda lean: None,
+                                                lambda proof_dir: proof_dir,
+                                                "theorem t : 1 = 1 := by rfl\n")), \
+                mock.patch.dict(os.environ, environ or {}, clear=False):
+            rec = M.measure("bigbody_proof", "lean", gb)
+        return rec, seen
+
+    def test_the_proof_child_inherits_the_booking_instead_of_taking_a_second(self):
+        rec, seen = self._measure_with_fake_slot(M.LIBRARY_BUILD_GB)
+        self.assertEqual(rec["peak_rss_mb"], 4301)
+        self.assertEqual(rec["returncode"], 0)
+        self.assertEqual(seen["gb"], M.LIBRARY_BUILD_GB, "the run books the build")
+        self.assertEqual(seen["env"].get("MEMSLOT_HELD"),
+                         "%g" % M.LIBRARY_BUILD_GB,
+                         "the lean child must see the booking, not take another")
+        self.assertEqual(seen["note_job"], 4242,
+                         "the booking must outlive a killed driver, keyed on "
+                         "the child's pid")
+        self.assertGreater(seen["wait_timeout"], 2231.0,
+                           "the driver's own timeout must outlast the slowest "
+                           "measured proof")
+        self.assertTrue(seen.get("exited"), "the booking is released")
+
+    def test_an_ancestors_booking_is_not_clobbered(self):
+        rec, seen = self._measure_with_fake_slot(8, covered=True,
+                                                 environ={"MEMSLOT_HELD": "12"})
+        self.assertEqual(seen["env"].get("MEMSLOT_HELD"), "12",
+                         "a covered run passes the ancestor's number down")
+
+    def test_the_dry_run_names_the_launch_contract(self):
+        p = run_captured([sys.executable, HARNESS, "--dry-run",
+                          "bigbody_proof"], text=True, cwd=ROOT)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("run this harness directly", p.stdout)
+        self.assertIn("wall budget %g s" % M.MEASURE_WALL_S, p.stdout)
+        self.assertIn("memcap's default limit there is 20 min", p.stdout)
 
 
 if __name__ == "__main__":
