@@ -6,6 +6,72 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n398-land-codegen-stdlib-dylib-typi, round 12 — PLANNING: locus claimed here; two-hop root cause measured; closing sequence recorded)
+
+This stem is now ALSO claimed by lane `a20n398-land-codegen-stdlib-dylib-typi`
+(branch `work/a20n398-land-codegen-stdlib-dylib-typi`, 24 h), the lane that
+holds the LAND typing-literal docs whose step 7 this construction gates.
+No code landed this round; the full closing sequence is recorded in the
+LAND doc's round-12 Status (`bugs/LAND-codegen-stdlib-dylib-typing-literal.md`)
+and is summarized here so this doc stands alone.
+
+Fresh measurement (memslot gb8, linked binary, existing pin
+`test_argparse_argumentparser_cross_unit_runs`): first failure verbatim is
+`Unhandled exception: ValueError: invalid conflict_resolution value: ''`,
+frames `argparse__ActionsContainer__get_handler` <-
+`argparse__ActionsContainer___init__` <- `mojo_bound_method_call_0` <-
+`argparse_ArgumentParser___init__` <- `mojo_bound_method_call_0` <-
+`mojo_maybe_bound_call_kw_0` (client) <- `_gimple_main`.
+
+Root cause, refined beyond this doc's earlier "cross-unit bound-call
+kwargs marshaling" note — there are TWO hops, and fixing only the
+cross-unit one still fails at the second:
+
+1. Cross-unit (client -> `ArgumentParser.__init__`): the marker-module
+   construction arm in `emit_methods` binds `__init__` via the dispatcher
+   and emits `mojo_maybe_bound_call_kw_0(bound, kw_dict)` with zero
+   positional args. The bound arm in `runtime/fire_runtime.h` drops the
+   dict and calls `fn(self)`; the callee takes self + 15 params, so every
+   parameter is register garbage. Round 11's fnptr-defaults registry does
+   not apply (plain functions only, ≤8 params, no parameter names, bound
+   arms deliberately unpadded).
+2. Same-TU (`ArgumentParser.__init__` -> `superinit(...)` ->
+   `_ActionsContainer.__init__`): `_lower_super_value` binds the base
+   method correctly, but `_lower_bound_method_call_value` in
+   `emit_methods` lowers only `node.args` — generated C is
+   `mojo_bound_method_call_0(superinit)` with all four keyword values
+   unevaluated. `_ActionsContainer.__init__` (self + 4 required params,
+   no defaults) therefore stores garbage in `conflict_handler`, and its
+   own `_get_handler()` raises the `''` above.
+
+Closing sequence (in order, each measured): (1) runtime bound-method
+signature registry in `runtime/fire_runtime.{c,h}` — table keyed by fn
+(names/defaults/has-default up to 24 params excl. receiver),
+`mojo_bound_method_call_kw` core (positional, then kw-dict by name, then
+registered default), bound arms of `mojo_fnptr_call_kw_N` /
+`mojo_maybe_bound_call_kw_N` rerouted through it with unregistered-fn
+fallback unchanged; `rt_sigs` regenerated via `tools/gen_rt_sigs.py`,
+header census via the sanctioned `--fix`. (2) Definer registration
+emission in `module_gen.py` beside the fnptr-defaults constructor:
+struct methods registered by csym with the `_gmp_fnptr_default_word`
+spellings/boxing, plus TU-struct class tags (`formatter_class=
+HelpFormatter`) and empty list/dict literals (`parents=[]`); declines
+for variadic/generator/async/>24/float-typed/non-literal defaults.
+(3) `emit_methods._lower_bound_method_call_value`: kwargs present ->
+pack dict + emit `mojo_bound_method_call_kw_N`; no-kwargs path
+byte-identical. Hop 1 needs no emit change (already emits the kw
+helper). (4) Pin p21 (synthetic superinit-value + stored-bound-kw
+shapes run vs CPython; real argparse registration rows), then the
+existing factory pin must print `hello`; record following loci
+(`add_argument` dispatch, `parse_args`, Namespace reads) verbatim.
+(5) Verification: stdlib-syntax exit 0 / 0 unexpected, dylib rebuild
+0 skips, `test_gimple.py` 504/0, header scan 102/0, doc truth 463/0,
+probes p10–p21 excl. pre-existing p9. (6) This doc is deleted ONLY
+when its own Done-when lands (real `summarize_stats.py` output ==
+CPython on the fixture, Status steps 4–5 below incl. Counter);
+ArgumentParser construction alone does not close it. The LAND docs'
+step 7 follows the factory pin going green, independent of that.
+
 ## Status (2026-12-13, resume round a20n91 — PARTIAL: dylib loads, argparse compiled in; t6 dies on cross-unit `__init__` kwargs defaults)
 
 Branch `work/a20n91-compile-fail-tools-scripts-sum`: doc moved back from
