@@ -6,13 +6,25 @@ again (`_kwn_here`) to find that key. That lookup must go through the same `ggc.
 the imported `_as_str` leaves the result as an erased word there, so `_kwn_here in kwarg_dict`
 misses and `my_func(5, b=20)` as a bare statement passes `b`'s default (10).
 
-Two parts, both cheap:
+Three parts, all cheap:
   1. Structural guard: parses `mojo/backend_gimple/emit_stmts.py` and requires every
      `_kwn_here = ...` assignment inside `_gen_stmt_ExprStmt` to be `ggc._ggc_as_str(...)`.
      Fails before the fix (it is `_as_str(...)`).
-  2. The reference corpus program `funcs/41_kwargs_statement_fixed_param.py` is registered in
-     `tools/pydiff_ok.txt` and matches CPython under `tools/pydiff.py`. The self-hosted verdict
-     for funcs/41 needs the built binary: `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`.
+  2. Omitted-default guard: the `_dflt_by_pos_s` defaults-dict build in the same loop must
+     UNPACK each recorded `(name, default)` pair (`for _pn, _dv in _dflts`), not subscript it
+     (`_dp[0]` / `_dp[1]`). The recorded pairs are built by `param_default_pairs`' explicit
+     loop-append; reading them back by subscript in the comprehension is the shape measured
+     to misalign in the self-hosted binary (an omitted `b` padded with `c`'s default in
+     funcs/41, and the same next-slot shape in funcs/43), while the value twin's unpacking
+     build in `_lnc_pad_args` and this function's own unpacking `kwarg_dict` build both work.
+     A miniature of the exact shape (loop-built pairs + indexing comprehension + a
+     runtime-string slot lookup) is WRONG under the reference compiler and OK when the
+     comprehension unpacks. The key must still be `ggc._ggc_as_str(...)` (part 1 part 2).
+  3. The reference corpus program `funcs/41_kwargs_statement_fixed_param.py` is registered in
+     `tools/pydiff_ok.txt` and matches CPython under `tools/pydiff.py`, and a funcs/41-shaped
+     synthetic (omitted middle parameter) compiles and runs identically to CPython. The
+     self-hosted verdict for funcs/41 needs the built binary:
+     `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`.
 
 Run: `python3 test_gir_selfhost_worklist_part7_part1.py` (exit 0 = PASS).
 """
@@ -55,6 +67,95 @@ def check_lookup_view() -> int:
     return 0
 
 
+def _is_ggc_as_str(node) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == '_ggc_as_str'
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == 'ggc')
+
+
+def check_defaults_build_unpacking() -> int:
+    with open(SRC, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=SRC)
+    fn = next((n for n in tree.body
+               if isinstance(n, ast.FunctionDef) and n.name == '_gen_stmt_ExprStmt'), None)
+    if fn is None:
+        print('FAIL: _gen_stmt_ExprStmt not found in emit_stmts.py')
+        return 1
+    builds = [n for n in ast.walk(fn)
+              if isinstance(n, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == '_dflt_by_pos_s'
+                      for t in n.targets)]
+    if not builds:
+        print('FAIL: no `_dflt_by_pos_s = ...` defaults dict found in _gen_stmt_ExprStmt')
+        return 1
+    for site in builds:
+        v = site.value
+        if not isinstance(v, ast.DictComp) or len(v.generators) != 1:
+            print('FAIL: line %d: defaults dict is `%s`, not a one-generator dict comprehension'
+                  % (site.lineno, ast.unparse(v)))
+            return 1
+        gen = v.generators[0]
+        if not isinstance(gen.target, ast.Tuple) or len(gen.target.elts) != 2:
+            print('FAIL: line %d: defaults-dict comprehension iterates `%s` without unpacking '
+                  'the (name, default) pair; unpack it (`for _pn, _dv in _dflts`)'
+                  % (site.lineno, ast.unparse(gen.target)))
+            return 1
+        if not _is_ggc_as_str(v.key):
+            print('FAIL: line %d: defaults-dict key is `%s`, not ggc._ggc_as_str(...)'
+                  % (site.lineno, ast.unparse(v)))
+            return 1
+        if ast.unparse(v.value) != ast.unparse(gen.target.elts[1]):
+            print('FAIL: line %d: defaults-dict value is `%s`, not the unpacked default `%s`'
+                  % (site.lineno, ast.unparse(v.value), ast.unparse(gen.target.elts[1])))
+            return 1
+        # No subscript read of a recorded pair anywhere in the build (the
+        # measured-misaligning shape): key and value must be the unpacked names.
+        for sub in ast.walk(v):
+            if isinstance(sub, ast.Subscript):
+                print('FAIL: line %d: defaults-dict build subscripts a recorded pair: `%s`'
+                      % (site.lineno, ast.unparse(v)))
+                return 1
+    print('PASS: %d defaults-dict build(s) unpack each (name, default) pair, keyed by '
+          'ggc._ggc_as_str' % len(builds))
+    return 0
+
+
+SYNTHETIC = (
+    'def show(a, b=10, c=100):\n'
+    '    print(a, b, c)\n'
+    '\n'
+    '\n'
+    'def main():\n'
+    '    show(1)\n'
+    '    show(1, c=7)\n'
+    '    show(1, b=20)\n'
+    '\n'
+    '\n'
+    'main()\n'
+)
+SYNTHETIC_WANT = '1 10 100\n1 10 7\n1 20 100\n'
+
+
+def check_synthetic_compiled() -> int:
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'omitted_middle_default.py')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(SYNTHETIC)
+        py = subprocess.run([sys.executable, path], capture_output=True, text=True)
+        if py.returncode != 0 or py.stdout != SYNTHETIC_WANT:
+            print('FAIL: synthetic does not print its own defaults under CPython:\n'
+                  + py.stdout + py.stderr)
+            return 1
+        r = subprocess.run([sys.executable, PYDIFF, path], capture_output=True, text=True)
+        if r.returncode != 0 or '1 programs: OK 1' not in r.stdout:
+            print('FAIL: omitted-middle synthetic does not compile+run like CPython:\n'
+                  + r.stdout + r.stderr)
+            return 1
+    print('PASS: omitted middle parameter pads its OWN default, compiled+run vs CPython')
+    return 0
+
+
 def check_corpus_registered() -> int:
     if not os.path.isfile(PROGRAM):
         print('FAIL: missing corpus program ' + PROGRAM)
@@ -74,6 +175,8 @@ def check_corpus_registered() -> int:
 
 def main() -> int:
     rc = check_lookup_view()
+    rc = rc or check_defaults_build_unpacking()
+    rc = rc or check_synthetic_compiled()
     return rc or check_corpus_registered()
 
 

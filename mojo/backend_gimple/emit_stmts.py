@@ -7994,7 +7994,20 @@ def _gen_stmt_ExprStmt(gen, node):
             # `_callee_slot_layout`'s names) are different string objects,
             # so a pointer-stringified key would miss. Same view as the
             # kwarg LOOKUP above (`ggc._ggc_as_str`).
-            _dflt_by_pos_s = {ggc._ggc_as_str(_dp[0]): _dp[1] for _dp in _dflts}
+            # UNPACK each pair (`for _dpn_s, _dpv_s in _dflts`), never
+            # subscript it (`_dp[0]` / `_dp[1]`): the recorded pairs are
+            # built by `param_default_pairs`' explicit loop-append, and
+            # reading those loop-built pairs back by subscript here is the
+            # measured-misaligning shape in the self-hosted binary — a
+            # miniature of this loop (loop-built pairs + subscript
+            # comprehension + runtime-string slot lookup) is WRONG under
+            # the reference compiler while the unpacking form is OK, and
+            # in the binary an omitted `b` padded with `c`'s default
+            # (funcs/41's `_t8`/`_t14`; funcs/43 the same next-slot shape).
+            # The value twin's identical build (`_lnc_pad_args`) and this
+            # function's own `kwarg_dict` build above both unpack.
+            _dflt_by_pos_s = {ggc._ggc_as_str(_dpn_s): _dpv_s
+                              for _dpn_s, _dpv_s in _dflts}
             _pos = len(arg_pairs)
             while _pos < len(expected_params):
                 # A `'...'` packing sentinel is not a fillable parameter —
