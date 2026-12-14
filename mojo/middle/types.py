@@ -3831,8 +3831,17 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     # lists so no reader has to know insertion order. The b27 rewrite to
     # _exc_desc_add dropped this step; `sorted(<list>)` on a descendant list
     # lowers to mojo_sorted_kind over a MojoList, never mojo_set_sorted.
-    for key in descendants:
-        descendants[key] = sorted(descendants[key])
+    # Typed `str` keys and a typed list read: the untyped `for key in
+    # descendants: descendants[key]` lowered the subscript to
+    # mojo_dict_subscript_int in the compiled compiler and raised
+    # `KeyError: None` on every program that defines a class.
+    _dkeys: list[str] = []
+    for _dk in descendants:
+        _dkeys.append(_as_str(_dk))
+    for _ki in range(len(_dkeys)):
+        _dkey: str = _dkeys[_ki]
+        _dlist: list[str] = descendants[_dkey]
+        descendants[_dkey] = sorted(_dlist)
     return descendants
 
 

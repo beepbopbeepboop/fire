@@ -52,7 +52,13 @@ def compiler_source_dir(module_file: str) -> str:
     module's own gate cannot disagree."""
     if module_file != '<bootstrap>':
         return os.path.dirname(os.path.abspath(module_file))
-    _mh = os.environ.get('MOJO_HOME', '')
+    # The one-argument `os.environ.get` (a plain `char *`, NULL when unset),
+    # not `get('MOJO_HOME', '')`: the two-argument form lowers to a ternary
+    # whose arms the compiled path boxes as a tagged word, and the binary then
+    # handed that box to `os.path.abspath` as text -- `_SELFHOST_DIR` came out
+    # as `<cwd>/\x01` and every annotated-parameter program died reading
+    # `<cwd>//fire_compiler.py`.
+    _mh = os.environ.get('MOJO_HOME')
     if _mh:
         return os.path.abspath(_mh)
     if BUILD_SOURCE_DIR:

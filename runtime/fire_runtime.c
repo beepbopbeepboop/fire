@@ -3665,6 +3665,16 @@ static char _slot_kind_derive(int64_t w, char prior)
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
     if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) return MOJO_KIND_LIST;
     if ((uint64_t)w <= 0x10000) return 'i';
+    /* A STRUCT INSTANCE is never a str, whatever the list's static element
+     * kind guessed: a `prior` of 'p' (the codegen inferred `xs` as a list of
+     * `char *`, as it did for the compiled compiler's own `part_nodes` in
+     * `gen_print`) would otherwise stamp the first struct slot 'p' when the
+     * second append creates the row. `mojo_list_get_boxed` then handed back a
+     * str BOX for that slot, `isinstance(node, CallExpr)` read the box's
+     * header, and every multi-argument `print(len(x), ...)` took the wrong
+     * lowering arm. A struct pointer appends under 'i' (the bare word), so it
+     * derives as 'i'. */
+    if (prior == 'p' && _mojo_is_struct_word(w)) return 'i';
     return prior;
 }
 
