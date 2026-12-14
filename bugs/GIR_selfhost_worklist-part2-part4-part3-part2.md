@@ -223,3 +223,58 @@ rebuild once under a gb30 memslot (no nested memcap) and require
 to exit 0 with all 28 probe verdicts `identical` and rc=0; only then
 delete this doc in the same commit and run the dangling-refs ratchet
 so it gains zero new citations.
+
+## Status 2026-12-14 (a20n347 lane, round 5 — reference green fresh, refusal locus gone per-module, fleet gb30 confirmation still in flight on a20n320, no build duplicated, nothing deleted)
+
+Branch `work/a20n347-gir-selfhost-worklist-part2-pa`, base `167ee76d1`
+(= master at measurement time). No code touched this round (Status
+only), so no compiled-path gate (stdlib-syntax / test_gimple baseline)
+is triggered. The doc's Done-when still binds: no `mojo_selfhost` was
+produced from this tree, so no probe has recorded `identical`, and
+this doc is NOT deleted.
+
+Regression check first: `879acb224` (green baseline) and the scan fix
+`b4c7e0669` (landed `237042a19`) are both ancestors of HEAD. The
+a20n304 regression lane's latest Status reports the bounded scan fix
+landed, per-module refusal gone, pin/neighbours/stdlib-syntax green,
+and the fleet gb30 confirmation still pending — it does not report
+fleet green on master. The a20n320 confirmation branch tip is exactly
+`237042a19` (no commits beyond that landing). At check time its fleet
+gb30 build was live (probe process running ~21 min, out-dir empty,
+log containing no error lines — only the memslot-wait and memcap
+ceiling lines); a second gb30 build (a20n303) was also running.
+Sibling/CAS binaries are not proof and none was substituted.
+
+Measured fresh on this tree today:
+
+- Reference/compiler halves of the named test, `SELFHOST_OUT` unset,
+  under an 8 GB memslot: `PASS: reference, 6 shapes match CPython`,
+  `PASS: compiler, 28 shapes match CPython`, then
+  `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by design) — not evidence
+  about a binary. Peak 1.0 GB.
+- pydiff vs CPython: `python3 tools/pydiff.py
+  tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` under an
+  8 GB memslot: `1 programs: OK 1`, peak 0.2 GB, exit 0.
+- Cheap locus check at the round-4 site: per-module dump of
+  `mojo/backend_gimple/emit_calls.py` under an 8 GB memslot exits 0,
+  peak 0.7 GB, with no `full_arg_pairs` refusal and no `# ERROR`
+  lines. The downstream gcc implicit-declaration cascade was only
+  ever measured behind that refusal, so the fleet verdict is still
+  owed by the in-flight confirmation build, not by this check.
+
+No gb30 build this round: the gate for building is the regression
+doc reporting fleet green on master, and it reports confirmation
+pending while the a20n320 same-purpose build is already running.
+Duplicating it would add a further simultaneous 30 GB reservation
+answering the same question. There are therefore no first gcc errors
+from this lane to record (no build was run; the in-flight build's
+log had none at check time).
+
+Next step, unchanged: once the a20n320 fleet build reports green (or
+red at a new locus, whose first errors then become the next doc),
+build once from this tree under a gb30 memslot (no nested memcap)
+if that verdict is still owed, then require
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
+to exit 0 with all 28 probe verdicts `identical` and rc=0; only then
+delete this doc in the same commit and run the dangling-refs ratchet
+so it gains zero new citations.
