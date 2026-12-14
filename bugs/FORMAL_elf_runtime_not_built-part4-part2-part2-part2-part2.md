@@ -323,6 +323,7 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   bind `5/5`, then the run command with no SKIP line and the `computed:`
   checks passing; then case A/B/C exactly as written above.
 
+
 - 2026-12-14 (branch `work/bug-formal-elf-runtime-not-built-part4-p-8`,
   continuation round; pre/post re-measurement of the branch's un-landed
   fix + landing hygiene; doc stays open): this round landed no new code
@@ -389,3 +390,28 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
      (`ls -l /lib64/ld-linux-x86-64.so.2`) and `libc.so.6` availability (a
      musl host provides neither), paste `readelf -l` into this Status.
      Case C (wrong exit value): part3's case; record in part1's Status.
+- 2026-12-14 (branch `work/bug-mid-formal-elf-runtime-not-built-par-6`;
+  verification of the branch's stub fix + a landing check; doc stays open,
+  sole remainder unchanged: a Linux x86_64 runner):
+  * Re-verified the fix's pin in both directions on this tree. Post-fix:
+    `test_formal_elf_exit_status.py` `55/55 checks passed`. Pre-fix: the
+    `7f47cbe5c` codegen hunk reverse-applied with `git apply -R` from a saved
+    patch, the pin then reads `53/55` with exactly the two alignment checks
+    red (ELF `call main` at `0x8e` residue 8; Mach-O `getrlimit` at `0x28`
+    residue 8); the hunk was re-applied with `git apply`, no checkout or stash.
+  * Landing check: master moved this doc to
+    `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part2.md`
+    (`f2d2347d3`). The branch keeps it at `bugs/`, where its history has it:
+    the rename is followed on master's side, so the only conflict left in
+    `git merge-tree --write-tree master <branch>` is a content conflict at
+    the END of this doc (both sides appended Status entries). Resolution at
+    landing: keep master's Status entries, keep this branch's `p-8` entries
+    (the stub-fix entry near the top, and the continuation entry), and drop
+    the branch's original-wording `p-6` duplicate in favour of master's
+    adapted one. Moving the file to `bugs/mid/` on the branch was tried and
+    gives two conflicts (rename/delete and add/add) instead of one.
+  * Still NOT done: the Done-when run (`test_formal_elf_runtime_run.py` on a
+    Linux x86_64 host). This host is `Darwin arm64` with no Linux avenue, so
+    the execution half cannot be observed here. Verdict unchanged: neither
+    ACTIVATED (no exec-refusal evidence exists) nor VOID (needs part1's green
+    Linux run).
