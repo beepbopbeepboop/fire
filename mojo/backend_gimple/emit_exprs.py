@@ -12928,7 +12928,7 @@ def none_bound_locals(gen) -> set:
     return out
 
 
-def _target_names(target) -> set:
+def _ex_target_names(target) -> set:
     """Every identifier a binding target names. A target may be a bare name,
     a str (a `for`/comprehension/comptime target), or a tuple/list/member/
     subscript/starred expression; for the last group every identifier inside
@@ -12962,19 +12962,19 @@ def _names_bound_by(node: object) -> set:
     if isinstance(node, AssignStmt):
         if _is_none_literal(node.value) and isinstance(node.target, IdentExpr):
             return out
-        out |= _target_names(node.target)
+        out |= _ex_target_names(node.target)
     elif isinstance(node, AugAssignStmt):
-        out |= _target_names(node.target)
+        out |= _ex_target_names(node.target)
     elif isinstance(node, MultiAssignStmt):
         for t in node.targets:
-            out |= _target_names(t)
+            out |= _ex_target_names(t)
     elif isinstance(node, VarDecl):
         if node.value is None or not _is_none_literal(node.value):
             out.add(_as_str(node.name))
     elif isinstance(node, (ForStmt, Generator, ComptimeForStmt)):
-        out |= _target_names(node.target)
+        out |= _ex_target_names(node.target)
     elif isinstance(node, WithItem):
-        out |= _target_names(node.alias)
+        out |= _ex_target_names(node.alias)
     elif isinstance(node, ExceptHandler):
         if node.name:
             out.add(_as_str(node.name))
@@ -13002,7 +13002,7 @@ def _names_bound_by(node: object) -> set:
         out |= {_as_str(n) for n in node.names}
     elif isinstance(node, DelStmt):
         for t in node.targets:
-            out |= _target_names(t)
+            out |= _ex_target_names(t)
     return out
 
 
@@ -13182,7 +13182,7 @@ def refs_only_locals(gen) -> set:
                             if isinstance(_e, gimple_ctypes.IdentExpr):
                                 note(_e.name, n.value.elements[_i])
                             else:
-                                bad |= _target_names(_e)
+                                bad |= _ex_target_names(_e)
                     else:
                         bad |= _names_bound_by(n)
                 elif isinstance(n, MultiAssignStmt):
@@ -13190,7 +13190,7 @@ def refs_only_locals(gen) -> set:
                         if isinstance(_t, gimple_ctypes.IdentExpr):
                             note(_t.name, n.value)
                         else:
-                            bad |= _target_names(_t)
+                            bad |= _ex_target_names(_t)
                 elif isinstance(n, VarDecl):
                     if (isinstance(n.name, str) and ',' not in n.name
                             and getattr(n, 'type_ann', None) is None

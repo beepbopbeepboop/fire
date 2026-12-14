@@ -4407,7 +4407,7 @@ def _bare_name_target_names(target) -> set:
     """The names a store target REBINDS (as opposed to mutates in place): a
     bare name, or the bare names of a tuple/list target (`a, b = ...`). A
     subscript or member target (`p[0] = 3`, `p.x = y`) names the object being
-    mutated, not a rebinding of it — `_target_names`' deliberate
+    mutated, not a rebinding of it — `_ex_target_names`' deliberate
     over-approximation would count it as a binding of `p`, which is exactly
     what a `List` local's element-type proof must not do (`sort(p)` after
     `p[0] = 3` must still see `p`'s element type)."""
@@ -4415,7 +4415,7 @@ def _bare_name_target_names(target) -> set:
         return set()
     if isinstance(target, (gimple_ctypes.IdentExpr, gimple_ctypes.TupleExpr,
                            gimple_ctypes.ListExpr)):
-        return gex._target_names(target)
+        return gex._ex_target_names(target)
     if isinstance(target, str):
         return {target}
     return set()
