@@ -5588,7 +5588,7 @@ UNREGISTERED = {
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
     # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/hard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
+    # bugs/focus/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
     # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
     # parameter, the bare-statement twin's expansion, and module-scope tuple
     # facts. Each is red on exactly its part's shapes today, so none can be a

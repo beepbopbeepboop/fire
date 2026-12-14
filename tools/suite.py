@@ -2272,7 +2272,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/hard/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/focus/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2297,14 +2297,14 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
             'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/hard/GIR_type_solver.md, S1)')
+     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/focus/GIR_type_solver.md, S1)')
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
              'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
-      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/hard/GIR_type_solver.md, S2)')
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/focus/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2397,7 +2397,7 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # not load, and its three gains are all the same merge artefact -- a class
 # directory move rewrote the citations in the tree it saw, and a branch cut
 # BEFORE the move landed afterwards still spelling the old path --
-#   * bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
+#   * bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
 #     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
 #     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
 #     was written on a branch cut before those moves; and
@@ -4023,7 +4023,7 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             'and then exhausts the cumulative maxHeartbeats budget at step '
             '89 of 98 (refused, ~4065 s, 4813 MB peak), so the stem fails '
             'the corpus under the wall bound regardless of its -M ceiling -- '
-            'see `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+            'see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
             'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',

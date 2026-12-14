@@ -1550,7 +1550,7 @@ class TestTheFourthImportWording(unittest.TestCase):
     or file is in `tools/formal_sweep.py`'s SKIP_DIRS/SKIP_FILES used to be
     refused as "not a stdlib or sibling module, and no such file exists" —
     false of a file sitting in the tree, and measured on the step-22 rows in
-    `bugs/sweeps/step-22-verdicts-b.md`. The new arm names the exclusion.
+    `bugs/focus/step-22-verdicts-b.md`. The new arm names the exclusion.
     Before the marker existed the sweep read those rows as `unknown`: a
     class in NO rate, for a backend answer that was right to refuse and
     merely wrong about why. Classified CLASS_UNRESOLVED, the bucket the

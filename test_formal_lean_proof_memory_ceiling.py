@@ -742,7 +742,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         The stem's records are ALL refused: the stale 2026-12-10 one (pre-fix
         text) and the fresh 2026-12-11 one (heartbeat timeout at step 89 of
         98 --
-        `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`),
+        `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`),
         so no record backs an entry, the table carries none for the stem, and
         the resolver falls back to `LEAN_MEMORY_MB`.
 

@@ -2,7 +2,7 @@
 
 The compiled half of the GPU offload validation modular row
 `compile_offload_unbound_param_error.mojo` (parent:
-`bugs/hard/GPU_offload_validation_modular.md`); the interpreted half is part 5.
+`bugs/x86/GPU_offload_validation_modular.md`); the interpreted half is part 5.
 
 `fire.py run` (part 5) used to raise a Python traceback on this probe;
 `fire.py <file>` / `fire.py build` built a binary that printed `0` at exit 0,

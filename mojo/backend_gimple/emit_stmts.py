@@ -9053,6 +9053,66 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     gen._emit_label(bb_ok)
 
 
+def _absent_from_import_module(gen, stmt) -> str:
+    """The absent-accelerator module name a try-body `from X import ...`
+    names, or '' when X resolves to a real home in this compile.
+
+    Only a RELAXED compile asks (the dylib driver's real-Lib rule in
+    `build_stdlib_dylib.compile_module_to_c`): a Lib translator has no
+    interpreter fallback, so a from-import of a CPython builtin C
+    accelerator the compiled world does not carry (`_warnings` in
+    Lib/warnings.py) previously fake-succeeded -- it emitted no C at
+    all, the try body ran its success path, and the source's own
+    pure-Python fallback (`except ImportError: _setup_defaults()`)
+    never ran. Resolvable means any source home this compiler can
+    already find for the name: `_parsed_import`'s candidate paths
+    (which include the host Lib roots for a dylib member, the
+    emit_resolve round-6 rule) or a local sibling's exports. Relative
+    imports and the runtime-provided `sys`/`builtins` never qualify.
+    """
+    if not getattr(gen, 'relaxed_imports', False):
+        return ''
+    _mod = _as_str(stmt.module)
+    if not _mod or _mod.startswith('.'):
+        return ''
+    if _mod == 'sys' or _mod == 'builtins':
+        return ''
+    if _mod in getattr(gen, '_compiled_modules', {}):
+        return ''
+    try:
+        _pi = gen._parsed_import(_mod)
+    except Exception:
+        return ''
+    if _pi and _as_str(_pi[0]):
+        return ''
+    try:
+        _exp = gen._local_sibling_module_exports(_mod)
+    except Exception:
+        _exp = None
+    if _exp and _exp[0]:
+        return ''
+    return _mod
+
+
+def _try_catches_import_error(gen, node) -> bool:
+    """True when some handler of this TryStmt would catch the
+    ModuleNotFoundError an absent from-import raises: a bare handler,
+    `except ImportError`/`ModuleNotFoundError` (the descendant-tag
+    dispatch matches the subclass), or the universal Exception /
+    BaseException catch-alls."""
+    for _h in (node.handlers or []):
+        if _h.exc_type is None:
+            return True
+        if gen._handler_exc_name(_h) is None:
+            return True
+        for _nm in _handler_exc_all_names(gen, _h):
+            _n = _as_str(_nm)
+            if (_n == 'ImportError' or _n == 'ModuleNotFoundError'
+                    or _n == 'Exception' or _n == 'BaseException'):
+                return True
+    return False
+
+
 def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
     # See _reset_func's own comment on `_func_used_setjmp` -- this
     # function's body is about to emit a real `setjmp`, so whichever
@@ -9133,8 +9193,28 @@ def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
         _frame.bb_finally = bb_finally
     ginf.push_emit_frame(gen, _frame)
     _bscope = ginf._open_block_scope(gen)
+    # An absent-accelerator from-import directly in the try body (see
+    # `_absent_from_import_module`) raises ModuleNotFoundError here --
+    # the failure CPython would deliver for the missing C module --
+    # instead of the no-C fake success that used to run the try body's
+    # success path. Only when a handler actually catches ImportError:
+    # the source already wrote the fallback, this makes it reachable.
+    _imp_catch = _try_catches_import_error(gen, node)
     for s in node.body:
-        gen.gen_stmt(s)
+        _absent_mod = ''
+        if _imp_catch and isinstance(s, FromImportStmt):
+            _absent_mod = _absent_from_import_module(gen, s)
+        if _absent_mod:
+            gen.gen_stmt(RaiseStmt(CallExpr(
+                IdentExpr('ModuleNotFoundError'),
+                [StringLiteral(_as_str("No module named '" + _absent_mod + "'"))])))
+            # The RaiseStmt dispatch sets no terminal flag, so the try
+            # body's remaining success-path statements would still emit
+            # after `mojo_raise ()` (unreachable, but dead C the handler
+            # never needed): stop the body here.
+            gen._last_was_terminal = True
+        else:
+            gen.gen_stmt(s)
         if gen._last_was_terminal:
             _had_terminal = True
             break

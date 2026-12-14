@@ -3,12 +3,18 @@
 `work/fix-rescue-gate-check-silentnoop-lean-timeout` (its LAND doc was
 deleted).
 
-The doc asked whether the finished branch (tip e60dc2bae, also saved as
+The doc asked whether the finished branch (tip e60dc2bae at the first
+assessment, also saved as
 refs/archive/work/fix-rescue-gate-check-silentnoop-lean-timeout; 3 commits
-ahead of merge-base 05bf9b8c0, ~7290 commits behind master at the
+ahead of merge-base 05bf9b8c0, ~7290 commits behind master at that
 assessment) should land. Assessed on current master: all three commits
 are already there, patch-equivalent or superseded, so the decision was
 DROP: land nothing, delete the LAND doc.
+
+Re-assessed 2026-12-14, when the integrator re-filed the LAND doc
+(the branch had gained a 4th commit, 9e74e78b8, and was then 4 commits
+ahead of the same merge-base, ~10363 behind master). The decision is
+DROP again, now covering all four commits; see the 4th bullet below.
 
    * add99e5a9, "Fix silentnoop Lean timeout bounds docstring" (align the
      formal/lean.py docstring's LIBRARY bounds with the code, and delete
@@ -36,6 +42,22 @@ DROP: land nothing, delete the LAND doc.
      test_procrun.py footprint tests). Master has since extended
      procrun/memcap further (261b6690a adds memcap's wall-clock limit),
      so landing the branch tip would regress them.
+   * 9e74e78b8, "bugs: silentnoop job is red on master (multi-kind
+     parameter has no compiled representation)" (added 2026-12-14,
+     after the first DROP; its only file is a new bug doc claiming
+     `parameter_rebound_to_one_container_kind_is_not_multi_kind`
+     and `sorted_two_string_set_pinning` fail on master with a
+     compiled-path "has no representation for that yet" refusal). That
+     claim does not reproduce on master: both named cases PASS
+     (2026-12-14, `python3 tools/memslot.py --gb 8 -- python3
+     test_silent_noop_iter.py parameter_rebound_to_one_container_kind_is_not_multi_kind
+     sorted_two_string_set_pinning` — 2 passed, 0 failed), consistent
+     with 832bae35f (2026-12-11, whole file 28/28 on HEAD, job
+     re-enabled). `git cherry master <branch>` marks it `+` only
+     because the bug doc is new; landing it would file a false open
+     bug, so DROP it with the rest. (The run that produced the claim
+     was made in the rescue branch's stale Nov-2-based tree, not on
+     master.)
 
 This pin holds the decision's end-state facts, so a red means the DROP
 was wrong in a way worth re-deciding:
@@ -55,6 +77,11 @@ was wrong in a way worth re-deciding:
    (e60dc2bae's fix, on master as 342c6c93c), its footprint tests are
    still in test_procrun.py, and memcap still carries the wall-clock
    limit master added after the branch (261b6690a).
+6. the bug doc 9e74e78b8 tried to file (the claimed multi-kind
+   parameter failure) is not on master — both cases it names are
+   still in test_silent_noop_iter.py and pass there, so there is no
+   open bug for that doc to track. (If a multi-kind parameter refusal
+   recurs, re-file it then, with a fresh repro on master.)
 
 Named for the per-bug pin family (test_regress_land_*), so it runs by
 `python3 test_regress_land_fix_rescue_gate_check_silentnoop_lean_timeout.py`
@@ -82,9 +109,9 @@ def test_land_doc_is_deleted():
     assert not os.path.exists(doc), (
         'the LAND doc exists — the DROP decision for '
         'work/fix-rescue-gate-check-silentnoop-lean-timeout is undone. '
-        'All three branch commits are on master, patch-equivalent or '
-        'superseded (see the docstring), and belong to the drop commit, '
-        'not the tree')
+        'All four branch commits are on master, patch-equivalent, '
+        'superseded, or (9e74e78b8) not reproducing on master (see the '
+        'docstring), and belong to the drop commit, not the tree')
 
 
 def test_original_gate_doc_is_not_resurrected():
@@ -150,6 +177,27 @@ def test_procrun_footprint_tests_are_on_master():
         'they are the coverage that landed with 342c6c93c')
 
 
+def test_parameter_rebound_bug_doc_is_not_landed():
+    doc = os.path.join(HERE, 'bugs',
+                       'GATE_check_silentnoop_parameter_rebound_'
+                       'container_kind' + '.md')  # deliberate: pins that the unlanded claim's doc stays off master
+    assert not os.path.exists(doc), (
+        'the bug doc 9e74e78b8 filed exists — its two named cases '
+        'passed on master when re-run (2026-12-14), so landing it '
+        'would leave a false open bug in the queue')
+
+
+def test_silentnoop_named_cases_still_present():
+    src = _read('test_silent_noop_iter.py')
+    for name in ('parameter_rebound_to_one_container_kind_is_not_'
+                 'multi_kind', 'sorted_two_string_set_pinning'):
+        assert "@case('" + name + "')" in src, (
+            f'the silentnoop case {name!r} is gone from '
+            'test_silent_noop_iter.py — the re-assessment that dropped '
+            '9e74e78b8 rests on those cases passing on master, and '
+            'deleting them would void that evidence silently')
+
+
 def test_memcap_wall_clock_limit_is_on_master():
     src = _read(os.path.join('tools', 'memcap.py'))
     assert 'DEFAULT_TIME_LIMIT_MIN' in src, (
@@ -166,6 +214,8 @@ if __name__ == '__main__':
              test_string_default_regression_test_is_on_master,
              test_procrun_measures_phys_footprint,
              test_procrun_footprint_tests_are_on_master,
+             test_parameter_rebound_bug_doc_is_not_landed,
+             test_silentnoop_named_cases_still_present,
              test_memcap_wall_clock_limit_is_on_master)
     failures = 0
     for fn in tests:

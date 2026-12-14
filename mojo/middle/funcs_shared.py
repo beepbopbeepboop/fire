@@ -1080,7 +1080,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
-    # S4 (bugs/hard/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
+    # S4 (bugs/focus/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
     # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer/_Bool/double.
     # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
     # the mixed-kind box): those box to `int64_t` on purpose and must still win.
@@ -3087,7 +3087,13 @@ def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
         return pts
     out = list(pts)
     for _i, (_pn, _pt) in enumerate(params):
-        if gimple_ctypes.TypeLattice.is_word(out[_i]) and isinstance(_pt, str):
+        # `void *` is the other spelling an importer gives a parameter whose class it never
+        # saw (`frame: EmitFrame`, `st: FuncState` in emit_infra): the definition takes
+        # `EmitFrame *`, and an extern that says `void *` is a hard gcc `conflicting types`
+        # in a whole-program unit.
+        _slot = _as_str(out[_i])
+        if ((gimple_ctypes.TypeLattice.is_word(_slot) or _slot == 'void *')
+                and isinstance(_pt, str)):
             _base = _pt.split('[', 1)[0].strip()
             if _base in structs:
                 out[_i] = 'struct ' + _base + ' *'
@@ -4120,7 +4126,7 @@ def _closure_candidate_paths(gen, ref: str, importer_path: str) -> list:
 
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/hard/GIR_type_solver.md, 2.3).
+    (bugs/focus/GIR_type_solver.md, 2.3).
 
     It returns the file `_compile_imported_module` compiles for `ref`: the first
     existing candidate of `_module_candidate_paths_from`, the same lookup the compile
