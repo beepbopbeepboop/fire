@@ -210,3 +210,70 @@ Exact next steps unchanged (integrator, in order):
    keep `python3 tools/dangling_doc_refs.py --ratchet` at zero NEW.
    Raises — the reading names the locus for the parent part-3 fix;
    this doc stays until that fix lands and step 1 is re-run.
+
+## Status (2026-12-14, a20n362 round 3) — reference half fresh-green again, per-module dump clean at this HEAD, binary half still pending fleet confirmation; doc stays
+
+Branch `work/a20n362-gir-selfhost-worklist-part2-pa`, base `fe8309280`.
+Verdict this round: partial, same shape as rounds 1-2 refreshed at this
+HEAD. The in-tree apparatus landed in round 1 (`f39116fcf`) is
+unchanged and its reference half is fresh-green; the binary half is
+still unmeasured because no fleet-green build on master has been
+reported yet, so this doc is NOT deleted. No production code was
+touched, so no compiled-path gate is triggered by this round.
+
+Regression check first: the scan fix `b4c7e0669` (landed `237042a19`)
+is an ancestor of HEAD (`git merge-base --is-ancestor` verified for
+both hashes). The regression lane's latest recorded Status still
+reports fleet confirmation pending, not fleet green on master. The
+confirmation lane's branch tip is still `237042a19`; at check time its
+worktree carried an uncommitted fix-forward in `module_gen.py` and its
+gb30 fleet-form build was still running (about 9.5 minutes elapsed on
+the identified probe process, its log holding only the admission
+lines `memslot: python3 wants 30.0 GB; ... waiting` and
+`memcap: python3 -- ceiling 30.0 GB across the process tree, time limit 60.0 min`,
+its output directory empty, no binary produced yet), so building
+again from this tree would duplicate that sibling build. No gb30
+build was run here, and no sibling/CAS binary was substituted as
+proof. There are therefore no first gcc errors from this tree this
+round to record verbatim: the sibling build has produced none yet.
+
+Measured fresh on this tree today:
+
+- Done-when command under an 8 GB memslot: `PASS: reference, add3
+  matches CPython; generated lldb apparatus holds the filtered
+  breakpoints`, then `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by
+  design, peak 0.2 GB) — the reference half passes, the unset variable
+  does not read as a binary pass.
+- pydiff vs CPython for funcs/28 under an 8 GB memslot:
+  `1 programs: OK 1`, peak 0.2 GB, exit 0.
+- Per-module dump of `emit_calls.py` under an 8 GB memslot: exit 0,
+  peak 0.7 GB, no `full_arg_pairs` refusal — the scan fix `b4c7e0669`
+  still holds at this HEAD, so the remaining blocker is the fleet
+  binary half, not the reference refusal locus.
+- `python3 tools/dangling_doc_refs.py --ratchet`: exit 0, zero NEW
+  citations.
+
+No probe verdicts and no lldb word reading exist yet, in this doc or
+the parent: the gate for building is the regression lane reporting
+fleet green on master, and it still reports confirmation pending with
+the sibling build in flight. Caveat unchanged: the generated
+callback/batch has been compiled and text-checked, never run against
+a real binary — the first binary run is the measurement.
+
+Exact next steps unchanged (integrator, in order):
+
+1. When the regression lane reports fleet green on master, build
+   once from this tree in fleet form
+   (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <absolute out-dir>`,
+   no nested memcap), then run
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part1_part2_part4.py`
+   and require both probe verdicts `identical`/rc=0 (`add3` and
+   funcs/28) and the lldb `PAIR-READ` `len=2` reading with no `RAISED`
+   line. Record the verdicts and the reading verbatim in the parent
+   doc's Status.
+2. Disposition only after step 1: healthy (`identical` + len-2
+   header) — the parent closes per its step 5; delete this doc in
+   that same commit (removing its UNREGISTERED entry with it) and
+   keep `python3 tools/dangling_doc_refs.py --ratchet` at zero NEW.
+   Raises — the reading names the locus for the parent part-3 fix;
+   this doc stays until that fix lands and step 1 is re-run.
