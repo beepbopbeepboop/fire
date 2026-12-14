@@ -9,6 +9,7 @@ shifted default. The same `*args` slot alignment feeds the bool-boxing of
 arguments, so a FREE function with the same signature is pinned too.
 """
 
+import subprocess
 import sys
 from pathlib import Path
 
