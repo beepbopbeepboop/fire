@@ -233,3 +233,25 @@ The controller must route this part to a Linux runner.
   re-measurement at it. No compiled-path files touched, so no stdlib compile
   owed. The exact Linux steps and red-fix routing in the prior entry govern
   unchanged.
+- 2026-12-14 (branch `work/a20n368-formal-elf-runtime-not-built-p`; round 5,
+  doc stays open, nothing code-changed): sole remainder remains the Linux
+  execution run only; a darwin SKIP is never claimed as the Done-when pass.
+  HEAD `9dcfcc38a` equals `master` at check time (`git merge-base
+  --is-ancestor` both ways, 0 commits either side). The Linux Stage-A
+  `-Wl,-U` fix `aa4223885` (landed as `d62b10b67`) remains an ancestor of
+  HEAD, as do all prerequisites cited above. All five suite registrations
+  and every cascade doc from the prior entry are still present; no
+  pre-deletion here; `tools/dangling_doc_refs.py --ratchet` exit 0 before
+  this edit. Measured this round (darwin/arm64, `tools/memslot.py --gb 8`;
+  no docker/podman/colima/lima/qemu binary on PATH, no `~/.lima`):
+  `test_formal_elf_runtime_run.py` `11/11` exit 0 (execution half SKIP);
+  `test_formal_elf_runtime_bind.py` SKIP `0/0` exit 0;
+  `test_formal_elf_needed_roundtrip.py` `142/142`;
+  `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+  `test_formal_runtime_manifest_elf.py` 8/8;
+  `test_formal_elf_dylink_command.py` `38/38`. Counts are identical to the
+  prior entry; the only new facts are the HEAD/master hash above and this
+  re-measurement at it. No compiled-path files touched, so no stdlib compile
+  owed. The exact Linux steps and red-fix routing in the prior entry govern
+  unchanged.
