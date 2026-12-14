@@ -106,3 +106,58 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   wording; do not regen `bugs/OPEN_WORK.md` by hand (the landing index regenerates it).
 - Next step: route part1 to a Linux x86_64 runner; this part acts only on its recorded
   verdict, per cases A-C above.
+- 2026-12-13 (a20n235 round 2, branch `work/a20n235-formal-elf-runtime-not-built-p`;
+  planning-grade dated refresh, doc stays open, nothing code-changed): HEAD is
+  `70f644689`, identical to `master` (HEAD ancestor of master YES, master ancestor
+  of HEAD YES; neither side ahead). Ancestor-checked against master this round:
+  `612a70bd3`, `6f3f0f0af`, `e78b63a2a`, `182972f06`, `a1b165325`, `610178111`,
+  `1d9182cb0`, `2d541bef3`, `70f644689` -- all ancestor YES. The segment-table locus
+  is unchanged and re-verified in place: `formal/elf.py::_layout` at line 330,
+  `_assemble` at line 681, first PT_LOAD at file offset 0 with `p_offset`/`p_vaddr`
+  congruent modulo the page in the block at lines 757-760, page-aligned globals
+  PT_LOAD at lines 768-772.
+- Part1's Linux verdict still does not exist anywhere on master, checked this
+  round: part1's latest Status entry is its a20n233 entry (`2d541bef3`, landed
+  `70f644689`), which records only the darwin execution-half SKIP and names Linux
+  execution as its sole remainder; no later commit touches part1's doc, and the
+  sibling part3 doc likewise records no Linux run. This contingency is therefore
+  still neither activated (no exec-refusal evidence to reproduce) nor void (void
+  requires part1's green Linux run) -- deleting it now or inventing a segment fix
+  now would both be false. Sole remainder: Linux x86_64 execution.
+- Measured this round on `Darwin 27.2.0 arm64` (no `docker`/`podman`/`colima`/
+  `lima`/`qemu-x86_64`/`readelf` on PATH, no lima home directory -- no Linux
+  avenue on this host), under `tools/memslot.py --gb 8`, all exit 0:
+  `test_formal_elf_runtime_run.py` prints the execution-half
+  `SKIP ... run it on a Linux runner` line then `10/10 checks passed`, peak
+  0.2 GB -- host-independent half only, never counted as this part done;
+  `test_formal_elf_needed_roundtrip.py` `49/49 checks passed`;
+  `test_formal_elf_exit_status.py` `47/47 checks passed`;
+  `test_formal_elf_runtime_bind.py` SKIP then `0/0 checks passed`.
+- Exact next steps, unchanged in substance (Linux x86_64 runner only; do not
+  target arm64 Linux -- the arm64 exit-stub half is a separate open problem).
+  On a host with working `gcc`/`g++`, run part1's command first, verbatim, and
+  record in part1's Status: `uname -srm`, the exact command, exit status,
+  stderr, and the full output tail:
+  `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`.
+  Then branch on that evidence alone, per cases A-C above: A (green, no SKIP,
+  `computed:` checks counted and passing) -- this part is void, delete this doc
+  in that same commit with the deletion cascade below, invent no fix;
+  B (exec refusal before `main`: exec failure, loader load error on stderr, or
+  exit 127) -- THIS part activates: reproduce before changing code, paste the
+  `readelf -l` segment table into this Status, localize to
+  `formal/elf.py::_layout`/`_assemble` first, touching `formal/build.py` only
+  if the evidence implicates runpath/linking, never starting in codegen, fix at
+  that locus with a host-independent pin next to the existing ELF pins, never
+  change the oracle/`CASES`/expected value (twin prints 11, read by the test);
+  C (reaches `main`, wrong exit value) -- part3's case: record in part1's Status
+  and stop here.
+- Deletion-cascade position, unchanged: this doc is deleted only in the
+  green-Linux-run commit (case A voiding it, or case B after its own fix
+  passes a re-run), together with the original hard doc and any still-open
+  sibling contingency the same run made void, running
+  `python3 tools/dangling_doc_refs.py --ratchet` to zero new citations and
+  `python3 tools/formal_doc_index.py --write` if any deleted doc is indexed.
+  Parents and the umbrella are deleted last, only when no descendant survives;
+  do not regen `bugs/OPEN_WORK.md` by hand (the landing index regenerates it).
+- Next step: route part1 to a Linux x86_64 runner; this part acts only on its
+  recorded verdict, per cases A-C above.
