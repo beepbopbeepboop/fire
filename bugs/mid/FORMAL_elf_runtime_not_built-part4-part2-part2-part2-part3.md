@@ -247,3 +247,31 @@ separate open problem).
   the Linux x86_64 Done-when run, then localize/fix only on wrong-exit
   evidence, or delete as void only in a green-Linux-run commit. No
   compiled-path files were touched, so no stdlib compile was owed.
+- 2026-12-14 (branch `work/a20n388-formal-elf-runtime-not-built-p`; round-8
+  refresh, doc stays open, nothing code-changed — sole remainder is still
+  Linux execution): HEAD is `770a36dbc`, identical to `master` (ancestor
+  both ways); every hash named in the entries above (`c74d0e1ce` …
+  `182972f06`, `16d440fa5`, `aa4223885`, `d62b10b67`, `38acff983`) is an
+  ancestor of both this round. Since `1e8e74105` (the round-7 entry above),
+  the five named elf tests and `formal/elf.py` are unchanged;
+  `formal/build.py` (docstring count `1225` → `1230`, plus tuple-key
+  evidence in `fe99880fa`) and `formal/x86_64_codegen.py` (element-wise
+  tuple-key dict compare, `fe99880fa`) changed, with no exit-tail,
+  GOT-binding or `scale` return/arithmetic change in the diff. Part1's
+  doc is still present (last touch `d9c37a448`, its round-7 refresh)
+  with no Linux verdict, so this contingency is still neither activated
+  nor void. Measured this round on `Darwin 27.2.0 arm64` (no
+  `docker`/`podman`/`colima`/`lima`/`qemu-x86_64`/`qemu-system-x86_64`/
+  `x86_64-linux-gnu-gcc`/`x86_64-linux-gnu-ld`/`ld.lld` on PATH, no
+  `~/.lima`, no `~/.colima` — no Linux avenue on this host), under
+  `tools/memslot.py --gb 8`: `test_formal_elf_runtime_run.py` SKIP then
+  `11/11 checks passed` exit 0 peak 0.1 GB;
+  `test_formal_elf_exit_status.py` 47/47;
+  `test_formal_elf_needed_roundtrip.py` 142/142;
+  `test_formal_elf_dylink_command.py` 38/38;
+  `test_formal_elf_runtime_bind.py` SKIP `0/0`. The execution-half SKIP
+  is NOT done and NOT evidence for or against a wrong exit. Exact
+  remaining step and deletion cascade unchanged from the entries above:
+  the Linux x86_64 Done-when run, then localize/fix only on wrong-exit
+  evidence, or delete as void only in a green-Linux-run commit. No
+  compiled-path files were touched, so no stdlib compile was owed.
