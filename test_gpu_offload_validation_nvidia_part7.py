@@ -20,6 +20,8 @@ The sanitized probe's RUN is bounded by CPU time (`exec_budget.run_captured`,
 `RUN_CPU_BUDGET_S`), not by a wall clock a loaded machine can reach; the
 compile keeps its wall budget.
 """
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -80,6 +82,86 @@ USER_ARGV_PROBE = '''def argv():
 
 def main():
     print(argv())
+'''
+
+# --- Interpreter half of the same `argv` shapes (round 3) -------------------
+# The compiled arm above lowers every spelling to `mojo_get_argv()`; the
+# interpreter must answer the same programs. Before: `from sys import argv`
+# bound the `_SysProxy` LIST ('list' object is not callable), `sys.argv()`
+# likewise, and `sys.argv[0].byte_length()` failed on the plain-`str`
+# element ('str' object has no attribute 'byte_length'). The list spelling
+# (`argv[0]`, `len(argv)`, iteration, `pop`/`append`) already worked and
+# must keep working. 'héllo' is 6 UTF-8 bytes, so a byte_length answer of
+# 6 (not len 5) pins the method, not a character count.
+INTERP_ARGV = ["prog", "héllo"]
+INTERP_FROM_IMPORT_PROBE = '''from sys import argv
+
+def main():
+    print(argv()[0].byte_length())
+    print(argv()[1].byte_length())
+    print(len(argv()))
+    print(argv[1])
+    print(argv[0])
+'''
+INTERP_SYS_MEMBER_PROBE = '''import sys
+
+def main():
+    print(sys.argv()[0].byte_length())
+    print(sys.argv[1])
+    print(len(sys.argv))
+    print(sys.argv[1:][0].byte_length())
+'''
+INTERP_BARE_ARGV_PROBE = '''def main():
+    print(argv()[1].byte_length())
+'''
+INTERP_STD_SYS_PROBE = '''from std.sys import argv
+
+def main():
+    print(argv()[0].byte_length())
+    print(argv()[1].byte_length())
+'''
+INTERP_ITERATION_PROBE = '''from sys import argv
+
+def main():
+    for a in argv:
+        print(a.byte_length())
+'''
+INTERP_POP_APPEND_PROBE = '''import sys
+
+def main():
+    sys.argv.pop(0)
+    print(sys.argv[0])
+    sys.argv.append('z9')
+    print(sys.argv()[1].byte_length())
+'''
+INTERP_REBIND_PROBE = '''import sys
+
+def main():
+    sys.argv = ['rebound!']
+    print(sys.argv()[0].byte_length())
+    print(len(sys.argv()))
+'''
+INTERP_LOCAL_LIST_PROBE = '''def main():
+    var argv = ['x']
+    print(argv[0])
+    print(argv())
+'''
+INTERP_PARAM_PROBE = '''def f(argv):
+    return argv()
+
+def main():
+    print(f(['x']))
+'''
+INTERP_ARGV_WITH_ARG_PROBE = '''import sys
+
+def main():
+    print(sys.argv(1))
+'''
+INTERP_HOST_APPENDED_PROBE = '''import sys
+
+def main():
+    print(sys.argv[2].byte_length())
+    print(sys.argv[2].ascii_rjust(8, '*'))
 '''
 
 GENERATE_ARGCOUNTS = (
@@ -216,6 +298,68 @@ def check_inlined_argv_o3(tmp):
         f"-O3: the helper frame step_b is missing from the report:\n{err}")
 
 
+def _run_interp(src, argv=None, mutate=None):
+    """Run one interpreter probe in-process (the part3c helper's shape) and
+    return everything it printed. `mutate(interp)` runs after construction,
+    so a pin can append a PLAIN host `str` to the interpreter's argv the
+    way host embedding code does."""
+    from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
+    from myinterpreter import Interpreter
+
+    interp = Interpreter(
+        filename="<test>",
+        argv=list(INTERP_ARGV if argv is None else argv))
+    if mutate is not None:
+        mutate(interp)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        stmts = Parser(py_tokenize(src)).with_filename("<test>").parse_module()
+        for stmt in stmts:
+            interp.execute(stmt)
+        interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
+    return buf.getvalue()
+
+
+def test_interpreter_argv_spellings():
+    """Every `argv` spelling the compiled arm lowers must run interpreted:
+    the callable `argv()` (from-import, `sys.argv()`, bare, `std.sys`), the
+    list spelling unchanged, and `byte_length()` on the elements. The
+    shadow controls (user `def`, local list, parameter) must keep the
+    generic dispatch: the def answers its own 42, the lists refuse the
+    call. The exact Modular file additionally needs the interpreter's
+    typed `alloc` binding, a separate slice -- not pinned here."""
+    out = _run_interp(INTERP_FROM_IMPORT_PROBE)
+    assert out == "4\n6\n2\nhéllo\nprog\n", repr(out)
+    out = _run_interp(INTERP_SYS_MEMBER_PROBE)
+    assert out == "4\nhéllo\n2\n6\n", repr(out)
+    out = _run_interp(INTERP_BARE_ARGV_PROBE)
+    assert out == "6\n", repr(out)
+    out = _run_interp(INTERP_STD_SYS_PROBE)
+    assert out == "4\n6\n", repr(out)
+    out = _run_interp(INTERP_ITERATION_PROBE)
+    assert out == "4\n6\n", repr(out)
+    out = _run_interp(INTERP_POP_APPEND_PROBE)
+    assert out == "héllo\n2\n", repr(out)
+    out = _run_interp(INTERP_REBIND_PROBE)
+    assert out == "8\n1\n", repr(out)
+    out = _run_interp(USER_ARGV_PROBE)
+    assert out == "42\n", repr(out)
+    for src in (INTERP_LOCAL_LIST_PROBE, INTERP_PARAM_PROBE,
+                INTERP_ARGV_WITH_ARG_PROBE):
+        try:
+            _run_interp(src)
+        except TypeError as e:
+            assert 'not callable' in str(e), str(e)
+        else:
+            raise AssertionError(f"shadow/arity probe did not refuse: {src!r}")
+    # A plain host `str` appended after construction never went through
+    # `_SysProxy`'s element conversion: the MojoString-only member names
+    # must still answer on it.
+    out = _run_interp(INTERP_HOST_APPENDED_PROBE,
+                      mutate=lambda it: it.argv.append("héllo"))
+    assert out == "6\n***héllo\n", repr(out)
+
+
 def check_plain_o3(tmp, src):
     out = os.path.join(tmp, 'probe_plain_o3')
     b = build(src, out, ['-O3'])
@@ -229,6 +373,7 @@ def check_plain_o3(tmp, src):
 
 def main():
     test_every_run_is_cpu_bounded()
+    test_interpreter_argv_spellings()
     try:
         require_clang()
     except Skip as e:
