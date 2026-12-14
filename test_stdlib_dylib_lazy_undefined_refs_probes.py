@@ -710,6 +710,137 @@ def test_p9_generic_cross_module_instantiations_are_emitted():
                 % (caller, ', '.join(want), definer))
 
 
+# part 13a (the stdlib-dylib `_typing_Literal` bug's p13 programme, first
+# slice: module objects): `warnings`'s top level does
+# `_set_module(sys.modules[__name__])` and Lib/_py_warnings.py then reads
+# and WRITES module attributes through that handle (`_wm.filters`,
+# `_wm.showwarning = ...`), deliberately dynamic so a user's reassignment
+# of `warnings.filters` is seen by the warning machinery. The compile-side
+# pin is that each named module emits per-name get/set accessors over its
+# OWN live globals and registers them; the run-side pin drives the runtime
+# registry directly (register -> `sys.modules` handle -> getattr/setattr
+# reach the live cell in both directions). The rest of p13 (locks,
+# contextvars, `sys.flags`, `_py_warnings` dylib membership) is NOT
+# asserted here.
+def test_p13a_module_object_accessors_emitted_for_warnings():
+    warnings_path = b._cpython_lib_module_path('warnings')
+    if not warnings_path:
+        return  # a host Lib without the warnings family: nothing to pin here
+    wsrc = open(warnings_path).read()
+    wc = b.compile_module_to_c(wsrc, warnings_path, 'warnings', linkable=False)
+    # `sys.modules` is the process module registry, not a dispatch on the
+    # bare `sys` marker (which raised `AttributeError: modules` at load).
+    assert 'mojo_sys_modules ()' in wc, (
+        'warnings C does not lower sys.modules to the module registry:\n'
+        + '\n'.join(l for l in wc.splitlines() if 'modules' in l)[:2000])
+    assert '"modules"' not in wc, (
+        'sys.modules still reads through the dynamic getattr dispatch '
+        '(the "modules" name string is emitted)')
+    # The module object answers its OWN live globals (the `_wm.filters`
+    # contract): the per-module accessors and their registration are emitted.
+    assert 'static int _mojo_moduleattr_get_warnings (' in wc, (
+        'no per-module attribute accessors for the warnings module object')
+    assert 'static int _mojo_moduleattr_set_warnings (' in wc, (
+        'no per-module attribute setter for the warnings module object')
+    assert 'mojo_register_module_object("warnings"' in wc, (
+        'the warnings module object is never registered, so '
+        'sys.modules["warnings"] cannot answer it')
+    assert '_mojo_moduleattr_register_warnings ();' in wc, (
+        'neither the load-time constructor nor the toplevel ctor registers '
+        'the warnings module object')
+
+
+def test_p13a_module_object_registry_answers_live_cells():
+    import subprocess
+    import tempfile
+    rt = os.path.join(HERE, 'runtime')
+    harness = r'''
+#include "fire_runtime.h"
+#include <stdio.h>
+#include <string.h>
+static int64_t cell = 7;
+static int get_answer(char *name, int64_t *out) {
+    if (name && out && strcmp(name, "answer") == 0) { *out = cell; return 1; }
+    return 0;
+}
+static int set_answer(char *name, int64_t v) {
+    if (name && strcmp(name, "answer") == 0) { cell = v; return 1; }
+    return 0;
+}
+int main(void) {
+    MojoDict *d = mojo_sys_modules();
+    /* The pre-registry stub's seed keys stay present (an unregistered
+     * companion's entry reads as the null word, as before). */
+    if (!mojo_dict_contains(d, "warnings")) return 2;
+    if (mojo_dict_get_int(d, "warnings") != 0) return 3;
+    mojo_register_module_object("fake_mod", get_answer, set_answer);
+    /* Idempotent: the toplevel ctor and the load-time ctor both call it. */
+    mojo_register_module_object("fake_mod", get_answer, set_answer);
+    int64_t h = mojo_dict_get_int(d, "fake_mod");
+    if (!h) return 4;
+    if (!mojo_is_module_object(h)) return 5;
+    if (mojo_is_module_object(0) || mojo_is_module_object(12345)) return 6;
+    if (mojo_boxed_is_str(h)) return 7;
+    if (mojo_obj_getattr((void *)(intptr_t)h, "answer") != 7) return 8;
+    mojo_setattr((void *)(intptr_t)h, "answer", 42);
+    if (cell != 42) return 9;
+    if (mojo_obj_getattr((void *)(intptr_t)h, "answer") != 42) return 10;
+    int64_t out = -1;
+    if (_mojo_moduleobj_getattr((void *)(intptr_t)h, "nope", &out)) return 11;
+    if (_mojo_moduleobj_setattr((void *)(intptr_t)h, "nope", 1)) return 12;
+    printf("module-object registry ok\n");
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory(prefix='p13a_modobj_') as wd:
+        src = os.path.join(wd, 'modobj_harness.c')
+        out = os.path.join(wd, 'run')
+        with open(src, 'w') as f:
+            f.write(harness)
+        cmd = ['cc', '-O0', '-w', '-I', rt, '-std=gnu23', '-o', out,
+               src, os.path.join(rt, 'fire_runtime.c')]
+        cp = subprocess.run(cmd, capture_output=True, text=True)
+        assert cp.returncode == 0, 'harness compile failed:\n' + cp.stderr
+        cp = subprocess.run([out], capture_output=True, text=True)
+        assert cp.returncode == 0, (
+            'module-object registry harness exited %d:\n%s%s'
+            % (cp.returncode, cp.stdout, cp.stderr))
+
+
+def test_p13a_module_object_handle_shares_live_cells_in_mojo():
+    # Run-side, through Mojo code itself: a handle read from
+    # `sys.modules['modprobe']` reads the module's live global, a write
+    # through the handle is the value the module's own name then reads
+    # (the `_wm.filters` contract, in miniature).
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p13a_mojo_') as wd:
+        with open(os.path.join(wd, 'modprobe.mojo'), 'w') as f:
+            f.write('x = 41\n')
+        src = os.path.join(wd, 'main.mojo')
+        exe = os.path.join(wd, 'a.out')
+        with open(src, 'w') as f:
+            f.write('import sys\n'
+                    'import modprobe\n'
+                    '\n'
+                    'def main():\n'
+                    '    m = sys.modules["modprobe"]\n'
+                    '    print(m.x)\n'
+                    '    m.x = 99\n'
+                    '    print(m.x)\n'
+                    '    print(modprobe.x)\n')
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'modprobe build failed:\n' + p.stdout
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=600)
+        assert r.returncode == 0, 'modprobe run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == ['41', '99', '99'], r.stdout
+
+
 if __name__ == '__main__':
     part = sys.argv[1] if len(sys.argv) > 1 else ''
     prefix = 'test_%s_' % part if part else 'test_'
