@@ -19,6 +19,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p9_generic
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p10_typing
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13a_lock
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13_warnings
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -905,6 +906,78 @@ def test_p13a_lock_contextvar_sysflags_lowering():
         'no mojo_is_contextvar handle test for ContextVar method calls')
     assert '"locked"' in c and '_mojo_dispatch_getattr' in c, (
         'lock.locked() does not dispatch through _mojo_dispatch_getattr')
+
+
+# part 13 (the stdlib-dylib `_typing_Literal` bug's p13 load chain, final
+# compile-side slice): `warnings` calls `_py_warnings`'s entry points at top
+# level, so `_py_warnings` must be a real dylib member compiled under the
+# path-anchored Lib-relaxed rule -- its one nested generator refused the
+# whole module before, leaving those entry points undefined flat-namespace
+# references. Together with the p13a slices above (module-object registry,
+# lock/contextvar handles, `sys.flags`) this is the full p13 compile-side
+# pin; the run-side proof inside the monolithic dylib remains gated by the
+# pre-existing `argparse` TU skip and is not asserted here.
+def test_p13_warnings_load_chain_has_no_bare_marker_dispatch():
+    warnings_path = b._cpython_lib_module_path('warnings')
+    pywarnings_path = b._cpython_lib_module_path('_py_warnings')
+    if not warnings_path or not pywarnings_path:
+        return  # a host Lib without the warnings family: nothing to pin here
+    # Membership + the path-anchored rule: the real Lib file is a member and
+    # relaxes; a same-named synthetic probe outside the Lib roots does not
+    # (that refusal is also pinned by test_dylib_generated_cpp_refusal.py).
+    assert '_py_warnings' in b.CPYTHON_DYLIB_MODULES, (
+        '_py_warnings is not a CPYTHON_DYLIB_MODULES member')
+    assert b._is_cpython_lib_file(pywarnings_path), (
+        'the real Lib _py_warnings.py is not recognised as a Lib file')
+    assert not b._is_cpython_lib_file(os.path.join(HERE, '_py_warnings.py')), (
+        'a synthetic _py_warnings.py outside the Lib roots must not relax')
+    wsrc = open(warnings_path).read()
+    wc = b.compile_module_to_c(wsrc, warnings_path, 'warnings', linkable=False)
+    # `sys.modules` is the process module registry, not a dispatch on the
+    # bare `sys` marker (which raised `AttributeError: modules` at load).
+    assert 'mojo_sys_modules ()' in wc, (
+        'warnings C does not lower sys.modules to the module registry:\n'
+        + '\n'.join(l for l in wc.splitlines() if 'modules' in l)[:2000])
+    assert '"modules"' not in wc, (
+        'sys.modules still reads through the dynamic getattr dispatch '
+        '(the "modules" name string is emitted)')
+    # The module object answers its OWN live globals (the `_wm.filters`
+    # contract): the per-module accessors and their registration are emitted.
+    assert 'static int _mojo_moduleattr_get_warnings (' in wc, (
+        'no per-module attribute accessors for the warnings module object')
+    assert 'mojo_register_module_object("warnings"' in wc, (
+        'the warnings module object is never registered, so '
+        'sys.modules["warnings"] cannot answer it')
+    # `_py_warnings` itself now compiles (relaxed for its nested generator)
+    # and defines the three entry points `warnings` calls at top level.
+    psrc = open(pywarnings_path).read()
+    pc = b.compile_module_to_c(psrc, pywarnings_path, '_py_warnings',
+                                linkable=False)
+    _defs_pc = _defs(pc)
+    for _want in ('_py_warnings__set_module_9f63a2',
+                  '_py_warnings__processoptions_9f63a2',
+                  '_py_warnings__setup_defaults'):
+        assert _want in _defs_pc, (
+            '_py_warnings does not define %s:\n%s'
+            % (_want, '\n'.join(l for l in pc.splitlines()
+                                 if _want in l)[:2000]))
+    # `_py_warnings`'s own module scope, which the load chain runs through
+    # `warnings`'s dependency-init prelude.
+    _marker = 'void __py_warnings_toplevel (void)'
+    assert _marker in pc, '_py_warnings C has no toplevel body; probe is stale'
+    _top = pc.split(_marker)[1].split('\nvoid ')[0]
+    assert 'mojo_lock_new ()' in _top, (
+        '_thread.RLock() did not lower to the lock handle at module scope:\n'
+        + '\n'.join(l for l in _top.splitlines() if 'RLock' in l)[:2000])
+    assert 'sys.flags.context_aware_warnings' in _top, (
+        'sys.flags.context_aware_warnings did not lower to its constant:\n'
+        + '\n'.join(l for l in _top.splitlines() if 'flags' in l)[:2000])
+    assert 'mojo_contextvar_new' in _top, (
+        '_contextvars.ContextVar() did not lower to the context-var handle')
+    assert 'mojo_module_not_compiled' not in _top, (
+        '_py_warnings module scope still raises module-not-compiled:\n'
+        + '\n'.join(l for l in _top.splitlines()
+                    if 'not_compiled' in l)[:2000])
 
 
 if __name__ == '__main__':

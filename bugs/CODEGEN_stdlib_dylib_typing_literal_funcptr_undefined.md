@@ -235,3 +235,44 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   `sys.modules` stub), `_py_warnings` dylib membership with the
   path-anchored Lib-relaxed rule (step 5), and the full p13 pin; the
   done-when above and the LAND doc both stay until those land.
+- 2026-12-14 (lane a20n367-codegen-stdlib-dylib-typing-li, branch
+  `work/a20n367-codegen-stdlib-dylib-typing-li`): PARTIAL fix landed in this
+  commit — step 5 of the recorded sequence plus the full p13 compile-side
+  pin; the doc stays open. Reconciled first: the registry slice is already
+  on master (`df3913047`, code `38acff983`) and the lock/contextvar/
+  `sys.flags` slice above is on master (`13aefc1d3`, code `fdadb0470`), so
+  the next bounded step was `_py_warnings` membership, not more registry
+  wiring. Repro on the branch base (memslot gb8): `_py_warnings` is not a
+  `CPYTHON_DYLIB_MODULES` member, is absent from `stdlib_modules()`, and
+  `compile_module_to_c` on the host Lib file raises `RuntimeError` on its
+  nested generator (`_warn_unawaited_coroutine__extract__esc`). Landed,
+  adapted from subject-branch `28fe34b73`'s build_stdlib_dylib half:
+  1. `build_stdlib_dylib.py`: `'_py_warnings'` appended to
+     `CPYTHON_DYLIB_MODULES`; the Lib-anchor search factored into
+     `_cpython_lib_roots()`; new `_is_cpython_lib_file(path)`
+     (realpath-anchored under a Lib root, both spellings); and
+     `compile_module_to_c`'s `relaxed_imports` is now the env
+     `MOJO_DYLIB_RELAXED=1` OR `_is_cpython_lib_file(path)` — real Lib
+     files only, so synthetic `.py` probes still refuse (pinned by
+     `test_dylib_generated_cpp_refusal.py`, still passing).
+  2. Pin: `test_p13_warnings_load_chain_has_no_bare_marker_dispatch` in
+     `test_stdlib_dylib_lazy_undefined_refs_probes.py` — membership +
+     path rule (real Lib file True, same-named synthetic False), the
+     `warnings` module-object shapes, `_py_warnings` defining
+     `_set_module`/`_processoptions`/`_setup_defaults`, and its toplevel
+     carrying `mojo_lock_new ()`, the `sys.flags` constant and
+     `mojo_contextvar_new` with no `mojo_module_not_compiled`.
+  Measured after (all memslot gb8): p13 pin pass; p13a lock/module pins
+  pass; p10 probe pass; refusal test pass; the nested-bracket named test
+  passes (prints 13); `python3 tools/suite.py stdlib-syntax` exit 0
+  (1 passed, peak 4.4 GB); `test_runtime_header_scan.py` passes (no
+  runtime headers changed, so no census `--fix` owed); a forced driver
+  rebuild (`fire.py build` of a trivial program, dylib deleted first)
+  skips exactly `_colorize` and `argparse` (2 modules — the recorded
+  baseline, unchanged) with 2 companions left out (`warnings` +
+  `_py_warnings`, up from 1 by design: both now compile but are left out
+  while the `argparse` anchor TU still gcc-skips, pre-existing), and the
+  built binary prints 13 and exits 0. Remaining: the p11/p12 pins (LAND
+  step 6, neither on master), the run-side proof inside the monolithic
+  dylib (gated by that same pre-existing `argparse` TU gcc skip), then
+  step 7's deletion of this doc and the LAND doc in one commit.
