@@ -614,7 +614,7 @@ MEASURED_PEAK_GB = {
     # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
-    'formal-x86-cost-baseline': (0.10, 'measured'),  # 2026-12-12 first registration probe under memcap: 0.1 GB peak, ~2 s (ran to its assertions; red while master's pins are stale)
+    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s, green with current pins (wide 408831, list 308162); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -3980,14 +3980,12 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. `expect=`-marked while the `list_literal_index` pin is stale
-# (pinned 308161, measured 308162); the `wide_expr` half was corrected by
-# the landed per-path simp-macro hoist (525226 -> 423108 measured), which
-# supersedes that stem's pin on work/a20s2-formal-x86-endtoend-cos
-# (ffa40e5fb, still awaiting landing for the list stem), and a pass under
-# expect= reports as a FAILURE -- drop the marker in the commit that lands
-# the list correction. `tiny` from a measurement: memcap peak 0.1 GB,
-# ~2 s, on the registration-day probe.
+# describes. No expect= marker: both pins are current (wide_expr 408831
+# chars / 194 `x86_eff_addr`, list_literal_index 308162 chars) and the
+# driver is green under those pins, so a pass here is a pass rather than an
+# expected failure to be absorbed. `tiny` from a measurement: memcap peak
+# 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
+# MEASURED_PEAK_GB row for this job).
 test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseline.py'],
      cache=True, mem='tiny',
      extra=['test_formal_x86_endtoend_hval_cost_baseline.py',

@@ -1,4 +1,4 @@
-SPLIT: LAND-mid-formal-x86-endtoend-memory-ceili-6-part1, LAND-mid-formal-x86-endtoend-memory-ceili-6-part2, LAND-mid-formal-x86-endtoend-memory-ceili-6-part3
+SPLIT: LAND-mid-formal-x86-endtoend-memory-ceili-6-part1, LAND-mid-formal-x86-endtoend-memory-ceili-6-part3 (part 2 landed 2026-12-14 and its doc deleted: suite.py cost-baseline comment/peak corrected to current pins, measured 0.2 GB)
 # Land: should finished branch bug-mid-formal-x86-endtoend-memory-ceili-6 land?
 
 **Branch:** `work/bug-mid-formal-x86-endtoend-memory-ceili-6` (task `bug-mid-formal-x86-endtoend-memory-ceili-6`; its tip is also saved as `refs/archive/work/bug-mid-formal-x86-endtoend-memory-ceili-6`, so dropping it loses nothing).
