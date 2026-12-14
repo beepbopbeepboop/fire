@@ -149,3 +149,37 @@ separate open problem).
   localize/fix only on wrong-exit evidence, or delete this doc as void only
   in a green-Linux-run commit (deletion cascade unchanged). No
   compiled-path files were touched this round, so no stdlib compile was owed.
+- 2026-12-14 (branch `work/a20n279-formal-elf-runtime-not-built-p`; round-3
+  refresh, doc stays open, nothing code-changed — sole remainder is still
+  Linux execution, now unblocked in principle): HEAD is `09d28ecaa`,
+  identical to `master` (ancestor both ways). The Linux Stage-A `-Wl,-U`
+  blocker is fixed on master: `aa4223885` (the `_dylink` undefined-flag
+  fix, GNU `--undefined` off Darwin) landed via `d62b10b67`, both ancestors
+  of HEAD/master — so building the ELF runtime on Linux is no longer
+  refused at Stage-A; that unblock is not this part's green run, and no
+  wrong-exit evidence has appeared on master since, so this contingency
+  remains neither activated (no wrong exit observed) nor void (no green
+  Linux run). Since `1f6d68255` (the a20n242 round above),
+  `formal/elf.py`, `formal/x86_64_codegen.py` and
+  `test_formal_elf_exit_status.py` are unchanged; `formal/build.py` is a
+  docstring count only (`1222` → `1223`); `test_formal_elf_runtime_run.py`
+  gained the CPU-bounded-runs pin (`bba5582b5`) and
+  `test_formal_elf_needed_roundtrip.py` gained host-independent
+  exec-refusal pins (`874d781f0`) — no exit-tail, GOT-binding or codegen
+  change is implicated by either.
+- Measured this round on `Darwin 27.2.0 arm64` (no `docker`/`podman`/
+  `colima`/`lima`/`qemu-x86_64` on PATH, no `~/.lima` — no Linux avenue on
+  this host), under `tools/memslot.py --gb 8`:
+  `test_formal_elf_runtime_run.py` prints the macho SKIP then
+  `11/11 checks passed`, exit 0, peak 0.2 GB (host-independent half only);
+  `test_formal_elf_exit_status.py` 47/47 exit 0;
+  `test_formal_elf_needed_roundtrip.py` 142/142 exit 0;
+  `test_formal_elf_dylink_command.py` 38/38 exit 0 (the `-U` fix's own
+  host-independent pin); companion `test_formal_elf_runtime_bind.py`
+  SKIP `0/0 checks passed` exit 0. The execution-half SKIP is NOT done
+  and NOT evidence for or against a wrong exit. Exact remaining step
+  unchanged from the a20n210 entry above: the Linux x86_64 Done-when run,
+  then localize/fix only on wrong-exit evidence, or delete this doc as
+  void only in a green-Linux-run commit (deletion cascade unchanged).
+  No compiled-path files were touched this round, so no stdlib compile
+  was owed.
