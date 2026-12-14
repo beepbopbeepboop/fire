@@ -1301,14 +1301,19 @@ def all_bracketed_calls(consumer_src: str) -> dict:
 
 
 #: A type-argument spelling an ANNOTATION reader will carry into a demand: a
-#: bare or dotted identifier and nothing else.  An annotation is a STRING by the
-#: time this module sees it (`VarDecl.type_ann`), so the nested-application
-#: spelling `List[Int]` — which `type_arg_text` mangles to `List_Int` for a CALL
-#: bracket — cannot be converted here without a second copy of that mangling.
-#: The conservative direction is to leave it OUT: no demand is invented for a
-#: spelling this reader cannot name exactly, and the construction keeps the
-#: refusal it has today rather than binding a body under a name nobody computed.
-_ANNOTATION_TYPE_ARG_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+#: bare or dotted identifier, or an integer literal (a comptime-VALUE type
+#: argument, as in `Random[10]`), and nothing else.  An annotation is a STRING
+#: by the time this module sees it (`VarDecl.type_ann`), so the
+#: nested-application spelling `List[Int]` — which `type_arg_text` mangles to
+#: `List_Int` for a CALL bracket — cannot be converted here without a second
+#: copy of that mangling.  The conservative direction is to leave it OUT: no
+#: demand is invented for a spelling this reader cannot name exactly, and the
+#: construction keeps the refusal it has today rather than binding a body
+#: under a name nobody computed.  An integer literal needs no mangling rule of
+#: its own — its text IS its spelling, exactly as `_value_literal_arg_text`
+#: spells a bracket item — and `instantiate` remains the admission test that
+#: says whether the declaration takes a value argument there at all.
+_ANNOTATION_TYPE_ARG_RE = re.compile(r"^-?\d+$|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 
 
 def _return_type_key(callee_name: str) -> str:
@@ -1701,7 +1706,8 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
 
 
 def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
-    """`[(base, (type arg, …), call), …]` for `x: Base[…] = Base(…)`.
+    """`[(base, (type arg, …), call), …]` for `x: Base[…] = Base(…)` and for
+    `self.f = Base(…)` under a field declared `f: Base[…]`.
 
     A type argument WRITTEN IN A NON-CALL POSITION is not a demand to
     `all_instantiation_calls`, which walks CALL sites: `VarDecl.type_ann` is a
@@ -1715,6 +1721,16 @@ def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
     handles an explicit-bracket call (`instantiate_all` +
     `rewrite_instantiation_calls`) handles this spelling too.
 
+    The field half is the same fact in the other non-call position a Mojo
+    struct writes it: `var _rng: PhiloxRandom[10]` (step-22 row 39) with
+    `self._rng = PhiloxRandom(seed=seed)` in `__init__`.  The bracket lives in
+    the FIELD's annotation, the construction is bare — and keyworded, which
+    the argument-inference reader refuses outright (`infer_bare_call`'s
+    struct arm returns None for a call with kwargs) — so neither existing
+    reader sees the instantiation the field states.  The declared field type
+    is the argument-inference source here, read from the declaration only,
+    exactly as a `VarDecl` annotation is.
+
     `templates`, when given, is the set of names this is allowed to speak for
     (a module's own STRUCT templates); `None` asks about every annotation and
     lets the caller's `demap` decide, which is what the rewrite pass wants.
@@ -1725,16 +1741,42 @@ def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
     (`struct Outer[T]: … var x: Inner[T] = Inner()`) would otherwise demand
     `Inner` at the outer template's PARAMETER, publishing `Inner_T` with `T`
     undeclared.  A template's own body is in no image, so it states no demand.
+    The same rule skips a field assignment inside a skipped struct: its field
+    annotation may name the skipped template's own parameter.
 
     The argument spellings are checked twice and both are the safe direction:
-    each must be a bare or dotted identifier (a nested application is left out
-    rather than mangled by a second rule), and it must not be a name the reading
-    SCOPE binds as a value — the same "a name nothing binds is a type" rule
+    each must be a bare or dotted identifier or an integer literal (a nested
+    application is left out rather than mangled by a second rule — see
+    `_ANNOTATION_TYPE_ARG_RE`), and it must not be a name the reading SCOPE
+    binds as a value — the same "a name nothing binds is a type" rule
     `type_arg_text` states, because an annotation that names a local is not a
     type no matter where the parser put it.
     """
     from formal import model as M                  # lazy — cycle
     from formal.build import _names_bound_in       # lazy — cycle
+
+    def demand_for(ann, value, values):
+        """`(base, (type arg, …), call)` for the declared type `ann` applied
+        to the bare construction `value`, or None when the annotation does
+        not name this construction's instantiation.  The one validation both
+        arms below share, so a `VarDecl` annotation and a field annotation
+        cannot drift into two spellings of the same demand."""
+        if not isinstance(ann, str) or not isinstance(value, F.CallExpr):
+            return None
+        if not isinstance(value.func, F.IdentExpr):
+            return None
+        base = M.annotation_base_name(ann)
+        if base is None or value.func.name != base:
+            return None
+        if templates is not None and base not in templates:
+            return None
+        texts = M._split_type_args(ann)
+        if not texts:
+            return None
+        if any(t in values or not _ANNOTATION_TYPE_ARG_RE.match(t)
+               for t in texts):
+            return None
+        return (base, tuple(texts), value)
 
     skip = set(skip or ())
     out = []
@@ -1747,24 +1789,44 @@ def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
         for node in M.iter_nodes(st):
             if not isinstance(node, F.VarDecl):
                 continue
-            ann = node.type_ann
-            value = node.value
-            if not isinstance(ann, str) or not isinstance(value, F.CallExpr):
-                continue
-            if not isinstance(value.func, F.IdentExpr):
-                continue
-            base = M.annotation_base_name(ann)
-            if base is None or value.func.name != base:
-                continue
-            if templates is not None and base not in templates:
-                continue
-            texts = M._split_type_args(ann)
-            if not texts:
-                continue
-            if any(t in values or not _ANNOTATION_TYPE_ARG_RE.match(t)
-                   for t in texts):
-                continue
-            out.append((base, tuple(texts), value))
+            got = demand_for(node.type_ann, node.value, values)
+            if got is not None:
+                out.append(got)
+        # The field half: `self.f = Base(…)` under `var f: Base[…]` declared
+        # on THIS struct.  Only `self` assignments count — the field whose
+        # declared type is read is the enclosing struct's own, and an
+        # assignment through any other receiver names a type this reader
+        # cannot see declared here.
+        if not isinstance(st, F.StructDef):
+            continue
+        field_anns = {}
+        for fld in (getattr(st, "fields", None) or []):
+            fname = getattr(fld, "name", None)
+            fann = getattr(fld, "type_ann", None)
+            if fname and isinstance(fann, str) and fann.strip():
+                field_anns.setdefault(fname, fann)
+        if not field_anns:
+            continue
+        for method in (getattr(st, "methods", None) or []):
+            try:
+                mvalues = _names_bound_in(method)
+            except Exception:
+                mvalues = module_values
+            for node in M.iter_nodes(method):
+                if not isinstance(node, F.AssignStmt):
+                    continue
+                target = getattr(node, "target", None)
+                if not isinstance(target, F.MemberExpr) \
+                        or not isinstance(getattr(target, "obj", None),
+                                          F.IdentExpr) \
+                        or getattr(target.obj, "name", None) != "self":
+                    continue
+                ann = field_anns.get(getattr(target, "member", None))
+                if ann is None:
+                    continue
+                got = demand_for(ann, getattr(node, "value", None), mvalues)
+                if got is not None:
+                    out.append(got)
     return out
 
 
@@ -2075,9 +2137,15 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
     # through the same table before it can name that demand's table entry.
     defining = local_defining_names(stmts)
     n = 0
-    # The ANNOTATION half
+    # The ANNOTATION half.  The demand table is keyed by the DEFINING name
+    # (see `local_defining_names` above), while an annotation may spell the
+    # template through this file's own import alias (`var _rng:
+    # PhiloxRandom[10]`, step-22 row 39, where `PhiloxRandom` is this file's
+    # alias for the defining module's `Random`) — so the lookup goes through
+    # the same table the bracketed-callee arm below uses, or an aliased
+    # annotated construction is never rewritten and keeps its refusal.
     for base, args, call in annotated_construction_demands(stmts):
-        mangled = demap.get((base, args))
+        mangled = demap.get((defining.get(base, base), args))
         if mangled is None:
             continue
         call.func = F.IdentExpr(name=mangled,
@@ -2511,6 +2579,33 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
                                          consumer_src=consumer_src)
             if inferred:
                 out.setdefault(func.name, []).append(inferred)
+    # The annotation half: a bare construction whose type argument is written
+    # in a NON-CALL position — `x: Base[…] = Base(…)` or `self.f = Base(…)`
+    # under `var f: Base[…]` — which the argument walk above cannot see (the
+    # call's own arguments need not mention the template's parameters at
+    # all; step-22 row 39's `PhiloxRandom(seed=seed)` is keyworded and its
+    # `rounds` is settled by the field type alone).  `annotated_construction_
+    # demands` is the one reader of those positions, for the own templates
+    # and for the rewrite; this imported entry asks it the same question,
+    # translated through `local_defining_names` because the annotation may
+    # spell the template by this file's own import alias while `wanted` —
+    # and `instantiate` — speak the defining module's name.  Admission is
+    # `instantiate` itself, under this entry's tolerate-unreadable policy:
+    # a spelling the declaration does not admit is no demand, exactly as a
+    # bracketed call the declaration refuses is dropped by `demands`.
+    try:
+        defining_names = local_defining_names(stmts)
+    except Exception:
+        defining_names = {}
+    for base, args, _call in annotated_construction_demands(stmts):
+        defining = defining_names.get(base, base)
+        if defining not in wanted:
+            continue
+        try:
+            instantiate(module_src, defining, tuple(args))
+        except Exception:
+            continue
+        out.setdefault(defining, []).append(tuple(args))
     # Deduplicate
     result = {}
     for k, v in out.items():

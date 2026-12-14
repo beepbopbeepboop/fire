@@ -840,6 +840,126 @@ def test_a_type_argument_in_a_local_annotation_is_a_demand(tmpdir):
               f"anything this case wrote down")
 
 
+def test_a_declared_field_type_settles_a_bare_construction(tmpdir):
+    """`self.f = Base(…)` under `var f: Base[…]` — step 22 row 39.
+
+    The field half of `test_a_type_argument_in_a_local_annotation_is_a_demand`:
+    the bracket is written in the FIELD's annotation, not a local's, and the
+    construction assigning the field is bare.  Row 39's shape is
+    `var _rng: PhiloxRandom[10]` with `self._rng = PhiloxRandom(seed=seed)`:
+    the template is IMPORTED under an alias, the type argument is a comptime
+    VALUE (`10`), and the call is keyworded — so the argument-inference
+    reader refuses it three ways over (a struct bare call with kwargs, an
+    argument that never mentions `rounds`, a callee spelling (`PhiloxRandom`)
+    that is not the defining name (`Random`)).  `annotated_construction_
+    demands` reads the field annotation as the demand, `inferred_demands_for`
+    translates the alias to the defining name for the imported half, and
+    `rewrite_instantiation_uses` resolves the call through the same table.
+
+    The unit pins are row 39's own shape, literal argument and all: the
+    reader, the own-template merge (`own_annotation_demands`, the table both
+    own paths read), and the imported entry (`inferred_demands_for`, which
+    must translate the alias `PhiloxRandom` to the defining `Random` before
+    `instantiate` is asked).  The build case is the library shape — the
+    wrapper struct beside the template it fields, constructed by a library
+    function — because a program printing the right number is the half the
+    reader alone cannot prove, and the manifest half below is the half the
+    print cannot see (the instantiation has to be a BOUNDARY symbol of the
+    library that declares the template, or there is nothing for a rewritten
+    call to bind).
+    """
+    from formal import monomorph as MM
+    from formal.build import parse_module
+    unit_src = ("struct Random[rounds: Int = 10]:\n"
+                "    var seed: Int\n"
+                "\n"
+                "struct Wrapper:\n"
+                "    var rng: Random[10]\n"
+                "\n"
+                "    def __init__(out self, seed: Int):\n"
+                "        self.rng = Random(seed=seed)\n")
+    stmts = parse_module(unit_src, filename="field_demand.mojo")
+    got = [(b, a) for b, a, _c in MM.annotated_construction_demands(stmts)]
+    check(got == [("Random", ("10",))],
+          f"the field-annotation reader did not take the literal-argument "
+          f"demand row 39 states: {got}")
+    got = MM.own_annotation_demands(unit_src, stmts)
+    check(got == {"Random": [("10",)]},
+          f"the own-template merge did not take the field demand: {got}")
+    consumer_src = ("from pairlib import Random as PhiloxRandom\n"
+                    "\n"
+                    "struct Wrapper:\n"
+                    "    var rng: PhiloxRandom[10]\n"
+                    "\n"
+                    "    def __init__(out self, seed: Int):\n"
+                    "        self.rng = PhiloxRandom(seed=seed)\n")
+    got = MM.inferred_demands_for(consumer_src, unit_src, {"Random"})
+    check(got == {"Random": [("10",)]},
+          f"the imported entry did not translate the alias to the defining "
+          f"name and admit the field demand: {got}")
+
+    lib = ("struct Pair[T]:\n"
+           "    var first: T\n"
+           "\n"
+           "    def __init__(out self, *, first: T):\n"
+           "        self.first = first\n"
+           "\n"
+           "    def get_first(self) -> T:\n"
+           "        return self.first\n"
+           "\n"
+           "struct Holder:\n"
+           "    var p: Pair[Int]\n"
+           "\n"
+           "    def reset(mut self):\n"
+           "        self.p = Pair(first=7)\n"
+           "\n"
+           "    def get(self) -> Int:\n"
+           "        return self.p.first\n"
+           "\n"
+           "def make() -> Int:\n"
+           "    var h = Holder()\n"
+           "    h.reset()\n"
+           "    return h.get()\n"
+           "\n"
+           "def helper(x: Int) -> Int:\n"
+           "    return x\n")
+    prog = ("from pairlib import make\n"
+            "\n"
+            "def main():\n"
+            "    print(make())\n")
+    cpython = ("class Pair:\n"
+               "    def __init__(self, *, first):\n"
+               "        self.first = first\n"
+               "    def get_first(self):\n"
+               "        return self.first\n"
+               "class Holder:\n"
+               "    def reset(self):\n"
+               "        self.p = Pair(first=7)\n"
+               "    def get(self):\n"
+               "        return self.p.first\n"
+               "def make():\n"
+               "    h = Holder()\n"
+               "    h.reset()\n"
+               "    return h.get()\n"
+               "def main():\n"
+               "    print(make())\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_field", lib, prog, cpython)
+        check(got == "7\n",
+              f"[{arch}] the field construction printed {got!r}")
+    found = []
+    for _base, _dirs, files in os.walk(FI.CAS_IMPORTS_ROOT):
+        for name in files:
+            if name.startswith("pairlib.") and name.endswith(".manifest.json"):
+                with open(os.path.join(_base, name)) as f:
+                    found += [e["symbol"] for e in json.load(f)["exports"]]
+    check(any(s.startswith("pairlib_Pair_1_T_3_Int_get_first")
+            for s in found),
+          f"no `pairlib_Pair_1_T_3_Int_get_first` in any pairlib dylib "
+          f"({found}) — the field demand was computed but not published")
+
+
 def test_a_bare_local_construction_with_no_annotation_is_still_refused(tmpdir):
     """The boundary of the case above: an INFERRED type argument is NOT a demand.
 
@@ -4673,6 +4793,8 @@ TESTS = [
      test_a_type_argument_in_a_local_annotation_is_a_demand),
     ("a bare local construction with no annotation is still refused",
      test_a_bare_local_construction_with_no_annotation_is_still_refused),
+    ("a declared field type settles a bare construction",
+     test_a_declared_field_type_settles_a_bare_construction),
     ("a dotted application says which word is the module",
      test_a_dotted_application_says_which_word_is_the_module),
     ("…and its remedy is lowered, both architectures",
