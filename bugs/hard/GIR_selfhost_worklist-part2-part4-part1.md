@@ -245,3 +245,93 @@ the `--gb 16` driver build result (item 2); whether the bound-side `_as_str` edi
 cure the binary (no rebuilt binary with them exists yet); the sibling lane's fix was
 also rebuild-pending at park time. Scratch that may need recreating if `.tmp` was
 cleaned: `.tmp/a20repro/{main.mojo,udc_driver.mojo}`, `.tmp/a20binprobe/t{0,1,2,3}.mojo`.
+
+## Status (2026-12-13, a20n82 resume round): bound-side `_as_str` landed; binary verdict still queued
+
+Branch `work/a20n82-gir-selfhost-worklist-part2-pa`. Commits: `072081d1b` (unpark move
+`bugs/xhard/` -> `bugs/hard/`, doc-only), `54ad2e73f` (the fix below). This Status is
+the next commit. Parked items 1-6 above are superseded by this section where they
+conflict; item 2's driver was not needed (generated-C evidence below is stronger).
+
+Landed (`54ad2e73f`, `unknown_decl_check.py` only) — parked remainder item 1, the
+bound-side twin of master's v2 read-side fix:
+
+- `_Scan._strs`: indexed `_as_list` loop over `_IDENT_RE.findall(_as_str(s))`, each
+  element `bound.add(_as_str(...))` — replaces `bound.update(findall(...))`.
+- `_Scan._node` binding arm: `bound.add(_as_str(node.name))`.
+- `_stdlib_declared_names`: `_as_str` on `m.group(1)`/`m.group(3)` captures; group(2)
+  findall results enter `names` by the same indexed loop.
+- `_alias_value_ids`: indexed `_as_list` pairs + direct `a.value`/`b.target` field
+  reads + `_as_str(a.value.name) == 'alias'` — replaces `zip` iteration + dynamic
+  `getattr(a.value, 'name', None)` compare (the audited suspect in item 1).
+- `unknown_reads` final filter: indexed loop over `_as_list(scan.reads)` (was
+  iteration, same `_as_str(n.name)` unwrap).
+- `format_diagnostic`: `name = _as_str(node.name)`.
+
+Measured on this tree:
+
+- `test_unknown_decl_check.py` PASS (rc=0, "ok") — includes alias-value, valid-binding
+  and modular-layout cases. `test_selfhost_sig_types_declared.py` PASS.
+- Generated C for `unknown_decl_check.py` (`compile_to_gimple(do_imports=False)`),
+  baseline `072081d1b` vs fix: `mojo_set_update` 2 -> 0, `mojo_set_add_int` 9 -> 0,
+  `mojo_set_add_str` 238 -> 253; `mojo_in_dispatch_int` 0 and `mojo_or_word` 0 on
+  both. `_Scan__strs` now lowers to `mojo_list_get_untyped_keep_none` +
+  `mojo_set_add_str` on a `char *` — names enter `bound` as plain strings.
+- `MEMLIMIT_GB=8 python3 tools/suite.py stdlib` exit 0: 1 passed, 0 failed,
+  1 disabled (stdlib-dylib, known-red per `bugs/gate-stdlib-dylib.md`), peak 4.4 GB.
+  stdlib-syntax child passed; stdlib-dylib not run, so no skip-count comparison.
+- Named test (`memslot --gb 8`, peak 1.0 GB): reference PASS 4/4. Compiler half
+  FAIL 4/4 (built exe rc=1, empty stdout) — **pre-existing on master, exonerated by
+  baseline**: a trivial `print(1)` built exe crashes identically in the
+  libmojostdlib initializer (`AttributeError: __dataclass_fields__` in the
+  `_colorize` toplevel ctor, before main), and a temp worktree at `072081d1b`
+  (pre-fix) reproduces the identical crash. Not this change, not the binder:
+  master's stdlib-dylib is known-red/disabled. The parked round's compiler PASS
+  (2026-12-12) predates the master move that reddened the dylib. The test exits at
+  the compiler half, so it never reached the self-hosted half this round.
+- Neighbours with build/jit halves (tagged-default, zero-param, missing-required,
+  unexpected-key, method-call, family pin) were NOT rerun: every built exe hits the
+  same baseline-identical dylib-initializer crash on master, so rerunning now can
+  only rediscover it. Rerun them at integrator step 6 below.
+
+Still open — the self-hosted binary verdict is UNMEASURED (no probe verdict is
+claimed; no sibling binary was used as proof). A gb30 build from this tree was
+launched with absolute out_dir `build/selfhost-a20n82` (memslot label
+`a20n82-gir-selfhost-worklist-part2-pa`, log `.tmp/selfhost-build.log`); at Status
+time it was still QUEUED in the memslot FIFO (4 ahead: 30/24/24/24 GB; system used
+~116 of the 120 GB cap). If that wrapper is still alive at integration, check its
+log/ledger label before launching a duplicate.
+
+Integrator steps, exact order:
+
+1. Build from the integrated tree, ABSOLUTE out_dir (a relative dir resolves inside
+   `selfhost_probe`'s temp dir and is deleted with it — parked Build 3):
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label a20n82-gir-selfhost-worklist-part2-pa -- python3 tools/selfhost_probe.py build <ABS dir>`
+2. Smoke the binary directly on `print(1)`, a plain `add3(1,2,3)` and the spread
+   shape: expect no `use of unknown declaration` and no segfault in
+   `mojo_set_contains_str` from `unknown_reads` (the parked rc=139 locus).
+3. Binary verdict (this is the Done-when evidence; the named test's compiler half
+   cannot pass while master's stdlib-dylib is red, per the baseline above):
+   `python3 tools/selfhost_probe.py probe <ABS dir>` on the four Goal shape files —
+   each must be rc=0 `identical`. Record per shape bound-by-name vs declined from
+   the probe `.ci` (`mojo_dict_copy` + `mojo_dict_pop_int`/`mojo_dict_pop_str` +
+   `mojo_raise_unexpected_keyword` signatures). Then, once the dylib is green,
+   `SELFHOST_OUT=<ABS dir> python3 test_gir_selfhost_worklist_part2_part4_part1.py`
+   in full.
+4. If any shape is DIFFERENT: first differing step from `probe -v`, fix at that
+   locus (binder guards/fill loop in `emit_calls.py`, or the next
+   `unknown_decl_check` shape), rebuild from step 1.
+5. If all four shapes are `identical`: delete this doc in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` until zero-NEW (baseline
+   `9da855206`; walker prunes xhard citers `40f5fc509`; no OPEN_WORK regen).
+6. Verification owed at the verdict: named test (all halves, dylib permitting),
+   tagged + zero-param + missing-required + unexpected-key + method-call tests,
+   family pin `test_gir_selfhost_worklist_part2_part4.py`,
+   `test_unknown_decl_check.py`, `test_selfhost_sig_types_declared.py`, and
+   `python3 tools/suite.py stdlib` exit 0.
+
+Blockers: memslot FIFO queue (machine at cap; head gb30 ticket waiting since
+13:57) for the binary verdict, and master's known-red stdlib-dylib
+(`bugs/gate-stdlib-dylib.md`) for the named test's compiler half. Neither is
+caused by `54ad2e73f` (baseline-proven above for the latter; the former is queue
+admission, not a code property).
