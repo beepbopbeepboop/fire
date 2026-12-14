@@ -93,7 +93,7 @@ it needs.
    the estate check inside it is red on master for 12 other lanes' files
    (measured 2026-12-13, filed as
    `bugs/SUITE_estate_undeclared_test_files.md`; the formal-doc-index row of
-   the same job is red too, `bugs/SUITE_formal_doc_index_stale.md`) — your
+   the same job is red too — the stale formal doc index bug) — your
    landing must not add to either red, and fixing those 12+1 is not this
    part's work.
 6. Close the lane in the same commit: `git rm bugs/hard/QA_formal_postcheckin.md`
