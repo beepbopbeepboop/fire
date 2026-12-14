@@ -90,3 +90,77 @@ probe run through that from-tree binary reports `identical`;
 the same commit as the fix and the dangling-refs ratchet is kept
 at zero NEW citations (no file may cite this doc by path after
 deletion).
+
+## Status (2026-12-14, a20n304 round 1) — bounded fix landed; fleet build confirmation pending
+
+Branch `work/a20n304-codegen-selfhost-build-regressed`. Doc filed
+first in `799c942d9`; fix in `b4c7e0669`. Verdict this round:
+partial (refusal fixed at the generating scan, pin and neighbours
+green; the fleet gb30 confirmation was still queued behind sibling
+lanes' builds at the time of writing — see Remaining).
+
+### Cheap repro (measured, gb8 memslot, peak 0.8 GB)
+
+`fire.py --dump mojo/backend_gimple/emit_calls.py` on the pre-fix
+tree reproduces the refusal verbatim at `_lower_outer_closure_call`
+line 13455 (and a twin in `_lower_closure_call`). The same
+per-module dump at `879acb224` refuses identically (line 13447):
+the scan gap below is latent at the green baseline and the fleet
+closure's cross-module tables masked it there. A closure-lite
+vehicle (`--dump-full` of a tiny entry importing `gimple_codegen`)
+also refuses at `879acb224`, so neither cheap vehicle can isolate
+the fleet-context first-bad commit in `879acb224..HEAD`; the fleet
+build was green at `879acb224`, red at `828400795` (a20n296) and
+red on the divergent `72a82f290` base (a20n280, pre-`2e6305b70`
+line numbering), so the masking difference was lost on those
+histories without isolation to a single suspect hash
+(`2e6305b70`, `52c18ea01`, `c871023c0`, `be0babcb7` remain the
+candidate set, now moot for this locus if the fleet build below
+goes green).
+
+Instrumenting the refusal site measured the state at the
+`full_arg_pairs = arg_pairs` store: `arg_pairs` is declared
+`int64_t` (box-holding), its read temp is bind-tagged, and
+`tagged_mixed_name(gen, 'arg_pairs')` is True — but
+`tagged_mixed_name(gen, 'full_arg_pairs')` was False, and
+`mixed_scalar_locals`/`mixed_value_locals`/`boxed_param_names`
+all False for the target. The twin refusal in
+`_lower_closure_call` (`arg_pairs = _star_pairs`, `_star_pairs`
+None-beside-mixed-call) has the same shape one hop shorter.
+
+### Fix (`b4c7e0669`, `mojo/backend_gimple/emit_infra.py`)
+
+`tagged_mixed_name`'s Ident and `iter()` arms now also ask
+`tagged_mixed_name` on the copy source (a copy of a tagged-mixed
+name is a tagged binding: the source's reads are bind-tagged
+because the source keeps the box), with a `_seen` guard against
+copy cycles. This is the generating scan both refusal sites ask
+through `mixed_box_name`; no source-level workaround in
+`emit_calls.py`, and `emit_stmts.py`'s refusal is unchanged.
+
+### Verification (measured this round)
+
+- Per-module dump of `emit_calls.py`: exit 1 (refusal) before,
+  exit 0 after, 40 MB `.ci`, peak 0.9 GB (gb8 memslot).
+- Pin `test_codegen_mixed_kind_local.py`: 13/13 PASS, incl. new
+  in-process probes (copy of a tagged-mixed name, two-hop copy,
+  ordinary source unclaimed, copy cycle terminates) and a compiled
+  list-or-None copy case. Direct run and suite job
+  `codegen-mixed-kind-local` PASS.
+- Neighbours via suite: `reg-tagged-container-corpus` PASS,
+  `reg-tagged-mixed-readsites` PASS (3/3 with the pin job).
+- `python3 tools/suite.py stdlib-syntax`: PASS, exit 0 (peak
+  4.5 GB).
+
+### Remaining
+
+Fleet-form gb30 build from this tree (`tools/memslot.py --gb 30
+--minutes 60 -- tools/selfhost_probe.py build <out-dir>`, no
+nested memcap), then ladder prints 1 and one GIR probe
+`identical` through that from-tree binary; only then delete this
+doc in the confirming commit and keep the dangling-refs ratchet
+at zero NEW. If the fleet build instead stops at a different
+locus (the downstream implicit-declaration family was measured
+only behind this refusal; a `ClosureLoader` pair was also
+reported by a20n280), that locus is the next doc, not a silent
+pass.
