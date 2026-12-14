@@ -12,7 +12,7 @@ from mojo.tsolve import lower as _lower
 from mojo.tsolve import solve as _solve
 from mojo.tsolve import summarize as _summarize
 from mojo.tsolve import sty as _sty
-from mojo.tsolve.summary import FnSummary, Program, Term, func_key
+from mojo.tsolve.summary import SEP, FnSummary, Program, Term, func_key
 
 
 class Solution:
@@ -20,6 +20,35 @@ class Solution:
 
     def __init__(self, prog: Program):
         self.prog: Program = prog
+        # name -> the ONE path defining it, for an importer-side lookup whose
+        # own file is not the definer's (S4 cross-module methods): a name two
+        # files define maps to a SEP sentinel, which `path_of` answers '' for,
+        # so an ambiguous name is never attributed to either file.
+        self._path_by_name: dict = {}
+        for _k in prog.fns:
+            _ks: str = _k
+            _sep: int = _ks.find(SEP)
+            if _sep < 0:
+                continue
+            _nm: str = _ks[_sep + 1:]
+            _pp: str = _ks[:_sep]
+            _prev: str = self._path_by_name.get(_nm, '')
+            if not _prev:
+                self._path_by_name[_nm] = _pp
+            elif _prev != _pp:
+                self._path_by_name[_nm] = SEP
+
+    def path_of(self, name: str) -> str:
+        """The path of the one closure definition named `name` (`Cls.m` or a bare
+        function name), or '' when the closure defines it nowhere or in more than
+        one file. An importer resolving another module's method signature knows
+        its own file, not the definer's, so this is its only route to the
+        definer's `(path, key)` — the method twin of the free-function snapshot,
+        which names the definer's file itself (`_home_signature_ctypes`)."""
+        _p: str = self._path_by_name.get(name, '')
+        if _p == SEP:
+            return ''
+        return _p
 
     def knows(self, path: str, name: str) -> bool:
         """True when `name` in module `path` is a definition the closure has."""

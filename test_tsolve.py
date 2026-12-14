@@ -1780,6 +1780,8 @@ class AdoptParameters(unittest.TestCase):
             return self.names
         def param_ctype(self, gen, path, name, i):
             return self.answer
+        def path_of(self, name):
+            return ''
 
     class _Gen:
         def __init__(self, sol):
@@ -2033,6 +2035,209 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             keys.add(_with_flag('FIRE_TSOLVE_FIELDS', f, lambda: _with_flag(
                 'FIRE_TSOLVE_LOCALS', l, lambda: cas._tsolve_params_key())))
         self.assertEqual(len(keys), 4)
+
+
+class AdoptCrossModule(unittest.TestCase):
+    """S4/S5/S6 across a module boundary (bugs/hard/GIR_type_solver.md, Status
+    2026-12-12 items (2)/(3): the importer side of another module's METHOD was
+    not wired, and S5's fields were read by every importer's layout with only a
+    single-file corpus to see them).
+
+    Measured on a two-module Node probe before the fix: the ledger read
+    `adopted Node.sum_two#1 solver=Node *` (the definer's Pass 2b-bis table
+    adopted) while BOTH the emitted definition and its prototype stayed
+    `int64_t start` — the registration loop that fills `func_param_types`
+    called `_param_ctype` with no struct context, so `_gen_struct_method`'s
+    hardcoded-params arm read the struct-less word; and on the importer side
+    every signature pass answered at its own file, where `Node.sum_two` is not
+    defined. The fix names the class in that loop (and asks the solver for the
+    usage-inferred arm too) and lets the adoption fall back to the unique
+    defining path (`Solution.path_of`). These rows pin all three adoptions —
+    method parameter, field, and locals in both modules — on the definition,
+    the prototype and the running binary.
+    """
+
+    A_SRC = ('class Node:\n'
+             '    def __init__(self, v):\n'
+             '        self.v = v\n'
+             '        self.next = None\n'
+             '    def link(self, other):\n'
+             '        self.next = other\n'
+             '    def find_in(self, items, target):\n'
+             '        for item in items:\n'
+             '            if item == target:\n'
+             '                return item\n'
+             '        return None\n'
+             '    def sum_two(self, start):\n'
+             '        cur = start\n'
+             '        s = cur.v\n'
+             '        cur = cur.next\n'
+             '        s = s + cur.v\n'
+             '        return s\n'
+             '    def chain_total(self):\n'
+             '        s = 0\n'
+             '        cur = self.next\n'
+             '        while cur:\n'
+             '            s = s + cur.v\n'
+             '            cur = cur.next\n'
+             '        return s\n')
+    MAIN_SRC = ('import a\n'
+                'def total(n):\n'
+                '    s = 0\n'
+                '    cur = n\n'
+                '    while cur:\n'
+                '        s = s + cur.v\n'
+                '        cur = cur.next\n'
+                '    return s\n'
+                'head = a.Node(1)\n'
+                'head.link(a.Node(2))\n'
+                'print(total(head))\n'
+                'print(head.find_in([10, 20], 20))\n'
+                'print(head.next.v)\n'
+                'print(head.sum_two(head))\n'
+                'print(head.chain_total())\n')
+
+    # -- the unique-definer lookup, on a real solve -------------------------
+    def test_path_of_answers_the_defining_file_and_only_that_file(self):
+        sol = _solve({'main': self.MAIN_SRC, 'a': self.A_SRC})
+        self.assertEqual(sol.path_of('Node.sum_two'), '/t/a.py')
+        self.assertEqual(sol.path_of('Node.link'), '/t/a.py')
+        self.assertEqual(sol.path_of('total'), '/t/main.py')
+        self.assertEqual(sol.path_of('nope'), '')
+        # A second file defining the same `Node.sum_two` makes the name
+        # ambiguous: neither file may be attributed.
+        b_src = ('class Node:\n'
+                 '    def sum_two(self, start):\n'
+                 '        return start.v\n')
+        sol2 = _solve({'main': 'import a\nimport b\n', 'a': self.A_SRC, 'b': b_src})
+        self.assertEqual(sol2.path_of('Node.sum_two'), '')
+
+    # -- the adoption decision from the importer's side ---------------------
+    class _Sol:
+        def knows(self, path, name):
+            return path == '/t/a.py' and name in ('Node.sum_two', 'sum_two')
+        def param_names(self, path, name):
+            return ['self', 'start']
+        def param_ctype(self, gen, path, name, i):
+            return 'Node *' if path == '/t/a.py' else ''
+        def path_of(self, name):
+            return '/t/a.py' if name in ('Node.sum_two', 'sum_two') else ''
+
+    class _Gen:
+        def __init__(self, sol):
+            self._tsolve = sol
+            self._current_filename = '/t/main.py'   # the IMPORTER's file
+            self._current_struct_name = ''
+            self._tsolve_param_struct = 'Node'
+            self._tsolve_logged = {}
+            self._tsolve_ledger = []
+
+    class _Fn:
+        name = 'sum_two'
+        params = [('self', None), ('start', None)]
+
+    def _adopt(self, sol, flag='1', struct='Node'):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(sol)
+        gen._tsolve_param_struct = struct
+        got = _with_flag('FIRE_TSOLVE_PARAMS', flag,
+                         lambda: funcs_shared._solver_param_adoption(
+                             gen, 'start', self._Fn, 'int64_t', struct))
+        return got, gen._tsolve_ledger
+
+    def test_importer_adopts_by_the_unique_defining_path(self):
+        got, ledger = self._adopt(self._Sol())
+        self.assertEqual(got, 'Node *')
+        self.assertEqual(ledger, ['adopted Node.sum_two#1 solver=Node * measured=int64_t'])
+
+    def test_bare_name_fallback_and_flag_off_and_ambiguous(self):
+        # No struct hint: the bare name is unique in the closure, so it answers.
+        got, _ = self._adopt(self._Sol(), struct='')
+        self.assertEqual(got, 'Node *')
+        self.assertEqual(self._adopt(self._Sol(), flag='0')[0], 'int64_t')
+
+        class _Ambig(self._Sol):
+            def path_of(self, name):
+                return ''
+            def knows(self, path, name):
+                return False
+        self.assertEqual(self._adopt(_Ambig())[0], 'int64_t')
+
+    # -- generated C: definition, prototype, layout, locals -----------------
+    def _generate(self, params, fields, locals_):
+        import gimple_codegen
+        import tempfile
+
+        def run():
+            with tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, 'a.py'), 'w') as f:
+                    f.write(self.A_SRC)
+                src = os.path.join(d, 'main.py')
+                with open(src, 'w') as f:
+                    f.write(self.MAIN_SRC)
+                return gimple_codegen.compile_to_gimple_cached(
+                    self.MAIN_SRC, do_imports=True, filename=src)
+        return _with_flag('FIRE_TSOLVE_PARAMS', params,
+                          lambda: _with_flag('FIRE_TSOLVE_FIELDS', fields,
+                                             lambda: _with_flag('FIRE_TSOLVE_LOCALS', locals_, run)))
+
+    def test_flags_adopt_method_params_field_and_locals_across_modules(self):
+        off = self._generate('', '', '')
+        on = self._generate('1', '1', '1')
+        # Method parameters: definition AND prototype take the solver's pointer.
+        for pat in (r'a_Node_sum_two \(Node \* self, Node \* start\)',
+                    r'a_Node_sum_two \(Node \*, Node \*\);',
+                    r'a_Node_mojo_link \(Node \* self, Node \* other\)',
+                    r'a_Node_mojo_link \(Node \*, Node \*\);'):
+            self.assertRegex(on, pat)
+        for pat in (r'a_Node_sum_two \(Node \* self, int64_t start\)',
+                    r'a_Node_sum_two \(Node \*, int64_t\);',
+                    r'a_Node_mojo_link \(Node \* self, int64_t other\)',
+                    r'a_Node_mojo_link \(Node \*, int64_t\);'):
+            self.assertNotRegex(on, pat)
+        self.assertIn('a_Node_sum_two (Node *, int64_t);', off)
+        # The field, read by the importer's layout in the same unit.
+        self.assertIn('int64_t next;', off)
+        self.assertIn('Node * next;', on.replace('Node *next;', 'Node * next;'))
+        # A local in the definer's method and in the importer's free function.
+        self.assertRegex(on, r'Node \*\s*cur;')
+        self.assertNotRegex(off, r'Node \*\s*cur;')
+
+    def test_flagged_program_builds_and_prints_what_python_prints(self):
+        import subprocess
+        import tempfile
+        import gimple_codegen
+        from build_config import find_gcc
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'a.py'), 'w') as f:
+                f.write(self.A_SRC)
+            entry = os.path.join(d, 'main.py')
+            with open(entry, 'w') as f:
+                f.write(self.MAIN_SRC)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            self.assertEqual(expected.returncode, 0, expected.stderr[-400:])
+
+            def run():
+                return gimple_codegen.compile_to_gimple(
+                    self.MAIN_SRC, do_imports=True, filename=entry)
+            c_src = _with_flag('FIRE_TSOLVE_PARAMS', '1',
+                                lambda: _with_flag('FIRE_TSOLVE_FIELDS', '1',
+                                                   lambda: _with_flag('FIRE_TSOLVE_LOCALS', '1', run)))
+            c_file = os.path.join(d, 'case.c')
+            exe = os.path.join(d, 'case.exe')
+            with open(c_file, 'w') as f:
+                f.write(c_src)
+            runtime = os.path.join(here, 'runtime')
+            cc = subprocess.run([find_gcc(), '-fgimple', '-I' + runtime, '-o', exe,
+                                 c_file, os.path.join(runtime, 'fire_runtime.c'), '-lm'],
+                                capture_output=True, text=True)
+            self.assertEqual(cc.returncode, 0,
+                             '\n'.join(ln for ln in cc.stderr.splitlines() if ' error:' in ln)[:800])
+            got = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0)
+        self.assertEqual(got.stdout, expected.stdout)
 
 
 if __name__ == '__main__':
