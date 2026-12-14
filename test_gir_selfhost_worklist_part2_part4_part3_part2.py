@@ -1,0 +1,146 @@
+"""Pin for the self-hosted half of
+test_gir_selfhost_worklist_part2_part4_part3.py (the binary measurement
+part): the probe half must check each shape's BINARY .ci class against
+part1's EXPECTED table, not only its rc/verdict line.
+
+The hole this pins: a binary build that prints `identical` for every
+shape while taking the wrong arm (e.g. the decline `_kwp` read where the
+binder fills by pop, or pop+get AMBIG) passed the probe half silently,
+and a green run discarded the probe's per-shape lines, so the per-shape
+rc / identical|DIFFERENT / bound-vs-declined record the parent doc's
+Acceptance requires could not be read off the test at all.
+
+Exercised with a fake probe tool injected through selfhost_half's
+probe_tool parameter (harness exercise only -- the fake writes .ci
+files under <out>/probe/ and prints probe-format verdict lines; it is
+not binary evidence and no real binary is involved):
+
+- correct classes        -> no failures, per-shape class lines printed
+- one BINDER shape get-only (DECLINE bytes) -> failure naming the shape
+- one shape pop+get (AMBIG bytes)            -> failure naming the shape
+- one shape's verdict line missing           -> failure naming the shape
+- one shape DIFFERENT                        -> failure naming the shape
+
+Run:
+    python3 tools/memslot.py --gb 8 --label gir-p243p2-pin -- \\
+        python3 test_gir_selfhost_worklist_part2_part4_part3_part2.py
+"""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(HERE, filename))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_part3 = _load('t_p243_for_p2',
+               'test_gir_selfhost_worklist_part2_part4_part3.py')
+_part1 = _load('t_p243_p1_for_p2',
+               'test_gir_selfhost_worklist_part2_part4_part3_part1.py')
+
+# .ci bytes per class, carrying exactly the markers classify_ci keys on.
+CI_FOR_CLASS = {
+    'BINDER': 'mojo_dict_pop_str(a, b)\n',
+    'DECLINE': 'mojo_dict_get_str(a, b)\n',
+    'NEITHER': 'no dict fill emitted\n',
+}
+
+FAKE_PROBE = '''import os
+import sys
+
+EXPECTED = EXPECTED_JSON
+CI_FOR_CLASS = CI_JSON
+
+
+def main():
+    out_dir = os.path.abspath(sys.argv[2])
+    files = [a for a in sys.argv[3:] if a != '-v']
+    case = os.environ.get('FAKE_PROBE_CASE', 'correct')
+    work = os.path.join(out_dir, 'probe')
+    os.makedirs(work, exist_ok=True)
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0]
+        if case == 'missing' and name == 'forward_wrap':
+            continue
+        cls = EXPECTED[name]
+        if case == 'wrongclass' and name == 'spread_dict_var':
+            cls = 'DECLINE'
+        if case == 'ambig' and name == 'dict_literal_only':
+            ci = 'mojo_dict_pop_str(a, b) mojo_dict_get_str(a, b)\\n'
+        else:
+            ci = CI_FOR_CLASS[cls]
+        with open(os.path.join(work, name + '.ci'), 'w') as fh:
+            fh.write(ci)
+        verdict = 'DIFFERENT' if (case == 'different'
+                                   and name == 'forward_wrap') else 'identical'
+        print('%-28s rc=%-4d %s %s (%d diff lines)'
+              % (name, 0, 'utf8-ok', verdict, 0))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+'''
+
+
+def _run_case(case, scratch):
+    case_dir = tempfile.mkdtemp(dir=scratch)
+    out_dir = os.path.join(case_dir, 'out')
+    os.makedirs(out_dir)
+    with open(os.path.join(out_dir, 'mojo_selfhost'), 'w') as f:
+        f.write('# fake binary placeholder; the fake probe never runs it\n')
+    fake_probe = os.path.join(case_dir, 'fake_probe.py')
+    with open(fake_probe, 'w') as f:
+        f.write(FAKE_PROBE.replace('EXPECTED_JSON', json.dumps(_part1.EXPECTED))
+                          .replace('CI_JSON', json.dumps(CI_FOR_CLASS)))
+    os.environ['FAKE_PROBE_CASE'] = case
+    return _part3.selfhost_half(out_dir, case_dir, probe_tool=fake_probe)
+
+
+def main() -> int:
+    scratch = os.path.join(HERE, '.tmp')
+    os.makedirs(scratch, exist_ok=True)
+    cases = [
+        # (case, shape that must be named in a failure, or None for clean)
+        ('correct', None),
+        ('wrongclass', 'spread_dict_var'),
+        ('ambig', 'dict_literal_only'),
+        ('missing', 'forward_wrap'),
+        ('different', 'forward_wrap'),
+    ]
+    fails = []
+    with tempfile.TemporaryDirectory(dir=scratch) as d:
+        for case, named in cases:
+            got = _run_case(case, d)
+            if named is None:
+                if got:
+                    fails.append('%s: expected clean, got %s' % (case, got))
+                else:
+                    print('PASS: %s case is clean' % case)
+            elif not any(named in g for g in got):
+                fails.append('%s: expected a failure naming %s, got %s'
+                             % (case, named, got))
+            else:
+                print('PASS: %s case fails naming %s' % (case, named))
+    os.environ.pop('FAKE_PROBE_CASE', None)
+    if fails:
+        print('FAIL:')
+        for f in fails:
+            print('  ' + f)
+        return 1
+    print('PASS: self-hosted probe half checks binary .ci classes, '
+          'names missing shapes, and prints per-shape verdicts')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

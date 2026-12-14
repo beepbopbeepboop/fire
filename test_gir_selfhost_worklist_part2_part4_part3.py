@@ -34,10 +34,14 @@ Three halves, as in `test_gir_selfhost_worklist_part2_part4.py`:
 3. Self-hosted: `SELFHOST_OUT=<dir>` must hold `mojo_selfhost`. Every
    program (the six plus the decline shapes -- the doc's Acceptance is
    about shapes that decline, which the six never do) is probed and must
-   report rc=0 and `identical`. FAILS (does not skip) when unset.
+   report rc=0 and `identical`, and its binary .ci must classify (part1's
+   classify_ci) as part1's EXPECTED class. One line per shape is printed
+   so a green run is itself the per-shape rc/verdict/class record.
+   FAILS (does not skip) when unset.
 
     SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py
 """
+import importlib.util
 import os
 import re
 import subprocess
@@ -302,11 +306,36 @@ def compiler_half(scratch: str) -> list:
     return fails
 
 
-def selfhost_half(out_dir: str, scratch: str) -> list:
-    """Return a list of failure messages; empty when every shape probes clean."""
+def _part1_classification():
+    """part1's classify_ci + EXPECTED table, loaded lazily: part1 imports
+    this module for PROGRAMS/DECLINE_PROGRAMS, so a top-level import of
+    part1 here would cycle. The binary .ci classification below is part1's
+    single definition, not a second copy of the pop/get discriminator."""
+    spec = importlib.util.spec_from_file_location(
+        't_p243_p1', os.path.join(
+            HERE, 'test_gir_selfhost_worklist_part2_part4_part3_part1.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.classify_ci, mod.EXPECTED
+
+
+def selfhost_half(out_dir: str, scratch: str, probe_tool: str = None) -> list:
+    """Return a list of failure messages; empty when every shape probes clean.
+
+    Beyond rc/verdict, each shape's BINARY .ci (<out>/probe/<name>.ci,
+    written by the probe) is classified with part1's classify_ci and must
+    match part1's EXPECTED class -- a binary that prints `identical`
+    while taking the wrong arm (decline read for a binder shape, or
+    pop+get AMBIG) must fail here, not pass silently. One line per shape
+    (rc, verdict, binary class, expected class, pop/get/extend markers)
+    is printed so the green run itself is the per-shape record the
+    parent doc's Acceptance requires. probe_tool defaults to the real
+    tools/selfhost_probe.py; test_..._part3_part2.py injects a fake one.
+    """
     exe = os.path.join(out_dir, 'mojo_selfhost')
     if not os.path.isfile(exe):
         return ['no self-hosted binary at %s' % exe]
+    classify_ci, expected = _part1_classification()
     all_programs = dict(PROGRAMS)
     all_programs.update(DECLINE_PROGRAMS)
     paths = []
@@ -316,22 +345,44 @@ def selfhost_half(out_dir: str, scratch: str) -> list:
             f.write(src)
         paths.append(path)
     probe = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'selfhost_probe.py'),
+        [sys.executable,
+         probe_tool or os.path.join(HERE, 'tools', 'selfhost_probe.py'),
          'probe', out_dir] + paths,
         capture_output=True, text=True)
-    fails = []
-    seen = 0
+    verdicts = {}
     for line in probe.stdout.splitlines():
         m = re.match(r'^(\S+)\s+rc=(-?\d+)\s+\S+\s+(identical|DIFFERENT)', line)
-        if not m:
+        if m:
+            verdicts[m.group(1)] = (int(m.group(2)), m.group(3))
+    fails = []
+    for name in all_programs:
+        if name not in verdicts:
+            fails.append('%s: probe reported no verdict line' % name)
             continue
-        seen += 1
-        name, rc, verdict = m.group(1), int(m.group(2)), m.group(3)
+        rc, verdict = verdicts[name]
+        ci_path = os.path.join(out_dir, 'probe', name + '.ci')
+        if os.path.isfile(ci_path):
+            with open(ci_path, encoding='utf8', errors='replace') as f:
+                ci = f.read()
+            cls = classify_ci(ci)
+            markers = 'pop=%s get=%s ext=%s' % (
+                'mojo_dict_pop_' in ci, 'mojo_dict_get_' in ci,
+                'mojo_args_extend_word' in ci)
+        else:
+            cls = 'MISSING-CI'
+            markers = 'pop=? get=? ext=?'
+        print('%-42s rc=%d %s class=%s expected=%s %s'
+              % (name, rc, verdict, cls, expected[name], markers))
         if rc != 0 or verdict != 'identical':
             fails.append('%s: rc=%d verdict=%s' % (name, rc, verdict))
-    if seen != len(all_programs):
-        fails.append('probe reported %d of %d programs:\n%s'
-                     % (seen, len(all_programs), probe.stdout + probe.stderr))
+        if cls != expected[name]:
+            fails.append('%s: binary .ci classified %s, expected %s (%s)'
+                         % (name, cls, expected[name], markers))
+    # The real probe also refuses (rc=1) on bad UTF-8, which no verdict
+    # line above names; keep a shape-less failure for that case only.
+    if probe.returncode != 0 and not fails:
+        fails.append('probe rc=%d with no failing shape:\n%s'
+                     % (probe.returncode, probe.stdout + probe.stderr))
     return fails
 
 
@@ -367,7 +418,8 @@ def main() -> int:
             for f in fails:
                 print('  ' + f)
             return 1
-        print('PASS: self-hosted, %d shapes identical, rc=0'
+        print('PASS: self-hosted, %d shapes identical, rc=0, '
+              'binary .ci classes as expected'
               % (len(PROGRAMS) + len(DECLINE_PROGRAMS)))
     return 0
 
