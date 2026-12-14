@@ -2893,6 +2893,17 @@ class MojoFunction:
         # can branch to the coroutine-construction path without needing
         # the original FunctionDef node around at call time.
         self.is_async = is_async
+        # The `__doc__` default: CPython's attribute-less function answers
+        # None, and the compiled path answers the same from its noted-word
+        # table (`_note_func_value` in emit_exprs.py). It cannot live in
+        # `__getattr__` below: normal lookup finds this class's OWN
+        # docstring first, so `f.__doc__` would leak "Represents a
+        # function defined in Mojo code." instead. An instance-dict entry
+        # shadows the class docstring for instance reads while
+        # `MojoFunction.__doc__` (the class) keeps it, and an explicit
+        # `f.__doc__ = "..."` assignment overwrites this entry -- the
+        # same default-vs-assigned split as `__name__` below.
+        self.__dict__['__doc__'] = None
 
     def __getattr__(self, name):
         # CPython functions carry their source name as `__name__` (the
@@ -2909,7 +2920,14 @@ class MojoFunction:
         # declared name. Every other missing name keeps raising
         # AttributeError, so `getattr(f, attr, default)` probes (the
         # conditional `_pd` read in `_invoke`) are unchanged.
-        if name == '__name__':
+        # `__qualname__` answers the same source name, as the compiled
+        # path's noted-word table does (a top-level function's qualname
+        # IS its name; Mojo has no nested-scope qualname spelling to
+        # mirror -- the interpreter records only the declared name).
+        # `__doc__` is not answered here: `__getattr__` is never
+        # consulted for it (the class docstring wins normal lookup), so
+        # its None default lives in the instance dict -- see __init__.
+        if name == '__name__' or name == '__qualname__':
             return self.name
         raise AttributeError(f"'MojoFunction' object has no attribute '{name}'")
 
@@ -4044,6 +4062,22 @@ class _MojoBoundComptimeFunction:
     def __init__(self, func, comptime_bindings):
         self.func = func
         self.comptime_bindings = comptime_bindings
+        # The `__doc__` None default -- see MojoFunction.__init__ for why
+        # it lives in the instance dict and not in `__getattr__` below.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(wrapper, "__name__"/"__qualname__")`:
+        # the member spelling is answered by `_eval_member_of` from the
+        # one unwrap, this answers the plain builtin spelling. Every
+        # other missing name keeps raising, so `getattr(..., default)`
+        # probes are unchanged.
+        if name == '__name__' or name == '__qualname__':
+            _found, _value = _mojo_function_value_attr(self, name)
+            if _found:
+                return _value
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         # `f[DType](x)` curried into a callable is handed to builtins as an
@@ -4106,6 +4140,17 @@ class MojoOverloadSet:
         # a `key=`/callback argument invokes it directly, with no interpreter
         # to thread through.
         self._interp = interpreter
+        # The `__doc__` None default -- see MojoFunction.__init__.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(overloads, "__name__"/"__qualname__")`
+        # (see _MojoBoundComptimeFunction.__getattr__); the set carries
+        # its declared name directly, no unwrap needed.
+        if name == '__name__' or name == '__qualname__':
+            return self.name
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def add(self, func, required, optional, kwonly, has_var_kwargs):
         self.candidates.append((func, required, optional, kwonly, has_var_kwargs))
@@ -4339,6 +4384,18 @@ class BoundMethod:
         self.bound_func = bound_func
         self.instance = instance
         self.interpreter = interpreter
+        # The `__doc__` None default -- see MojoFunction.__init__.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(bound, "__name__"/"__qualname__")` --
+        # see _MojoBoundComptimeFunction.__getattr__.
+        if name == '__name__' or name == '__qualname__':
+            _found, _value = _mojo_function_value_attr(self, name)
+            if _found:
+                return _value
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return self._invoke_bound({}, args, kwargs)
@@ -4425,6 +4482,18 @@ class _MojoBoundComptimeReceiver:
     def __init__(self, receiver, comptime_bindings):
         self.receiver = receiver
         self.comptime_bindings = comptime_bindings
+        # The `__doc__` None default -- see MojoFunction.__init__.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(wrapper, "__name__"/"__qualname__")` --
+        # see _MojoBoundComptimeFunction.__getattr__.
+        if name == '__name__' or name == '__qualname__':
+            _found, _value = _mojo_function_value_attr(self, name)
+            if _found:
+                return _value
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return self.receiver._invoke_bound(self.comptime_bindings, args, kwargs)
@@ -4455,6 +4524,18 @@ class BoundClassMethod:
         self.bound_func = bound_func
         self.cls = cls
         self.interpreter = interpreter
+        # The `__doc__` None default -- see MojoFunction.__init__.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(bound, "__name__"/"__qualname__")` --
+        # see _MojoBoundComptimeFunction.__getattr__.
+        if name == '__name__' or name == '__qualname__':
+            _found, _value = _mojo_function_value_attr(self, name)
+            if _found:
+                return _value
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return self._invoke_bound({}, args, kwargs)
@@ -5209,6 +5290,18 @@ class _MojoCompiledKernel:
     `_MojoEnqueueFunctionAccessor`)."""
     def __init__(self, kernel):
         self.kernel = kernel
+        # The `__doc__` None default -- see MojoFunction.__init__.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(token, "__name__"/"__qualname__")` --
+        # see _MojoBoundComptimeFunction.__getattr__.
+        if name == '__name__' or name == '__qualname__':
+            _found, _value = _mojo_function_value_attr(self, name)
+            if _found:
+                return _value
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __repr__(self):
         return f"<compiled kernel {getattr(self.kernel, 'name', '?')}>"
@@ -5221,6 +5314,18 @@ class _MojoCompileFunctionCall:
     which a CPU-simulated launch has no use for."""
     def __init__(self, kernel):
         self.kernel = kernel
+        # The `__doc__` None default -- see MojoFunction.__init__.
+        self.__dict__['__doc__'] = None
+
+    def __getattr__(self, name):
+        # Python-level `getattr(call, "__name__"/"__qualname__")` --
+        # see _MojoBoundComptimeFunction.__getattr__.
+        if name == '__name__' or name == '__qualname__':
+            _found, _value = _mojo_function_value_attr(self, name)
+            if _found:
+                return _value
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'")
 
     def __call__(self, *args, **kwargs):
         return _MojoCompiledKernel(self.kernel)
@@ -5247,9 +5352,10 @@ def _mojo_function_value_name(obj):
     (the call wrapper and the token it answers, both carrying the
     `kernel` that was compiled). `_eval_member_of` uses it for the
     `f.__name__` spelling; `MojoFunction.__getattr__` answers the plain
-    case for Python-level `getattr(f, "__name__")`, and the wrapper
-    values have no `__getattr__`, so the member arm is what answers
-    for them."""
+    case for Python-level `getattr(f, "__name__")`, and each wrapper
+    value's own `__getattr__` answers the same spelling through
+    `_mojo_function_value_attr` below, so the two spellings agree on
+    every representation."""
     if isinstance(obj, (MojoFunction, MojoOverloadSet)):
         return obj.name
     if isinstance(obj, _MojoBoundComptimeFunction):
@@ -5261,6 +5367,40 @@ def _mojo_function_value_name(obj):
     if isinstance(obj, (_MojoCompiledKernel, _MojoCompileFunctionCall)):
         return _mojo_function_value_name(obj.kernel)
     return None
+
+
+def _mojo_function_value_attr(obj, attr):
+    """The `(found, default)` pair for a function value's introspection
+    attributes: `__name__` and `__qualname__` answer the unwrapped
+    source name, `__doc__` answers None -- CPython's defaults for an
+    attribute-less function, and the compiled path's noted-word
+    defaults (`_note_func_value` in emit_exprs.py: `__doc__`/`__module__`
+    None, `__name__`/`__qualname__` the noted name). `(False, None)` for
+    any other attribute or a non-function value, so callers keep their
+    refusal/default behaviour. `__doc__` needs the pair (not a bare
+    None) precisely because None IS its answer.
+
+    Consumers, one per spelling: `_eval_member_of` answers
+    `f.__qualname__`/`f.__doc__` where its `not hasattr` branch is
+    reached (the engines whose dispatch does not consult the wrapper
+    `__getattr__`s or the instance-dict `__doc__` entry); each wrapper
+    class's `__getattr__` answers Python-level
+    `getattr(wrapper, "__name__"/"__qualname__")`; and a plain
+    `MojoFunction`'s `__doc__`/`__name__`/`__qualname__` reads never
+    reach here in the CPython engine (its `__getattr__` and the
+    instance-dict entry set in `__init__` answer them first). An
+    explicit assignment is an instance-dict entry in every engine this
+    runs on, so normal lookup finds it before any of these defaults --
+    the assignment stays authoritative, exactly as for `__name__`."""
+    if attr == '__doc__':
+        if _mojo_function_value_name(obj) is not None:
+            return (True, None)
+        return (False, None)
+    if attr == '__name__' or attr == '__qualname__':
+        fn_name = _mojo_function_value_name(obj)
+        if fn_name is not None:
+            return (True, fn_name)
+    return (False, None)
 
 
 class _MojoDeviceContext:
@@ -11992,24 +12132,27 @@ class Interpreter:
                 and expr.member in _MOJO_STRING_ONLY_MEMBERS):
             return getattr(MojoString(obj), expr.member)
         if not hasattr(obj, expr.member):
-            # `f.__name__` on a function value: a MojoFunction answers
+            # `f.__name__`/`f.__qualname__`/`f.__doc__` on a function
+            # value: a MojoFunction answers `__name__`/`__qualname__`
             # through its own `__getattr__` above this check in the
-            # Python-interpreted engine, but the wrapper values
-            # (`_MojoBoundComptimeFunction`, bound methods, overload
-            # sets, compiled-kernel tokens) have no `__getattr__`, and
-            # the self-hosted engine's dispatch need not consult one
-            # either -- so the declared source name is answered here,
-            # for every representation, from the one unwrap. Sitting
-            # inside the `not hasattr` branch is what keeps an explicit
+            # Python-interpreted engine (and `__doc__` from the
+            # instance-dict entry its `__init__` seeds), but the
+            # self-hosted engine's dispatch need not consult either --
+            # so the declared defaults are answered here, for every
+            # representation, from the one unwrap. The `__doc__` arm
+            # is reached only where `hasattr` misses it; where the
+            # instance entry is visible the plain `getattr` below
+            # answers it (None, unless assigned). Sitting inside the
+            # `not hasattr` branch is what keeps an explicit
             # `f.__name__ = "..."` assignment authoritative: `setattr`
             # puts it in the instance dict, this check then finds it,
             # and the plain `getattr` below answers it -- the same
             # default-vs-assigned split the compiled path makes between
             # its noted function name and its per-word attribute table.
-            if expr.member == '__name__':
-                _fn_name = _mojo_function_value_name(obj)
-                if _fn_name is not None:
-                    return _fn_name
+            _fn_found, _fn_default = _mojo_function_value_attr(
+                obj, expr.member)
+            if _fn_found:
+                return _fn_default
             raise _tag_attribute_error(
                 AttributeError(f"{self._loc(expr)}'{type(obj).__name__}' object has no attribute '{expr.member}'"),
                 obj, expr.member, _frame_self(self))
