@@ -29,7 +29,7 @@ was DROP: land nothing, delete the LAND doc.
      2026-12-05 c-analyzer closure measurement (0 errors in
      `c_common/*`; the remaining wall is that no Python stdlib module is
      compiled into a linked binary, tracked open in
-     `bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md`). The
+     `bugs/CODEGEN_python_stdlib_closure_compilation.md`). The
      rescue doc itself reads the failure as import-closure cascade
      (200 blank-reason module-load failures from a scratch archive
      export) with generic, not scriptutil-specific, residuals — i.e. the
@@ -54,7 +54,7 @@ was wrong in a way worth re-deciding:
    `footprint_kb` in `tools/procrun.py` — `git cherry` marks both `-`);
 5. the still-open stdlib-closure wall the rescue measurement actually
    hit stays tracked by
-   `bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md`, untouched.
+   `bugs/CODEGEN_python_stdlib_closure_compilation.md`, untouched.
 
 Named for the per-bug pin family (test_suite.py's _DECLARED_BY_RULE), so
 it runs by `python3 test_regress_land_fix_rescue_compile_fail_tools_c.py`

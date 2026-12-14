@@ -38,8 +38,8 @@ waiting on: the ABI census was re-synced from the live header scan and the
 dylib export table (total 1200 -> 1221, word 584 -> 599,
 `fire_runtime.c` 1283 -> 1309 KB, seven drifted `doc/ABI.md` citations
 re-pointed), the job went green (463 passed / 0 failed, was 448/15),
-`disabled=` was dropped, and `bugs/gate-formal-doc-truth.md` was deleted in
-the same commit. That commit also deliberately left
+`disabled=` was dropped, and that filing doc was deleted in the same
+commit. That commit also deliberately left
 `MEASURED_PEAK_GB['formal-doc-truth']` at `(0.08, 'measured')` — its
 message: "--apply-peaks trusts only PASS suite runs >= 2 s, and no such
 measurement can exist until the integrator's gate runs the re-enabled job;
