@@ -123,3 +123,30 @@ or any new row the deletion created, is not done.
   and the after-diff (only the original doc's row gone, no new
   row); the `wide_expr` measurement and `suite-self-test` stay
   with their owning docs named in Goal above.
+- 2026-12-14 (lane a20n256, branch
+  `work/a20n256-land-mid-formal-x86-endtoend-m`, base `82f989d28`;
+  master at check `bc0cf6c9b`): `CONTROL-STATUS: PARTIAL` — part 2
+  landed during this round, part 1 still unlanded, so neither the
+  original doc nor this doc may be deleted yet. Part 2: lane commit
+  `e4fa19845` via land commit `70947a9e4` is now an ancestor of
+  master; master's `tools/suite.py` has no 423108/308161 claim and
+  its `formal-x86-cost-baseline` row reads 0.2 GB (617), the part-2
+  doc is deleted on master, and the original doc's SPLIT line now
+  lists only parts 1 and 3. Part 1: still red on master's
+  `formal/x86_64_endtoend_test.py` (`_step_simp` at 4339,
+  `_path_simp_defs` at 2583 and 2596); sibling branch
+  `work/a20n255-land-mid-formal-x86-endtoend-m` tip `22fc848d3` has
+  no commits ahead of master and its worktree is dirty on that file
+  and `test_formal_x86_endtoend_split_chain.py` — in flight, not
+  duplicated here. Ancestors `e9c9f0b47` / `09a274305` /
+  `4054a59d8` still hold on master. Ratchet before-capture
+  (`.tmp/ratchet-ceili6-before.txt`, memslot gb8): exit 1, 39 files
+  over baseline, original doc's row present (2 over baseline 0), no
+  row naming this stem, no `bugs/OPEN_WORK.md` row on master.
+  Exact next step: once part 1 lands on master and its doc is
+  deleted with it, re-verify both greps print nothing, rerun the
+  before-capture, then the single `git rm` commit for the original
+  doc and this doc naming `09a274305`, `e9c9f0b47`, `4054a59d8`,
+  `e4fa19845`/`70947a9e4` and the part-1 commits, and the
+  after-diff; the `wide_expr` measurement and `suite-self-test`
+  stay with their owning docs named in Goal above.
