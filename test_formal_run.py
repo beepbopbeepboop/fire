@@ -22093,6 +22093,26 @@ WAVE7_G2_CASES = [
      "def main(n: Int) -> Int:\n"
      "    return rebind\n",
      "refuse:has no home: the module-level symbol table is empty", None),
+    # A name bound ONLY by a function-local import keeps the refusal — a local
+    # import is no home on this path either — but the sentence must say so
+    # rather than claiming the function declares no local by that spelling,
+    # which `import ast, sys, os` inside a body falsifies (step-22 verdicts b
+    # row 18, `test_pin_FORMAL_declared_parameter.py`). The `extra` half of a
+    # comma import (`import ast, sys, os` records `os` in `extra`, not in
+    # `module`) is row 18's exact shape; the from-import alias is the other
+    # spelling the same reader has to answer.
+    ("refuse_a_locally_imported_name_says_the_local_import",
+     "def main() -> Int32:\n"
+     "    import ast, sys, os\n"
+     "    return os\n",
+     "refuse:has no home: the reading function binds that spelling only by a "
+     "local import (`import os`)", None),
+    ("refuse_a_from_imported_name_says_the_local_import",
+     "def main() -> Int32:\n"
+     "    from os import path as p\n"
+     "    return p\n",
+     "refuse:has no home: the reading function binds that spelling only by a "
+     "local import (`from os import path as p`)", None),
 
     # ── (4) the C-library hand-off sets, audited by PROTOTYPE ──
     # `open(const char *, int, ...)` takes a path and a flag word; it does not

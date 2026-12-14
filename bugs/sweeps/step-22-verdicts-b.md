@@ -8,7 +8,7 @@
 | 15 | test_formal_shlex.py | T | build: test_formal_shlex.py imports 2 modules this backend cannot build, and every one of them i | Was a parser bug (see Status 2026-12-13): parses now; both blockers named skipped sources (SKIP_FILES): `exec_budget`, `formal.imports`. | 96ab5174c |
 | 16 | test_formal_str_methods.py | T | build: test_formal_str_methods.py imports 'exec_budget', which is a module whose file (`exec_budget. | Was a parser bug (see Status 2026-12-13): parses now; refusal now names the skipped source (`exec_budget.py`, SKIP_FILES; round 2, see Status). | 96ab5174c |
 | 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-13 (see Status round 2). | 3484a6f6e |
-| 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: the module-level symbol table is empty | Formal path refuses the module-level name `os` read inside the Python test function (no register/slot/constant home). Still refused 2026-12-13 round 2; capture refreshed, wording drifted since round 1. | 5851f1e29 |
+| 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: the reading function binds that spelli | Still refused 2026-12-13 round 3, now honestly: `os` is bound only by the function-local `import ast, sys, os`, and the refusal names that local import instead of claiming no local `os` exists (see Status round 3). | 2201eacd9 |
 | 19 | test_regress_callable_ctype_param.py | T | build: test_regress_callable_ctype_param.py imports 'mojo.middle', which is a module whose file (`mo | `middle` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/middle/__init__.py` (round 2, see Status). | 96ab5174c |
 | 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is a | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); refusal the same in substance (re-measured round 2). | 5851f1e29 |
 | 21 | test_regress_split_coro.py | T | build: test_regress_split_coro.py imports 'mojo.backend_gimple', which is a module whose file (`mojo | `backend_gimple` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/backend_gimple/__init__.py` (round 2, see Status). | 96ab5174c |
@@ -97,4 +97,41 @@ constructs, re-measured unchanged. Rows 12–16, 19 and 21 are now honestly
 classified skipped-source refusals, but still T: they only re-enter any
 census if root test drivers are re-scoped into the sweep, which
 `e66a345f1` deliberately ended.
+
+## 2026-12-13 round 3: row 18's refused unplaced value now names the local import (partial)
+
+Branch `work/a20n190-step-22-verdicts-b`, code commit `2201eacd9` (this
+doc's update rides its own commit on the same branch). This landed a
+stranded uncommitted slice found on arrival and checkpointed first;
+rows 17+ remain, so this is a partial round, not the whole doc.
+
+Row 18's file still refuses (T unchanged), but its refusal was false:
+it claimed the reading function declared no local `os` and the
+module-level symbol table was empty, while the test function plainly
+does `import ast, sys, os` in its own body. `formal/build.py`'s
+`_why_unplaced` now checks `_local_import_spelling` — a reader over
+the function's own body only (nested `def` scopes excluded), covering
+both `import a, b as c` (via `ImportStmt.extra`) and
+`from m import x as y` (`FromImportStmt.names`) — and when such an
+import binds the name, the refusal says the name is bound only by
+that local import, which this path does not honour (the emitters
+accept and ignore a local import; it declares no register, spill
+slot or folded constant). A genuinely unplaced name keeps the
+previous storage story verbatim. Tests:
+`refuse_a_locally_imported_name_says_the_local_import` and
+`refuse_a_from_imported_name_says_the_local_import` in
+`test_formal_run.py`, plus the neighbouring
+`refuse_an_unplaced_value_keeps_the_storage_story`: the named pins
+under `tools/memslot.py --gb 8` report PASS=123 FAIL=0.
+`test_pin_FORMAL_declared_parameter.py` re-built with
+`fire.py build --formal --no-prove` on both arm64 and x86_64 refuses
+identically with the new wording (no build on either backend).
+
+What remains, unchanged in substance: row 17 (runtime repetition
+counts need dynamic frame slots on the formal path — programme-sized,
+see round 2) and rows 20/22 (standing formal refusals on
+Python-test-body constructs). Rows 12–16, 18, 19 and 21 are honestly
+classified refusals but still T, and only re-enter any census if root
+test drivers are re-scoped into the sweep, which `e66a345f1`
+deliberately ended.
 
