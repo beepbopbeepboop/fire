@@ -69,6 +69,35 @@ def main():
     for v in Paths.gen(5):
         print(v)
 ''',
+    # A function value answers its source name as `__name__`, and an
+    # explicit assignment over it (the `functools.wraps` shape) sticks.
+    # The interpreter refused the read outright (`'MojoFunction' object
+    # has no attribute '__name__'`); the compiled path already answered
+    # the noted source name, so the two engines disagreed and CPython is
+    # the one they both claim to match.
+    "function_name_attribute": '''\
+def deco(f):
+    def wrapper(x):
+        return f(x) + 1
+    wrapper.__name__ = f.__name__
+    return wrapper
+
+@deco
+def base(x):
+    return x * 2
+
+def plain(x):
+    return x + 1
+
+def main():
+    print(base.__name__)
+    print(plain.__name__)
+    print(base(10))
+    f = plain
+    f.__name__ = "renamed"
+    print(f.__name__)
+    print(getattr(plain, "__name__"))
+''',
     # An inherited classmethod rebinds `cls` to the SUBCLASS, and a
     # classmethod generator delegating with `yield from cls.<sibling>` is the
     # exact shape `Lib/importlib/resources/readers.py` needs
