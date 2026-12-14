@@ -108,3 +108,61 @@ fix, build once under a gb30 memslot (no nested memcap), then require
 to exit 0 with all 28 probe verdicts `identical` and rc=0; only then delete
 this doc in the same commit and run the dangling-refs ratchet so it gains
 zero new citations.
+
+## Status 2026-12-13 (a20n238 lane, round 3 — reference green again, single gb30 build red in the known fleet families, nothing deleted)
+
+Branch `work/a20n238-gir-selfhost-worklist-part2-pa`, base `0cb742e36`.
+No code touched this round (Status only), so no compiled-path gate
+(stdlib-syntax / test_gimple baseline) is triggered. The doc's Done-when
+still binds: no probe has recorded `identical`, so this doc is NOT deleted.
+
+Measured fresh on this tree today:
+
+- Reference/compiler halves of the named test, `SELFHOST_OUT` unset, under
+  an 8 GB memslot: `PASS: reference, 6 shapes match CPython`,
+  `PASS: compiler, 28 shapes match CPython` (the 6 `funcs/28` shapes plus
+  the 22 decline shapes), then `FAIL: SELFHOST_OUT is unset; ...` (exit 1
+  by design) — not evidence about a binary. Peak 1.0 GB.
+- pydiff vs CPython: `python3 tools/pydiff.py
+  tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` under an 8 GB
+  memslot: `1 programs: OK 1`, peak 0.2 GB, exit 0.
+- Blocker check first, per instructions: on this tree
+  `bugs/CODEGEN_selfhost_build_gcc_failures.md` latest Status is the
+  a20n221 round-2 entry (base `3a5761940`, an ancestor): locus (1) 5696
+  verified fixed upstream, remaining loci named as (1) emit_nvidia `_f8_*`
+  base-class resolution, (2) the `(void *)value` double conversion in
+  `_declared_conversion`'s callers, (3) the link-mode inline-module cpp
+  note (`__mgco_contextlib__run_word_Awaiter` not declared). No fix for
+  those loci is in this tree's base `0cb742e36`; a sibling/CAS binary is
+  not proof and was not substituted.
+
+One build attempt this round (the only one; reference was green first):
+`tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py
+build <absolute-out-dir>` (no nested memcap). Result: `build failed`,
+exit 1, peak 18.0 GB, no `mojo_selfhost` produced in the out-dir. The
+first gcc errors, verbatim (temp-dir prefixes stripped):
+
+    link_inline_module.cpp:376:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope
+    mojo/backend_gimple/emit_nvidia.py:110:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_init'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'?
+    mojo/backend_gimple/emit_nvidia.py:452:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_finish'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'?
+    mojo/backend_gimple/emit_nvidia.py:1389:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_note_param'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__compare'?
+    mojo/backend_gimple/emit_nvidia.py:1389:97: error: unexpected RHS for assignment before ';' token
+    mojo/backend_gimple/emit_nvidia.py:1456:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_target_ctype'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__param_type'?
+    mojo/backend_gimple/emit_nvidia.py:1456:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_check_store'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__elem_type'?
+    mojo/backend_gimple/emit_nvidia.py:1478:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_check_operation'; did you mean 'mojo_backend_gimple_emit_metal_MetalEmitter__f8_check_operation'?
+    myinterpreter.py:9237:1: error: invalid types in conversion to integer
+    myinterpreter.py:9288:1: error: invalid types in conversion to integer
+    myinterpreter.py:11983:1: error: invalid types in conversion to integer
+
+These are exactly the a20n221 remaining families (emit_nvidia `_f8_*`,
+myinterpreter void* conversion, link_inline cpp contextlib Awaiter — now
+at cpp line 376, was 374 in round 2); the 5696 / expected-expression
+families do not reappear. They belong to
+`CODEGEN_selfhost_build_gcc_failures`; do not re-bisect them here.
+
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its
+fix, build once under a gb30 memslot (no nested memcap), then require
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
+to exit 0 with all 28 probe verdicts `identical` and rc=0; only then delete
+this doc in the same commit and run the dangling-refs ratchet so it gains
+zero new citations.
