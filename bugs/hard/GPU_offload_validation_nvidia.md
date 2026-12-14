@@ -47,6 +47,17 @@ sanitizer+GPU backend).
 | 7 | fixed 2026-11-16, doc deleted | `compile_info` refuses unsliceable runtime-pointer kernel | `test_regress_gpu_offload_validation_modular_part7.py` |
 | 8 | fixed 2026-11-15 interp + 2026-11-16 compiled host | float8 conversion/operation refusals on both host paths | `test_regress_gpu_offload_validation_modular_part8.py` |
 
+## Status (2026-12-14, branch `work/a20n260-gpu-offload-validation-nvidia`, round 6): interpreter `enqueue_fill` + `compile_function` spellings landed
+
+Partial fix landed (this doc stays open for the items under "Remains" below):
+
+- **Interpreter (`myinterpreter.py`):** two missing `_MojoDeviceContext` members the exact-file `end_to_end_thunk_with_direct_compile.mojo` shape needs now run interpreted. `enqueue_fill(dst, value)` shares `enqueue_memset`'s serial buffer loop (the CPU-simulated fill and memset are the same write). `compile_function[kernel](...)` answers a `_MojoCompiledKernel` token wrapping the kernel (call arguments accepted and ignored — launch metadata a CPU simulation has no use for), and `enqueue_function[token](...)` unwraps it in `_MojoEnqueueFunctionAccessor`, so a launch through the compiled value runs and is argument-checked exactly like the direct launch. Before: both refused with `AttributeError: '_MojoDeviceContext' object has no attribute ...` on the exact-shaped probe; the other exact-file spellings measured already-working interpreted (`with DeviceContext() as ctx` via the existing `__enter__`/`__exit__`, and a `Pointer[Float32, MutAnyOrigin]` kernel parameter).
+- **Pins:** `test_exact_shape_interpreter_runs_the_max_surface` and `test_exact_shape_nvidia_sidecar_has_exactly_one_entry` in `test_gpu_offload_validation_nvidia_part5.py` — one exact-shaped program (with-block, fill, direct launch, compiled-value launch; kernel increments its slot) prints `0.0 / 1.0 / 2.0` interpreted, and its NVIDIA generation carries exactly one `.entry kern` and one kernel-count definition.
+- **Compiled side measured (unchanged this round):** the exact-shaped probe generates one `.entry` for nvidia (the `Pointer[...]` parameter and the `compile_function` registrar already classify correctly), and the host build still stubs the launch methods (`unavailable in compiled mode`) as every GPU probe does. The `.visible` prefix and the hash-suffixed linkage name are still absent (the emitter still writes `.entry kern`), and interpreted `f.__name__` still refuses (`MojoFunction` has no `__name__`) — both remain below.
+- **Measured:** part 5 exits 0 under `tools/memslot.py --gb 8` (6 tests, including its two builds); part 7 exits 0 ("OK: part 7 inlined-frame report"). Neighbours green under memslot gb8: part 6 (13 passed), part 3c (15 OK), part 2 (5 OK). `MEMLIMIT_GB=8 python3 tools/suite.py stdlib-syntax` exit 0 (1 passed, peak 4.4 GB).
+
+Remains (unchanged in kind; the interpreter `enqueue_fill`/`compile_function` loci are now closed): the `.visible .entry shared_kernel_<hash>` FileCheck spelling and `@__name__` linkage name on the compiled emitter; NVPTX cross-compile of exported functions; bundle-order thunk metadata routing and NVPTX emission; CUDA-device execution (no toolkit/device here).
+
 ## Status (2026-12-14, branch `work/a20n248-gpu-offload-validation-nvidia`, round 5): interpreter `dealloc(ThinAllocation(...))` freeing spelling landed
 
 Partial fix landed (this doc stays open for the items under "Remains" below):
