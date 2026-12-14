@@ -329,3 +329,29 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   on word-0 (proven-int parameter locus), `_py_warnings`' scalar-stubbed
   `_wm.*` internal calls (module-handle typing locus), and the
   `conflict_handler=''` locus on its own doc. Done-when unchanged.
+- 2026-12-14 (lane a20n386-land-codegen-stdlib-dylib-typi, round 7, branch
+  `work/a20n386-land-codegen-stdlib-dylib-typi`): PARTIAL — locus (1) of
+  the round-6 remainder landed; the doc stays open. Commit `39df662ee`.
+  An unannotated parameter with an integer-literal default that its body
+  validates with `isinstance(p, int)` (`_py_warnings.simplefilter`'s
+  `lineno=0`) is now a tagged-word parameter
+  (`param_default_int_tested_names`): integer arguments and the omitted
+  default pad arrive as kind-'v' boxes (the pad arm in
+  `_box_param_call_args` kind-boxes by `_param_kind_names` membership,
+  the one arm that did not), cross-TU rows are recorded at import
+  registration and re-applied after the recording pass's reset, and the
+  body's value reads unbox — so `warnings.simplefilter('ignore')` from a
+  linked client passes the definer's own validation while an explicit
+  wrong-kind `lineno` still raises its `TypeError` (no static answer:
+  the kind travels in the value). Pins `test_p15_*` (extended: both
+  call spellings kind-box the pad; explicit `lineno=0`/`'x'`/`-3`
+  verdicts) and `test_p16_int_default_isinstance_param_is_kind_boxed`
+  (general shape, CPython-verified output). Verification (memslot gb8):
+  `stdlib-syntax` exit 0; `test_gimple.py` 501/0 unchanged; driver
+  forced rebuild 0 skips (baseline-compared); header scan 101/1
+  identical on base (pre-existing census drift, no headers changed).
+  Remaining, in order: `_py_warnings`' scalar-stubbed `_wm.*` internal
+  calls (module-handle typing locus; `len(w.filters)` still reads 0),
+  and the `conflict_handler=''` locus on its own doc. Done-when
+  unchanged: full run-side p13, then delete this doc and the LAND doc
+  together with the ratchet.
