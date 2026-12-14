@@ -47,6 +47,16 @@ sanitizer+GPU backend).
 | 7 | fixed 2026-11-16, doc deleted | `compile_info` refuses unsliceable runtime-pointer kernel | `test_regress_gpu_offload_validation_modular_part7.py` |
 | 8 | fixed 2026-11-15 interp + 2026-11-16 compiled host | float8 conversion/operation refusals on both host paths | `test_regress_gpu_offload_validation_modular_part8.py` |
 
+## Status (2026-12-14, branch `work/a20n248-gpu-offload-validation-nvidia`, round 5): interpreter `dealloc(ThinAllocation(...))` freeing spelling landed
+
+Partial fix landed (this doc stays open for the items under "Remains" below):
+
+- **Interpreter (`myinterpreter.py`):** the freeing half of round 4's token now runs interpreted. `eval_CallExpr` intercepts the exact compiled shape of `_lower_dealloc_thin_allocation` (`mojo/backend_gimple/emit_calls.py`) -- bare `dealloc`, one positional argument, no call kwargs; the argument a `.unsafe_with_layout(...)` call whose own arguments are never evaluated (the compiled arm ignores them too, and evaluating a `Layout[...]` argument would lose it); its object a bare-name `ThinAllocation` call with no positional args and exactly one `unsafe_owned_ptr` keyword -- gated off for any `dealloc` binding in scope (a user `def dealloc`, a local, a parameter keep the generic dispatch), like the round-4 `alloc` arm. Only the pointer expression is evaluated; freeing is `_MojoPointer.free()`, a no-op here (Python's GC owns the buffer), the same answer the interpreter already gives `p.free()`. A matched shape whose `unsafe_owned_ptr` is not a pointer refuses with `TypeError` (the interpreter analogue of the compiled arm's non-pointer refusal); the positional `ThinAllocation(p)` spelling is not intercepted and falls through to the `dealloc` NameError, no guessed shape.
+- **Pins:** `test_interpreter_dealloc_thin_allocation_spelling` in `test_gpu_offload_validation_nvidia_part7.py` -- over a typed-`alloc` leak (sum 42, then continuation after the free), over an `UnsafePointer[Int].alloc` block with no layout argument, the user-`def dealloc` shadow control (generic dispatch refuses on the inner `ThinAllocation` name, never a silent free), the positional-spelling refusal, and the non-pointer `TypeError`.
+- **Measured:** before, `fire.py run` on the alloc+dealloc probe refused at the callee (`use of unknown declaration 'dealloc'`, exit 1); after, it prints the block sum and continues past the free (exit 0). The part 7 file exits 0 under `tools/memslot.py --gb 8`, including its compiled half. Neighbours green under memslot gb8: part 6 (13 passed), part 3c (15 OK), part 2 (5 OK), `test_argv_list_pop.py` OK, `test_formal_sys.py` PASS=13, and `test_node_allocation_api_is_lowered` OK. `MEMLIMIT_GB=8 python3 tools/suite.py stdlib-syntax` exit 0 (1 passed, peak 4.3 GB).
+
+Remains (unchanged in kind; the interpreter `dealloc(ThinAllocation(...))` locus is now closed): `end_to_end_thunk_with_direct_compile.mojo` exact-file MAX surface; NVPTX cross-compile of exported functions; bundle-order thunk metadata routing and NVPTX emission; CUDA-device execution (no toolkit/device here).
+
 ## Status (2026-12-13, branch `work/a20n244-gpu-offload-validation-nvidia`, round 4): interpreter typed-`alloc` binding landed; exact file now reaches its deliberate OOB write interpreted
 
 Partial fix landed (this doc stays open for the items under "Remains" below):

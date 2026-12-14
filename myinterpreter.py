@@ -11640,6 +11640,62 @@ class Interpreter:
             count = 1
         return _MojoThinAllocation([self._alloc_zero_fill(elem_node)] * count)
 
+    def _try_builtin_dealloc_thin_allocation_call(self, expr):
+        """`dealloc(ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(...))`
+        with NO binding of `dealloc` in any enclosing scope: free the block
+        `p` points at. Returns True when the call was handled (the caller
+        answers None, as `free()` does), False -- the generic dispatch
+        runs -- for every other shape.
+
+        The shape is exactly the compiled backend's
+        `_lower_dealloc_thin_allocation` (mojo/backend_gimple/emit_calls.py),
+        the other half of `_lower_alloc_single_leak`: a bare `dealloc`
+        callee, one positional argument, no call kwargs; that argument a
+        `.unsafe_with_layout(...)` call (its own args are never evaluated
+        here, the compiled arm ignores them too -- evaluating a
+        `Layout[...]` argument would lose it or NameError on the type
+        name the interpreter erases); its object a bare-name
+        `ThinAllocation` call with no positional args and exactly one
+        `unsafe_owned_ptr` keyword. A bound `dealloc` (the user's own
+        function, a local, a parameter) keeps the generic dispatch, like
+        the bare-`argv()` and typed-`alloc` arms. Freeing is
+        `_MojoPointer.free()` -- a no-op here, Python's GC owns the
+        buffer, the same answer the interpreter already gives `p.free()`.
+        A non-pointer `unsafe_owned_ptr` value refuses with TypeError
+        once the shape has matched (the compiled arm's refusal to lower
+        a non-pointer is the same refusal, as the typed-`alloc` count
+        TypeError above)."""
+        func_node = expr.func
+        if not (isinstance(func_node, N.IdentExpr)
+                and func_node.name == 'dealloc'):
+            return False
+        if self.scope.has('dealloc'):
+            return False
+        if len(getattr(expr, 'args', None) or []) != 1:
+            return False
+        if getattr(expr, 'kwargs', None):
+            return False
+        wl = expr.args[0]
+        if not (isinstance(wl, N.CallExpr)
+                and isinstance(wl.func, N.MemberExpr)
+                and wl.func.member == 'unsafe_with_layout'
+                and isinstance(wl.func.obj, N.CallExpr)):
+            return False
+        ta = wl.func.obj
+        kw = list(getattr(ta, 'kwargs', None) or [])
+        if not (isinstance(ta.func, N.IdentExpr)
+                and ta.func.name == 'ThinAllocation' and not ta.args
+                and len(kw) == 1 and kw[0][0] == 'unsafe_owned_ptr'):
+            return False
+        ptr = self.eval_expr(kw[0][1])
+        if not isinstance(ptr, _MojoPointer):
+            raise TypeError(
+                f"{self._loc(expr)}dealloc(ThinAllocation(...)) "
+                f"unsafe_owned_ptr must be a pointer, "
+                f"got {type(ptr).__name__}")
+        ptr.free()
+        return True
+
     def eval_CallExpr(self, expr):
         """Evaluate function call."""
         func_node = expr.func
@@ -11677,6 +11733,14 @@ class Interpreter:
         _alloc_token = self._eval_builtin_alloc_call(expr)
         if _alloc_token is not None:
             return _alloc_token
+        # The freeing half of that spelling, likewise with no `dealloc`
+        # binding in scope: `dealloc(ThinAllocation(unsafe_owned_ptr=p)
+        # .unsafe_with_layout(...))` frees `p` (see
+        # `_try_builtin_dealloc_thin_allocation_call`). Evaluating the
+        # inner calls would NameError on both names, so the shape is
+        # read from the AST and only the pointer is evaluated.
+        if self._try_builtin_dealloc_thin_allocation_call(expr):
+            return None
         func = self.eval_expr(expr.func)
         # Call-site unpacking: `g(*args)` / `g(**opts)`. fire_compiler.py's
         # LPAREN arg-list parser lets `_parse_unary` wrap a starred argument
