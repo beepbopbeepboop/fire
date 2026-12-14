@@ -18,6 +18,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p8_overload
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p9_generic
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p10_typing
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13a_lock
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -839,6 +840,71 @@ def test_p13a_module_object_handle_shares_live_cells_in_mojo():
                            stderr=subprocess.STDOUT, text=True, timeout=600)
         assert r.returncode == 0, 'modprobe run failed:\n' + r.stdout
         assert r.stdout.strip().splitlines() == ['41', '99', '99'], r.stdout
+
+
+# part 13a (first slice of the `_typing_Literal` bug's p13 load chain,
+# bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md): the
+# `_py_warnings` module-scope needs that do not depend on the module-object
+# registry -- `_thread.RLock()`/`Lock()` (and `threading.Lock()`) lower to
+# `mojo_lock_new`, `_contextvars.ContextVar(name)` to `mojo_contextvar_new`,
+# and `sys.flags.<flag>` to the constant 0. Measured on master before this
+# slice: the first two fell to `mojo_module_not_compiled` raises and the
+# third to a bare-marker `AttributeError: flags` dispatch, all at load.
+# The method calls are pinned too (the dyn-word split's handle arm): a
+# lock/contextvar word is a plain int64 whose first word is a magic, so
+# `lock.locked()`/`cv.get()` took the container arm's scalar echo and
+# answered the receiver/0 while `with lock:` (dispatch lowering) worked.
+# Still open for p13: the module-object registry (`sys.modules[name]`
+# handles) and `_py_warnings`'s dylib membership + Lib-relaxed rule.
+def test_p13a_lock_contextvar_sysflags_lowering():
+    src = (
+        "import _contextvars\n"
+        "import _thread\n"
+        "import sys\n"
+        "import threading\n"
+        "\n"
+        "_lock = _thread.RLock()\n"
+        "_tlock = threading.Lock()\n"
+        "_use_context = sys.flags.context_aware_warnings\n"
+        "_warnings_context = _contextvars.ContextVar('warnings_context')\n"
+        "\n"
+        "def main():\n"
+        "    print(_use_context)\n"
+        "    print(_lock.locked())\n"
+        "    _lock.acquire()\n"
+        "    _lock.release()\n"
+        "    with _lock:\n"
+        "        print(41 + 1)\n"
+        "    _tok = _warnings_context.set(7)\n"
+        "    print(_warnings_context.get())\n"
+        "    _warnings_context.reset(_tok)\n"
+        "    print(_warnings_context.get())\n"
+    )
+    path = os.path.join(HERE, '_p13a_probe.py')
+    c = b.compile_module_to_c(src, path, '_p13a_probe', linkable=False)
+    assert 'mojo_lock_new ()' in c, (
+        '_thread.RLock()/threading.Lock() did not lower to mojo_lock_new:\n'
+        + '\n'.join(l for l in c.splitlines() if 'lock' in l.lower())[:2000])
+    assert 'mojo_contextvar_new' in c, (
+        '_contextvars.ContextVar() did not lower to mojo_contextvar_new')
+    assert 'sys.flags.context_aware_warnings' in c, (
+        'sys.flags.context_aware_warnings did not lower to its constant:\n'
+        + '\n'.join(l for l in c.splitlines() if 'flags' in l)[:2000])
+    assert 'mojo_module_not_compiled' not in c, (
+        'a lock/contextvar construction still raises module-not-compiled:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'not_compiled' in l)[:2000])
+    # The direct method calls decide the receiver kind at run time (the
+    # dyn-word split's handle arm), not the scalar echo: the handle
+    # registries are consulted and the call goes through the dispatch
+    # bound-method path (`"locked"` is the getattr name string).
+    assert 'mojo_is_lock' in c, (
+        'no mojo_is_lock handle test for lock method calls:\n'
+        + '\n'.join(l for l in c.splitlines() if 'is_lock' in l)[:2000])
+    assert 'mojo_is_contextvar' in c, (
+        'no mojo_is_contextvar handle test for ContextVar method calls')
+    assert '"locked"' in c and '_mojo_dispatch_getattr' in c, (
+        'lock.locked() does not dispatch through _mojo_dispatch_getattr')
 
 
 if __name__ == '__main__':
