@@ -411,3 +411,134 @@ Exact remaining items, in order:
 Blockers/caveats: no completed self-host build or probe exists yet for this
 branch (item 1-2 unverified); memslot queue contention is the practical
 blocker, not code. Do not weaken the Done-when assertions to pass.
+
+## Status (2026-12-13, a20n90-gir-selfhost-worklist-part4-pa resume) — planning round, build admission blocked
+
+Verdict: planning (outcome 3). No code changed this round. The PARKED
+enablers are on master and this round re-verified the reference/model
+halves on the resumed HEAD, but no self-host binary built from this tree
+exists, so NO per-shape probe verdict is claimed. The doc is NOT deleted.
+
+### State on this HEAD (measured)
+
+- Unpark move: `b2497c0c0` (`git mv` bugs/xhard -> bugs/hard, alone).
+  Base HEAD before the move: `3f3aefbd2`. Claim
+  `a20n90-gir-selfhost-worklist-part4-pa`, branch
+  `work/a20n90-gir-selfhost-worklist-part4-pa`.
+- `7477c2c07` (bool-name `_bool_valued` text keying + part-3 model test)
+  and `06829d369` (`_SELFHOST_SIGS` jit arity 6->7 + `test_gimple.py`
+  guard pin) are both ancestors of HEAD (`git merge-base
+  --is-ancestor` verified this round). Do not re-land either.
+- Current arm locations (supersede the PARKED estimates):
+  `_list_literal_slot_kind` `mojo/backend_gimple/emit_exprs.py:13067`
+  (`'n'` arm first at `:13068`, bool arm via `is_python_bool_expr` at
+  `:13084`, fallthrough `slot_kind_byte(et)` at `:13086`);
+  `_literal_slot_kinds` at `emit_exprs.py:13392`;
+  `is_none_literal_expr` `mojo/middle/exprtypes.py:1013`;
+  `is_python_bool_expr` `exprtypes.py:1026` (bare `BoolLiteral` arm at
+  `:1078`); `_record_bool_valued` `mojo/backend_gimple/emit_stmts.py:523`;
+  `_SELFHOST_SIGS` at `gimple_codegen.py:554`, jit row at `:672`
+  (7 params, `_Bool` return).
+
+### Reference / model halves re-verified this round (on resumed HEAD)
+
+    python3 test_gir_selfhost_worklist_part4_part3_part2.py
+    PASS mixed-none-bool ['ipnb'] / nested-none ['n'] / bool-pair ['bb'] / int-control ['ii']
+    python3 test_gir_selfhost_worklist_part4_part3_part3.py
+    PASS: _bool_valued keys by name text on both sides (compiled-path model flips; reference path unchanged)
+    python3 test_gir_selfhost_worklist_part4_part3_part1.py
+    PASS: is_none_literal_expr is one definition, consumers agree, truth table holds
+    python3 test_rowless_list_repr.py
+    PASS rowless_list_repr
+    python3 test_ptr_registry.py --group kinds_table
+    Results: 4 passed, 0 failed
+
+Two PARKED "pre-existing" failures no longer reproduce on this HEAD and
+should not be carried forward as blockers: part-1's two identity
+assertions (part-1 test now passes outright, above) and the
+`kinds_table` `sizeof(MojoList) == 40` tripwire (now 4/4 PASS, above).
+Re-derive from the runs above, not from the PARKED caveats.
+
+Sig-guard arity half re-verified directly (the subjects/table mapping
+`test_gimple.py:13930-14011` resolves off the real function objects):
+35 subjects, 0 uncovered rows, 0 arity mismatches; jit row 7 params =
+`inspect.signature(fire.jit_compile_and_execute)` 7. The return-type
+half of that guard (needs generated C via a full `test_gimple.py` run)
+was NOT re-run this round and is not claimed.
+
+Done-when test without a binary, by its own design:
+
+    python3 test_gir_selfhost_worklist_part4_part3.py   (SELFHOST_OUT unset)
+    FAIL: SELFHOST_OUT is unset...   (exit 1)
+
+`test_mixed_kind_name_representation.py` did not complete this round:
+under load averages 18-22 a case binary sat at ~48 s (its per-case
+timeout is 60 s), the same documented load-timeout mode as the PARKED
+round. This lane's own wrapper tree (bash/timeout/python/case-exe,
+each pid identified by `ps` before SIGTERM) was killed and verified
+gone; the test is recorded as NOT RUN to completion here, neither
+pass nor fail, and should be re-run when the machine is quieter.
+
+### Build admission (measured queue; no probe verdict exists)
+
+- A gb30 `--minutes 240` build from THIS tree was enqueued under
+  `tools/memslot.py` (label `a20n90-gir-selfhost-worklist-part4-pa`,
+  ticket 2994, absolute out dir under this worktree's `build/`).
+  At enqueue the ledger showed 10 tickets ahead in strict FIFO —
+  head ticket 2506 (gb30, already waiting ~4.3 h), three gb24 tickets
+  of a running gate suite, the queued gb30 sibling builds (#2967,
+  #2971), and smaller queued jobs — with system used 106.6 GB rising
+  to 117.7 GB against the 120 GB system cap and 0 GB of the 96 GB
+  budget reserved, so no gb30 job could admit (admission needs
+  system used at or below ~90 GB).
+- The queued wrapper (memslot pid 920 under its bash wrapper 917,
+  identified by `ps` tree walk) was killed by exact pid (SIGTERM);
+  ticket 2994 is gone from the ledger and no `mojo_selfhost` binary
+  was produced in the out dir. Queued sibling builds are not proof
+  for this tree (the self-host fingerprint folds in the build source
+  dir, so a sibling binary is a different key) and were not used. No CAS
+  shortcut exists for a fresh worktree path.
+
+### Exact integrator steps (next round, in order)
+
+1. `python3 tools/memslot.py status` until the FIFO head clears
+   (system used at or below ~90 GB, gb30 tickets ahead gone). Do not
+   jump the queue or raise the cap.
+2. Build from this tree with an ABSOLUTE out_dir:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label <label> -- python3 tools/selfhost_probe.py build <abs-dir>`
+3. Probe `tools/pydiff_corpus/strings/19_repr_containers.py` and read
+   the `mojo_list_set_kinds` rows in its `.ci`; also probe the single
+   shapes `[None]` -> `n`, `[True]` -> `b`, `x = True; [x]` -> `b`,
+   `[1, "two", None, True]` -> `ipnb` (nested `[None]` -> `n` is in
+   the corpus file). Record the four strings per shape here.
+4. `SELFHOST_OUT=<abs-dir> python3 test_gir_selfhost_worklist_part4_part3.py`
+   must pass in the fixing commit.
+5. Branches after the reading (unchanged decision table, current lines):
+   - all shapes correct: no code change; delete this doc (from
+     `bugs/hard/`) in the same commit and run
+     `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW.
+   - `[x]` = `i` only: the `_bool_valued` lookup reaches a different
+     set object on the compiled path than `_record_bool_valued`
+     writes (`exprtypes.py:1080/1128` vs `emit_stmts.py:523`).
+   - `[True]` = `i`: the bare `BoolLiteral` arm (`exprtypes.py:1078`)
+     is the failing detection.
+   - `[None]` = `i`: the `'n'` arm (`emit_exprs.py:13068` ->
+     `exprtypes.py:1013`) answered False compiled-only.
+   - singles correct, composite wrong: slot order in
+     `_literal_slot_kinds` (`emit_exprs.py:13392`).
+   Do not touch `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE` unless
+   the runtime row alone cannot carry a shape.
+6. Verification owed for any code change: part-1/part-2/part-3-model
+   tests + `test_rowless_list_repr.py` + `test_ptr_registry.py
+   --group kinds_table` + `test_mixed_kind_name_representation.py`
+   (above) + full `test_gimple.py` sig guard +
+   `python3 tools/suite.py stdlib` exit 0 (`MEMLIMIT_GB=8` rerun ok).
+   No gate/bootstrap/native/full check by the lane.
+
+This round's own stdlib run (no code changed here; this discharges the
+PARKED item-4 stdlib debt owed after `06829d369` on this HEAD):
+
+    MEMLIMIT_GB=8 python3 tools/suite.py stdlib
+    exit 0 — 1 passed (stdlib-syntax, 105.6 s, peak 4.4 GB),
+    1 disabled (stdlib-dylib, on its own gate doc, not run)
+
