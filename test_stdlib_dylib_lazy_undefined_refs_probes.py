@@ -18,6 +18,8 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p8_overload
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p9_generic
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p10_typing
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p11_colorize
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p12_sys
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13a_lock
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13_warnings
 A bare run executes every open probe and is red until they all land.
@@ -677,6 +679,190 @@ def test_p10_typing_literal_subscript_emits_no_undefined_funcptr():
         'the dc-construct registration for Argparse is missing:\n'
         + '\n'.join(l for l in c.splitlines()
                      if 'dc_construct' in l)[:2000])
+
+
+# part 11 (the stdlib-dylib `_typing_Literal` bug's remainder, adapted to
+# master's mechanism): removing the dyld abort exposed `_colorize`'s
+# dataclasses: `@dataclass` sets `__dataclass_fields__` (a dict of the
+# class's fields) on the class, but the compiled path never synthesized
+# it, so `Theme.no_colors()` -> `Argparse.no_colors()` reading
+# `cls.__dataclass_fields__` raised `AttributeError:
+# __dataclass_fields__` inside `_colorize`'s top level -- every
+# dylib-linked binary still died at load, one defect deeper. All three
+# read paths must now answer a dict of the DATACLASS fields (CPython
+# membership: declared by the dataclass or a dataclass base, init=False
+# included; a plain base's annotated slots such as ThemeSection's
+# `_name_to_value` are NOT dataclass fields):
+#   * class reads (`Argparse.__dataclass_fields__` and an untyped
+#     `cls` word) through the classattr reader arm;
+#   * instance reads through an untyped word through
+#     `_mojo_getattr_<S>`;
+#   * typed instance reads (`self.__dataclass_fields__` in
+#     ThemeSection.__post_init__), which lower to the struct slot
+#     `_colorize` inherits from the plain base, through `_init_<S>`
+#     seeding that slot with the shared dict.
+# Clearing the AttributeError unmasked the very next step in the same
+# `no_colors` bodies: `return cls(**color_state)`, a call on the bare
+# class tag word, which the fnptr/dyn call helpers jumped to as if it
+# were a function pointer (PC = Argparse's tag).
+#
+# Adaptation (a20n376, against the landed branch pin): master's
+# mechanism supersedes the branch's spellings, so this pin asserts
+# master's shapes instead of `_construct_<S>` /
+# `mojo_register_struct_construct` /
+# `__mojo_register_struct_constructs__<mod>` and the absence of the
+# instance slot arm. On master each decorated struct registers
+# `_mojo_dc_construct_<S>` (which calls `_alloc_<S>` -> `_init_<S>`, so
+# the inherited slot is seeded and its presence bit set) through a
+# per-struct `__attribute__((constructor))` registration function
+# (`mojo_register_dc_construct`), and `_mojo_getattr_<S>` keeps a
+# presence-guarded slot arm FIRST, then the unconditional builder arm
+# answering reads on instances that never went through `_init`. The
+# p10 pin above already covers the builder dict, the `_init` seeding
+# and the loose registration; this pin adds the instance-dispatch
+# builder arm, the dc-construct body's fieldwise stores and its
+# exclusion of the plain-base slot, the load-time constructor
+# registration, and a plain dataclass with no inherited slot.
+# Values are the field-name strings -- the same representation
+# `dataclasses.fields()` answers in this backend (see emit_methods).
+def test_p11_colorize_dataclass_fields_answer_on_all_read_paths():
+    import sysconfig
+    path = os.path.join(sysconfig.get_path('stdlib'), '_colorize.py')
+    if not os.path.exists(path):
+        return  # host Lib without _colorize: nothing to pin here
+    src = open(path).read()
+    c = b.compile_module_to_c(src, path, '_colorize', linkable=False)
+    # The classattr reader arm (named-class and class-word reads).
+    assert '!strcmp(name, "__dataclass_fields__")' in c, (
+        '_colorize C has no __dataclass_fields__ classattr-reader arm')
+    assert 'mojo_dict_set_str(_cd, "usage", "usage")' in c, (
+        'the __dataclass_fields__ dict does not carry Argparse.usage')
+    assert 'mojo_dict_set_str(_cd, "_name_to_value"' not in c, (
+        '__dataclass_fields__ wrongly includes _name_to_value, a plain '
+        '(non-dataclass) base slot CPython does not count as a field')
+    # The instance dispatch answer. LiveProfiler stands in for Argparse
+    # here: in a per-module compile the reflection helpers are
+    # needed-only, and LiveProfiler (built at top level as
+    # `LiveProfilerLight`) is the section that gets one -- Argparse
+    # instances are built only through Theme's default_factory, so this
+    # TU emits no `_mojo_getattr_Argparse` at all (pre-existing gating).
+    # Master's arm order: the presence-guarded slot arm (seeded by
+    # `_init_<S>`) answers first; the unconditional builder arm answers
+    # an instance that never went through `_init`, so neither arm alone
+    # is sufficient -- pin both spellings.
+    _get_at = c.find('static int64_t _mojo_getattr_LiveProfiler (')
+    assert _get_at > 0, 'no _mojo_getattr_LiveProfiler in generated C'
+    _get_body = c[_get_at:c.find('\nstatic void _mojo_setattr_LiveProfiler', _get_at)]
+    assert ('if (strcmp(attr, "__dataclass_fields__") == 0) '
+            'return (int64_t)(intptr_t)_mojo_dataclass_fields_LiveProfiler();'
+            in _get_body), (
+        '_mojo_getattr_LiveProfiler has no unconditional '
+        '__dataclass_fields__ builder arm for an instance not built '
+        'via _init/_alloc:\n' + _get_body[:2000])
+    _slot_lines = [l for l in _get_body.splitlines()
+                   if 'return (int64_t)obj->__dataclass_fields__;' in l]
+    assert _slot_lines and '__mojo_present' in _slot_lines[0], (
+        '_mojo_getattr_LiveProfiler lost its presence-guarded slot arm '
+        '(the typed/_init-seeded read path):\n' + _get_body[:2000])
+    # The typed instance answer: _init_<S> seeds the inherited slot.
+    # (Also pinned by p10; restated as this part's third read path.)
+    _init_at = c.find('static void _init_Argparse (')
+    assert _init_at > 0, 'no _init_Argparse in generated C'
+    _init_body = c[_init_at:c.find('\n}\n', _init_at)]
+    assert '_p->__dataclass_fields__ = ' in _init_body, _init_body[:2000]
+    # The dynamic-construction answer: `_mojo_dc_construct_<S>`
+    # allocates through `_alloc_<S>` (hence `_init_<S>`, which seeds
+    # the slot above) and fieldwise-assigns from the keyword dict /
+    # positional list. It is registered by tag from a per-struct
+    # load-time constructor (`_mojo_reg_dc_construct_<S>`), which runs
+    # before main regardless of toplevel-ctor order -- master's
+    # replacement for the branch's explicit toplevel registration.
+    _con_at = c.find('_mojo_dc_construct_Argparse (MojoList *_args, MojoDict *_kw)')
+    assert _con_at > 0, 'no _mojo_dc_construct_Argparse in generated C'
+    _con_body = c[_con_at:c.find('\n}\n', _con_at)]
+    assert '_alloc_Argparse ()' in _con_body, (
+        '_mojo_dc_construct_Argparse does not allocate via '
+        '_alloc_Argparse (the _init-seeded path):\n' + _con_body[:2000])
+    assert 'mojo_dict_contains(_kw, "usage")' in _con_body, _con_body[:2000]
+    assert '_p->usage = (char *)(intptr_t)mojo_dict_get_int(_kw, "usage")' in _con_body, (
+        _con_body[:2000])
+    assert '_p->_name_to_value' not in _con_body, (
+        '_mojo_dc_construct_Argparse assigns the plain-base slot '
+        'CPython\'s dataclass __init__ never takes:\n' + _con_body[:2000])
+    assert re.search(
+        r'_mojo_reg_dc_construct_Argparse \(void\) \{ '
+        r'mojo_register_dc_construct \(\(int64_t\)\d+, '
+        r'\(void \*\)_mojo_dc_construct_Argparse\); \}', c), (
+        'no load-time dc-construct registration for Argparse:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'dc_construct_Argparse' in l)[:2000])
+    # A plain dataclass (no inherited slot at all) answers through the
+    # same synthesized arms.
+    import tempfile
+    _src = ('from dataclasses import dataclass\n'
+            '\n'
+            '@dataclass(frozen=True)\n'
+            'class P11:\n'
+            '    x: int = 1\n'
+            '    y: str = "a"\n'
+            '\n'
+            'def probe11() -> int:\n'
+            '    return len(P11.__dataclass_fields__)\n')
+    with tempfile.TemporaryDirectory(prefix='p11_dcfields_') as wd:
+        _path = os.path.join(wd, 'probe11.py')
+        open(_path, 'w').write(_src)
+        _c2 = b.compile_module_to_c(_src, _path, 'probe11', linkable=False)
+    assert '!strcmp(name, "__dataclass_fields__")' in _c2, (
+        'plain-dataclass C has no __dataclass_fields__ reader arm')
+    assert 'mojo_dict_set_str(_cd, "x", "x")' in _c2, (
+        'plain-dataclass __dataclass_fields__ lacks field x:\n'
+        + '\n'.join(l for l in _c2.splitlines()
+                    if '__dataclass_fields__' in l)[:2000])
+    assert 'mojo_dict_set_str(_dcf, "x", "x")' in _c2, (
+        'plain-dataclass fields builder lacks field x:\n'
+        + '\n'.join(l for l in _c2.splitlines()
+                    if '_mojo_dataclass_fields_P11' in l)[:2000])
+    assert '_mojo_dataclass_fields_P11' in _c2, (
+        'plain-dataclass C has no fields builder for P11')
+    assert '_mojo_dc_construct_P11' in _c2, (
+        'plain-dataclass C has no dc-construct builder for P11')
+
+
+# part 12 (the stdlib-dylib `_typing_Literal` bug's next masked defect,
+# adapted to master's mechanism): the stdlib `warnings` TU does
+# `_processoptions(sys.warnoptions)` at top level. `sys.warnoptions`
+# had no lowering arm, so the read fell to the generic dispatch on the
+# bare `sys` module marker and aborted at load with `AttributeError:
+# warnoptions`. A compiled binary consumes no `-W` flags, so the value
+# is the empty list (the `sys.path` stub's precedent).
+#
+# Adaptation (a20n376, against the landed branch pin): the branch
+# asserted the caller lowers to `mojo_list_new` directly. Master
+# instead lowers the arm to the runtime entry point
+# `mojo_sys_warnoptions()` (a cached empty list in fire_runtime.c, the
+# `mojo_sys_modules()` precedent), so the caller C names that symbol
+# and never emits the `"warnoptions"` dispatch string. (The branch's
+# `mojo_list_new` assertion also passes on master incidentally -- the
+# string appears in an unrelated dispatch stub -- which is exactly why
+# this pin names the real lowering instead.)
+def test_p12_sys_warnoptions_lowers_to_empty_list_not_dispatch():
+    src = ('import sys\n'
+           '\n'
+           'def probe12() -> Int:\n'
+           '    return len(sys.warnoptions)\n')
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p12_warnopt_') as wd:
+        path = os.path.join(wd, 'probe12.py')
+        open(path, 'w').write(src)
+        c = b.compile_module_to_c(src, path, 'probe12', linkable=False)
+    assert '"warnoptions"' not in c, (
+        'sys.warnoptions still reads through the dynamic getattr dispatch '
+        '(the "warnoptions" name string is emitted):\n'
+        + '\n'.join(l for l in c.splitlines() if 'warnoptions' in l)[:2000])
+    assert 'mojo_sys_warnoptions ()' in c, (
+        'sys.warnoptions did not lower to the mojo_sys_warnoptions() '
+        'runtime arm:\n'
+        + '\n'.join(l for l in c.splitlines() if 'warnoptions' in l)[:2000])
 
 
 # part 9 (fixed by build_stdlib_dylib._generic_instance_requests): a generic
