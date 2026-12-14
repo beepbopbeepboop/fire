@@ -574,12 +574,12 @@ class _Summarizer:
         for mod in self.order:
             self._resolve_wildcards(mod)
         for cs0 in self.class_list:
-            # Typed locals: `cs.fields` on the untyped list element is a dynamic
+            # Typed locals: `cs.field_vars` on the untyped list element is a dynamic
             # getattr word, and the `for` over it read a dict as a list
             # (`mojo_list_get_int` on a MojoDict: the self-hosted compiler
             # crashed on the first program that defines a class).
             cs: ClassSummary = cs0
-            fields: dict[str, int] = cs.fields
+            fields: dict[str, int] = cs.field_vars
             for name in fields:
                 self.prog.field_index.setdefault(name, []).append(fields[name])
 
@@ -677,14 +677,14 @@ class _Summarizer:
                 var = self.prog.new_var(f.name)
                 if f.type_ann:
                     self.prog.pin_ann(var, f.type_ann, self._names_for(mod))
-                cs.fields[f.name] = var
+                cs.field_vars[f.name] = var
         for m in node.methods:
             if isinstance(m, N.FunctionDef):
                 names: list = []
                 _self_field_targets(m.body, names)
                 for fname in names:
-                    if fname not in cs.fields:
-                        cs.fields[fname] = self.prog.new_var(fname)
+                    if fname not in cs.field_vars:
+                        cs.field_vars[fname] = self.prog.new_var(fname)
         for m in node.methods:
             if isinstance(m, N.FunctionDef):
                 key = func_key(mod.path, name + '.' + m.name)
@@ -694,7 +694,7 @@ class _Summarizer:
                 else:
                     fs.key = key
                     self.prog.fns[key] = fs
-                cs.methods[m.name] = fs
+                cs.method_fns[m.name] = fs
                 self.pending.append((fs, m, mod, cs))
 
     def _new_fn(self, path: str, name: str, cls: str, node, key: str, names: dict) -> FnSummary:
@@ -711,7 +711,7 @@ class _Summarizer:
             pname = node.params[i][0]
             ptype = node.params[i][1]
             var = self.prog.new_var(pname)
-            fs.params.append(var)
+            fs.param_vars.append(var)
             fs.param_names.append(pname)
             declared = True
             if pname.startswith('*'):
@@ -812,7 +812,7 @@ class _Summarizer:
         for i in range(len(node.params)):
             pname = node.params[i][0]
             bare = pname.lstrip('*')
-            scope.locals[bare] = _Binding('var', '', fs.params[i], '', '')
+            scope.locals[bare] = _Binding('var', '', fs.param_vars[i], '', '')
         self._predeclare(scope, node.body)
         for pname in node.param_defaults:
             dexpr = node.param_defaults[pname]
@@ -821,7 +821,7 @@ class _Summarizer:
             dterm = self._term(scope, dexpr)
             idx = _param_slot(fs, pname)
             if idx >= 0:
-                self._flow(dterm, fs.params[idx])
+                self._flow(dterm, fs.param_vars[idx])
         self._block(scope, node.body)
         self._run_deferred(scope)
         if not _terminates(node.body):
@@ -1697,8 +1697,8 @@ class _Summarizer:
         cs: ClassSummary = self.prog.classes[cname]
         if not cs.unique:
             return const_term(sty.DYN)
-        if '__init__' in cs.methods:
-            init: FnSummary = cs.methods['__init__']
+        if '__init__' in cs.method_fns:
+            init: FnSummary = cs.method_fns['__init__']
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
         return const_term(sty.struct_of(cname))
 

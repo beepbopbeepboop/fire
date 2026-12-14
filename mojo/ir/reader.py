@@ -327,8 +327,8 @@ class Reader:
         self.skip_attrs()
         return ty, name
 
-    def params(self, sig: Sig) -> list[str]:
-        """At `(`.  Fills sig.params / variadic; returns parameter names."""
+    def read_params(self, sig: Sig) -> list[str]:
+        """At `(`.  Fills sig.param_types / variadic; returns parameter names."""
         names: list[str] = []
         self.expect('(')
         if self.eat(')'):
@@ -350,7 +350,7 @@ class Reader:
             if self.peek() == '(':          # `T name(params)`: a function parameter
                 self.skip_balanced('(', ')')
                 ty = FNP
-            sig.params.append(ty)
+            sig.param_types.append(ty)
             names.append(name)
             if not self.eat(','):
                 break
@@ -469,7 +469,7 @@ class Reader:
     def function(self, name: str, ret: Type, tagged: bool) -> None:
         sig = Sig(name, ret)
         sig.origin = self.mod.path if not self.header_mode else 'header'
-        names = self.params(sig)
+        names = self.read_params(sig)
         self.skip_attrs()
         old = self.mod.sigs.get(name)
         # Two DIFFERENT checked prototypes for one symbol in the same .ci is a clash the
@@ -477,7 +477,7 @@ class Reader:
         if (old is not None and not self.header_mode and not old.unchecked
                 and not sig.unchecked and not old.origin == 'header'
                 and (old.ret.name != sig.ret.name
-                     or [t.name for t in old.params] != [t.name for t in sig.params])):
+                     or [t.name for t in old.param_types] != [t.name for t in sig.param_types])):
             self.mod.conflicts.append((name, self.plines[self.i], old, sig))
         # a real prototype beats `f(...)`; the .ci's own beats a header's
         if old is None or old.unchecked or not sig.unchecked:
@@ -492,7 +492,7 @@ class Reader:
         k = 0
         while k < len(names):
             if names[k]:
-                fn.locals[names[k]] = sig.params[k]
+                fn.locals[names[k]] = sig.param_types[k]
             k += 1
         if self.header_mode:
             self.skip_balanced('{', '}')

@@ -69,7 +69,7 @@ class FnSummary:
         self.path: str = path      # abspath of the defining module
         self.name: str = name      # the bare name ('f' or 'm')
         self.cls: str = cls        # the class of a method, else ''
-        self.params: list = []     # TVar per parameter (`self` included)
+        self.param_vars: list = []     # TVar per parameter (`self` included)
         self.param_names: list = []
         self.param_declared: list = []   # bool per parameter: its type is stated (an annotation, `*args`, `cls`), so the solver claims nothing for it (S4)
         self.local_vars: dict = {}       # name -> TVar of every local the body binds, `self`/params excluded (S6)
@@ -125,8 +125,8 @@ class ClassSummary:
         self.name: str = name
         self.path: str = path
         self.bases: list = bases        # base class names, as written
-        self.fields: dict[str, int] = {}          # field name -> TVar (typed: an untyped dict stores/reads BOXED ints, and the compiled solver then indexed `vars` with a box)
-        self.methods: dict = {}         # method name -> FnSummary
+        self.field_vars: dict[str, int] = {}          # field name -> TVar (typed: an untyped dict stores/reads BOXED ints, and the compiled solver then indexed `vars` with a box)
+        self.method_fns: dict = {}         # method name -> FnSummary
         self.unique: bool = True        # False: another class of this name exists
 
 
@@ -221,7 +221,7 @@ class Program:
         # `cs0.fields` is a dynamic getattr that misses, and an untyped `.get()` miss on
         # `self.classes` is a truthy None box, so bases are looked up by membership.
         cs: ClassSummary = cs0
-        fields: dict[str, int] = cs.fields
+        fields: dict[str, int] = cs.field_vars
         if name in fields:
             return fields[name]
         if depth > 16:
@@ -241,7 +241,7 @@ class Program:
         BEFORE `find_method_in`: an untyped None is erased word 0 in the self-hosted binary,
         so `find_method_in(...) is not None` cannot be trusted there."""
         cs: ClassSummary = cs0
-        methods: dict = cs.methods
+        methods: dict = cs.method_fns
         if name in methods:
             return True
         if depth > 16:
@@ -259,7 +259,7 @@ class Program:
         """The FnSummary of method `name` on class `cs0` or a base. Only call when
         `has_method_in` is true."""
         cs: ClassSummary = cs0
-        methods: dict = cs.methods
+        methods: dict = cs.method_fns
         if name in methods:
             return methods[name]
         bases: list = cs.bases
@@ -297,9 +297,9 @@ class Program:
             else:
                 idx = _param_index(fs, nm)
             var = -1
-            if idx >= 0 and idx < len(fs.params):
+            if idx >= 0 and idx < len(fs.param_vars):
                 if not fs.param_names[idx].startswith('*'):
-                    var = fs.params[idx]
+                    var = fs.param_vars[idx]
             out.append(var)
         return out
 

@@ -286,7 +286,7 @@ class Origins(unittest.TestCase):
                'def use(t: Tok):\n    return t.put(1)\n')
         sol = _solve({'main': src})
         put = sol.prog.fns['/t/main.py\x1fTok.put']
-        into_v = [fl for fl in sol.prog.flows if fl.dst == put.params[1]]
+        into_v = [fl for fl in sol.prog.flows if fl.dst == put.param_vars[1]]
         self.assertTrue(into_v)
         self.assertIn('/t/main.py:6', [fl.origin for fl in into_v])
 

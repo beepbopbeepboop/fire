@@ -58,7 +58,7 @@ def render() -> str:
         sig = mod.sigs[name]
         if sig.unchecked:
             continue
-        row = [sig.ret.name] + [p.name for p in sig.params]
+        row = [sig.ret.name] + [p.name for p in sig.param_types]
         if sig.variadic:
             row.append('...')
         lines.append('    %r: [%s],\n' % (name, ', '.join(repr(x) for x in row)))

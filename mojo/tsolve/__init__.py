@@ -144,7 +144,7 @@ class Solution:
         fs = self.prog.fns.get(func_key(path, name))
         if fs is None:
             return -1
-        return len(fs.params)
+        return len(fs.param_vars)
 
     def param_names(self, path: str, name: str) -> list:
         """The parameter names of `name` in module `path` ([] when it is not defined)."""
@@ -160,7 +160,7 @@ class Solution:
         fs = self.prog.fns.get(func_key(path, name))
         if fs is None or not fs.decidable:
             return False
-        if i < 0 or i >= len(fs.params):
+        if i < 0 or i >= len(fs.param_vars):
             return False
         return not fs.param_declared[i]
 
@@ -170,7 +170,7 @@ class Solution:
         if not self.param_claimable(path, name, i):
             return None
         fs = self.prog.fns[func_key(path, name)]
-        t = self.prog.vars[fs.params[i]]
+        t = self.prog.vars[fs.param_vars[i]]
         if _sty._kind_of(t) == 'bot':
             return None
         return t
@@ -217,7 +217,7 @@ class Solution:
             return []
         cs = self.prog.classes[cls]
         out = []
-        for f in cs.fields:
+        for f in cs.field_vars:
             out.append(f)
         return out
 

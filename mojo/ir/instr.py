@@ -360,7 +360,7 @@ class Sig:
     def __init__(self, name: str, ret: Type):
         self.name: str = name
         self.ret: Type = ret
-        self.params: list[Type] = []
+        self.param_types: list[Type] = []
         self.variadic: bool = False
         self.unchecked: bool = False    # `f(...)`: nothing is known
         self.origin: str = ''
