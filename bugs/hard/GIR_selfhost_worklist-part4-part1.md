@@ -223,3 +223,92 @@ resume state. Existing content above is unchanged.
 5. Blockers/caveats: memslot queue time under sibling load (hours); no other
    blockers known. The known-broken sibling binary noted above must not be
    used to judge this bug.
+
+## Status (2026-12-13, resume lane a20n79 — planning round, build admission blocked)
+
+Branch `work/a20n79-gir-selfhost-worklist-part4-pa`. Doc moved
+`bugs/xhard/` -> `bugs/hard/` in `47884ac7e`. **No compiler source changed
+this round and no self-hosted verdict was observed** (no binary built from
+this tree was admitted — see the queue facts below). Nothing here claims
+`identical` or `DIFFERENT` for the self-hosted probe.
+
+Established this round (measured fresh on the resumed tree):
+
+- Pins 3/3 PASS: `test_helper_sets_row_and_both_word_marks`,
+  `test_list_side_writers_use_the_helper`,
+  `test_comprehension_append_uses_the_helper` (`--pins`).
+- Neighbours PASS: `test_gimple_list_repr_precedence.py`,
+  `test_rowless_list_repr.py`, and `test_ptr_registry.py --group
+  kinds_table` (4 passed, 0 failed).
+- Full Done-when form without `SELFHOST_OUT`: pins PASS, then
+  `test_selfhost_probe_identical` FAILs with "SELFHOST_OUT is unset"
+  (exit 1) — the designed fails-not-skips behaviour, not a probe verdict.
+- Reference shape re-confirmed: `fire.py --dump-full` on
+  `tools/pydiff_corpus/strings/17_str_repr_bool_none.py` emits exactly
+  1x `mojo_repr_list_kinds (` and 0x `_mojo_repr_list` (generated `.ci`
+  removed after the check; tree otherwise clean).
+- Scope re-confirmed by tree-wide search: the only `_RuntimeKinded`
+  writers left are the helper itself (`emit_infra.py:9553`, inside
+  `mark_runtime_kinded_container`) and three open-coded sites in
+  `emit_exprs.py` (13902/13913/13930) inside `_lower_tuple_literal`
+  (13776-14037) — part 2, out of scope here. `_lower_list_literal` and
+  `_append_container_word_element` have no open-coded writers left.
+- Parked item 2 (`fire.py` async-runtime link) needs no port:
+  `c9b381b26` is an ancestor of the resumed HEAD, and the landed form
+  (`9cca6c7ca`, measured there as "selfhost_probe build now links") is
+  the current `fire.py:1530` condition — link when
+  `'fire_async_runtime.h' in c_code or sibling_cpp_objs`, hoisted after
+  the sibling-object loop. (The `c9b381b26` variant also tested
+  `cpp_code`; the landed form does not. Only revisit if a fresh build
+  actually dies on undefined `mojo_dyn_async_*` — do not re-port
+  speculatively.)
+
+Queue facts (ticket 2908, mine; killed by exact pid after a `ps` tree
+walk, verified removed from the ledger):
+
+- Launched the gb30 build (`memslot --gb 30 --minutes 240`, absolute out
+  dir, log redirected outside the tree). Memslot line at enqueue:
+  "13 ahead in line; system used 115.4 GB (cap 120.0): waiting".
+- At +4 min: 6 ahead, system used 112.8 GB. At +9 min: 3 ahead (a 30 GB
+  ticket queued ~223 min, then two 24 GB tickets), system used 105.2 GB.
+  At +14 min (kill): still 3 ahead, system used 106.3 GB avail 21.7 GB.
+- Why it cannot admit in this slice: admission is strict-FIFO head-only
+  plus the 120 GB system cap, so a 30 GB ticket needs system used
+  <= 90 GB; measured used never dropped below 105.2 GB, the 30 GB head
+  itself remained cap-blocked the whole window, and gb30 cannot sneak
+  (sneak max is 8 GB). The build child never spawned; the out dir stayed
+  empty. Killed memslot pid 17349 and its bash wrapper pid 17344 (the
+  whole identified tree; no build child existed), confirmed both gone
+  and the label absent from the ledger.
+
+Exact integrator steps remaining (in order):
+
+1. Build from this branch when the queue admits, with the log outside
+   the tree so a harness-shell death cannot lose it:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label <lane> --
+   python3 tools/selfhost_probe.py build <absolute-out-dir>`.
+   Expect possibly hours of queue under sibling load; generation alone
+   measured ~20 min admitted (PARKED section) plus a long gcc TU —
+   45 min is too short, 240 is the number.
+2. Run the Done-when test against that binary (sibling binaries are not
+   proof): `SELFHOST_OUT=<absolute-out-dir> python3
+   test_gir_selfhost_worklist_part4_part1.py`. Expect pins PASS, probe
+   verdict `identical` for `17_str_repr_bool_none`, and
+   `mojo_repr_list_kinds (` in the probe `.ci`.
+3. If it passes, this bug is fully fixed: DELETE this doc from
+   `bugs/hard/` in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` zero-NEW (citers seen
+   2026-12-13: `bugs/hard/GIR_selfhost_worklist-part4.md:1` SPLIT line,
+   `bugs/hard/GIR_selfhost_worklist-part4-part2.md:61`,
+   `bugs/hard/GIR_selfhost_worklist-part4-part5.md:8,57`). No
+   `OPEN_WORK` regen.
+4. If the probe is DIFFERENT specifically on repr routing for
+   `str([True, None, False])`, fix only the tag writers named in
+   Acceptance above; do not add a second repr dispatch beside
+   `_list_repr_fn` and do not touch the tuple sites (part 2).
+5. Stdlib: this round touched no compiled-path code, so no stdlib run
+   was owed or made. If step 4 (or a build-blocker fix in `fire.py` /
+   the compiled path) touches code, run `python3 tools/suite.py stdlib`
+   exit 0 in the worktree before calling it done (the PARKED section's
+   item 4 applies to such a change, not to the already-landed
+   `c9b381b26`/`9cca6c7ca` ancestors).
