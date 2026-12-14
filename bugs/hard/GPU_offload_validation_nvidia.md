@@ -47,6 +47,10 @@ sanitizer+GPU backend).
 | 7 | fixed 2026-11-16, doc deleted | `compile_info` refuses unsliceable runtime-pointer kernel | `test_regress_gpu_offload_validation_modular_part7.py` |
 | 8 | fixed 2026-11-15 interp + 2026-11-16 compiled host | float8 conversion/operation refusals on both host paths | `test_regress_gpu_offload_validation_modular_part8.py` |
 
+## Status (2026-12-14, branch `work/a20n355-gpu-offload-validation-nvidia`, wrap-up): round-12 slice committed green; doc family moves to `bugs/x86/`
+
+Owner scope change 2026-12-14: the opencode-a20 wave now works only `bugs/focus/`; this GPU/CUDA doc family moved to `bugs/x86/` for the owner's x86 lanes (reorg commit `1863d6031`, applied at parent landing). No new probes or rounds from this lane. The round-12 slice below was already committed green before the wrap-up (code `acbaa6e7f`, Status `67b5f62fd`, tests as recorded there) and nothing was mid-flight at wrap-up. Parent lands the commit and moves the doc.
+
 ## Status (2026-12-14, branch `work/a20n355-gpu-offload-validation-nvidia`, round 12): `--gpu-target nvidia` BUILD path routes `compile_info` kernels and `@export`ed functions to PTX
 
 Partial fix landed (this doc stays open for the items under "Remains" below):
