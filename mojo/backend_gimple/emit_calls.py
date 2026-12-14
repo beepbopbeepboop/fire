@@ -444,6 +444,14 @@ def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw,
         _val = gen._call_expr('int64_t', 'mojo_dict_pop_tagged',
                               [('MojoDict *', dvar), ('char *', _key),
                                ('int64_t', _dcv)])
+        # The pop already answers a TAGGED word (the stored value boxed
+        # by kind, or the already-boxed fallback on a miss): mark it, so
+        # a downstream boxing pass (`_box_param_call_args`'s omitted arm,
+        # `_emit_call`'s unboxer) knows the box is already in place
+        # instead of boxing the box pointer again -- a nonzero pointer
+        # read back as `True`, so `verbose=False` under a `**` spread
+        # printed True (params/30).
+        gen._word_mark_tagged(_val)
         return ('int64_t', _val)
     if gimple_ctypes.TypeLattice.is_cstr(pct):
         _dcv = dv_pair[1]
@@ -21755,6 +21763,43 @@ def _free_subscripted_fresh_list(gen, recv, ot: str, ov: str) -> None:
     ginf.free_fresh_read_operand(gen, recv, ot, ov)
 
 
+def _ls_list_arm(gen, node: gimple_ctypes.SubscriptExpr, iv: str, ot: str, ov: str) -> tuple[str, str]:
+    """The list-receiver arm of _lower_subscript: element read, fresh slice/call receiver release, and tuple-slot carry.
+
+    One arm of `_lower_subscript`, which tests the condition and calls this."""
+    # `xs[a:b][i]`: the receiver is the slice temp `_lower_slice` just
+    # built (`mojo_list_slice` always mallocs a new list), and nothing
+    # else can name it. The element read is the last use, so the slice
+    # is freed right after `_ls_list` has read it. Only the slice's own
+    # slot buffer is released (`mojo_list_destroy`): an element is a
+    # word copied out of that buffer (an int, a `char *` the list owns,
+    # a heap pointer), so it outlives the free and is never freed here.
+    # The parser hands the slice over as `node.obj` itself (a
+    # `SliceExpr`), not as a `SubscriptExpr` wrapping one.
+    _elem = None
+    if isinstance(node.obj, gimple_ctypes.SliceExpr):
+        gen._fresh_vals.add(ov)
+        _elem = _ls_list(gen, node, iv, ov)
+        _free_subscripted_fresh_list(gen, node.obj, ot, ov)
+    # `make()[i]` (part 11): a call result the callee provably returns
+    # fresh is in `_fresh_vals` (`note_fresh_result` at the call), and
+    # nothing else names it. Only a call whose callee is fresh-returning
+    # is registered, so the free is gated by that, never by the shape.
+    elif isinstance(node.obj, gimple_ctypes.CallExpr):
+        _elem = _ls_list(gen, node, iv, ov)
+        _free_subscripted_fresh_list(gen, node.obj, ot, ov)
+    else:
+        _elem = _ls_list(gen, node, iv, ov)
+    # A list of tuples (`rows[i]` below): carry the elements' per-slot
+    # types onto the result temp so the NESTED subscript (`rows[i][1]`)
+    # types by the tuple's own slots instead of the list's joined
+    # element type (see `_elem_tuple_slots` in gimple_codegen.py).
+    _ets = (getattr(gen, '_elem_tuple_slots', None) or {}).get(_as_str(ov))
+    if _ets and _elem is not None:
+        gen._tuple_slot_types[_as_str(_elem[1])] = list(_ets)
+    return _elem
+
+
 def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # Keyword-parametrized slice, e.g. `x[byte=:-1]` (slice by byte offset).
     # The parser stashes the real SliceExpr in node.attrs (obj=None, since
@@ -22024,37 +22069,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         return 'int64_t', gen._rt_call('int64_t', 'mojo_bytes_get_checked', [bp, idx64])
 
     if gimple_ctypes.TypeLattice.is_list(ot):
-        # `xs[a:b][i]`: the receiver is the slice temp `_lower_slice` just
-        # built (`mojo_list_slice` always mallocs a new list), and nothing
-        # else can name it. The element read is the last use, so the slice
-        # is freed right after `_ls_list` has read it. Only the slice's own
-        # slot buffer is released (`mojo_list_destroy`): an element is a
-        # word copied out of that buffer (an int, a `char *` the list owns,
-        # a heap pointer), so it outlives the free and is never freed here.
-        # The parser hands the slice over as `node.obj` itself (a
-        # `SliceExpr`), not as a `SubscriptExpr` wrapping one.
-        _elem = None
-        if isinstance(node.obj, gimple_ctypes.SliceExpr):
-            gen._fresh_vals.add(ov)
-            _elem = _ls_list(gen, node, iv, ov)
-            _free_subscripted_fresh_list(gen, node.obj, ot, ov)
-        # `make()[i]` (part 11): a call result the callee provably returns
-        # fresh is in `_fresh_vals` (`note_fresh_result` at the call), and
-        # nothing else names it. Only a call whose callee is fresh-returning
-        # is registered, so the free is gated by that, never by the shape.
-        elif isinstance(node.obj, gimple_ctypes.CallExpr):
-            _elem = _ls_list(gen, node, iv, ov)
-            _free_subscripted_fresh_list(gen, node.obj, ot, ov)
-        else:
-            _elem = _ls_list(gen, node, iv, ov)
-        # A list of tuples (`rows[i]` below): carry the elements' per-slot
-        # types onto the result temp so the NESTED subscript (`rows[i][1]`)
-        # types by the tuple's own slots instead of the list's joined
-        # element type (see `_elem_tuple_slots` in gimple_codegen.py).
-        _ets = (getattr(gen, '_elem_tuple_slots', None) or {}).get(_as_str(ov))
-        if _ets and _elem is not None:
-            gen._tuple_slot_types[_as_str(_elem[1])] = list(_ets)
-        return _elem
+        return _ls_list_arm(gen, node, iv, ot, ov)
 
     if gimple_ctypes.TypeLattice.is_str(ot):
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")

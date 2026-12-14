@@ -96,7 +96,8 @@ def cursor_for(gen, cname):
     # stores.
     if cname not in _all:
         return None
-    return _as_dict(_all.get(cname))
+    _rec = _all.get(cname)
+    return _as_dict(_rec)
 
 
 def slot_ctype(elem):

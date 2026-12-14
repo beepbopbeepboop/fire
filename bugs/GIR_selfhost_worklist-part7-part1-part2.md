@@ -168,7 +168,7 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   (`_t2 = self->gen`).
   Remaining unchanged in substance: a gcc-green self-hosted build at a base
   containing `ed65308ad`/`f8d065fa4` is still owed fleet-wide
-  (`bugs/CODEGEN_selfhost_build_gcc_failures.md`, locus (1b) first); then
+  ((the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b), locus (1b) first); then
   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
   expecting `43_kwargs_statement_default_view identical`, and on green delete
   this doc and the test's `UNREGISTERED` entry in the same commit and run the

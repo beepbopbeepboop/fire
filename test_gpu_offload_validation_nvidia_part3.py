@@ -100,7 +100,7 @@ class NvidiaTargetAcceleratorTest(unittest.TestCase):
                   "--emit", "asm", str(self.kern), "-o", str(out)],
                  "p3-emit-asm")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(".entry kern", r.stdout)
+        self.assertRegex(r.stdout, r"\.visible \.entry shared_kernel_[0-9a-f]{8}\(")
         self.assertIn(".target sm_", r.stdout)
         # Parsed, not run: the program's own output never appears, and no
         # host binary is written.

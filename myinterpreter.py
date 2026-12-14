@@ -2894,6 +2894,25 @@ class MojoFunction:
         # the original FunctionDef node around at call time.
         self.is_async = is_async
 
+    def __getattr__(self, name):
+        # CPython functions carry their source name as `__name__` (the
+        # compiled path answers the same default from its `mojo_func_note`
+        # table -- see `_note_func_value` in
+        # mojo/backend_gimple/emit_exprs.py), and kernel code reads it
+        # (`kern.__name__` in the GPU offload cases). `MojoClass` answers
+        # the same way in its `__getattr__`; a MojoFunction had no
+        # `__getattr__` at all, so the read refused with "'MojoFunction'
+        # object has no attribute '__name__'" and Python-level
+        # `getattr(f, "__name__")` missed too. An explicit
+        # `f.__name__ = "..."` assignment lands in the instance dict, which
+        # normal lookup finds first, so this arm only ever answers the
+        # declared name. Every other missing name keeps raising
+        # AttributeError, so `getattr(f, attr, default)` probes (the
+        # conditional `_pd` read in `_invoke`) are unchanged.
+        if name == '__name__':
+            return self.name
+        raise AttributeError(f"'MojoFunction' object has no attribute '{name}'")
+
     def __call__(self, *args, **kwargs):
         # The interpreter used to be a REQUIRED first positional argument, so
         # every caller had to know about it: `Interpreter.invoke` threads it
@@ -5214,6 +5233,34 @@ class _MojoCompileFunctionAccessor:
         # with more than one (the `_MojoEnqueueFunctionAccessor` rule).
         kernel = item[0] if isinstance(item, tuple) else item
         return _MojoCompileFunctionCall(kernel)
+
+
+def _mojo_function_value_name(obj):
+    """The source name a function VALUE answers for `__name__`, or None.
+
+    One unwrap for every representation the interpreter hands a Mojo
+    program as a callable value: a plain `MojoFunction` and an overload
+    set (both carry `name`), a comptime-bound function (`f[T]`, whose
+    `func` is the declared function), a bound method/classmethod (whose
+    `bound_func` may itself be an overload set), a comptime-bound
+    receiver (`obj.m[T]`), and the `compile_function[kernel]()` pair
+    (the call wrapper and the token it answers, both carrying the
+    `kernel` that was compiled). `_eval_member_of` uses it for the
+    `f.__name__` spelling; `MojoFunction.__getattr__` answers the plain
+    case for Python-level `getattr(f, "__name__")`, and the wrapper
+    values have no `__getattr__`, so the member arm is what answers
+    for them."""
+    if isinstance(obj, (MojoFunction, MojoOverloadSet)):
+        return obj.name
+    if isinstance(obj, _MojoBoundComptimeFunction):
+        return _mojo_function_value_name(obj.func)
+    if isinstance(obj, (BoundMethod, BoundClassMethod)):
+        return _mojo_function_value_name(obj.bound_func)
+    if isinstance(obj, _MojoBoundComptimeReceiver):
+        return _mojo_function_value_name(obj.receiver)
+    if isinstance(obj, (_MojoCompiledKernel, _MojoCompileFunctionCall)):
+        return _mojo_function_value_name(obj.kernel)
+    return None
 
 
 class _MojoDeviceContext:
@@ -11945,6 +11992,24 @@ class Interpreter:
                 and expr.member in _MOJO_STRING_ONLY_MEMBERS):
             return getattr(MojoString(obj), expr.member)
         if not hasattr(obj, expr.member):
+            # `f.__name__` on a function value: a MojoFunction answers
+            # through its own `__getattr__` above this check in the
+            # Python-interpreted engine, but the wrapper values
+            # (`_MojoBoundComptimeFunction`, bound methods, overload
+            # sets, compiled-kernel tokens) have no `__getattr__`, and
+            # the self-hosted engine's dispatch need not consult one
+            # either -- so the declared source name is answered here,
+            # for every representation, from the one unwrap. Sitting
+            # inside the `not hasattr` branch is what keeps an explicit
+            # `f.__name__ = "..."` assignment authoritative: `setattr`
+            # puts it in the instance dict, this check then finds it,
+            # and the plain `getattr` below answers it -- the same
+            # default-vs-assigned split the compiled path makes between
+            # its noted function name and its per-word attribute table.
+            if expr.member == '__name__':
+                _fn_name = _mojo_function_value_name(obj)
+                if _fn_name is not None:
+                    return _fn_name
             raise _tag_attribute_error(
                 AttributeError(f"{self._loc(expr)}'{type(obj).__name__}' object has no attribute '{expr.member}'"),
                 obj, expr.member, _frame_self(self))

@@ -106,6 +106,44 @@ CASES = [
      "    print(\"v:\", d[\"a\"], \"w:\", d[\"b\"], \"n:\", len(d[\"c\"]))\n"
      "    return 0\n",
      "v: 10 w: text n: 3\n"),
+    # …and the WRITE side of the same gate, which the per-key reader cannot
+    # see: an EMPTY literal states no value kind, so `d[k] = "big"` followed
+    # by `print(d[k])` used to refuse with "cannot tell whether
+    # SubscriptExpr is a string or a number" — false about a word whose only
+    # writer in the function is that one store. The store-kind reader claims
+    # the kind only on unanimity over every pair and every store, with the
+    # escape retractions in `_dict_store_evidence`; the disagreeing-stores
+    # shape stays refused in `REFUSALS`. The integer row is the
+    # `test_char_star_local_regress.py` shape (a large int key, rebound to a
+    # string before the read) with the read key the one that was stored, so
+    # CPython answers instead of raising KeyError.
+    ("a_dict_subscript_of_a_stored_string_prints_as_a_string",
+     "def main(n):\n"
+     "    var d = {}\n"
+     "    d[\"k\"] = \"big\"\n"
+     "    print(d[\"k\"], len(d))\n"
+     "    return 0\n",
+     "big 1\n"),
+    ("a_dict_subscript_of_a_stored_int_prints_as_a_number",
+     "def main(n):\n"
+     "    var d = {}\n"
+     "    var k = 3000000000\n"
+     "    d[k] = 7\n"
+     "    print(d[k])\n"
+     "    return 0\n",
+     "7\n"),
+    # Literal pairs and stores in ONE unanimity: the literal says `str`, the
+    # store says `str`, so a subscript under either key answers `str` — the
+    # per-key reader alone covers `d["a"]` here and the store reader is what
+    # covers `d[k]`, in the same print.
+    ("a_dict_subscript_key_from_a_store_agrees_with_the_literal_pairs",
+     "def main(n):\n"
+     "    var d = {\"a\": \"x\"}\n"
+     "    var k = \"b\"\n"
+     "    d[k] = \"y\"\n"
+     "    print(d[k], d[\"a\"])\n"
+     "    return 0\n",
+     "y x\n"),
     # THE REPRODUCER.  A class whose `__eq__` ignores its argument, compared
     # through the operator and through the explicit spelling, in one printf: the
     # two numbers are the same question asked twice and CPython makes them equal.
@@ -2041,6 +2079,20 @@ REFUSALS = [
      "    print(\"n:\", len(d[k]))\n"
      "    return 0\n",
      "the source does not say what this operand holds"),
+    # The store reader's OWN gate, beside the two no-store rows above: two
+    # stores of two kinds leave every key undecided, because a subscript
+    # under a name key can name either word. Unanimity is over the stores
+    # exactly as it is over the pairs under one literal key, so the refusal
+    # is the print gate's unclassified sentence, not a guessed conversion.
+    ("a_dict_whose_stores_disagree_is_still_refused",
+     "def main(n):\n"
+     "    var d = {}\n"
+     "    d[\"a\"] = 1\n"
+     "    d[\"b\"] = \"text\"\n"
+     "    var k = \"a\"\n"
+     "    print(d[k])\n"
+     "    return 0\n",
+     "cannot tell whether SubscriptExpr is a string or a number"),
     # THE SAME GATE reached through a FIELD rather than a local, and the shape
     # three sweep files were refused for: `len(self.sections["text"])` where
     # `self.sections` is a DECLARED FIELD of a declared container type.
