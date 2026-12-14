@@ -25,6 +25,7 @@ Run:
     python3 tools/memslot.py --gb 8 --label gir-p243p2-pin -- \\
         python3 test_gir_selfhost_worklist_part2_part4_part3_part2.py
 """
+import ast
 import importlib.util
 import json
 import os
@@ -32,6 +33,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EMIT_CALLS = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_calls.py')
 
 
 def _load(name, filename):
@@ -92,6 +94,47 @@ if __name__ == '__main__':
 '''
 
 
+def source_shape_failures() -> list:
+    """The compiled-expander source pin for the parent doc's still-unmeasured
+    self-host-only locus: `_expand_sole_spread_into_fixed_slots` must NOT
+    capture a tuple-pair local `_kwp` and later subscript it (`_kwp[0]` /
+    `_kwp[1]`), and `_decline_spread_dict_pair` must NOT return a tuple pair
+    (the old shape). The compiled compiler reads a pair through the direct
+    `arg_pairs[i][0]`/`[1]` typed-accessor spelling that
+    test_gir_selfhost_worklist_part2_part1_part2.py pins; storing and
+    subscripting the pair as a local is the un-pinned shape that crashed
+    funcs/28 with "object is not subscriptable" before `_has_kwp`. The
+    capture now takes the pair's ctype and value as scalar strings (`_kwt` /
+    `_kwv`) via direct reads, and the decline helper returns the VALUE alone.
+    """
+    with open(EMIT_CALLS, encoding='utf8') as f:
+        tree = ast.parse(f.read(), EMIT_CALLS)
+    by_name = {n.name: n for n in tree.body
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    fails = []
+    expand = by_name.get('_expand_sole_spread_into_fixed_slots')
+    if expand is None:
+        return ['_expand_sole_spread_into_fixed_slots not found in emit_calls.py']
+    for node in ast.walk(expand):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) \
+                and node.value.id == '_kwp':
+            fails.append('_expand_sole_spread_into_fixed_slots subscripts local '
+                         '_kwp at line %d' % node.lineno)
+        if isinstance(node, ast.Name) and node.id == '_kwp' \
+                and isinstance(node.ctx, ast.Store):
+            fails.append('_expand_sole_spread_into_fixed_slots binds local _kwp '
+                         'at line %d' % node.lineno)
+    helper = by_name.get('_decline_spread_dict_pair')
+    if helper is None:
+        fails.append('_decline_spread_dict_pair not found in emit_calls.py')
+    else:
+        for node in ast.walk(helper):
+            if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple):
+                fails.append('_decline_spread_dict_pair returns a tuple pair at '
+                             'line %d' % node.lineno)
+    return fails
+
+
 def _run_case(case, scratch):
     case_dir = tempfile.mkdtemp(dir=scratch)
     out_dir = os.path.join(case_dir, 'out')
@@ -117,7 +160,13 @@ def main() -> int:
         ('missing', 'forward_wrap'),
         ('different', 'forward_wrap'),
     ]
-    fails = []
+    fails = source_shape_failures()
+    if fails:
+        for f in fails:
+            print('FAIL: ' + f)
+    else:
+        print('PASS: _kwp capture/read uses scalar ctype/value, no local '
+              'tuple-pair subscript in the compiled expander')
     with tempfile.TemporaryDirectory(dir=scratch) as d:
         for case, named in cases:
             got = _run_case(case, d)
