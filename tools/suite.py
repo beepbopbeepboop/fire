@@ -2223,15 +2223,28 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
+# `timeout=7200`: this job compiles and runs the 296 listed corpus programs
+# cold (8 at a time), so a gate landing a codegen change pays the whole
+# sweep cold. Measured from `build/suite-timings.jsonl`: passes at
+# 2,623.4 s (head a2c9d037d) and 2,966.2 s (head 1742f2d0d), then [TIMEOUT]
+# at the 3600 s default in the gates at cf4aa5a36 and 48d0d3e7e and in
+# single-job probes at 184b1fe61, 71841984c and b26eb7153f (3600.1 s each)
+# -- a job killed while doing complete, correct work, which is what the
+# gate ledger then recorded as a b26eb7153f regression. 7200 s is 2x the
+# slowest measured pass (2,966.2 s), the same headroom standard as
+# `linkmode` above. The one program failure behind the cf4aa5a36 red,
+# flow/23_mixed_int_float (int `/` folded to floor division), was fixed
+# at the root in d1f8af0d4; the job is re-enabled on that fix plus this
+# timeout, with the full listed corpus re-run green to prove it.
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
+     timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
                              'tools/pydiff_ok.txt', 'exec_budget.py',
                              'runtime/fire_runtime.h',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
-     disabled='bugs/gate-pydiff-ratchet.md')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)

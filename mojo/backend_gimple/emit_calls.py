@@ -15273,6 +15273,26 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         # as positional argument 0 (`f(**{"a": 1.5, "b": 2})` against
         # `def f(a: float, b: int)` bound `a` to the dict pointer's bits).
         return arg_pairs
+    if not _has_star and _has_dstar:
+        # A DECLINED pure-`**` call to a callee that itself declares
+        # `**kwargs` is NOT a by-name fill either: the `MojoDict *` kwargs
+        # slot is a sink for the whole spread dict, not a fixed slot named
+        # by its parameter. Letting the fill below run read the slot's own
+        # name ("kwargs") out of the spread dict, missed, and bound the
+        # typed-zero NULL dict (`describe(**extra)` against
+        # `def describe(**kwargs)` printed len(kwargs) == 0, funcs/26 --
+        # the shape d50b295e2 admitted here by lifting the no-star return
+        # for the fixed-arity case above). Return the source pairs
+        # untouched, as before that change: the caller's kwargs packing
+        # binds the dict whole into the kwargs slot. The by-name fill
+        # below is only for a callee with NO kwargs slot (fixed arity),
+        # which is the shape that change was fixing. `_func_kwargs_slot`
+        # is the record (the `_bind_star_callee_spread` lookup above).
+        _kwslot_decl = gen._func_kwargs_slot.get(fname)
+        if _kwslot_decl is None:
+            _kwslot_decl = gen._func_kwargs_slot.get(fname_raw, -1)
+        if _kwslot_decl >= 0:
+            return arg_pairs
     # Pack every argument in source order into one list. A spread contributes
     # its elements, whose own kinds `mojo_args_extend_word` preserves by
     # appending each `mojo_box_word` (a str/None/bool element stays tagged);
