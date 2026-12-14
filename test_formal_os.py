@@ -1666,8 +1666,8 @@ def group_notprovided(tmpdir, verbose):
 
     The failure this pins is the quiet one: a name that BUILDS (a stub, or
     another module's same-named function) and answers something. Measured
-    2026-11-05 the refusal is `os.<name>(): \`os\` is a linked module but it
-    exports no \`<name>\``, shared by every backend because it is raised before
+    2026-11-05 the refusal is `os.<name>(): `os` is a linked module but it
+    exports no `<name>``, shared by every backend because it is raised before
     code generation; asserted on both architectures anyway.
     """
     bad = []

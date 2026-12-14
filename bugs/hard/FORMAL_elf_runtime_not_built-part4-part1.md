@@ -53,3 +53,63 @@ the part being done; the run must happen on a Linux runner.
   `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
   on a Linux runner. If it passes, delete this doc in that commit. If it fails, the failure
   names the defect: fix it in `formal/build.py` on the `_runtime_library_for` / bind path.
+- 2026-12-13 (branch `work/a20n208-formal-elf-runtime-not-built-p`, at master base
+  `1d9182cb0`; planning-grade reconciliation, doc stays open, nothing code-changed):
+  the sole remainder of this part is the Linux execution of the already-landed
+  Done-when test, exactly as the umbrella's 2026-12-13 reconciliation in
+  `bugs/hard/FORMAL_elf_runtime_not_built.md` records for the whole family.
+  - Ancestor-checked against master this round: prerequisite part2 `704e9d578`
+    and part3 `f240fbe91` (named in this doc's header), and `37647af49`, which
+    added `test_formal_elf_runtime_bind.py`. All are ancestors of master. The
+    test file on master is the current one (it asks for the host's normalized
+    arch via `target_arch.normalize_arch`, never a hardcoded arch).
+  - Measured on this darwin/arm64 worker under
+    `python3 tools/memslot.py --gb 8`: `test_formal_elf_runtime_bind.py` prints
+    `SKIP host container is 'macho', not ELF`, `0/0 checks passed`, exit 0 --
+    by this doc's Done-when that skip does NOT count as done, and it is not
+    claimed as a pass here. Host-independent neighbours measured the same way:
+    `test_formal_elf_runtime_run.py` `10/10` (execution half SKIP),
+    `test_formal_elf_needed_roundtrip.py` `49/49`,
+    `test_formal_elf_exit_status.py` `47/47`,
+    `test_formal_elf_runtime_bind_wiring.py` `9/9`,
+    `test_formal_runtime_manifest_elf.py` 8/8. No Linux avenue exists on this
+    worker: Darwin arm64, and no docker/podman/colima/lima/qemu binary on
+    PATH and no `~/.lima`. No compiled-path files were touched by this round,
+    so no stdlib compile was owed.
+  - Exact remaining step, on any Linux host with a working `gcc`/`g++`
+    (arm64 or x86_64 -- the bind test asks for the host's normalized arch and
+    builds no runnable stub, so it is arch-agnostic for this part):
+
+        python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py
+
+    Pass is exit 0 printing `5/5 checks passed`: the image returns without
+    `FormalBuildError`, `mojo_strlen` is in `runtime_calls` (bound, not
+    dangling), the runtime library is on the link line, `DT_NEEDED` read back
+    from the file names it, and every linked library is a `DT_NEEDED`. If it
+    fails, fix the stage the failure names, never the audit or the test
+    (line numbers verified at the branch base above; the fuller Stage A-D
+    guide is in the parent part3 doc while it survives):
+    A -- runtime build: `runtime_library` (`formal/build.py:22433`, gated on
+    `fmt == default_format(arch)`) -> `runtime_dylib`
+    (`build_stdlib_dylib.py:2710`), `_dylink` (`:2644`).
+    B -- manifest: `runtime_manifest` (`formal/build.py:22384`) ->
+    `elf_dylib_exports` (`formal/elf.py:849`).
+    C -- selection/audit: `_runtime_library_for` (`formal/build.py:22635`,
+    same `fmt` gate) fed by `_runtime_word_calls` (`:22481`);
+    `_audit_link_line_containers` (`:1300`) refuses a wrong-container
+    library -- fix the stage that handed it over.
+    D -- `DT_NEEDED` in the file: `build_elf` (`formal/elf.py:622`),
+    `elf_needed` (`:1087`), read back by `dt_needed_names` (`:1133`).
+  - Deletion-cascade position: this doc is `part4-part1`. Its `part1-part1`
+    and `part1-part2` children are already gone (the selection pins landed
+    and their docs were deleted, per the SPLIT line); the surviving
+    descendant chain is `part4-part1-part3` -> its leaf
+    `part4-part1-part3-part3` (in `bugs/mid/`), whose `part1`/`part2`
+    children are likewise already gone. When the Linux command above passes,
+    delete that leaf and the part3 parent in that commit, then delete this
+    doc in the same commit as it empties, with
+    `python3 tools/dangling_doc_refs.py --ratchet` clean (zero new
+    citations). The `part4` doc and the umbrella survive until the sibling
+    `part4-part2` chain is also Linux-passed and deleted; do not delete them
+    here, and do not hand-edit `bugs/OPEN_WORK.md` (the landing index
+    regenerates it).

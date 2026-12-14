@@ -1,0 +1,105 @@
+# GIR self-host worklist part 4 part 3 part 3, part 3: the self-hosted binary's verdict for the five shapes, and the doc retired
+
+Split from `bugs/hard/GIR_selfhost_worklist-part4-part3-part3.md` (see its SPLIT line). This is the
+compiled-path half, the only half that cannot be shown without a built self-hosted compiler: on the
+reference path the lowering already records the right bytes (`test_gir_selfhost_worklist_part4_part3_part2.py`
+pins `ipnb`/`n`/`bb`/`ii`, part 2 of this split pins the rest of the measurement table), and `_as_str` /
+`_as_set` are identities there, so no reference-path test can observe a compiled-only detection failure.
+
+Everything cheap is in parts 1 and 2. What this part owns is: build the binary once, read the emitted
+rows per shape, fix whatever still reads `'i'` per the decision table, prove the corpus file's verdict,
+and delete the parent doc and its parts with the fix.
+
+## Goal
+
+On a `mojo_selfhost` built from current master, each of the five shapes records the reference's kind
+bytes, and `tools/selfhost_probe.py probe <dir> tools/pydiff_corpus/strings/19_repr_containers.py`
+reports `identical` with the `.ci` carrying `ipnb` for `[1, "two", None, True]` and `n` for the
+dict-nested inner `[None]`. The per-shape rows are then recorded in this doc's Status, before and
+after, and `bugs/hard/GIR_selfhost_worklist-part4-part3-part3.md` plus
+`bugs/GIR_selfhost_worklist-part4-part3-part3-part{1,2,3}.md` are deleted in the fixing commit.
+
+## Acceptance
+
+- Status carries the five readings with the shape each belongs to, recorded from the built binary's
+  `.ci` (`<dir>/probe/<stem>.ci`), and says which arm each reading blames when a row is `'i'`.
+- `19_repr_containers.py` is `identical`; the `.ci` has a `mojo_list_set_kinds` row `ipnb` and a row
+  `n`, and no `'i'` in a `None` or bool slot.
+- If a shape still reads `'i'`, the fix lands here and obeys the parent's constraints: a DETECTION
+  fix in `_is_none_literal` / `_list_literal_slot_kind` / `is_python_bool_expr` (or a
+  `_name_set_has`/`_as_str` route, the pattern the 2026-12-12 round landed), a compiled-path model
+  test in the style of part 1 for the arm that failed, no second repr dispatch path, and no
+  `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE` change unless the reading shows the runtime row
+  alone cannot carry the shape.
+- Guards green in the same round: `test_gir_selfhost_worklist_part4_part3_part1.py` (one predicate,
+  consumers agree), `test_gir_selfhost_worklist_part4_part3_part2.py` (`ipnb`/`n`/`bb`/`ii`),
+  `test_gir_selfhost_worklist_part4_part3_part3.py` (`_bool_valued` keys by name text),
+  `test_gir_selfhost_worklist_part4_part3_part3_part1.py` and `..._part2.py` (this split),
+  `test_rowless_list_repr.py`, `test_ptr_registry.py --group kinds_table`; and
+  `test_mixed_kind_name_representation.py` when the machine is quiet enough that its per-case 60 s
+  timeout is not the thing that fires (under load it is: that is a load timeout, not a kinds answer).
+- `python3 tools/dangling_doc_refs.py --ratchet` reports no NEW dangling citation in the deleting
+  commit (the parent hard doc's SPLIT line, `bugs/hard/GIR_selfhost_worklist-part4-part3.md`'s SPLIT
+  line and any doc that cites this one are the places to fix).
+
+## Done when
+
+    SELFHOST_OUT=<absolute built dir> python3 test_gir_selfhost_worklist_part4_part3.py
+
+This is the existing test (landed 2026-12-10 with the parent doc): it runs the probe on
+`19_repr_containers.py`, requires the verdict `identical`, and requires the `.ci` rows `ipnb` and `n`.
+It fails — it does not skip — when `SELFHOST_OUT` is unset.
+
+This is the one part of the split whose proof needs a self-host build, and that is a property of the
+bug, not of the split: the defect does not exist on the reference path. **The build is the
+integrator's step**, not a light worker's:
+
+    python3 tools/memslot.py --gb 30 --minutes 240 --label <label> -- python3 tools/selfhost_probe.py build <absolute dir>
+
+(about 10-15 GB against the light-worker 8 GB cap; queue behind `python3 tools/memslot.py status`
+until the FIFO head clears). The non-build halves of this doc are parts 1 and 2, and both run in the
+fast tier.
+
+## Notes
+
+- **Start from master.** Every landed piece of the parent's history is an ancestor of current master
+  (`7477c2c07` bool-name text keying + its model test, `06829d369` `_SELFHOST_SIGS` jit arity, part 1
+  `d6c9a9042`). Do not resume an old `work/*-pa-*` branch: the parked rounds' branches predate part 1
+  and cannot be rebuilt usefully.
+- **The five one-line programs** (materialise each as a file, probe it, read the row):
+
+      x = [None]
+      print(x)
+
+      x = [True]
+      print(x)
+
+      b = True
+      x = [b]
+      print(x)
+
+      x = [1, "two", None, True]
+      print(x)
+
+      print({"outer": {"inner": [None]}})
+
+  The expected rows are part 2's table (`n`, `b`, `b`, `ipnb`, `n`).
+- **Decision table (current line numbers, master `416ccecbb`).** `_list_literal_slot_kind`
+  `emit_exprs.py:13228` (`'n'` arm first at `:13229`, `'o'` arm at `:13236`, bool arm via
+  `is_python_bool_expr` at `:13245`, fallthrough `slot_kind_byte(et)` at `:13247`);
+  `_literal_slot_kinds` `:13553`; `is_none_literal_expr` `exprtypes.py:1013`;
+  `is_python_bool_expr` `exprtypes.py:1026` (bare `BoolLiteral` arm `:1078`);
+  `_record_bool_valued` `emit_stmts.py:523`.
+
+  | reading | meaning | fix |
+  |---|---|---|
+  | `[None]` = `i` | the `'n'` arm answered False compiled-only | `is_none_literal_expr` (one predicate; `_as_str(e.name)`) |
+  | `[True]` = `i` | `is_python_bool_expr` answered False | the bare `BoolLiteral` arm (`:1078`) is the failing detection |
+  | `[b]` (name) = `i`, `[True]` = `b` | `_bool_valued` record/lookup disagree | suspect a different set object compiled vs reference (`exprtypes.py:1080/1128` vs `emit_stmts.py:523`) |
+  | singles right, composite wrong | slot order | `_literal_slot_kinds` (`:13553`) / `_literal_needs_kinds` (`:13429`) |
+  | all right | no code change | delete this doc + its parts in the passing commit |
+
+- **Do not weaken the assertions to pass**, and do not treat a `RESOURCE`/timeout verdict as a pass.
+- If the binary fails in a way that is not this bug (a gcc conflict in the self-host build, a crash
+  outside the literal lowering), that is a different doc — check `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+  first, and file only if it is not already covered.
