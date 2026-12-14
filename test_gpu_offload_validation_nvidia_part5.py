@@ -21,6 +21,12 @@ Three findings the acceptance pins, in the order they were measured:
   too.
 * A kernel-free `--gpu-target nvidia` build and the host build of the same
   probe must still build and run, the host one on the CPU-simulated path.
+* Interpreted, a kernel function value answers its source name for
+  `__name__` (the spelling exact-file launch code reads), as do the
+  wrapper values around one -- an alias, a `compile_function[kern]()`
+  token, a bound method, an overload set, a comptime-bound function --
+  and an explicit `f.__name__ = "..."` assignment stays authoritative
+  over that default, while a non-function still refuses the read.
 
 The generated C is read from `gimple_codegen.compile_to_gimple`, the same
 translation unit `fire.py build` compiles (`fire.py` deletes its scratch `.ci`
@@ -118,6 +124,64 @@ def main():
         print(buf[0])
 """
 
+# Interpreted `__name__` reads (round 7): the kernel, the token
+# `compile_function[kern]()` answers for it, an alias of the kernel, a
+# plain function, the Python-level `getattr` spelling, and an explicit
+# assignment over the declared default.
+KERNEL_NAME_SRC = """\
+from std.gpu.host import DeviceContext
+
+
+def kern(out: Pointer[Float32, MutAnyOrigin], n: Int):
+    out[0] = out[0] + 1.0
+
+
+def plain(x: Int) -> Int:
+    return x + 1
+
+
+def main():
+    with DeviceContext() as ctx:
+        var compiled = ctx.compile_function[kern]()
+        print(compiled.__name__)
+    print(kern.__name__)
+    var alias = kern
+    print(alias.__name__)
+    print(plain.__name__)
+    print(getattr(kern, "__name__"))
+    var f = plain
+    f.__name__ = "renamed"
+    print(f.__name__)
+"""
+
+# The wrapper values around a function answer the same declared name
+# interpreted: a bound method, an overload set, a comptime-bound
+# function.
+FUNCTION_VALUE_NAME_SRC = """\
+struct S:
+    def meth(self, x: Int) -> Int:
+        return x + 1
+
+
+def over(x: Int) -> Int:
+    return x
+
+
+def over(x: Int, y: Int) -> Int:
+    return x + y
+
+
+def gen[T: Int](x: Int) -> Int:
+    return x + T
+
+
+def main():
+    var s = S()
+    print(s.meth.__name__)
+    print(over.__name__)
+    print(gen[10].__name__)
+"""
+
 ENTRY = re.compile(r"\.entry kern\(")
 # A DEFINITION (a body follows), not the preamble prototype of the same name.
 ENTRY_POINT_DEF = r"int64_t _mojo_gpu_kernel_count\(void\)\s*\{"
@@ -147,6 +211,26 @@ def _generate(tmp: Path, name: str, src: str, target: str) -> dict:
     # memcap writes its own banner to stdout; the result is the JSON line.
     (result,) = [ln for ln in r.stdout.splitlines() if ln.startswith("{")][-1:]
     return json.loads(result)
+
+
+def _interpreted_output(src: str) -> str:
+    """Run `src` through the interpreter in-process (the part 7 helper's
+    shape) and answer what `main()` printed."""
+    import contextlib
+    import io
+
+    from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
+    from myinterpreter import Interpreter
+
+    interp = Interpreter(filename="<test>", argv=["prog"])
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        stmts = Parser(py_tokenize(src)).with_filename(
+            "<test>").parse_module()
+        for stmt in stmts:
+            interp.execute(stmt)
+        interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
+    return buf.getvalue()
 
 
 def _build(tmp: Path, name: str, src: str, extra: list[str]) -> tuple[subprocess.CompletedProcess, Path]:
@@ -200,21 +284,7 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
         # `compile_function` value each take effect in order. Before this
         # round `enqueue_fill` and `compile_function` were missing members
         # of the interpreter's `_MojoDeviceContext` (AttributeError).
-        import contextlib
-        import io
-
-        from fire_compiler import CallExpr, IdentExpr, Parser, py_tokenize
-        from myinterpreter import Interpreter
-
-        interp = Interpreter(filename="<test>", argv=["prog"])
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            stmts = Parser(py_tokenize(EXACT_SHAPE_SRC)).with_filename(
-                "<test>").parse_module()
-            for stmt in stmts:
-                interp.execute(stmt)
-            interp.eval_expr(CallExpr(func=IdentExpr(name="main"), args=[]))
-        self.assertEqual(buf.getvalue(), "0.0\n1.0\n2.0\n")
+        self.assertEqual(_interpreted_output(EXACT_SHAPE_SRC), "0.0\n1.0\n2.0\n")
 
     def test_host_build_of_the_probe_still_runs(self) -> None:
         r, binary = _build(self.tmp, "host", DIRECT_AND_THUNK_SRC, [])
@@ -222,6 +292,34 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
         run = run_captured([str(binary)])
         self.assertEqual(run.returncode, 0, msg=run.stderr)
         self.assertIn("ran-host", run.stdout)
+
+
+class InterpreterFunctionNameTest(unittest.TestCase):
+    """Interpreted `f.__name__` on kernel functions (round 7).
+
+    Before: every read refused with `AttributeError: 'MojoFunction'
+    object has no attribute '__name__'` -- the compiled path already
+    answered the source name from its function-value note table, the
+    interpreter had no arm for it.
+    """
+
+    def test_kernel_and_compiled_token_answer_their_source_name(self) -> None:
+        self.assertEqual(
+            _interpreted_output(KERNEL_NAME_SRC),
+            "kern\nkern\nkern\nplain\nkern\nrenamed\n",
+        )
+
+    def test_wrapper_values_answer_the_declared_name(self) -> None:
+        self.assertEqual(
+            _interpreted_output(FUNCTION_VALUE_NAME_SRC),
+            "meth\nover\ngen\n",
+        )
+
+    def test_non_function_still_refuses_the_read(self) -> None:
+        with self.assertRaises(AttributeError):
+            _interpreted_output(
+                "def main():\n    var x = 5\n    print(x.__name__)\n"
+            )
 
 
 def _scratch() -> Path:
