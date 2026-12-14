@@ -9523,12 +9523,17 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
                            [('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw)])
         return gen._cast('_Bool', r)
     if type_name == 'type':
-        if gen._rt_classes_made:
-            # a class made at run time is an instance of `type`
-            r = gen._call_expr('int', 'mojo_isinstance_type',
-                               [('int64_t', gen._to_int64(obj_type, obj_val))])
-            return gen._cast('_Bool', r)
-        return gen._new_val('_Bool', '0')  # no run-time class in this module: nothing is a `type`
+        # Always the runtime question, never a compile-time constant: a
+        # word can name a class this module never made — a builtin
+        # exception class tag (`isinstance(category, type)` in
+        # `_py_warnings.filterwarnings`, where the tag arrived through a
+        # parameter), a builtin type handle, or a class made at run time
+        # in another module. `mojo_isinstance_type` answers all three
+        # (class-object registry, builtin-type registry, class-table
+        # membership) and 0 for every other word, instances included.
+        r = gen._call_expr('int', 'mojo_isinstance_type',
+                           [('int64_t', gen._to_int64(obj_type, obj_val))])
+        return gen._cast('_Bool', r)
     if type_name == '_MojoFloat8Value':
         # A float8 scalar is a float8 box in the tagged word (mojo_box_from_f8).
         r = gen._call_expr('int', 'mojo_is_f8_box',
@@ -9870,6 +9875,9 @@ def _issubclass_class_name(gen, node) -> str:
 
     * a class declared in the source this gen has collected (`Base`, an
       import alias, a module-qualified `m.Derived`) -> its bare name;
+    * a builtin exception class (`Warning`, `DeprecationWarning`, ...) ->
+      its bare name: `_struct_type_id` tags it and the runtime class
+      table carries the CPython hierarchy (see `_issubclass_one`);
     * `object` -> 'object': the top of every hierarchy, which is not in
       `_struct_bases` because it is never declared;
     * a variable/parameter/literal/expression -> '' (a word whose class-ness,
@@ -9891,6 +9899,14 @@ def _issubclass_class_name(gen, node) -> str:
         # defining name (the same map emit_exprs' class-as-value arm uses).
         tn = _struct_import_alias(gen, _as_str(tn))
         if tn in (getattr(gen, '_struct_bases', None) or {}):
+            return tn
+        # A builtin exception class: not declared in any source this gen
+        # collected, but its name IS its identity — the tag word
+        # `_struct_type_id` hands out is filed in the runtime class table
+        # under the CPython hierarchy, so `_issubclass_one`'s runtime arm
+        # (neither name is in `_struct_bases`, so no constant) answers
+        # `issubclass(DeprecationWarning, Warning)` from the table.
+        if tn in (getattr(gen, '_KNOWN_EXCEPTION_NAMES', None) or ()):
             return tn
         return ''
     # Module-qualified (`m.Derived`): the trailing name IS the class's name.

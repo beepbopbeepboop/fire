@@ -3894,23 +3894,55 @@ def _exc_name_listed(names: list[str], name: str) -> bool:
             return True
     return False
 
-# child -> parent for the builtin exceptions whose parent a compiled `except`
-# is likely to name.
+# child -> parent for the builtin exceptions: CPython's full builtin
+# hierarchy (`BaseException` is the root; `object` above it is not an
+# exception and stays out). Two consumers: `_compute_exc_descendants`
+# above (compiled `except` matching) and, mirrored row for row, the
+# runtime class-table registration in runtime/fire_runtime.c
+# (`_builtin_exc_rows`, which also files `BaseException` under `object`
+# and the `IOError` alias under `OSError`) — builtin exception classes
+# read as VALUES carry their `_struct_type_id` tag, and the runtime
+# table is what answers `isinstance(c, type)` / `issubclass(c, Warning)`
+# for such a word, so the two tables must not drift.
 _BUILTIN_EXC_PARENT = {
+    'Exception': 'BaseException',
+    'SystemExit': 'BaseException', 'KeyboardInterrupt': 'BaseException',
+    'GeneratorExit': 'BaseException',
+    'StopIteration': 'Exception', 'StopAsyncIteration': 'Exception',
+    'ArithmeticError': 'Exception', 'AssertionError': 'Exception',
+    'AttributeError': 'Exception', 'BufferError': 'Exception',
+    'EOFError': 'Exception', 'ImportError': 'Exception',
+    'LookupError': 'Exception', 'MemoryError': 'Exception',
+    'NameError': 'Exception', 'OSError': 'Exception',
+    'ReferenceError': 'Exception', 'RuntimeError': 'Exception',
+    'SyntaxError': 'Exception', 'TypeError': 'Exception',
+    'ValueError': 'Exception', 'Warning': 'Exception',
     'FileNotFoundError': 'OSError', 'PermissionError': 'OSError',
     'FileExistsError': 'OSError', 'NotADirectoryError': 'OSError',
     'IsADirectoryError': 'OSError', 'TimeoutError': 'OSError',
     'BlockingIOError': 'OSError', 'InterruptedError': 'OSError',
     'ChildProcessError': 'OSError', 'ProcessLookupError': 'OSError',
-    'ConnectionError': 'OSError', 'BrokenPipeError': 'ConnectionError',
+    'ConnectionError': 'OSError', 'IOError': 'OSError',
+    'BrokenPipeError': 'ConnectionError',
     'ConnectionAbortedError': 'ConnectionError',
     'ConnectionRefusedError': 'ConnectionError',
     'ConnectionResetError': 'ConnectionError',
     'KeyError': 'LookupError', 'IndexError': 'LookupError',
+    'ModuleNotFoundError': 'ImportError',
+    'UnboundLocalError': 'NameError',
+    'NotImplementedError': 'RuntimeError', 'RecursionError': 'RuntimeError',
+    'IndentationError': 'SyntaxError', 'TabError': 'IndentationError',
     'UnicodeError': 'ValueError', 'UnicodeEncodeError': 'UnicodeError',
     'UnicodeDecodeError': 'UnicodeError',
+    'UnicodeTranslateError': 'UnicodeError',
     'ZeroDivisionError': 'ArithmeticError', 'OverflowError': 'ArithmeticError',
     'FloatingPointError': 'ArithmeticError',
+    'DeprecationWarning': 'Warning',
+    'PendingDeprecationWarning': 'Warning', 'SyntaxWarning': 'Warning',
+    'RuntimeWarning': 'Warning', 'UserWarning': 'Warning',
+    'FutureWarning': 'Warning', 'ImportWarning': 'Warning',
+    'UnicodeWarning': 'Warning', 'BytesWarning': 'Warning',
+    'ResourceWarning': 'Warning',
 }
 # A dict keyed by name (membership by hash of the text), not a set of strings.
 _BUILTIN_EXC_PARENT_OR_ROOT = {'OSError': 1, 'LookupError': 1, 'ArithmeticError': 1}

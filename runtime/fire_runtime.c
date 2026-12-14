@@ -28946,6 +28946,114 @@ void mojo_class_setattr(int64_t tag, char *name, int64_t word)
 {
     mojo_dict_set_int(_class_get(tag)->attrs, name, word);
 }
+/* ── Builtin exception classes in the class table ──────────────────────
+ * A builtin exception name read as a VALUE lowers to its `_struct_type_id`
+ * tag word (the codegen's `builtin exception class ... as value` arm) — the
+ * same word a declared class of that name lower to. No generated code
+ * registers those tags (there is no declaring module), so the hierarchy is
+ * filed here, lazily, on the first class-word question: `mojo_is_classword`,
+ * `mojo_issubclass_rtclass` and `mojo_isinstance_type` all ensure it before
+ * answering, which is what makes `isinstance(category, type)` and
+ * `issubclass(category, Warning)` — `_py_warnings.filterwarnings`' own
+ * validation, with `category` arriving through a parameter — answer True
+ * for a warning category instead of raising for every compiled call.
+ *
+ * The tag hash MUST stay `_struct_type_id`'s (h*31 + ord, masked to 31 bits
+ * per step; mojo/middle/exprtypes.py): the compiler stamps that value into
+ * the word and this table is keyed by it, across separately compiled
+ * modules. The rows mirror `_BUILTIN_EXC_PARENT` (mojo/middle/types.py)
+ * plus the two edges that table leaves out: `BaseException` under `object`
+ * (so a runtime `issubclass(word, object-tag)` derives through the table
+ * like every other pair) and the `IOError` alias under `OSError` (the
+ * alias's reverse edge, `issubclass(OSError, IOError)`, is not modelled —
+ * one tag per name, as everywhere else in this runtime). */
+static int64_t _builtin_exc_class_tag(const char *name)
+{
+    uint64_t h = 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+        h = (h * 31 + *p) & 0x7fffffffULL;
+    return (int64_t)h;
+}
+static const char *_builtin_exc_rows[][2] = {
+    {"object", 0},
+    {"BaseException", "object"},
+    {"Exception", "BaseException"},
+    {"SystemExit", "BaseException"},
+    {"KeyboardInterrupt", "BaseException"},
+    {"GeneratorExit", "BaseException"},
+    {"StopIteration", "Exception"},
+    {"StopAsyncIteration", "Exception"},
+    {"ArithmeticError", "Exception"},
+    {"AssertionError", "Exception"},
+    {"AttributeError", "Exception"},
+    {"BufferError", "Exception"},
+    {"EOFError", "Exception"},
+    {"ImportError", "Exception"},
+    {"LookupError", "Exception"},
+    {"MemoryError", "Exception"},
+    {"NameError", "Exception"},
+    {"OSError", "Exception"},
+    {"ReferenceError", "Exception"},
+    {"RuntimeError", "Exception"},
+    {"SyntaxError", "Exception"},
+    {"TypeError", "Exception"},
+    {"ValueError", "Exception"},
+    {"Warning", "Exception"},
+    {"FileNotFoundError", "OSError"},
+    {"PermissionError", "OSError"},
+    {"FileExistsError", "OSError"},
+    {"NotADirectoryError", "OSError"},
+    {"IsADirectoryError", "OSError"},
+    {"TimeoutError", "OSError"},
+    {"BlockingIOError", "OSError"},
+    {"InterruptedError", "OSError"},
+    {"ChildProcessError", "OSError"},
+    {"ProcessLookupError", "OSError"},
+    {"ConnectionError", "OSError"},
+    {"IOError", "OSError"},
+    {"BrokenPipeError", "ConnectionError"},
+    {"ConnectionAbortedError", "ConnectionError"},
+    {"ConnectionRefusedError", "ConnectionError"},
+    {"ConnectionResetError", "ConnectionError"},
+    {"KeyError", "LookupError"},
+    {"IndexError", "LookupError"},
+    {"ModuleNotFoundError", "ImportError"},
+    {"UnboundLocalError", "NameError"},
+    {"NotImplementedError", "RuntimeError"},
+    {"RecursionError", "RuntimeError"},
+    {"IndentationError", "SyntaxError"},
+    {"TabError", "IndentationError"},
+    {"UnicodeError", "ValueError"},
+    {"UnicodeEncodeError", "UnicodeError"},
+    {"UnicodeDecodeError", "UnicodeError"},
+    {"UnicodeTranslateError", "UnicodeError"},
+    {"ZeroDivisionError", "ArithmeticError"},
+    {"OverflowError", "ArithmeticError"},
+    {"FloatingPointError", "ArithmeticError"},
+    {"DeprecationWarning", "Warning"},
+    {"PendingDeprecationWarning", "Warning"},
+    {"SyntaxWarning", "Warning"},
+    {"RuntimeWarning", "Warning"},
+    {"UserWarning", "Warning"},
+    {"FutureWarning", "Warning"},
+    {"ImportWarning", "Warning"},
+    {"UnicodeWarning", "Warning"},
+    {"BytesWarning", "Warning"},
+    {"ResourceWarning", "Warning"},
+};
+static int _builtin_exc_ready = 0;
+static void _ensure_builtin_exc_classes(void)
+{
+    if (_builtin_exc_ready) return;
+    _builtin_exc_ready = 1;
+    for (size_t i = 0; i < sizeof _builtin_exc_rows / sizeof *_builtin_exc_rows; i++) {
+        const char *child = _builtin_exc_rows[i][0];
+        const char *parent = _builtin_exc_rows[i][1];
+        mojo_class_register(_builtin_exc_class_tag(child),
+                            parent ? _builtin_exc_class_tag(parent) : 0,
+                            (char *)child);
+    }
+}
 static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 {
     MojoClassRec *c = _class_find(tag);
@@ -29231,17 +29339,29 @@ int mojo_isinstance_rtclass(int64_t obj, int64_t cls)
     if (!mojo_is_instobj(obj)) return 0;
     return _class_derives(((MojoInstObj *)(intptr_t)obj)->tag, mojo_classobj_tag(cls), 0);
 }
-/* `isinstance(x, type)`: every class made at run time is one */
+/* `isinstance(x, type)`: every class is one — a class made at run time
+ * (a class-object handle), a builtin type (`int`, `str`, ...: the
+ * registered builtin-type handles, whose words are constructor addresses),
+ * or a static class's type tag filed in the class table (which includes
+ * the builtin exception classes, ensured above). Anything else — an
+ * instance pointer, a plain integer, a container — is not a class: the
+ * tags are 31-bit values or carry bit 62, so no heap pointer or function
+ * address in the table's population can read as one. */
 int mojo_isinstance_type(int64_t w)
 {
-    return mojo_is_classobj(w);
+    if (mojo_is_classobj(w)) return 1;
+    if (mojo_is_builtin_type(w)) return 1;
+    _ensure_builtin_exc_classes();
+    return _class_find(w) != 0;
 }
 /* 1 when `w` names a class: a run-time class handle, or a static class's type
  * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind
  * `issubclass(<word>, object)`, which is True for exactly those words. */
 int mojo_is_classword(int64_t w)
 {
-    return mojo_is_classobj(w) || _class_find(w) != 0;
+    if (mojo_is_classobj(w)) return 1;
+    _ensure_builtin_exc_classes();
+    return _class_find(w) != 0;
 }
 /* `issubclass(a, b)` over the run-time class table. Both operands are class
  * words: a class handle from `mojo_type_new`, or a static class's type tag.
@@ -29254,6 +29374,7 @@ int mojo_is_classword(int64_t w)
 int mojo_issubclass_rtclass(int64_t a, int64_t b)
 {
     int64_t atag, btag;
+    _ensure_builtin_exc_classes();
     if (mojo_is_classobj(a)) atag = ((MojoClassObj *)(intptr_t)a)->tag;
     else if (_class_find(a)) atag = a;
     else return 0;
