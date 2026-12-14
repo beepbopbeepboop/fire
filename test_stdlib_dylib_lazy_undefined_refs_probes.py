@@ -27,6 +27,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p16_int_default
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p17_module_handle
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p18_builtin_exception
+                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p19_startup_defaults
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1444,13 +1445,13 @@ def test_p14_inherited_method_calls_bind_to_defining_struct():
 # bind to `_py_warnings`' own definers at compile time under a run-time
 # `mojo_is_module_object` guard (`_lmc_module_handle_call` in
 # emit_methods.py), so the client's `simplefilter` calls populate the
-# filters list through `_wm._add_filter` — `len(w.filters)` reads 1
-# below (the one deduplicated `ignore` entry), where it read 0 while
-# the calls stubbed. The five startup defaults CPython pre-populates
-# still do not appear at load (warnings.py's `from _warnings import`
-# binds extern stubs instead of raising, so `_setup_defaults` is
-# skipped at load) — sequenced in the bug docs; p17 pins that calling
-# `_setup_defaults` explicitly populates them.
+# filters list through `_wm._add_filter` — `len(w.filters)` reads 6
+# below (the five startup defaults installed at load -- p19's locus:
+# the absent `_warnings` accelerator import now raises
+# ModuleNotFoundError in the relaxed Lib compile, so warnings.py's
+# own `except ImportError` fallback runs `_setup_defaults` -- plus
+# the one deduplicated client `ignore` entry), where it read 0 while
+# the calls stubbed and 1 while the defaults were skipped at load.
 def test_p15_client_warnings_calls_resolve_and_handle_delegates():
     warnings_path = b._cpython_lib_module_path('warnings')
     if not warnings_path:
@@ -1573,11 +1574,14 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p15 client run failed:\n' + r.stdout
-        # len(w.filters) == 1: the two successful client `simplefilter`
-        # calls deduplicate to one entry through `_wm._add_filter`.
-        # _filters_version == 3: its initial 1 plus one increment per
-        # successful `_add_filter` (both calls), where the stubbed calls
-        # left it at 1. The handle write then lands in the definer's cell.
+        # len(w.filters) == 6: the five startup defaults `_setup_defaults`
+        # installs at load (p19) plus the one deduplicated client
+        # `ignore` entry (both successful `simplefilter` calls insert
+        # the same item). _filters_version == 8: its initial 1 plus
+        # five load-time increments plus one per successful client
+        # `_add_filter` (both calls), where the stubbed calls left it
+        # at 1 and the skipped-defaults load left it at 3. The handle
+        # write then lands in the definer's cell.
         # The handle call is the zero-parameter `resetwarnings`: a dynamic
         # call through the handle answers a bare fnptr, which carries no
         # signature to pad omitted defaults from (the standing dyn-call
@@ -1589,7 +1593,7 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         # cleared really were the populated list (len reads 0 after).
         assert r.stdout.strip().splitlines() == [
             'no-raise', 'explicit-zero-no-raise', 'str-caught-typeerror',
-            'neg-caught-valueerror', 'default', '1', '3', '41', '41',
+            'neg-caught-valueerror', 'default', '6', '8', '41', '41',
             'handle-reset-ok', '0', 'done'], r.stdout
 
 
@@ -1678,15 +1682,16 @@ def test_p16_int_default_isinstance_param_is_kind_boxed():
 #     builtin exception classes carry their `_struct_type_id` tag and the
 #     runtime class table answers the definer's validation (p18's locus;
 #     before it this call raised the definer's own TypeError because
-#     every category word was the placeholder 0). Five default
-#     entries land, and a client `simplefilter` then makes six. (At load
-#     the defaults are likewise
-#     absent — warnings.py's `from _warnings import` binds extern stubs
-#     instead of raising ImportError, so `_setup_defaults` is skipped at
-#     load; also sequenced. The zero-arg delegation arms this exercises
-#     — `_get_filters`, `_filters_mutated_lock_held`, `_setup_defaults`
-#     itself — were dropped by the round-6 extras' `bool(_pts)` check
-#     and are pinned present here too.)
+#     every category word was the placeholder 0). At load the five
+#     defaults are already installed (p19: the absent `_warnings`
+#     accelerator import raises, so warnings.py's fallback runs
+#     `_setup_defaults` itself, _filters_version 1 -> 6); the explicit
+#     call here still completes (the compiled handle keeps the
+#     delegation arm CPython's `del` removes) and a client
+#     `simplefilter` then adds its entry. The zero-arg delegation arms
+#     this exercises — `_get_filters`, `_filters_mutated_lock_held`,
+#     `_setup_defaults` itself — were dropped by the round-6 extras'
+#     `bool(_pts)` check and are pinned present here too.)
 def test_p17_module_handle_kwargs_calls_bind_to_definers():
     import subprocess
     import tempfile
@@ -1807,6 +1812,8 @@ def test_p17_module_handle_kwargs_calls_bind_to_definers():
         "\n"
         "def main():\n"
         "    w = sys.modules['warnings']\n"
+        "    print(len(w.filters))\n"
+        "    print(w._filters_version)\n"
         "    try:\n"
         "        w._setup_defaults()\n"
         "        print('setup-no-raise')\n"
@@ -1832,11 +1839,17 @@ def test_p17_module_handle_kwargs_calls_bind_to_definers():
         r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p17 dylib client run failed:\n' + r.stdout
-        # `_setup_defaults` inserts its five defaults (one filterwarnings
-        # + four simplefilter, all append=1); the client simplefilter
-        # then inserts a sixth at the front.
+        # At load `_setup_defaults` has already installed its five
+        # defaults (filters 5, _filters_version 6 -- CPython's
+        # pure-fallback values, p19). The explicit call completes:
+        # its four simplefilter appends dedup against the loaded
+        # entries, its filterwarnings append lands (the compiled
+        # `__main__` module pattern is a fresh object, so tuple
+        # equality misses it -- a pre-existing re-pattern nuance, not
+        # this locus), len 6. The client simplefilter then inserts
+        # its entry at the front, len 7.
         assert r.stdout.strip().splitlines() == [
-            'setup-no-raise', '5', '6'], r.stdout
+            '5', '6', 'setup-no-raise', '6', '7'], r.stdout
 
 
 # part 18 (a20n395, locus (2b) under p15/p17): builtin exception classes
@@ -1985,6 +1998,142 @@ def test_p18_builtin_exception_class_tags():
         assert r.returncode == 0, 'p18 dylib client run failed:\n' + r.stdout
         assert r.stdout.strip().splitlines() == [
             'dw-ok', 've-typeerror', 'uw-ok'], r.stdout
+
+
+# part 19 (a20n396, locus (2c) under p15/p17): startup defaults at
+# load. Lib/warnings.py wraps its C-accelerator import in
+# `try: from _warnings import ...; _warnings_defaults = True; ...
+# except ImportError: _warnings_defaults = False`, and calls
+# `_setup_defaults()` when the flag is false. The compiled world has
+# no `_warnings` module, but the relaxed Lib compile emitted NO C for
+# the from-import at all -- the try body fake-succeeded, the flag
+# read True, and `_setup_defaults` never ran at load (`len(filters)`
+# 0 where CPython -- and CPython with `_warnings` blocked, the pure
+# fallback this compiled TU is -- reads 5, `_filters_version` 6).
+# `_gen_stmt_TryStmt` now lowers a direct try-body from-import of a
+# module with no resolvable home (relaxed compiles only;
+# `_absent_from_import_module` in emit_stmts.py) to a
+# ModuleNotFoundError raise when a handler catches ImportError, so
+# the source's own fallback runs. Its companion: `warnings._lock` is
+# rebound only inside that try (`_lock = _Lock()`), so with the try
+# failing the own field stays zero and the handle must answer the
+# first from-import's binding (`_py_warnings._lock`, the RLock) --
+# the module-object accessor's own-arm zero-field fallback to the
+# home cell (`_gmp_from_import_accessor_extras` fallbacks), without
+# which `_setup_defaults` died in `mojo_dyn_cm_enter` on the NULL
+# lock at load (measured). Expected load values are CPython's with
+# `_warnings` blocked (5 / 6 / 'default'), verified on the host
+# interpreter.
+def test_p19_startup_defaults_installed_at_load():
+    import subprocess
+    import tempfile
+    warnings_path = b._cpython_lib_module_path('warnings')
+    if not warnings_path:
+        return  # a host Lib without the warnings family: nothing to pin here
+    wc = b.compile_module_to_c(open(warnings_path).read(), warnings_path,
+                               'warnings', linkable=False)
+    assert "No module named '_warnings'" in wc, (
+        'warnings TU has no absent-accelerator raise in its try body; '
+        'the _warnings import still fake-succeeds:\n'
+        + '\n'.join(l for l in wc.splitlines()
+                    if '_warnings_defaults' in l)[:2000])
+    assert 'if (!strcmp(name, "_lock")) { *out = (_warnings_globals._lock ?' in wc, (
+        'warnings accessor has no zero-field fallback for _lock to the '
+        '_py_warnings cell:\n'
+        + '\n'.join(l for l in wc.splitlines()
+                    if '"_lock"' in l)[:2000])
+    assert 'mojo_module_global_try_get("_py_warnings", "_lock")' in wc, (
+        'warnings _lock fallback does not delegate to the _py_warnings '
+        'cell:\n' + '\n'.join(l for l in wc.splitlines()
+                               if '"_lock"' in l)[:2000])
+    # The raise's gates, compile shape only: relaxed-only, an
+    # ImportError-catching handler, and no resolvable home.
+    _src_try = (
+        "try:\n"
+        "    from _warnings import warn as _w_warn\n"
+        "    _accel = 1\n"
+        "except ImportError:\n"
+        "    _accel = 0\n"
+    )
+    _old_relaxed = os.environ.get('MOJO_DYLIB_RELAXED')
+    try:
+        with tempfile.TemporaryDirectory(prefix='p19_gates_') as wd:
+            _p = os.path.join(wd, 'accelmain.py')
+            with open(_p, 'w') as f:
+                f.write(_src_try)
+            os.environ.pop('MOJO_DYLIB_RELAXED', None)
+            _c_plain = b.compile_module_to_c(_src_try, _p, 'accelmain',
+                                             linkable=False)
+            assert "No module named '_warnings'" not in _c_plain, (
+                'a non-relaxed compile raised for the absent accelerator; '
+                'the fake success outside relaxed Lib compiles is the '
+                'established behaviour this slice must not change')
+            os.environ['MOJO_DYLIB_RELAXED'] = '1'
+            _c_rel = b.compile_module_to_c(_src_try, _p, 'accelmain',
+                                           linkable=False)
+            assert "No module named '_warnings'" in _c_rel, (
+                'a relaxed compile still fake-succeeds the absent '
+                'accelerator import under an ImportError handler')
+            _src_ve = _src_try.replace('ImportError', 'ValueError')
+            _c_ve = b.compile_module_to_c(_src_ve, _p, 'accelmain',
+                                          linkable=False)
+            assert "No module named '_warnings'" not in _c_ve, (
+                'a relaxed compile raised for the absent accelerator '
+                'under a handler that cannot catch ImportError')
+            with open(os.path.join(wd, 'accelprobe.py'), 'w') as f:
+                f.write("x = 41\n")
+            _src_sib = (
+                "try:\n"
+                "    from accelprobe import x as _accel_x\n"
+                "except ImportError:\n"
+                "    _accel_x = 0\n"
+            )
+            _c_sib = b.compile_module_to_c(_src_sib, _p, 'accelmain',
+                                           linkable=False)
+            assert "No module named 'accelprobe'" not in _c_sib, (
+                'a relaxed compile raised for a RESOLVABLE sibling '
+                'import in a try body')
+    finally:
+        if _old_relaxed is None:
+            os.environ.pop('MOJO_DYLIB_RELAXED', None)
+        else:
+            os.environ['MOJO_DYLIB_RELAXED'] = _old_relaxed
+    # Run side, linked against the monolithic dylib: the defaults are
+    # installed at LOAD (no explicit `_setup_defaults` call), and the
+    # `_lock` the fallback machinery takes answers the real RLock
+    # (`_filters_mutated` acquires it through `_wm._lock`).
+    client = (
+        "import sys\n"
+        "import warnings\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    w = sys.modules['warnings']\n"
+        "    print(len(w.filters))\n"
+        "    print(w._filters_version)\n"
+        "    print(w.defaultaction)\n"
+        "    w._filters_mutated()\n"
+        "    print('mutated-ok')\n"
+        "    warnings.simplefilter('ignore')\n"
+        "    print(len(w.filters))\n"
+        "    print('done')\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p19_client_') as wd:
+        src_path = os.path.join(wd, 'client.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(client)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=1200)
+        assert p.returncode == 0, 'p19 client build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p19 client run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            '5', '6', 'default', 'mutated-ok', '6', 'done'], r.stdout
 
 
 if __name__ == '__main__':
