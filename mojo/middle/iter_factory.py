@@ -720,11 +720,8 @@ def factory_call_key(name: str, node) -> tuple:
 # and the C side (`int64_t`, `char *`, ...). The C side mirrors
 # `emit_exprs._lower_list_literal`'s own answers: all-bool literals are
 # `_Bool`, strings `char *`, numeric lists promote int -> double.
-# `bytes` is the lowercase spelling `types._TYPE_MAP` carries for
-# `MojoBytes *` (a capitalised `Bytes` is in no map and would erase to
-# `int64_t`) — CODEGEN_zip_bytes_literal_elab_element_type.
 _MOJO_ELEM_C = {'Int': 'int64_t', 'String': 'char *', 'Bool': '_Bool',
-                'Float64': 'double', 'bytes': 'MojoBytes *'}
+                'Float64': 'double'}
 
 
 def _struct_ctor_mention(e) -> str | None:
@@ -781,18 +778,7 @@ def list_literal_elem(elements) -> str | None:
         elif t == 'FloatLiteral':
             kinds.add('Float64')
         elif t == 'StringLiteral':
-            # A BYTES literal (`b'a'`) is a StringLiteral node carrying
-            # `is_bytes=True` (fire_compiler's parse), and its element is a
-            # `MojoBytes *` word, NOT a `char *`: answering `String` here
-            # instantiated the elab zip's `_ListIter` over String and the
-            # by-value tuple's field `char *`, so the materializer recorded
-            # the slot under the 'p' kind and the repr read the MojoBytes
-            # memory as a C string (CODEGEN_zip_bytes_literal_elab_element_
-            # type). `bytes` is the `_TYPE_MAP` spelling of `MojoBytes *`,
-            # so the monomorphized `Pointer[Self.T, ...]` field, the
-            # `__next__` return and the synthesized `Tuple[...]` struct all
-            # type the element as the bytes pointer it is.
-            kinds.add('bytes' if getattr(e, 'is_bytes', False) else 'String')
+            kinds.add('String')
         elif t == 'BoolLiteral':
             kinds.add('Bool')
         elif t == 'IdentExpr' and nm in ('True', 'False'):
@@ -844,12 +830,6 @@ def list_literal_elem(elements) -> str | None:
         return 'String' if kinds == {'String'} else None
     if kinds == {'Bool'}:
         return 'Bool'
-    # A homogeneous bytes literal answers the `bytes` element (CODEGEN_zip_
-    # bytes_literal_elab_element_type); a bytes literal beside a str one is
-    # the heterogeneous mix above ('String' in kinds, kinds != {'String'})
-    # and stays a refusal, exactly as str-beside-int is.
-    if kinds == {'bytes'}:
-        return 'bytes'
     if kinds <= {'Int', 'Float64'}:
         return 'Float64' if 'Float64' in kinds else 'Int'
     if kinds == {'Int'}:

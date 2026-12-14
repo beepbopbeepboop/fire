@@ -146,11 +146,7 @@ NOT_LOWERED_BUILTINS = {
     "isinstance": "a run-time type question. The build classifies values from the "
            "source — annotations, literals, constructions — but a value's "
            "answer at run time, against a type object, is a question no "
-           "register here can be asked. A LITERAL receiver asked against a "
-           "plain builtin type name is not this case and is not refused "
-           "when the receiver is a pure literal: both sides are build-time "
-           "facts there, so the answer is folded at build time (the "
-           "rewrite beside `getattr`'s in `formal/build.py`)",
+           "register here can be asked",
     "issubclass": "a question about two TYPE objects at run time; a type name "
            "read as a value has no home on this path, so there is nothing "
            "to compare and no hierarchy table to ask",
@@ -533,22 +529,6 @@ def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
                 # never wrote. A module-defined `getattr` never reaches this
                 # line at all: it is in `compiled`/`at_module`/bound above.
                 continue
-            if name == "isinstance" and isinstance_literal_answer(
-                    node, fn, at_module) is not None:
-                # The second shape-shaped member of the family, beside
-                # `getattr` above and for the same reason: a PURE LITERAL
-                # receiver asked against a plain builtin type name —
-                # `isinstance(3, int)` — is folded to its boolean at build
-                # time by `formal/build.py`'s rewrite, which runs after
-                # this pass, so the pass steps aside for exactly the calls
-                # `isinstance_literal_answer` accepts, asked with the same
-                # `fn`/`at_module` context the rewrite consumes. Both sides
-                # of that call are build facts (the literal's kind, the
-                # plain name's builtin), so there is no run-time type
-                # question left to refuse. Every other shape — a name, a
-                # call result, a tuple of types, a shadowed type name —
-                # still refuses here with the table's sentence.
-                continue
             return (
                 f"`{name}(...)` is not lowered on this path, and the reason "
                 f"is a property of the NAME rather than of the link line: "
@@ -638,34 +618,6 @@ def debug_assert_callee(func) -> bool:
         base = func.obj
         return isinstance(base, F.IdentExpr) and base.name == "debug_assert"
     return False
-
-
-def unsafe_dangling_is_call(call) -> bool:
-    """Whether `call` is `Pointer[…].unsafe_dangling()` (step-22-d row 40).
-
-    `Pointer.unsafe_dangling()` is a `@staticmethod` whose contract is a
-    dangling but well-aligned pointer word, never to be dereferenced and
-    never usable as a sentinel (`std/memory/pointer.mojo:1222`) -- the
-    value is underspecified by design, which is why this path can
-    materialize it: the fresh-word convention's 0 is well-aligned and
-    has no pointee, exactly the two facts the contract asserts.  A
-    dereference of it faults at address 0, loudly, where a fabricated
-    address would fault nowhere in particular.  Narrow on purpose: the
-    callee must be a member call named `unsafe_dangling` rooted at the
-    TYPE name `Pointer` (bare or under one subscript), with no
-    arguments -- a receiver that is a value named Pointer-shaped is a
-    different question this predicate does not answer.  Asked by both
-    backends at the top of `_emit_call`, beside `debug_assert`, so the
-    architectures cannot disagree about the construct."""
-    func = getattr(call, "func", None)
-    if not isinstance(func, F.MemberExpr) or func.member != "unsafe_dangling":
-        return False
-    if getattr(call, "args", None) or getattr(call, "kwargs", None):
-        return False
-    root = func.obj
-    if isinstance(root, F.SubscriptExpr):
-        root = root.obj
-    return isinstance(root, F.IdentExpr) and root.name == "Pointer"
 
 
 def debug_assert_is_call(call) -> bool:
@@ -1310,173 +1262,6 @@ def literal_attribute_read(call):
     if _is_literal_receiver(args[0]):
         return None
     return args[0], name.value
-
-
-# ── a literal `isinstance` the build can fold ───────────────────────────────
-#
-# `isinstance(3, int)` asks a run-time question in CPython, but in this source
-# both sides of it are BUILD facts: the receiver's kind is in its literal, and
-# the type argument is a plain builtin name. Folding is therefore not lowering
-# the run-time question — it is noticing there isn't one. Beside the `getattr`
-# shape above for the same measured reason: that family's refusal said
-# "a value's answer at run time ... no register can be asked" over a call whose
-# answer is in the text, on both architectures.
-
-#: The plain builtin type names a folded `isinstance` may name. A tuple of
-#: types, a user type, a value through a name — every other spelling keeps the
-#: refusal, because the fold's soundness is exactly "the name denotes the
-#: builtin", which only a plain name a reader can check by eye carries.
-_ISINSTANCE_PLAIN_TYPES = frozenset({
-    "object", "int", "bool", "float", "complex", "str", "bytes",
-    "list", "dict", "tuple", "set", "frozenset",
-})
-
-
-def _pure_literal_kind(e):
-    """The CPython kind of a PURE literal receiver, or None.
-
-    Pure is the soundness condition, not an optimisation: folding replaces the
-    whole call with a boolean, so anything whose evaluation could do something
-    — a call inside a list literal, an interpolated field — must keep the
-    refusal rather than be dropped silently. Scalars are pure by node type; a
-    container is pure when every element (and dict key) is, recursively. A
-    unary sign over a number is pure and changes `bool` to `int` (`-True` is
-    the int -1 in CPython, not a bool). An interpolated or t-string literal is
-    impure here even when it interpolates nothing that matters: its fields are
-    expressions, and one of them may call.
-    """
-    if isinstance(e, F.BoolLiteral):
-        return "bool"
-    if isinstance(e, F.IntLiteral):
-        return "bool" if type(e.value) is bool else "int"
-    if isinstance(e, F.FloatLiteral):
-        return "float"
-    if isinstance(e, F.ImagLiteral):
-        return "complex"
-    if isinstance(e, F.StringLiteral):
-        if getattr(e, "is_interpolated", False) or getattr(e, "is_tstring", False):
-            return None
-        return "bytes" if getattr(e, "is_bytes", False) else "str"
-    if isinstance(e, F.NoneLiteral):
-        return "NoneType"
-    if isinstance(e, F.IdentExpr) and e.name == "None":
-        # `None` reaches this parser as a bare name, not a literal node
-        # (arm64's `_emit_key_const` says the same of its own receiver).
-        return "NoneType"
-    if isinstance(e, F.UnaryOp) and e.op in ("-", "+"):
-        inner = _pure_literal_kind(getattr(e, "operand", None))
-        if inner in ("float", "complex"):
-            return inner
-        if inner in ("int", "bool"):
-            return "int"
-        return None
-    if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr)):
-        kind = {F.ListExpr: "list", F.TupleExpr: "tuple",
-                F.SetExpr: "set"}[type(e)]
-        elems = getattr(e, "elements", None) or ()
-        return kind if all(_pure_literal_kind(x) is not None for x in elems) \
-            else None
-    if isinstance(e, F.DictExpr):
-        if getattr(e, "struct_fields", None):
-            return None
-        pairs = getattr(e, "pairs", None) or ()
-        pure = all(_pure_literal_kind(k) is not None
-                   and _pure_literal_kind(v) is not None for k, v in pairs)
-        return "dict" if pure else None
-    return None
-
-
-def isinstance_literal_answer(call, fn=None, module_names=()):
-    """The boolean `isinstance(<pure literal>, <plain builtin type>)` folds
-    to, or None when this call is not that shape.
-
-    The one consumer pair is the pre-pass in `not_lowered_builtin_refusal`
-    (which steps aside for exactly the calls this accepts) and the REWRITE in
-    `formal/build.py` (which replaces them by `BoolLiteral`), beside
-    `literal_attribute_read`'s pair — one predicate, so the pass that refuses
-    and the pass that folds cannot disagree about which program that is.
-
-    `fn` and `module_names` are the shadowing context the pre-pass already
-    asks for the CALLEE, asked here for the TYPE name too: a parameter or
-    local named `int`, or a module-level binding of that name, means the
-    second argument is that value and not the builtin, so the call keeps the
-    refusal. CPython's own matching, for the kinds a literal can have: `bool`
-    is an `int`, nothing else is a subclass of anything here except through
-    `object`, which every value is an instance of.
-    """
-    func = getattr(call, "func", None)
-    if not isinstance(func, F.IdentExpr) or func.name != "isinstance":
-        return None
-    if getattr(call, "kwargs", None):
-        return None
-    args = getattr(call, "args", None) or ()
-    if len(args) != 2:
-        return None
-    type_arg = args[1]
-    if not isinstance(type_arg, F.IdentExpr) \
-            or type_arg.name not in _ISINSTANCE_PLAIN_TYPES:
-        return None
-    if type_arg.name in (module_names or ()):
-        return None
-    if fn is not None and (callee_is_a_bound_value(fn, "isinstance")
-                           or callee_is_a_bound_value(fn, type_arg.name)):
-        return None
-    if isinstance(args[0], F.IdentExpr) and args[0].name == "None" \
-            and fn is not None and callee_is_a_bound_value(fn, "None"):
-        return None
-    kind = _pure_literal_kind(args[0])
-    if kind is None:
-        return None
-    if type_arg.name == "object":
-        return True
-    if type_arg.name == "int":
-        return kind in ("int", "bool")
-    return kind == type_arg.name
-
-
-#: The GPU introspection entry points a program may ASK whether the device
-#: path was taken (`mojo/backend_gimple/device_glue_common.py`'s
-#: `_INTROSPECTION_NAMES`, the gimple side's own table for the same four
-#: names). On the gimple path they are weak runtime definitions — with no
-#: kernels registered they answer 0, which is the empty sidecar's whole
-#: contract: "did anything go to the GPU?" answered honestly, not a build
-#: failure. The formal path compiles no device code at all (there is no
-#: metal/PTX emission in either formal backend), so the honest answer here
-#: is the same 0, materialised by `formal/build.py`'s rewrite beside the
-#: `isinstance` fold. Measured before: `test_llm/dumb_gemm.mojo` printed
-#: `_mojo_gpu_kernel_count()` and reached the LINK AUDIT with three symbols
-#: nothing provides — a fact about the target's device support stated as a
-#: fact about the link line.
-GPU_INTROSPECTION_NAMES = frozenset({
-    "_mojo_gpu_kernel_count",
-    "_mojo_gpu_have_device",
-    "_mojo_gpu_dispatch_count",
-    "_mojo_gpu_failure_count",
-})
-
-
-def gpu_introspection_answer(call, fn=None, module_names=()):
-    """The integer a GPU introspection call folds to on this path, or None.
-
-    Exactly the four `_mojo_gpu_*` entry points above, called bare with no
-    arguments, and not shadowed: a module-level definition or import of the
-    name, or a parameter/local of the enclosing function with that name,
-    means the call is that value's call and keeps whatever refusal or
-    lowering it had. The answer is 0 for all four — no kernel is registered
-    on this path, no device can be present, and no dispatch has happened —
-    which is the gimple empty sidecar's semantics verbatim.
-    """
-    func = getattr(call, "func", None)
-    if not isinstance(func, F.IdentExpr) \
-            or func.name not in GPU_INTROSPECTION_NAMES:
-        return None
-    if getattr(call, "kwargs", None) or (getattr(call, "args", None) or ()):
-        return None
-    if func.name in (module_names or ()):
-        return None
-    if fn is not None and callee_is_a_bound_value(fn, func.name):
-        return None
-    return 0
 
 
 def frame_undefined_callee_refusal(callee: str, struct_names,
@@ -2460,7 +2245,7 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1253 entry
+# a list that rots, and the shape answers the same question for all 1223 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2642,7 +2427,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1253 entry points for that reason looks
+    scalar — and a rule that refuses all 1223 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -5461,17 +5246,6 @@ def _kind_of_call(callee: str, kind_int_call) -> str | None:
         what = tkind[0]
         if what == "int":
             return INT_KIND
-        if what == FLOAT_FROM_INT:
-            # `float(x)` / `Float64(x)` / `Float32(x)` PRODUCE a double: over
-            # an integer the emitters' SCVTF/CVTSI2SD arm makes one, over a
-            # double the conversion is the identity, and over anything else
-            # `float_conversion_lowering` refuses the operand kind — so every
-            # value this call hands back, when it hands one back, is a double.
-            # Returning None here instead classified `Float64(i) * 0.0625` as
-            # an unestablished kind mixed with a double and refused it as a
-            # type mix (measured, both architectures, for `Float64` exactly
-            # as for `Float32` — step-22b row 17's value-fill loop).
-            return FLOAT_KIND
         if what == "identity":
             # `String(s)` is already a char *; `Pointer(p)` is a word, which
             # is not the same claim as "it is a number", so only the string

@@ -188,7 +188,6 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_alloc_census.h'),
     os.path.join('runtime', 'fire_gc.inc'),
     os.path.join('runtime', 'fire_re_engine.inc'),
-    os.path.join('runtime', 'fire_repr_printable.inc'),
     os.path.join('runtime', 'fire_coro.c'),
     os.path.join('runtime', 'fire_coro_gen.c'),
     os.path.join('runtime', 'fire_async_sched.c'),
@@ -499,8 +498,7 @@ def toolchain_fingerprint(gcc: str, flags: tuple = ()) -> str:
 
 
 def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
-               dep_fingerprint: str = '', emit_registration_functions: bool = True,
-               publish_signatures: bool = False) -> str:
+               dep_fingerprint: str = '') -> str:
     """The content key for compiling one module to an object artifact.
 
     The returned key is `module/<hash>` — the `module/` segment domain-separates
@@ -514,14 +512,7 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
     which gimple_codegen constant-folds straight into every importer's C, nor a
     re-export hop's own transitive content — so without this a regenerated
     `comptime` value in a transitively-imported module kept serving its
-    previously-cached object (BUG-2026-032, box.3d/game).
-
-    `emit_registration_functions` controls whether registration functions
-    (__mojo_register_classes, etc.) are emitted. This affects the generated C
-    and must be part of the cache key.
-
-    `publish_signatures` controls whether cross-module signatures are published.
-    This affects the generated C and must be part of the cache key."""
+    previously-cached object (BUG-2026-032, box.3d/game)."""
     sigs = '\n'.join(sorted(imported_sigs or ()))
     parts = [
         'mojo-cas-v1-module',
@@ -530,8 +521,6 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
         toolchain_fingerprint(gcc, flags),
         source,
         sigs,
-        'emit_reg_funcs=1' if emit_registration_functions else 'emit_reg_funcs=0',
-        'publish_sigs=1' if publish_signatures else 'publish_sigs=0',
     ]
     # Only extend the key material when there actually is a local-dep
     # fingerprint: a module with no local (non-stdlib) imports — every stdlib
@@ -713,7 +702,7 @@ def formal_fingerprint() -> str:
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
 def _tsolve_params_key() -> tuple:
-    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/focus/GIR_type_solver.md) change the
+    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/hard/GIR_type_solver.md) change the
     generated C, so each is part of every compile key it can reach. Absent from the key when off,
     so every existing entry stays valid."""
     out = []

@@ -4,13 +4,6 @@
 Regression for the silent wrong answer `d = {"a": "s", "b": 2}; x = d["b"]; print(x + 1)`, which printed 1 (the slot
 read as a string) instead of 3 (CPython). Runs through the gimple harness.
 
-Two shapes of the same answer are pinned, because they are decided by two different passes: a FUNCTION-LOCAL dict,
-where the store-side join runs as the store is lowered, and a MODULE-LEVEL one, where Phase 1.7's pre-scan has to
-join the subscript stores into the literal's recorded kind and re-type the globals bound to that dict's reads — a
-global bound `x = d['b']` was declared `char *` (the literal's first kind) while its own read emitted the boxed
-accessor, so `x + 1` became string concatenation. The alias and store-in-a-function cases are the same global shape
-reached by the two routes that hid it; the `*_unchanged` cases are the guards that pass before and after.
-
     python3 test_dict_mixed_join.py
 """
 import os, sys
@@ -30,18 +23,6 @@ CASES = [
      "None 0 False 1.5\n"),
     ("toplevel_str_then_int_arith",
      "d = {'a': 's'}\nd['b'] = 2\nx = d['b']\nprint(x + 1)\n", "3\n"),
-    # The same bind reached through an ALIAS: the toplevel name's type has to
-    # follow its target's joined answer, not the literal's first kind.
-    ("toplevel_alias_of_mixed_read_arith",
-     "d = {'a': 's'}\nd['b'] = 2\nx = d['b']\ny = x\nprint(y + 1)\n", "3\n"),
-    # ...and when the joining store happens inside a FUNCTION body, which the
-    # Phase 1.7 store-hit collection reaches before the module level read.
-    ("toplevel_store_in_function_then_read_arith",
-     "d = {'a': 's'}\ndef f():\n    d['b'] = 2\nf()\nx = d['b']\nprint(x + 1)\n", "3\n"),
-    # A uniform int-valued global dict must NOT be joined to mixed by the
-    # re-resolution: its read keeps the integer accessor.
-    ("toplevel_uniform_int_unchanged",
-     "d = {'a': 1, 'b': 2}\nx = d['b']\nprint(x + 1)\n", "3\n"),
     ("uniform_str_unchanged",
      'def main():\n    d = {"a": "x", "b": "y"}\n    print(d["a"])\n    print(str(d["b"]))\n', "x\ny\n"),
 ]

@@ -44,15 +44,8 @@ Continuation round 6 (2026-12-13, a20n99 resume) cases, same file:
 the capture-free variadic nested closure's cpp-backend value now
 wraps as a MojoVarargFn (generation pin + build/run pin; capturing
 variadic under cpp pinned too), and capturing nested defs read as
-values from coroutine bodies were measured loudly build-refused on
-both backends (eligibility boundary, measured).
-
-Continuation (2026-12-15, a20n468) update to that last case: both
-legs now compose those shapes (alias read, direct await,
-awaited-factory return, variadic twins -- build+RUN == CPython):
-stack-switch through the dyn-value helper (capture-free alias
-pinned on its original SS-hoisted loop, star spread included),
-cpp through the make_closure read + callable-word provenance.
+values from coroutine bodies stay loudly build-refused on both
+backends (eligibility boundary, measured).
 
 Continuation round 5 (2026-12-13) cases, same file: param-callee
 under the default MIXED backend (was a loud build failure); capturing
@@ -60,35 +53,6 @@ and variadic nested closures returned as values composing under
 stack-switch; cross-scheduler parking staying loudly refused
 (bounded alternation measured insufficient -- duplicate-runtime
 scheduler state, see doc Status).
-
-Continuation (2026-12-15, a20n483): Option B step 1 shared the SS
-scheduler tables across runtime copies (one MojoSchedState via
-dlsym; test_coro_sched_shared_state.py proves the cross-copy wakeup
-with a baseline negative control). The parking pin flips to the
-composed expectation; on today's stdlib closures it still dies
-pre-boundary with `No module named '_warnings'` (baseline-identical,
-both 3.14/3.15 closures measured), and under cpp it is generation-
-refused by name (separate locus).
-
-Continuation (2026-12-15, a20n490): both remainders closed.
-(1) The `_warnings` death was a stale staged exc, not a handler
-failure: the SS dyn `take_exc` read the global exc type, which a
-previously caught raise (warnings.py's load-time `except
-ImportError`) leaves staged forever -- it now gates on the
-per-handle `pending_exc` the SS drive pad sets, and the pad
-clears the globals on entry. (2a) `asyncio.create_task(...)` in a
-cpp body hit the module-member stub, which answered `0` WITHOUT
-evaluating its argument -- the setter call vanished from the
-generated inner body entirely; it now lowers to
-`__mojo_async_task_schedule_dyn` (SS handles onto the shared SS
-ready queue, cpp handles onto the cpp ready queue, decided by
-the registries). (2b) `inner = Deco()(work)` in a cpp
-`main_async` was not recorded a callable word (the
-closure-returning-method arm knew named instances and
-class-qualified factories, not the chained-constructor spelling),
-so `await inner(...)` generation-refused; the chained spelling
-now resolves through `Deco.__call__` like the named-instance one.
-Parking composes `7` == CPython on BOTH backends.
 
 Continuation round 4 (2026-12-13) cases, same file: the C++->SS leg
 landed (A3 dyn-ops registration at the trampolines + DynAwaiter
@@ -709,36 +673,18 @@ def main():
                     src_star, 'stackswitch', 'Unsupported shape')
 
 
-def test_capturing_nested_read_from_coroutine_body():
-    # (a20n99 round, measured 2026-12-13) A capturing nested def
-    # bound/read as a value from inside an ASYNC (coroutine) body:
-    # `f = inner; await f(1)` and `return inner` awaited through the
-    # value in the caller. Both were refused LOUDLY on both backends
-    # then (no admitted provenance for a nested-name or await-bound
-    # local) -- never a stubbed or wrong-value program.
-    #
-    # (a20n468, 2026-12-15) The SS leg now COMPOSES (see doc Status
-    # census + L1/L3): a capturing nested def of an async body is a
-    # C++ nested closure, so its read materializes the cpp
-    # make_closure word and `_async_awaits_ok`/`_await_drive_stmts`
-    # route it through the cross-backend dyn-value helper under
-    # dyn-args discipline -- measured build+RUN == CPython (42) for
-    # the alias read, the direct await (previously a silent
-    # `__mgco_..._inner_start: unavailable` stub + 0 under SS), and
-    # the awaited-factory return (`f = await outer(...)` joins the
-    # dyn-value provenance set). The capture-FREE alias keeps the
-    # SS-hoisted `_start` loop (star spreads included), pinned here
-    # as the no-regression guard for that split.
-    #
-    # The cpp leg now composes too (a20n468 L2/L3): the cpp-body read
-    # of a capturing nested def spells `{base}_make_closure(...)`
-    # (capture-free variadic: the MojoVarargFn wrap) instead of the
-    # bare `_start`, and locals bound from that read / from an
-    # awaited factory are recorded callable words, so
-    # `await f(...)` lowers through dyn-call + DynAwaiter -- all
-    # measured build+RUN == CPython below, variadic twins included
-    # on both backends. Mutating captures still refuse loudly in
-    # the capture-forwarding arm and are not composed here.
+def test_capturing_nested_read_from_cpp_body_stays_loud():
+    # (a20n99 round) A capturing nested def bound/read as a value from
+    # inside an ASYNC (coroutine) body: `f = inner; await f(1)` and
+    # `return inner` awaited through the value in the caller. Measured
+    # 2026-12-13: both shapes are refused LOUDLY at build time on BOTH
+    # backends (eligibility: coro._async_awaits_ok's bound-callee arm /
+    # _dyn_value_call_ok's call-bound provenance does not admit a local
+    # bound from a nested def name or from an awaited factory) -- never
+    # a stubbed or wrong-value program. The SS materialization
+    # (make_closure at the .ci read site) exists for sync enclosing
+    # bodies; extending composition to coroutine-body reads is the
+    # named remainder in the doc Status.
     src_read = '''
 import asyncio
 async def outer(n):
@@ -749,18 +695,6 @@ async def outer(n):
     print(r)
 async def main_async():
     await outer(41)
-def main():
-    asyncio.run(main_async())
-'''
-    src_direct = '''
-import asyncio
-async def outer(n):
-    async def inner(x):
-        return x + n
-    r = await inner(41)
-    print(r)
-async def main_async():
-    await outer(1)
 def main():
     asyncio.run(main_async())
 '''
@@ -777,102 +711,17 @@ async def main_async():
 def main():
     asyncio.run(main_async())
 '''
+    # Generation-level refusal (the build-level refusal was measured
+    # with the same message on both backends; the generation pin
+    # carries the full exception text, where the build harness's
+    # 400-char tail can cut the needle off a two-function message).
     for shape_name, shape_src in (('capturing nested read in coroutine body',
                                    src_read),
-                                  ('capturing nested direct await in coroutine body',
-                                   src_direct),
                                   ('capturing nested returned from coroutine body',
                                    src_ret)):
-        brc, rrc, out, err = _fire_build_run(shape_src, 'stackswitch')
-        check(f'{shape_name} composes under stack-switch',
-              brc == 0 and rrc == 0 and out == '42\n',
-              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-    # Capture-free alias + star spread: the SS-hoisted loop arm must
-    # keep working exactly as before the capturing split (the dyn
-    # arm packs positionally only and must not claim this shape).
-    src_cf = '''
-import asyncio
-async def outer(n):
-    async def inner(x):
-        return x + 1
-    f = inner
-    r = await f(*[41])
-    print(r)
-async def main_async():
-    await outer(0)
-def main():
-    asyncio.run(main_async())
-'''
-    brc, rrc, out, err = _fire_build_run(src_cf, 'stackswitch')
-    check('capture-free nested alias with star spread under stack-switch',
-          brc == 0 and rrc == 0 and out == '42\n',
-          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-    # Variadic twins (capturing: make_closure wraps itself;
-    # capture-free: the VarargFn wrap / SS-hoisted variadic word):
-    # measured == CPython on both backends.
-    src_var_cap = '''
-import asyncio
-async def outer(n):
-    async def inner(*args, **kwds):
-        return len(args) + len(kwds) + n
-    f = inner
-    r = await f(1, k=3)
-    print(r)
-async def main_async():
-    await outer(40)
-def main():
-    asyncio.run(main_async())
-'''
-    src_var_cf = '''
-import asyncio
-async def outer(n):
-    async def inner(*args, **kwds):
-        return len(args) + len(kwds)
-    f = inner
-    r = await f(1, 2, k=3)
-    print(r)
-async def main_async():
-    await outer(0)
-def main():
-    asyncio.run(main_async())
-'''
-    for mode in ('stackswitch', 'cpp'):
-        for shape_name, shape_src, want in (
-                ('variadic capturing nested read in coroutine body',
-                 src_var_cap, '42\n'),
-                ('variadic capture-free nested read in coroutine body',
-                 src_var_cf, '3\n')):
-            brc, rrc, out, err = _fire_build_run(shape_src, mode)
-            check(f'{shape_name} composes under {mode}',
-                  brc == 0 and rrc == 0 and out == want,
-                  f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-    # cpp leg: every shape above now composes under cpp as well
-    # (alias capture-free included -- previously a loud refusal).
-    src_cf_plain = '''
-import asyncio
-async def outer(n):
-    async def inner(x):
-        return x + 1
-    f = inner
-    r = await f(41)
-    print(r)
-async def main_async():
-    await outer(0)
-def main():
-    asyncio.run(main_async())
-'''
-    for shape_name, shape_src in (('capturing nested read in coroutine body',
-                                   src_read),
-                                  ('capturing nested direct await in coroutine body',
-                                   src_direct),
-                                  ('capturing nested returned from coroutine body',
-                                   src_ret),
-                                  ('capture-free nested read in coroutine body',
-                                   src_cf_plain)):
-        brc, rrc, out, err = _fire_build_run(shape_src, 'cpp')
-        check(f'{shape_name} composes under cpp',
-              brc == 0 and rrc == 0 and out == '42\n',
-              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+        for mode in ('stackswitch', 'cpp'):
+            _expect_refused(f'{shape_name} refused loudly under {mode}',
+                            shape_src, mode, 'Unsupported shape')
 
 
 def test_cross_scheduler_parking_stays_loud():
@@ -883,26 +732,6 @@ def test_cross_scheduler_parking_stays_loud():
     # setter lands in its copy is invisible to the SS copy's drive.
     # True interleaving needs a scheduler merge; until then this
     # shape MUST fail loudly by name, never return a wrong value.
-    #
-    # (a20n483, 2026-12-15) Option B step 1 LANDED: fire_async_sched.c's
-    # tables are one MojoSchedState published via dlsym (see
-    # test_coro_sched_shared_state.py -- two-image harness proves the
-    # cross-copy wakeup; baseline negative control fails it). This pin
-    # therefore flips to the composed expectation `7` == CPython.
-    #
-    # (a20n490, 2026-12-15) Both pre-boundary blockers closed (see the
-    # file header): the SS `_warnings` death was the stale staged exc
-    # in the SS dyn take_exc (per-handle pending_exc now gates it),
-    # under which the setter task was in fact never even created --
-    # `asyncio.create_task` in the cpp inner body hit the
-    # module-member stub and its argument (the setter call) was
-    # dropped unevaluated. Under cpp, `await inner(fut)` in
-    # main_async generation-refused because the chained-constructor
-    # factory binding `inner = Deco()(work)` was not recorded a
-    # callable word. Parking now composes `7` on BOTH backends:
-    # the cpp inner schedules the SS setter onto the shared SS
-    # ready queue, the SS drive of `work` drains it inside the
-    # bounded alternation, the future resolves, work returns 7.
     src = '''
 import asyncio
 async def setter(fut, cb):
@@ -928,66 +757,9 @@ def main():
     asyncio.run(main_async())
 '''
     brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
-    check('cross-scheduler parking composes under stack-switch (Option B)',
-          brc == 0 and rrc == 0 and out == '7\n',
+    check('cross-scheduler parking refused loudly under stack-switch',
+          brc == 0 and rrc != 0 and out == '' and 'did not complete' in err,
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-    brc, rrc, out, err = _fire_build_run(src, 'cpp')
-    check('cross-scheduler parking composes under cpp (Option B)',
-          brc == 0 and rrc == 0 and out == '7\n',
-          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-
-
-def test_asyncio_create_task_in_cpp_body_not_dropped():
-    # (a20n490 locus 2a/2b, generation pin, dirt-cheap, no link):
-    # `asyncio.create_task(setter(...))` in a cpp nested-closure body
-    # used to hit cpp_core's module-member stub, which answered `0`
-    # WITHOUT evaluating the argument -- the generated inner body
-    # contained no setter call at all (measured: the whole statement
-    # vanished), so the task the parking shape depends on was never
-    # created. It now lowers to `__mojo_async_task_schedule_dyn`
-    # with the argument evaluated (the setter handle is produced by
-    # the dyn-call the argument expression carries). The same
-    # generation proves locus 2b: `await inner(fut)` in a cpp
-    # main_async, inner bound from the chained-constructor factory
-    # `Deco()(work)`, is admitted (callable-word provenance through
-    # `Deco.__call__`) instead of generation-refused by name.
-    src = '''
-import asyncio
-async def setter(fut, cb):
-    await cb()
-    fut.set_result(0)
-async def noop():
-    return 0
-async def work(fut):
-    await fut
-    return 7
-class Deco:
-    def __call__(self, func):
-        async def inner(fut):
-            asyncio.create_task(setter(fut, noop))
-            return await func(fut)
-        return inner
-async def main_async():
-    fut = asyncio.Future()
-    inner = Deco()(work)
-    r = await inner(fut)
-    print(r)
-def main():
-    asyncio.run(main_async())
-'''
-    for mode in ('cpp', 'stackswitch'):
-        try:
-            with coro.pinned(mode):
-                _ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(
-                    src, do_imports=False, filename='parking_gen.mojo')
-            gen = (_ci or '') + '\n' + (cpp or '')
-            check(f'asyncio.create_task schedules in cpp inner ({mode} generation)',
-                  '__mojo_async_task_schedule_dyn' in gen
-                  and 'setter' in gen,
-                  f'gen_len={len(gen)}')
-        except Exception as e:
-            check(f'asyncio.create_task schedules in cpp inner ({mode} generation)',
-                  False, f'exception: {str(e)[:300]}')
 
 
 def run_all():
@@ -1002,9 +774,8 @@ def run_all():
     test_capturing_nested_closure_composition()
     test_variadic_nested_closure_cpp_value()
     test_ss_call_bound_await_eligibility_generation()
-    test_capturing_nested_read_from_coroutine_body()
+    test_capturing_nested_read_from_cpp_body_stays_loud()
     test_cross_scheduler_parking_stays_loud()
-    test_asyncio_create_task_in_cpp_body_not_dropped()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
     return _FAIL == 0
 

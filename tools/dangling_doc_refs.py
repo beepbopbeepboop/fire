@@ -11,8 +11,7 @@ first instance found (commit c1494d989)
 was a test file's module docstring, which is documentation a reader trusts
 sending them to a file that is not there.
 
-The walk is over `.md`, `.py`, `.mojo` and `.lean`, and it reuses
-`checked_run.is_derived_dir`
+The walk is over `.md` and `.py`, and it reuses `checked_run.is_derived_dir`
 rather than keeping a second list of "not part of the repo", for the reason
 that function's docstring gives: two lists are two answers to "what is a file
 in this repo", and they eventually disagree.
@@ -96,39 +95,7 @@ import checked_run  # noqa: E402  — after the sys.path line that finds it
 # that merely mentions the directory.
 REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+:-]*'
                  r'\.md)')
-# `.mojo` joined `.md`/`.py` on 2026-12-15: a formal example's comment prose
-# cites a bug doc as readily as a Python comment does, and the walk's
-# "dangling citations can only shrink" claim was false for a file class it
-# never read. The parked-path guard already scanned `.mojo` through
-# `candidates(suffixes=...)`; the default suffix set is now the same answer.
-# `.lean` joined on 2026-12-15 for the same reason: `lib/*.lean` comment
-# prose cites bug docs the same way, and 23 prefixed plus one bare
-# citations of deleted docs across six `lib/` files were invisible to the
-# census and the ratchet until this widening retargeted them to prose
-# naming each bug. The parked-path guard already scanned `.lean` through
-# `candidates(suffixes=...)`; the default suffix set is now the same
-# answer.
-SUFFIXES = ('.md', '.py', '.mojo', '.lean')
-
-# A `bugs/` path wrapped across physical lines: the first line ends inside
-# the path and the basename tail sits on the next line, behind whatever
-# comment leader (`#`, `//`, `--`, `*`, `>`) that line carries. Read one
-# physical line at a time -- as every walk here used to -- such a citation
-# is invisible in both classes: no complete path on the first line for
-# `REF`, and only the tail on the second, which the BARE walk can then
-# mistake for a standalone citation when the tail starts with enough
-# uppercase characters to match `BARE_REF`. `_logical_groups` below is the
-# one join every walk reads through (`find`, `bare_find`'s wrapped-tail
-# skip, `stale_parked_citations`, `sanitize_text`), so the census, the
-# ratchet and the sanitizer cannot drift into different answers about
-# whether a wrapped citation exists.
-_PARTIAL_REF_TAIL = re.compile(
-    r'(?<![\w./-])bugs/[A-Za-z0-9_./+:-]*$')
-_CONT_PREFIX = re.compile(r'^[ \t]*(?:(?:#|//|--|\*|>)[ \t]*)?[`\'"]?')
-# The first character of a continuation line that can be the next fragment
-# of the path -- the same charset `REF` admits inside the path, `.`
-# included for a wrap that lands right before the `.md`.
-_PATH_HEAD = re.compile(r'[A-Za-z0-9_./+:-]')
+SUFFIXES = ('.md', '.py')
 
 # A BARE citation: a bug-doc stem with no `bugs/` in front of it. This is the
 # second spelling of the same reference and the ratchet above could not see it,
@@ -185,14 +152,9 @@ def existing_docs(root=None):
     return out
 
 
-def candidates(suffixes=SUFFIXES):
-    """Every citation-bearing tracked file (`.md`, `.py`, `.mojo`, `.lean`)
-    in the repo, as root-relative paths, with the derived directories
-    dropped.
-
-    `suffixes` lets a caller ask a narrower question than the dangling
-    walk's corpus (the parked-path guard passes its own set,
-    `stale_parked_citations`); the default is the walk's corpus.
+def candidates():
+    """Every `.md`/`.py` in the repo that could cite a doc, as root-relative
+    paths, with the derived directories dropped.
 
     TRACKED files, which is `git ls-files` rather than a directory walk, and the
     reason is portability of the ratchet below. This tree is worked in from
@@ -241,7 +203,7 @@ def candidates(suffixes=SUFFIXES):
             # `git add`ed) is listed once per index stage, and a file is one
             # citer however the index describes it — see the regression test
             # `UnmergedPathIsCandidateOnce`.
-            names = {n for n in ls.stdout.split('\0') if n.endswith(suffixes)}
+            names = {n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)}
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
                     and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
@@ -261,7 +223,7 @@ def candidates(suffixes=SUFFIXES):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d))
         for name in sorted(filenames):
-            if name.endswith(suffixes):
+            if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 rel = rel.replace(os.sep, '/')
                 if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS \
@@ -289,59 +251,6 @@ def all_markdown_basenames(root=None):
             if name.endswith('.md'):
                 out.add(name)
     return out
-
-
-def _ends_mid_path(line):
-    """True when `line` ends inside a `bugs/` path rather than at its `.md`.
-
-    The fragment is the trailing `bugs/...` run, and a fragment that
-    already carries its `.md` is complete however the sentence ends it --
-    a `.md` followed by the sentence-closing `.` is complete, and that
-    trailing `.` is in the fragment charset, so testing only the last
-    four characters called that mid-path and joined the next sentence
-    onto it. A path is complete at its `.md` and nothing after the `.md`
-    is path, so `.md` anywhere in the fragment is the test; the wraps
-    this joins land before the `.md` suffix is reached.
-    """
-    m = _PARTIAL_REF_TAIL.search(line.rstrip())
-    return bool(m) and '.md' not in m.group(0)
-
-
-def _logical_groups(lines):
-    """Groups of physical lines joined where a `bugs/` path wraps.
-
-    Yields `(start, end, joined)` -- the group's 0-based half-open index
-    range into `lines` and the lines read as one, with trailing whitespace
-    dropped and each continuation line's comment leader (and one optional
-    backtick/quote) stripped by `_CONT_PREFIX`, so the fragment on the
-    next line lands directly against the fragment this line ends with.
-    A group keeps growing while the joined text still ends mid-path --
-    paths wrap twice on this tree -- and stops at a blank or otherwise
-    non-path continuation, which is what keeps a directory mention at the
-    end of a line (`bugs/`, `bugs/hard/`) from swallowing the next line
-    when that line opens with a parenthesis instead of path characters.
-    A group of one is the line itself, rstripped.
-    """
-    i = 0
-    while i < len(lines):
-        start = i
-        joined = lines[i].rstrip()
-        i += 1
-        while _ends_mid_path(joined) and i < len(lines):
-            tail = lines[i][_CONT_PREFIX.match(lines[i]).end():]
-            if not tail or not _PATH_HEAD.match(tail):
-                break
-            joined += tail.rstrip()
-            i += 1
-        yield start, i, joined
-
-
-def _logical_lines(lines):
-    """`(lineno, joined)` per `_logical_groups` group, 1-based at the
-    group's first physical line -- where a wrapped citation is reported,
-    since that is the line a reader fixing it opens."""
-    for start, _end, joined in _logical_groups(lines):
-        yield start + 1, joined
 
 
 def bare_find(skip=()):
@@ -389,26 +298,10 @@ def bare_find(skip=()):
         except OSError:
             continue
         beside = os.path.basename(rel)
-        lines = text.splitlines()
-        # The wrapped-tail skip, asked of the group join rather than of the
-        # previous physical line alone: on a path wrapped twice the tail's
-        # previous line is the middle fragment, which carries no `bugs/`
-        # for `_ends_mid_path` to see, so a one-line lookback counted the
-        # tail as a bare citation of its own. A line that continues a
-        # group is a wrapped tail; the `_CONT_PREFIX` test below still
-        # requires the match to sit right after the leader, so a genuine
-        # second citation later on a continuation line counts as before.
-        continuation = set()
-        for start, end, _joined in _logical_groups(lines):
-            continuation.update(range(start + 2, end + 1))
-        for lineno, line in enumerate(lines, 1):
+        for lineno, line in enumerate(text.splitlines(), 1):
             if deleted_convention.search(line):
                 continue
-            wrapped = lineno in continuation
-            for m in BARE_REF.finditer(line):
-                if wrapped and _CONT_PREFIX.fullmatch(line[:m.start()]):
-                    continue        # the wrapped tail of a prefixed path
-                stem = m.group(1)
+            for stem in BARE_REF.findall(line):
                 name = stem + '.md'
                 if name in bug_names or name in md_names or os.path.exists(
                         os.path.join(ROOT, os.path.dirname(rel), name)):
@@ -424,12 +317,6 @@ def find(skip=()):
     `skip` is a set of repo-relative paths to leave out — used by
     test_suite.py to exclude its own synthetic fixture names, which are
     deliberately non-existent and are what proves the walk works.
-
-    Lines are read through `_logical_lines`, so a `bugs/` path wrapped
-    across physical lines is extracted whole and reported at the line it
-    starts on; read line by line it was extracted by neither half of the
-    walk, and a wrapped citation of a deleted doc could be added with no
-    census row and no ratchet failure.
     """
     have = existing_docs()
     by_doc, by_file = {}, {}
@@ -441,7 +328,7 @@ def find(skip=()):
                         errors='replace').read()
         except OSError:
             continue
-        for lineno, line in _logical_lines(text.splitlines()):
+        for lineno, line in enumerate(text.splitlines(), 1):
             for name in REF.findall(line):
                 if f'bugs/{name}' in have:
                     continue
@@ -482,16 +369,6 @@ def sanitize_text(text, root=None):
     `bare_find` skips, so a reader (and any later, broader walk) sees the
     reference is historical, not a pointer.
 
-    A citation WRAPPED across two physical lines is read whole here too,
-    through the same `_logical_groups` join `find()` uses: the search runs
-    over the joined lines, and a group that carries a rewrite is emitted
-    as the one joined line (the continuation's comment leader goes with
-    the wrap), while a group with nothing to rewrite -- a live citation,
-    wrapped or not -- is emitted as its original physical lines,
-    byte-identical. Without the join the sanitizer rewrote only the tail
-    it could see as a bare stem and left the `bugs/` fragment standing,
-    and the joined `find()` then counted what the sanitizer had mangled.
-
     One honest gap: `bare_find` also lets a citation resolve against a `.md`
     BESIDE the citing file, a question `sanitize_text` cannot ask (it has no
     citing file). A name that resolves only there would be rewritten — which
@@ -503,37 +380,26 @@ def sanitize_text(text, root=None):
     have = existing_docs(root)
     bug_names = {n.rsplit('/', 1)[-1] for n in have}
     md_names = all_markdown_basenames(root)
-    lines = text.splitlines()
-    out_lines = []
-    for start, end, joined in _logical_groups(lines):
-        spans = []
-        for m in REF.finditer(joined):
-            name = m.group(1)              # the cited path, e.g. `hard/FOO.md`
-            if f'bugs/{name}' not in have:
-                # the bare stem: no directory, no `.md`, so neither class can match the rewrite
-                spans.append((m.start(), m.end(),
-                              name[:-3].rsplit('/', 1)[-1]))
-        for m in BARE_REF.finditer(joined):
-            stem = m.group(1)
-            if stem + '.md' not in bug_names and stem + '.md' not in md_names:
-                spans.append((m.start(), m.end(), stem))
-        if not spans:
-            out_lines.extend(lines[start:end])
-            continue
-        spans.sort()
-        chunks, prev = [], 0
-        for span_start, span_end, stem in spans:
-            if span_start < prev:
-                continue      # the two classes never overlap, but the merge is by position
-            chunks.append(joined[prev:span_start])
-            chunks.append(stem + ' (deleted)')
-            prev = span_end
-        chunks.append(joined[prev:])
-        out_lines.append(''.join(chunks))
-    out = '\n'.join(out_lines)
-    if text.endswith(('\n', '\r')):
-        out += '\n'
-    return out
+    spans = []
+    for m in REF.finditer(text):
+        name = m.group(1)                  # the cited path, e.g. `hard/FOO.md`
+        if f'bugs/{name}' not in have:
+            # the bare stem: no directory, no `.md`, so neither class can match the rewrite
+            spans.append((m.start(), m.end(), name[:-3].rsplit('/', 1)[-1]))
+    for m in BARE_REF.finditer(text):
+        stem = m.group(1)
+        if stem + '.md' not in bug_names and stem + '.md' not in md_names:
+            spans.append((m.start(), m.end(), stem))
+    spans.sort()
+    out, prev = [], 0
+    for start, end, stem in spans:
+        if start < prev:
+            continue                      # the two classes never overlap, but the merge is by position
+        out.append(text[prev:start])
+        out.append(stem + ' (deleted)')
+        prev = end
+    out.append(text[prev:])
+    return ''.join(out)
 
 
 # ── the ratchet ────────────────────────────────────────────────────────────
@@ -662,89 +528,6 @@ FIXTURE_EXEMPTS = frozenset({'tools/test_swarm_rescue.py'})
 # `test_dangling_doc_refs.py` pins both halves, so removing the prefix
 # fails there rather than silently re-reddening the ratchet.
 PARKED_CITER_PREFIX = 'bugs/xhard/'
-
-# A citation AT a doc's parked path, and the citers the parked-path guard
-# scans. `REF` extracts this spelling as part of the generic `bugs/` class,
-# but the question here is a different one (see `stale_parked_citations`), so
-# it gets its own regex rather than a substring test over `REF`'s matches.
-PARKED_REF = re.compile(r'bugs/xhard/([A-Za-z0-9_][A-Za-z0-9_./+:-]*\.md)')
-
-# The parked guard's citers: every file class that carries docstring/comment
-# prose pointers. This was `SUFFIXES` plus `.lean` while the dangling walk
-# did not scan `.lean`; since the `.lean` widening at `SUFFIXES` the two
-# questions scan the same file classes, so this is the same set under its
-# own name (callers pass it explicitly, and the name says which question
-# is being asked). Measured 2026-12-14: the one live stale parked-path
-# citation in the tracked tree sat in a formal hostmod `.mojo`, which the
-# dangling walk did not read at that time.
-PARKED_GUARD_SUFFIXES = SUFFIXES
-
-
-def stale_parked_citations(root=None, citers=None, have=None,
-                           suffixes=PARKED_GUARD_SUFFIXES):
-    """[(citer, lineno, cited_name, live_path)] — a live file citing a doc at
-    its PARKED path when that doc is no longer parked.
-
-    A doc is parked by moving it under `bugs/xhard/` and resumes by moving
-    back to a class directory; a hand move rewrites no citer on the way back
-    (`tools/swarm.py`'s `apply_moves` rewrites citers for ITS moves but
-    excludes parked docs from its candidates). The sanctioned resume is
-    `tools/control.py unpark`, which delegates to `tools/swarm.py`'s
-    `unpark_doc` (move, live-citer rewrite and hard-index sync in one
-    commit, classified by this very function against the simulated
-    post-move tree); this guard is what catches a resume that bypassed it,
-    so a hand resume leaves every parked-path citation pointing at a file
-    that is no longer there until its citers are retargeted here. For
-    every citer class `--ratchet` also goes red on that (the citation
-    becomes dangling), because `find()` scans the same suffixes this
-    guard does; this guard's added value is naming the live path to
-    retarget to, which the ratchet does not.
-
-    Three classifications, and only the third is reported:
-
-    - the cited path still exists (the doc is still parked): fine — dozens
-      of live files legitimately cite parked docs this way;
-    - the name exists NOWHERE under `bugs/`: a deleted-doc citation, which
-      is `find()`'s case and the ratchet's ledger, not this guard's — this
-      guard answers only "the doc resumed and the citer did not";
-    - the name exists under `bugs/` but NOT at the parked path: stale. The
-      live path is reported so the fix is a retarget, not a search.
-
-    Parked records themselves are not citers (`PARKED_CITER_PREFIX`, pruned
-    in `candidates()` and again here for an explicitly passed `citers`):
-    they are frozen snapshots and re-enter the walk only by resuming.
-
-    `root` defaults to this tree and must be the tree `citers` was drawn
-    from; with the default `citers`, that is `candidates(suffixes)` against
-    the module `ROOT`. The guard's gate half is
-    `test_dangling_doc_refs.StaleParkedPathCitations`, which fails on any
-    row this returns for the live tree.
-    """
-    root = ROOT if root is None else root
-    have = existing_docs(root) if have is None else have
-    if citers is None:
-        citers = candidates(suffixes)
-    by_name = {}
-    for path in have:
-        by_name.setdefault(path.rsplit('/', 1)[-1], []).append(path)
-    out = []
-    for rel in citers:
-        if rel.startswith(PARKED_CITER_PREFIX):
-            continue                        # a frozen parked record, not a live citer
-        try:
-            text = open(os.path.join(root, rel), encoding='utf-8',
-                        errors='replace').read()
-        except OSError:
-            continue
-        for lineno, line in _logical_lines(text.splitlines()):
-            for name in PARKED_REF.findall(line):
-                if 'bugs/xhard/' + name in have:
-                    continue                # still parked: the citation resolves
-                live = by_name.get(name.rsplit('/', 1)[-1])
-                if not live:
-                    continue                # nowhere: `find()`'s gone-doc case
-                out.append((rel, lineno, name, sorted(live)[0]))
-    return sorted(out)
 
 
 def load_baseline(key: str = 'BASELINE'):

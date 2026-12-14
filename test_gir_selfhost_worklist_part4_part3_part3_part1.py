@@ -2,7 +2,7 @@
 """Regression: `module_gen`'s returned-literal `None` test goes through the
 one predicate, `is_none_literal_expr`.
 
-Split from the part4-part3 None/bool slot-kinds doc (its part 1).
+Split from bugs/hard/GIR_selfhost_worklist-part4-part3-part3.md (its part 1).
 `mojo/middle/exprtypes.is_none_literal_expr` is the ONE literal-`None`
 predicate (d6c9a9042 routed emit_exprs/emit_infra/resolve_shared through it),
 but `mojo/backend_gimple/module_gen.py` was missed: three raw

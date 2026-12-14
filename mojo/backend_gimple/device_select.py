@@ -46,9 +46,6 @@ from fire_compiler import (
 
 import mojo.middle.device_encoding as _device_encoding
 from mojo.middle.compile_info_target import nvidia_compile_info_refusals
-from mojo.middle.compile_info_target import (
-    nvidia_compile_info_kernels as _nvidia_compile_info_kernels,
-)
 
 #: HOST — emit as C. The default for everything.
 HOST = 'host'
@@ -64,13 +61,6 @@ KERNEL_REGISTRARS = frozenset({'compile_function', 'enqueue_function'})
 
 #: Decorators that mark a function as a device kernel explicitly.
 KERNEL_DECORATORS = frozenset({'gpu', 'kernel'})
-
-#: Decorators that mark a function as an exported (ABI-called) function.
-#: An `@export` function is neither a kernel nor host-only by construction:
-#: cross-compiling a module for a device target (`fire.py build --emit asm
-#: --target-accelerator nvidia:...`) emits it as a device `.func`, while the
-#: host build path keeps emitting it as C.
-EXPORT_DECORATORS = frozenset({'export'})
 
 
 def _callee_name_from_registrar(node) -> str | None:
@@ -261,43 +251,6 @@ def explicitly_marked_functions(stmts: list) -> set:
                 if isinstance(m, FunctionDef) and _explicit_marker(m):
                     out.add(f'{_as_str(s.name)}_{_as_str(m.name)}')
     return out
-
-
-def exported_functions(stmts: list) -> set:
-    """The names a HUMAN marked `@export`, free functions and methods --
-    the same shape as :func:`explicitly_marked_functions`, for the
-    cross-compile paths that emit exported functions as device `.func`s
-    (`fire.py`'s `--emit asm`, and an NVIDIA build's sidecar in
-    `module_gen`, where the `.func` is ADDITIONAL to the host C definition
-    the build still emits). A function that is also a kernel is in
-    both sets; the caller decides which emission it gets (a kernel's
-    `.entry` wins, because the host launches it by that entry)."""
-    out: set = set()
-    for s in stmts or []:
-        if isinstance(s, FunctionDef):
-            if _decorator_names(s) & EXPORT_DECORATORS:
-                out.add(_as_str(s.name))
-        elif isinstance(s, StructDef):
-            for m in (getattr(s, 'methods', None) or []):
-                if isinstance(m, FunctionDef) and _decorator_names(m) & EXPORT_DECORATORS:
-                    out.add(f'{_as_str(s.name)}_{_as_str(m.name)}')
-    return out
-
-
-def nvidia_compile_info_kernels(stmts: list) -> set:
-    """The kernels a `compile_info[..., target=<NVIDIA descriptor>]` names
-    (the shared computation in `mojo.middle.compile_info_target`).
-
-    Deliberately NOT folded into `classify_functions`: classification is
-    target-agnostic (HOST/DEVICE), while a `compile_info` target names a
-    VENDOR -- routing its kernels to DEVICE would emit them for whatever
-    `--gpu-target` a build happens to select, Metal included, which is a
-    silently wrong-target compilation. The consumers that know the target
-    is NVIDIA route these names to PTX themselves: `fire.py`'s `--emit asm`
-    cross-compile (round 11), and `module_gen`'s build path, which augments
-    its classification with exactly this set when (and only when)
-    `_gpu_target == 'nvidia'` (round 12)."""
-    return _nvidia_compile_info_kernels(stmts)
 
 
 def device_functions(stmts: list) -> list[str]:

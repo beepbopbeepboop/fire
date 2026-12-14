@@ -1,6 +1,6 @@
 # Plan: contextlib async/coroutine codegen
 
-Source bug: the Lib/contextlib compile-fail (`request for member 'module' in something that is not a structure or union`) -- closed a20n490 (commits 4561041dd, 5eb5747c7, 58554b424); this plan is the historical decomposition.
+Source bug: bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
 
 ## Decomposition
 

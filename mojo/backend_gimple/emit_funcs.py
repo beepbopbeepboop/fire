@@ -69,7 +69,6 @@ from mojo.middle.funcs_shared import (
     _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
-from mojo.middle.stmts_shared import _note_dict_rebind
 
 def _gen_stmt_FunctionDef(gen, node: FunctionDef):
     # The body that OWNS this nested `def`'s environment — read ONCE, here,
@@ -1127,22 +1126,6 @@ def _comptime_for_unroll_ctype(values):
 
 
 def _gen_stmt_ComptimeForStmt(gen, node):
-    # The unroll binds every target name directly (`_safe_coerce_emit`
-    # per iteration, below), bypassing the assignment chokepoints where
-    # `_note_dict_read_src` runs -- so a record the target carried from an
-    # earlier `x = d[k]` read survived the loop and every consumer plus
-    # the repr re-read the OLD entry (measured 2026-12-12,
-    # reference-compiled vs CPython: `x = d["f"]; comptime for x in
-    # range(2): pass; if x:` printed falsy and `print(x)` printed False
-    # where CPython prints truthy / 1; the same on the list, tuple-unpack
-    # and `reversed(range(...))` arms). This is the one point before any
-    # arm binds -- the twin of `_gen_stmt_ForStmt`'s dispatcher clear --
-    # so every arm (range / reversed / product / literal / resolved) is
-    # covered, an arm that runs zero iterations keeps the marks the empty
-    # case needs, and any record the body itself makes stands. A starred
-    # leaf binds its name without the star.
-    for _drt in for_target_names(node.target):
-        _note_dict_rebind(gen, _drt[1:].strip() if _drt.startswith('*') else _drt)
     unrolled = False
     if (isinstance(node.iterable, gimple_ctypes.CallExpr) and
             isinstance(node.iterable.func, gimple_ctypes.IdentExpr) and
@@ -2807,7 +2790,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/focus/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (bugs/hard/GIR_type_solver.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
@@ -2843,7 +2826,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/focus/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (bugs/hard/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
@@ -2853,7 +2836,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
 
 
 def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
-    """S3 `erased` (bugs/focus/GIR_type_solver.md): the solver's answer for this unannotated
+    """S3 `erased` (bugs/hard/GIR_type_solver.md): the solver's answer for this unannotated
     free function in the module being compiled is `dyn` (the honest join of unlike
     kinds, which lowers to the boxed word), and the backend measured a pointer or a
     `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
@@ -2887,43 +2870,15 @@ def method_measured_ret(gen, node) -> str:
     pre-pass (`module_gen._gmp_collect_boxed_return_names`, which decides S3 erasure
     before any body is emitted) read, so the two cannot disagree about the measured
     type the erasure predicate is given. Locals the body's own statements declare are
-    seeded for the inference, the way the definer always has.
-
-    `node` is taken through `_as_funcdef_node` so `node.body` / `node.params` are
-    direct `FunctionDef` field loads: on the untyped handle the compiled compiler
-    resolves `.body` by bare name across every class of the closure, and it read a
-    different class's slot (an empty list), so every unannotated method measured
-    `void` (mojoc162: `int64_t Rectangle_area` emitted `void`)."""
-    # A NEW name: `node` is declared `MojoFunction *` in the compiled compiler, so
-    # rebinding it to the `FunctionDef` view kept the `MojoFunction` layout and
-    # `node->body` read NULL (every unannotated method measured `void`).
-    _mmr_fd: FunctionDef = _as_funcdef_node(node)
+    seeded for the inference, the way the definer always has."""
     _saved_lv = dict(gen.var_types)
     try:
-        for _lvn, _lvt in gen._infer_local_var_types(_mmr_fd).items():
+        for _lvn, _lvt in gen._infer_local_var_types(node).items():
             if gimple_ctypes._seedable_local_ctype(_lvt):
                 _var_setdefault(gen, _lvn, _lvt)
-        # Seed an unannotated parameter from the cross-call refinement
-        # (`_inferred_param_types`) exactly as the signature pre-pass
-        # (`module_gen._gmp_infer_struct_method_return_types`) seeds it.
-        # The definer's param loop adopts only char*/double refinements,
-        # so a struct-pointer refinement (`BinaryTree._insert`'s `node`
-        # -> `TreeNode *`) read as the int64_t word here and the join
-        # with `return TreeNode(key)` erased the measured return to the
-        # word -- while the pre-pass stored `TreeNode *`, and every
-        # earlier-sibling call site typed its result `TreeNode *`
-        # against an `int64_t` prototype (classes/13, gcc-red).
-        _msn = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if _msn:
-            _mref = (getattr(gen, '_inferred_param_types', None)
-                     or {}).get(f"{_msn}_{_as_str(_mmr_fd.name)}") or {}
-            for _mpn, _mpt in (_mmr_fd.params or []):
-                _mpns = _as_str(_mpn)
-                if _ann_absent(_mpt) and _mpns in _mref:
-                    _var_put(gen, _mpns, _as_str(_mref[_mpns]))
     except Exception:
         pass
-    ret_type = gen._infer_return_type(_mmr_fd.body, _mmr_fd)
+    ret_type = gen._infer_return_type(node.body, node)
     gen.var_types = _saved_lv
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         ret_type = 'void'
@@ -2941,7 +2896,7 @@ _ERASABLE_DUNDERS = frozenset({'__getitem__'})
 
 
 def method_erasable(name) -> bool:
-    """Can a method of this name return the erased tagged word (S3, bugs/focus/GIR_type_solver.md)?
+    """Can a method of this name return the erased tagged word (S3, bugs/hard/GIR_type_solver.md)?
 
     A named method is erasable: `_lower_method_call` tags its result at the call site. A
     protocol dunder is erasable only when its operator lowering tags the result as well
@@ -4312,31 +4267,6 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                             getattr(stmt, 'line', 0) or 0))
                 scope[_local_nm] = q
                 scope['__mod__' + _local_nm] = stmt.module
-                if gen._from_import_name_is_submodule(stmt.module, nm):
-                    # `from PKG import SUBMOD as A` binds a MODULE NAMESPACE,
-                    # exactly like the plain-`import` arm above, and needs
-                    # the same pre-scan registration for the same reason:
-                    # a lifted nested closure is emitted BEFORE the
-                    # enclosing body, so `_gen_stmt_FromImportStmt`'s
-                    # submodule branch (the only other writer of
-                    # `_module_alias_names`/`imported_symbols` for this
-                    # spelling) has not run when a direct `A.member(...)`
-                    # call inside the closure lowers -- it fell through
-                    # to dynamic getattr on the captured alias word and
-                    # raised `AttributeError: <member>` at run time
-                    # (418c53a7e's `_walk_b` calling
-                    # `_gex_ogb._fwg_children(...)` made the self-hosted
-                    # binary fail every compile). Mirror the body pass's
-                    # registration exactly, signature-entry guard included.
-                    _sub_mod = f"{stmt.module}.{nm}"
-                    if not (isinstance(gen.imported_symbols.get(_local_nm), dict)
-                            and 'signature' in gen.imported_symbols[_local_nm]):
-                        gen.imported_symbols[_local_nm] = {
-                            'module': _sub_mod,
-                            'return_type': 'unknown',
-                        }
-                    gen._module_alias_names.add(_local_nm)
-                    scope['__impmod__' + _local_nm] = _sub_mod
                 _lex = getattr(gen, '_lexical_func_import_homes', None)
                 if _lex is not None:
                     _prev_lex = _lex.get(_local_nm)
@@ -4858,6 +4788,8 @@ def _func_mangleable(gen, name: str) -> bool:
     # to mojo_abs and would otherwise collide at link).
     if name in gen._mangled_funcs:
         return True
+    if name in gen._LIBC_DECLARED:
+        return False
     # An imported Mojo function whose home unit really defines it, even when
     # `imported_symbols` carries NO `signature`: the text scan cannot produce
     # one when the home source declares the name more than once (two
@@ -4874,29 +4806,7 @@ def _func_mangleable(gen, name: str) -> bool:
     if _imported_src_def_pts(gen, name) is not None:
         return True
     info = gen.imported_symbols.get(name)
-    if info and 'signature' in info and _as_dict(info).get('kind') != 3:
-        # A libc-NAMED imported wrapper must mangle too — but only on real
-        # home evidence (a recorded defining module): `std.sys._libc`'s
-        # `dup`/`dup2` (imported by `std/io/io.mojo`,
-        # `std/testing/assert_aborts.mojo`) are DEFINED under their mangled
-        # symbols in the home TU, so an importer that answered False here
-        # emitted the unmangled `_safe_name` base (`mojo_dup`) — a symbol
-        # nothing defines — against an extern pinned to libc `dup`, and
-        # every exe linking the stdlib dylib aborted pre-main in dyld's
-        # flat namespace. In a per-file TU the home-param tiers above are
-        # unpopulated (no `_register_sym` snapshot ran), so this signature
-        # tier is the evidence that survives; a signature naming no real
-        # module proves no Mojo definition and keeps the plain libc name.
-        if name in gen._LIBC_DECLARED:
-            _home_mod = _idp_str(info, 'module')
-            if not _home_mod or _home_mod == 'unknown':
-                return False
-        return True
-    # A pure libc symbol (no recorded Mojo home definition and no imported
-    # signature above) keeps its FIXED plain name.
-    if name in gen._LIBC_DECLARED:
-        return False
-    return False
+    return bool(info and 'signature' in info and info.get('kind') != 3)
 
 
 def _func_csym(gen, bare_name: str, def_pts: list | None = None) -> str:
@@ -4962,15 +4872,6 @@ def _func_csym_impl(gen, bare_name: str, def_pts: list | None = None) -> str:
         base = _as_str(gimple_ctypes._safe_name(_orig))
     else:
         base = _as_str(gimple_ctypes._safe_name(bare_name))
-    # Prevent forbidden C type names (e.g. int64_t) from being used as function symbols
-    if base in frozenset({'int8_t', 'int16_t', 'int32_t', 'int64_t',
-                          'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
-                          'intptr_t', 'uintptr_t', 'intmax_t', 'uintmax_t',
-                          'size_t', 'ssize_t', 'ptrdiff_t', 'wchar_t', 'wint_t',
-                          'time_t', 'suseconds_t', 'clock_t', 'off_t', 'socklen_t',
-                          'pid_t', 'uid_t', 'gid_t', 'useconds_t', 'fd_set',
-                          'sa_family_t', 'in_addr_t', 'in_port_t', 'sig_atomic_t'}):
-        base = base + '_type'
     if not gen._func_mangleable(bare_name):
         return base
     qualifier = _as_str(gen._func_qualifier(bare_name))
@@ -5341,7 +5242,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         _gen_body_unannotated = set()
         for _dn in gimple_exprtypes._walk_ast(node.body):
             if (isinstance(_dn, gimple_ctypes.VarDecl)
-                    and _ann_absent(_dn.type_ann)
+                    and _dn.type_ann is None
                     and isinstance(_dn.value, gimple_ctypes.CallExpr)
                     and isinstance(_dn.value.func, gimple_ctypes.IdentExpr)
                     and _as_str(_dn.value.func.name) == '__mojo_gen_arg'):
@@ -6158,7 +6059,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # writeup. `_as_str` is the zero-cost cast this codebase already
         # uses everywhere else for this exact "backend erased a real str
         # to int64_t" shape.
-        _fann = _as_str(f.type_ann).strip() if not _ann_absent(f.type_ann) else ''
+        _fann = _as_str(f.type_ann).strip() if f.type_ann is not None else ''
         _farr_m = gimple_ctypes._FIXED_ARRAY_ANN_RE.match(_fann) if _fann else None
         if _farr_m:
             _felem_nm, _fsize_txt = _farr_m.group(1), _farr_m.group(2)
@@ -6317,7 +6218,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # See `_selfhost_ann_ctype`'s docstring: VarDecl.type_ann is
         # ambiguous boxed int64_t, so `isinstance(f.type_ann, str)` is
         # unconditionally False self-hosted — use `is not None` + `_as_str`.
-        if not isinstance(f, gimple_ctypes.VarDecl) or _ann_absent(f.type_ann):
+        if not isinstance(f, gimple_ctypes.VarDecl) or f.type_ann is None:
             continue
         _ann = _as_str(f.type_ann).strip()
         _elem_name = None
@@ -6353,7 +6254,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     # Annotation-derived static truth — mirrors the seeding just added to
     # gen_module's local StructDef pass (see its BUG-2026-023 comment).
     for f in sdef.fields:
-        if not isinstance(f, gimple_ctypes.VarDecl) or _ann_absent(f.type_ann):
+        if not isinstance(f, gimple_ctypes.VarDecl) or f.type_ann is None:
             continue
         if (not gimple_ctypes.TypeLattice.is_list(fields.get(f.name))):
             continue
@@ -7321,7 +7222,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
         ret_type = method_measured_ret(gen, node)
-        # S3 (bugs/focus/GIR_type_solver.md): the same adoption a free function gets,
+        # S3 (bugs/hard/GIR_type_solver.md): the same adoption a free function gets,
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).

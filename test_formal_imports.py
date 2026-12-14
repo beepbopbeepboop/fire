@@ -346,96 +346,6 @@ def test_a_module_name_read_as_a_value_is_still_refused(tmpdir, _shared):
            f"storage), not name some other construct: {text[-300:]}")
 
 
-LIB2 = """\
-def helper2(x):
-  return x + 1
-"""
-
-
-def test_a_multi_name_import_binds_every_name(tmpdir, _shared):
-    """`import mylib, otherlib` binds BOTH names, at both architectures.
-
-    The parser records the tail of a multi-name import in
-    `ImportStmt.extra`, and `model.import_bindings` — the one reader that
-    builds the binding table — folded only `module`/`alias`, so every name
-    after the first comma was dropped whole: `import ast, os` bound `ast`
-    and refused every read of `os` with "'os' has no home", a claim the
-    import line itself contradicts (measured on both architectures for
-    `test_regress_stale_budget_literal_fix.py`'s `import ast, os`,
-    step-22b row 22). `imported_modules` already read `extra` — which is
-    why both libraries were on the link line while the second name had no
-    home in the program that linked them.
-    """
-    prog = ("import mylib, otherlib\n\n"
-            "def main():\n"
-            "  return mylib.helper(20) + otherlib.helper2(20)\n")
-    for arch in ("arm64", "x86_64"):
-        root = os.path.join(tmpdir, f"multi_{arch}")
-        os.makedirs(root)
-        write_tree(root, {"mylib/__init__.mojo": LIB,
-                          "otherlib/__init__.mojo": LIB2,
-                          "prog.mojo": prog})
-        fresh_cas()
-        _result, out = build(root, "prog.aout", arch=arch)
-        code, err = run(out)
-        check(code == 42, f"[{arch}] `import mylib, otherlib` returned "
-                          f"{code}, expected 42 (21 + 21); stderr: {err}")
-
-
-def test_a_function_local_multi_name_import_binds_every_name(tmpdir, _shared):
-    """The same multi-name import inside a function body binds both names.
-
-    A local import's names reach the call sites in that body through the
-    same binding table as a module-level one (`imported_module_bindings`
-    already folded function bodies, but it folded `import_bindings`, which
-    dropped `extra`), so the local spelling refused exactly as the
-    module-level one did — `'os' has no home` about a name the function's
-    own first line imports — measured on both architectures.
-    """
-    prog = ("def main():\n"
-            "  import mylib, otherlib\n"
-            "  return mylib.helper(20) + otherlib.helper2(20)\n")
-    for arch in ("arm64", "x86_64"):
-        root = os.path.join(tmpdir, f"local_multi_{arch}")
-        os.makedirs(root)
-        write_tree(root, {"mylib/__init__.mojo": LIB,
-                          "otherlib/__init__.mojo": LIB2,
-                          "prog.mojo": prog})
-        fresh_cas()
-        _result, out = build(root, "prog.aout", arch=arch)
-        code, err = run(out)
-        check(code == 42, f"[{arch}] a function-local `import mylib, "
-                          f"otherlib` returned {code}, expected 42; "
-                          f"stderr: {err}")
-
-
-def test_a_function_local_from_import_alias_runs(tmpdir, _shared):
-    """`from mylib import helper as h` inside a function binds `h`.
-
-    The plain local spelling (`from m import f` then `f(…)`) built by a
-    flat-name coincidence — the callee as written happens to be the name
-    the library exports. The aliased spelling has no such coincidence: the
-    call site writes `h`, nothing defines `h`, and the build failed at the
-    LINK AUDIT ("would bind 1 symbol(s) that nothing provides: h") — a
-    message about a symbol for what is a fact about the import's binding,
-    which `imported_bindings` now folds over function bodies the way
-    `imported_module_bindings` already did. Measured on both
-    architectures before the fold.
-    """
-    prog = ("def main():\n"
-            "  from mylib import helper as h\n"
-            "  return h(41)\n")
-    for arch in ("arm64", "x86_64"):
-        root = os.path.join(tmpdir, f"local_from_alias_{arch}")
-        os.makedirs(root)
-        write_tree(root, {"mylib/__init__.mojo": LIB, "prog.mojo": prog})
-        fresh_cas()
-        _result, out = build(root, "prog.aout", arch=arch)
-        code, err = run(out)
-        check(code == 42, f"[{arch}] a function-local aliased from-import "
-                          f"returned {code}, expected 42; stderr: {err}")
-
-
 def test_package_submodule_call_runs(tmpdir, _shared):
     """`import pkg.sub` then `pkg.sub.helper(x)` — the same call, one level down.
 
@@ -665,7 +575,7 @@ def test_a_skipped_source_is_named_as_skipped_not_missing(tmpdir, _shared):
     in its SKIP_FILES, and the formal backend does not compile the
     compiler's own sources. The refusal used to be the plain-missing
     sentence, which sent the reader hunting for files that exist (measured
-    on the step-22 rows in `bugs/focus/step-22-verdicts-b.md`:
+    on the step-22 rows in `bugs/sweeps/step-22-verdicts-b.md`:
     `test_regress_callable_ctype_param.py` on `mojo.middle`,
     `test_regress_split_coro.py` on `mojo.backend_gimple`, five root drivers
     on `exec_budget`).
@@ -4284,64 +4194,6 @@ def test_a_reexported_name_is_not_reported_absent(tmpdir, _shared):
           "answer (None, False)")
 
 
-def test_a_relative_reexport_spelling_composes_by_path(tmpdir, _shared):
-    """`from .. import name` where the parent package re-exports `name`.
-
-    Step-22 row 38 at round-9 census: `std/os/path/path.mojo` spells
-    `from .. import PathLike`, `std.os` binds it only by re-export
-    (`from .pathlike import PathLike`), and the defining-module reader
-    concatenated the consumer-relative spelling with the entry's:
-    `..` + `.pathlike` = `...pathlike` -- three dots, the GRANDPARENT
-    package, which has no such module -- so the build stopped at an
-    import spelling that exists nowhere. The composition is by FILE
-    PATH: the defining file relativized against the consumer, in the
-    consumer's own relative spelling (`..impl` below). Checked
-    directly, like the re-export neighbour above.
-    """
-    import formal.imports as I
-    root = os.path.join(tmpdir, "relreexport")
-    os.makedirs(os.path.join(root, "pkg", "sub"))
-    with open(os.path.join(root, "pkg", "__init__.mojo"), "w") as f:
-        f.write("from .impl import marker\n")
-    with open(os.path.join(root, "pkg", "impl.mojo"), "w") as f:
-        f.write("def marker() -> Int:\n  return 1\n")
-    consumer = os.path.join(root, "pkg", "sub", "consumer.mojo")
-    with open(consumer, "w") as f:
-        f.write("from .. import marker\n"
-                "def main() -> Int:\n  return marker()\n")
-    got = I._reexport_defining_module("..", "marker", _from_path=consumer)
-    check(got == "..impl",
-          f"the relative re-export spells its defining module {got!r}, "
-          f"want '..impl' (string concatenation fabricates '...impl')")
-    resolved = I.resolve_module_path(got, relative_to=consumer)
-    check(resolved is not None
-          and os.path.basename(resolved) == "impl.mojo",
-          f"the composed spelling resolves to {resolved!r}, want the "
-          f"impl.mojo beside the package __init__")
-    # The absolute consumer spelling composes by component ascent, and
-    # a climbing entry (`..other`) ascends out of the package.
-    got_abs = I._reexport_defining_module("pkg", "marker",
-                                          _from_path=consumer)
-    check(got_abs == "pkg.impl",
-          f"the absolute re-export spells {got_abs!r}, want 'pkg.impl'")
-    with open(os.path.join(root, "pkg", "__init__.mojo"), "w") as f:
-        f.write("from ..top import marker\n")
-    os.makedirs(os.path.join(root, "top"), exist_ok=True)
-    with open(os.path.join(root, "top", "__init__.mojo"), "w") as f:
-        f.write("from .impl import marker\n")
-    with open(os.path.join(root, "top", "impl.mojo"), "w") as f:
-        f.write("def marker() -> Int:\n  return 2\n")
-    got_climb = I._reexport_defining_module("pkg", "marker",
-                                            _from_path=consumer)
-    check(got_climb == "top.impl",
-          f"a climbing re-export entry spells {got_climb!r}, "
-          f"want 'top.impl' (one ascent out of `pkg`)")
-    # No consumer path, no fabricated spelling: decline.
-    check(I._reexport_defining_module("..", "marker") is None,
-          "a relative spelling with no consumer path must decline "
-          "rather than fabricate `...impl`")
-
-
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -5833,12 +5685,6 @@ TESTS = [
      test_module_qualified_call_runs),
     ("a module name READ as a value is still refused",
      test_a_module_name_read_as_a_value_is_still_refused),
-    ("a multi-name import binds every name it lists",
-     test_a_multi_name_import_binds_every_name),
-    ("a function-local multi-name import binds every name",
-     test_a_function_local_multi_name_import_binds_every_name),
-    ("a function-local aliased from-import runs",
-     test_a_function_local_from_import_alias_runs),
     ("a package submodule's qualified call links and runs",
      test_package_submodule_call_runs),
     ("a name a package submodule does not export is refused",
@@ -5965,8 +5811,6 @@ TESTS = [
      test_the_refusal_says_a_module_declares_no_such_name),
      ("a re-exported name is not reported absent",
       test_a_reexported_name_is_not_reported_absent),
-    ("a relative re-export spelling composes by path",
-     test_a_relative_reexport_spelling_composes_by_path),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",

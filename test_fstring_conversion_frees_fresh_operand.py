@@ -4,7 +4,7 @@
 result (a new string) is what the f-string keeps. The slice temp itself is
 read once and never named again, so nothing released it: it leaked on every
 evaluation, the same class as `repr(<fresh>)` (test_repr_frees_fresh_operand.py,
-design (1) of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+design (1) of `bugs/xhard/GIR_selfhost_compiled_output_diverges.md`).
 
 The `!a` arm already freed its REPR temp; it did not free the operand that
 the repr read. Both arms now release a fresh operand behind the repr through

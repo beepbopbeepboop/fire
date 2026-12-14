@@ -1,0 +1,163 @@
+# FORMAL ELF: fix exec refusal of the computed-case image at the segment table (Linux x86_64 runner)
+
+Part 2 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md (see its SPLIT line).
+Contingency part: it activates only on part1's recorded evidence (`...-part2-part2-part2-part1.md`) that
+the Linux loader/kernel refuses the computed-case image at exec (exec failure, loader load error on
+stderr, or exit 127), not on a run that reaches `main` and exits with a wrong value (that is part3).
+
+## Goal
+
+If the Linux x86_64 run of `test_formal_elf_runtime_run.py` is refused before `main` executes, find the
+segment-table defect from `readelf -l` on the produced image and fix it on the ELF path, so the computed
+case (`scale("hello") = mojo_strlen("hello") * 2 + 1`) loads, runs, and exits with its Python twin's
+printed value (11).
+
+## Acceptance
+
+- Start only from part1's recorded failure evidence in its Status (command, host, exit status, stderr,
+  `readelf -l` output). Re-run the Done-when command on Linux x86_64 and reproduce the refusal before
+  changing code; paste the reproduced `readelf -l` segment table into this doc's Status.
+- Localize to the segment layout first: `formal/elf.py::_layout` / `_assemble` (PT_LOAD congruence,
+  headers mapped, page-aligned globals) is the first suspect for an exec refusal; touch
+  `formal/build.py` only if the evidence implicates its runpath/linking threading. Do not start in
+  codegen — a kernel/loader refusal is a property of the produced FILE's program headers.
+- Fix at that locus in the same commit, with a host-independent regression pin where the defect is a
+  file property (in `test_formal_elf_runtime_run.py` or `test_formal_elf_needed_roundtrip.py`, next to
+  the existing ELF pins — e.g. a segment-table assertion read back with `formal/elf.py`), so the defect
+  is caught on darwin too and not only on the Linux runner.
+- The expected value stays the Python twin's printed output. Never change the oracle, the `CASES` table
+  shape, or an expected value to match a wrong/refused image.
+- If part1's Linux run passes clean, this part is void: do not invent a fix. The worker landing part1's
+  green verdict deletes this doc in that same commit (with the ratchet below) instead of working it.
+- Closure, same commit as the green Linux run (per CLAUDE.md `## Bug docs`): `git rm` the original hard
+  doc `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md`, this part's doc, and any
+  still-open sibling contingency part of this replan that the green run made void; run
+  `python3 tools/dangling_doc_refs.py --ratchet` until clean (rewrite citations to name the bug/fix, do
+  not re-add deleted paths); `python3 tools/formal_doc_index.py --write` if the original doc is indexed.
+
+## Done when
+
+`test_formal_elf_runtime_run.py` exits 0 on a Linux x86_64 host, its last line is `N/N checks passed`,
+the output contains no execution-half SKIP line, and the previously refusing `computed:` checks pass:
+
+    python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py
+
+On darwin the execution half prints SKIP (measured 10/10 host-independent checks, 2026-12-13). That does
+NOT count as the part being done, even with a new host-independent pin green. The controller must route
+this part to a Linux x86_64 runner; do not target an arm64 Linux host.
+
+## Status
+
+- Planned 2026-12-13 by the replan of the original doc. No code changed by this replan; no Linux refusal
+  has been observed yet — part1's verdict decides whether this part activates or is deleted as void.
+- Next step: take part1's recorded evidence; if it shows exec refusal, reproduce and fix as above.
+- 2026-12-13 (a20n205 respawn, branch `work/a20n205-formal-elf-runtime-not-built-p`;
+  planning-grade reconciliation, doc stays open, nothing code-changed): ancestor-checked
+  against master (`1d9182cb0`). The segment-table locus this part would fix has already
+  landed on master: `612a70bd3` (congruent PT_LOADs with the headers mapped --
+  `formal/elf.py::_layout` at line 330, `_assemble` at line 681, first PT_LOAD at file
+  offset 0 with `p_offset`/`p_vaddr` congruent modulo the page at lines 757-760, the
+  page-aligned globals PT_LOAD at lines 768-772), `6f3f0f0af` (PT_INTERP + DT_RUNPATH
+  harness), `e78b63a2a` (computed case in the table-driven harness), `182972f06`
+  (stub-exit pin), and `a1b165325` (suite registration of the formal-elf pins) are all
+  ancestors of master and of this branch. Measured this round on darwin/arm64 (no
+  docker/podman/colima/lima/qemu/readelf on PATH, no `~/.lima` -- no Linux avenue on
+  this host), under `tools/memslot.py --gb 8`: `test_formal_elf_runtime_run.py` prints
+  the execution-half `SKIP ... run it on a Linux runner` line then `10/10 checks passed`,
+  exit 0, peak 0.1 GB -- host-independent half only, never counted as this part done;
+  neighbours `test_formal_elf_needed_roundtrip.py` `49/49` and
+  `test_formal_elf_exit_status.py` `47/47`, both exit 0. No exec refusal has been
+  observed anywhere: part1's Status on master (`610178111`, landed `1d9182cb0` -- an
+  ancestor of master, not of this branch) records no Linux verdict and names Linux
+  execution as its sole remainder, so this contingency part is neither activated (no
+  refusal evidence to reproduce) nor void (void requires part1's green Linux run).
+  Deleting it now or inventing a segment fix now would both be false.
+- Exact next steps (Linux x86_64 runner only; do not target arm64 Linux -- the arm64
+  exit-stub half is a separate open problem). On a host with working `gcc`/`g++`, run
+  part1's command first, verbatim, and record in part1's Status: `uname -srm`, the exact
+  command, exit status, stderr, and the full output tail:
+  `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`.
+  Then branch on that evidence alone:
+  A. Green (exit 0, no execution-half SKIP line, final line `N/N checks passed` with the
+     `computed:` checks counted and passing, exit status equal to the Python twin's
+     printed value read by the test): this part is void -- delete this doc in that same
+     commit with the cascade below; do not invent a fix.
+  B. Exec refusal before `main` (exec failure, loader load error on stderr, or exit 127):
+     THIS part activates. Re-run and reproduce before changing code; paste the reproduced
+     `readelf -l` segment table into this doc's Status; localize to
+     `formal/elf.py::_layout`/`_assemble` first (PT_LOAD congruence, headers mapped,
+     page-aligned globals), touching `formal/build.py` only if the evidence implicates
+     its runpath/linking threading, never starting in codegen. Fix at that locus in the
+     same commit with a host-independent regression pin next to the existing ELF pins in
+     `test_formal_elf_runtime_run.py` or `test_formal_elf_needed_roundtrip.py`. Never
+     change the oracle, the `CASES` shape, or an expected value (the twin prints
+     `len("hello") * 2 + 1` = 11, read by the test, never hardcoded).
+  C. Runs to `main` but exits with the wrong value: that is part3, not this part --
+     record the evidence in part1's Status and stop here.
+- Deletion-cascade position: this doc is deleted only in the green-Linux-run commit
+  (case A voiding it, or case B after its own fix passes a re-run) -- never on a darwin
+  SKIP. That commit also deletes the original hard doc
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` and any still-open
+  sibling contingency of this replan that the green run made void, runs
+  `python3 tools/dangling_doc_refs.py --ratchet` to zero new citations (rewrite citations
+  to name the bug/fix, do not re-add deleted paths), and
+  `python3 tools/formal_doc_index.py --write` if any deleted doc is indexed. Parents and
+  the umbrella are deleted last, only when no descendant survives, per the umbrella's
+  wording; do not regen `bugs/OPEN_WORK.md` by hand (the landing index regenerates it).
+- Next step: route part1 to a Linux x86_64 runner; this part acts only on its recorded
+  verdict, per cases A-C above.
+- 2026-12-13 (a20n235 round 2, branch `work/a20n235-formal-elf-runtime-not-built-p`;
+  planning-grade dated refresh, doc stays open, nothing code-changed): HEAD is
+  `70f644689`, identical to `master` (HEAD ancestor of master YES, master ancestor
+  of HEAD YES; neither side ahead). Ancestor-checked against master this round:
+  `612a70bd3`, `6f3f0f0af`, `e78b63a2a`, `182972f06`, `a1b165325`, `610178111`,
+  `1d9182cb0`, `2d541bef3`, `70f644689` -- all ancestor YES. The segment-table locus
+  is unchanged and re-verified in place: `formal/elf.py::_layout` at line 330,
+  `_assemble` at line 681, first PT_LOAD at file offset 0 with `p_offset`/`p_vaddr`
+  congruent modulo the page in the block at lines 757-760, page-aligned globals
+  PT_LOAD at lines 768-772.
+- Part1's Linux verdict still does not exist anywhere on master, checked this
+  round: part1's latest Status entry is its a20n233 entry (`2d541bef3`, landed
+  `70f644689`), which records only the darwin execution-half SKIP and names Linux
+  execution as its sole remainder; no later commit touches part1's doc, and the
+  sibling part3 doc likewise records no Linux run. This contingency is therefore
+  still neither activated (no exec-refusal evidence to reproduce) nor void (void
+  requires part1's green Linux run) -- deleting it now or inventing a segment fix
+  now would both be false. Sole remainder: Linux x86_64 execution.
+- Measured this round on `Darwin 27.2.0 arm64` (no `docker`/`podman`/`colima`/
+  `lima`/`qemu-x86_64`/`readelf` on PATH, no lima home directory -- no Linux
+  avenue on this host), under `tools/memslot.py --gb 8`, all exit 0:
+  `test_formal_elf_runtime_run.py` prints the execution-half
+  `SKIP ... run it on a Linux runner` line then `10/10 checks passed`, peak
+  0.2 GB -- host-independent half only, never counted as this part done;
+  `test_formal_elf_needed_roundtrip.py` `49/49 checks passed`;
+  `test_formal_elf_exit_status.py` `47/47 checks passed`;
+  `test_formal_elf_runtime_bind.py` SKIP then `0/0 checks passed`.
+- Exact next steps, unchanged in substance (Linux x86_64 runner only; do not
+  target arm64 Linux -- the arm64 exit-stub half is a separate open problem).
+  On a host with working `gcc`/`g++`, run part1's command first, verbatim, and
+  record in part1's Status: `uname -srm`, the exact command, exit status,
+  stderr, and the full output tail:
+  `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`.
+  Then branch on that evidence alone, per cases A-C above: A (green, no SKIP,
+  `computed:` checks counted and passing) -- this part is void, delete this doc
+  in that same commit with the deletion cascade below, invent no fix;
+  B (exec refusal before `main`: exec failure, loader load error on stderr, or
+  exit 127) -- THIS part activates: reproduce before changing code, paste the
+  `readelf -l` segment table into this Status, localize to
+  `formal/elf.py::_layout`/`_assemble` first, touching `formal/build.py` only
+  if the evidence implicates runpath/linking, never starting in codegen, fix at
+  that locus with a host-independent pin next to the existing ELF pins, never
+  change the oracle/`CASES`/expected value (twin prints 11, read by the test);
+  C (reaches `main`, wrong exit value) -- part3's case: record in part1's Status
+  and stop here.
+- Deletion-cascade position, unchanged: this doc is deleted only in the
+  green-Linux-run commit (case A voiding it, or case B after its own fix
+  passes a re-run), together with the original hard doc and any still-open
+  sibling contingency the same run made void, running
+  `python3 tools/dangling_doc_refs.py --ratchet` to zero new citations and
+  `python3 tools/formal_doc_index.py --write` if any deleted doc is indexed.
+  Parents and the umbrella are deleted last, only when no descendant survives;
+  do not regen `bugs/OPEN_WORK.md` by hand (the landing index regenerates it).
+- Next step: route part1 to a Linux x86_64 runner; this part acts only on its
+  recorded verdict, per cases A-C above.

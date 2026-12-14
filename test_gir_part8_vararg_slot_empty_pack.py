@@ -2,8 +2,8 @@
 """GIR self-host worklist part 8: a `*extra` slot must hold exactly the extra
 positional arguments -- an EMPTY tuple when there are none, never a padded 0.
 
-Bug: GIR self-host worklist part 8, "`*extra` slot padded with 0" (closed
-2026-12-14, a20n421 lane). The reference-side loci are the two missing-argument padding
+Bugs doc: bugs/hard/GIR_selfhost_worklist-part8.md ("`*extra` slot padded
+with 0"). The reference-side loci are the two missing-argument padding
 loops (`_lnc_pad_args` in emit_calls.py and its statement-level twin in
 emit_stmts.py): when neither vararg packer ran for a call, the concrete
 `*args` slot (`MojoList *`) fell through to the generic pad and was bound
@@ -17,12 +17,10 @@ checked 2026-12-13): no-extra calls give `len(extra) == 0` and `()`, the
 defaulted fixed/keyword-only parameters take their declared defaults
 (`retries=3`, `verbose=False`), a keyword spelled like the pack
 (`extra=9`) lands in `**options`, and the bare-statement form (the twin
-padding loop) behaves identically. Two further cases pin the dict-spread
-binder's tagged pop: a `*`+`**` spread call that leaves `verbose` to its
-`False` default, and a `False` supplied by the spread dict itself -- both
-printed `True` until `_pop_spread_param` marked its tagged result.
+padding loop) behaves identically.
 """
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,38 +96,6 @@ CASES = [
         'verbose False\n'
         'opt color None\n'
         '1\n',
-    ),
-    (
-        # params/30's last call verbatim: a `*` spread plus a `**` spread
-        # leaves the keyword-only `verbose` to its `False` default. The
-        # dict-spread binder bound it through `mojo_dict_pop_tagged` and
-        # `_box_param_call_args` then boxed the already-tagged word a
-        # second time, printing `verbose True` (a20n92 admitted this shape
-        # to that binder; measured WRONG by pydiff at the 2026-12-12+
-        # tree, OK at 8cb45b5f2).
-        'star_and_dict_spread_kwonly_default',
-        CONFIGURE +
-        'def main():\n'
-        '    print(configure("g", *[9, 8], **{"x": 1}))\n'
-        'main()\n',
-        'name g retries 9\n'
-        'extra 1 (8,)\n'
-        'verbose False\n'
-        'opt x 1\n'
-        '1\n',
-    ),
-    (
-        # The hit twin of the case above: `False` supplied BY the spread
-        # dict must stay `False` (the pop already answers it boxed).
-        'dict_spread_false_hit',
-        CONFIGURE +
-        'def main():\n'
-        '    print(configure("a", **{"verbose": False}))\n'
-        'main()\n',
-        'name a retries 3\n'
-        'extra 0 ()\n'
-        'verbose False\n'
-        '0\n',
     ),
 ]
 

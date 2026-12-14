@@ -96,8 +96,7 @@ def cursor_for(gen, cname):
     # stores.
     if cname not in _all:
         return None
-    _rec = _all.get(cname)
-    return _as_dict(_rec)
+    return _as_dict(_all.get(cname))
 
 
 def slot_ctype(elem):
@@ -111,12 +110,6 @@ def slot_ctype(elem):
         return 'double'
     if gimple_ctypes.TypeLattice.is_cstr(elem):
         return 'char *'
-    if gimple_ctypes.TypeLattice.is_bool(elem):
-        # A bool list stores its elements as the shared 0/1 int word, but
-        # the element's SEMANTIC type is `_Bool`: keeping it here is what
-        # lets `next(it)` (and a for/comprehension over the cursor) hand a
-        # bool to print/repr instead of losing the kind to the raw word.
-        return '_Bool'
     # Container elements (pair-lists from enumerate/zip, nested lists/dicts)
     # store their pointer as an int64_t word; the cursor must present them
     # typed as the container, not as a bare integer.
@@ -194,12 +187,6 @@ def read_at(gen, rec, idx):
     if elem and gimple_ctypes.TypeLattice.ends_in_star(elem) and gimple_ctypes.TypeLattice.is_c_int(suf):
         raw = gen._rt_call('int64_t', f"mojo_list_get_{suf}", [_src2, _idx2])
         return elem, gen._cast(elem, raw)
-    if gimple_ctypes.TypeLattice.is_bool(vct):
-        # A bool slot is stored as the raw 0/1 word: read it through an
-        # int64_t temp (the call result is not a valid cast operand in
-        # GIMPLE) and convert to `_Bool` so the caller keeps the type.
-        raw = gen._rt_call('int64_t', f"mojo_list_get_{suf}", [_src2, _idx2])
-        return vct, gen._cast(vct, raw)
     return vct, gen._rt_call(vct, f"mojo_list_get_{suf}", [_src2, _idx2])
 
 

@@ -1,4 +1,4 @@
-"""The whole-closure type solver (bugs/focus/GIR_type_solver.md).
+"""The whole-closure type solver (bugs/hard/GIR_type_solver.md).
 
 `solve_closure(root_path, root_stmts, load)` summarizes the import closure of
 a program, solves it once, and answers every function's return type. Nothing
@@ -144,7 +144,7 @@ class Solution:
         fs = self.prog.fns.get(func_key(path, name))
         if fs is None:
             return -1
-        return len(fs.param_vars)
+        return len(fs.params)
 
     def param_names(self, path: str, name: str) -> list:
         """The parameter names of `name` in module `path` ([] when it is not defined)."""
@@ -160,7 +160,7 @@ class Solution:
         fs = self.prog.fns.get(func_key(path, name))
         if fs is None or not fs.decidable:
             return False
-        if i < 0 or i >= len(fs.param_vars):
+        if i < 0 or i >= len(fs.params):
             return False
         return not fs.param_declared[i]
 
@@ -170,21 +170,10 @@ class Solution:
         if not self.param_claimable(path, name, i):
             return None
         fs = self.prog.fns[func_key(path, name)]
-        t = self.prog.vars[fs.param_vars[i]]
+        t = self.prog.vars[fs.params[i]]
         if _sty._kind_of(t) == 'bot':
             return None
         return t
-
-    def param_kind(self, path: str, name: str, i: int) -> str:
-        """The STy KIND of parameter `i` (`''` when `param_sty` has no answer). The S4
-        adoption reads it to leave tuple-kind parameters at the measured word: a
-        runtime tuple lowers to `MojoList *`, but declaring the parameter that
-        pointer changes its subscript readers to the plain element accessors
-        and loses the per-slot boxed reads (`params/35`)."""
-        t = self.param_sty(path, name, i)
-        if t is None:
-            return ''
-        return _sty._kind_of(t)
 
     def param_ctype(self, gen, path: str, name: str, i: int) -> str:
         """The C type of parameter `i` (the half of an overload suffix `overload_suffix_for`
@@ -228,7 +217,7 @@ class Solution:
             return []
         cs = self.prog.classes[cls]
         out = []
-        for f in cs.field_vars:
+        for f in cs.fields:
             out.append(f)
         return out
 

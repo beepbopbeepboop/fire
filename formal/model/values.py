@@ -690,7 +690,7 @@ def diagnostic_length(text: str) -> int:
     which is the same defect class as the silence this message replaced, one
     step down: the reader is told the bound and then loses the last sentence,
     which is the one naming what does NOT help. The same measurement for
-    `dict_store_overflow_message`,
+    `dict_store_overflow_message`, `dict_store_no_room_message`,
     `dict_store_other_blob_message` and `blob_growth_overflow_message` loses 2-4
     bytes each; `int_parse_trap_message` and `int_overflow_trap_message` are
     ASCII today and lose nothing, which is exactly why this went unnoticed —
@@ -732,6 +732,35 @@ def dict_store_overflow_message(name: str, capacity: int) -> str:
             f"on this path, so the blob cannot grow. Build the dict with the "
             f"keys it needs at construction time, or move the stores into a "
             f"function of their own so the capacity each one sees is its own.")
+
+
+def dict_store_no_room_message(name: str, key: str) -> str:
+    """Why a `d[k] = v` on a blob this build cannot size stopped.
+
+    The two cases a reservation cannot reach, and they are DIFFERENT problems
+    with different repairs, so they say different sentences:
+
+      * the base is not a local bound to a dict LITERAL in the function being
+        emitted — a struct field, a call's result, a `Dict[…]` parameter. The
+        blob was built somewhere else, so this build never saw its pairs and
+        cannot reserve for an insert. The repair is to give the table the key
+        at the place that builds it.
+      * the key is a statically-known CONTAINER, which this path compares
+        element-wise against canonical values and never materialises, so there
+        is no key WORD to write on an insert. The repair is a key this path
+        can hold in one word.
+
+    Before this the second case and the first were one silent `exit(1)`, which
+    is the worst of the three answers this path can give: not a wrong number a
+    reader can compare, not a named refusal they can act on, but silence.
+    """
+    return (f"formal: a dict store of {key!r} into {name!r} needs a pair this "
+            f"build cannot reserve. The key is a statically-known container, "
+            f"and this path compares such a key element-wise against "
+            f"canonical values without ever materialising it, so an insert has "
+            f"no single word to write — nothing about the table's size is "
+            f"wrong; the key spelling is. Use a key this path holds in one "
+            f"word (a string or an integer).")
 
 
 def dict_store_other_blob_message(name: str, key: str) -> str:
@@ -982,9 +1011,9 @@ def dict_lookup_miss_message(base: str, key: str) -> str:
 
     A bounded stop on this path is supposed to NAME its bound before it stops;
     `_emit_stop_diagnostic` is the shared `write(2)` every one of them uses, and
-    `dict_store_overflow_message` /
-    `dict_store_other_blob_message` are the two that answer for a dict STORE.
-    A dict READ's miss was the third bounded stop with no message, and it is
+    `dict_store_overflow_message` / `dict_store_no_room_message` /
+    `dict_store_other_blob_message` are the three that answer for a dict STORE.
+    A dict READ's miss was the fourth bounded stop with no message, and it is
     the one a program is most likely to take: `d = {"a": 1}` then `d["z"]`
     exits 1 on both architectures with nothing on stdout and nothing on stderr,
     where CPython raises `KeyError: 'z'`.
@@ -994,7 +1023,7 @@ def dict_lookup_miss_message(base: str, key: str) -> str:
     invent — but silence makes it indistinguishable from a program that
     crashed, from an assert that failed, and from a divide by zero, and a
     reader of the output cannot tell which.  So this is the sentence for the
-    case the two store messages do not cover, which is a base whose capacity
+    case the three store messages do not cover, which is a base whose capacity
     this build never computed: the STORE arms know the capacity because a store
     is what needed the reservation, and a READ has no reservation to know it by.
 
@@ -1243,17 +1272,6 @@ def container_membership_refusal(spelled_needle: str, spelled_haystack: str,
     touched here; `d[(1, 2)]` is refused too, by the pre-existing
     `multi_index_refusal_for`, which is a fact about this tree rather than
     something this change took away.
-
-    **One shape is admitted around this refusal** (`container_dict_
-    membership_admitted`, asked by both membership emitters before this
-    function): a DICT haystack whose every key is established to be a
-    container blob by the writer census (`dict_scan_keys_are_
-    containers` — the same evidence the dict lookup scan asks), with a
-    container-literal or name-bound needle. There the scan compares
-    element-wise at run time (the lookup scan's dyn compare), so every
-    candidate it dereferences is a blob this build established. A LIST
-    haystack keeps the refusal: its elements carry no key census, and a
-    scalar element would be dereferenced as a blob by the same loop.
     """
     if not container_operand_is_blob(needle_kind):
         return None
@@ -3389,33 +3407,7 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
         # be one kind or the emitter reads one layout and `len` another.
         return byte_blob_kind()
     if base in BLOB_TYPE_CTORS:
-        # The ELEMENT kind, when the declaration states one. `List[Float64]`
-        # as a parameter type used to classify as a bare `list` — no element
-        # kind at all — so `a[0]` over a `List[Float64]` parameter was an
-        # unestablished kind: `a[0] * 0.5` refused as a type mix, and in
-        # `acc + A[i] * B[j]` over `List[Float32]` parameters the product
-        # silently took the INTEGER multiply over two double bit patterns
-        # (measured: the image built and trapped on integer overflow at run
-        # time — `test_llm/dumb_gemm.mojo`'s `gemm_dumb`, step-22b row 17).
-        # The element annotation is in the source text, so it is read here,
-        # recursively, with the same vocabularies: `List[Float64]` →
-        # `list:float64`, `List[String]` → `list:str`, a nested container
-        # likewise. A declaration without brackets (`List`) or with an
-        # element this vocabulary cannot map keeps `list_kind(None)` —
-        # unestablished, exactly as before. `Dict` is deliberately NOT
-        # given an element kind here: a dict subscript's kind is its
-        # initializer/store axis (`_dict_subscript_kind`), and the value
-        # kind is not the element kind a blob walk reads.
-        elem = None
-        if base in ("List", "list", "HeapList", "heap_list",
-                    "Tuple", "tuple", "Set", "set"):
-            text = _strip_type_decorations(ann.strip())
-            args = _split_type_args(text) if text else []
-            if args:
-                elem = declared_type_kind(
-                    args[0], int_names, string_names, decls,
-                    bool_names, dtype_names, float_names)
-        return list_kind(elem)
+        return list_kind(None)
     return None
 
 

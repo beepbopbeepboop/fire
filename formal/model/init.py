@@ -1,8 +1,5 @@
 from . import *
 
-import copy as _copy
-import dataclasses as _dataclasses
-
 # ── `__init__`'s ASSIGNMENTS: a second source for a field's type ─────────
 #
 # `struct_field_declared_type` above reads a field's type out of the class
@@ -617,16 +614,6 @@ CONSTRUCTION_COPY = "copy"
 # CALLED to be RUN: a body this path can express becomes the same stores, at the
 # same construction site, in the same block.  See `init_body_stores`.
 CONSTRUCTION_INIT = "init"
-# The FIFTH shape: `CONSTRUCTION_INIT` with EFFECTFUL statements interleaved
-# in the body's own order (step-22-d locus iii-1).  Its payload is the
-# ordered steps `[("store", field, slot, value) | ("effect", expr)]` --
-# an `__init__` body that is stores plus discarded-result CALL statements
-# (`writer.write_string(name)` in `FormatStruct.__init__`, step-22 rows
-# 36/39-next) inlines at the construction site exactly as the stores do,
-# each effect emitted between the stores it sits between in the source
-# body.  Returned ONLY when at least one effect step exists, so every
-# straight-line body keeps the `CONSTRUCTION_INIT` payload unchanged.
-CONSTRUCTION_INIT_STEPS = "init-steps"
 # `S(a=1, b=2)` — the KEYWORD form — is NOT a kind of its own.  It used to be,
 # as `CONSTRUCTION_KEYWORD`, with its own resolver
 # (`keyword_construction_stores`) beside `_construction_field_bindings`: two
@@ -1116,30 +1103,7 @@ def init_overload_for_arity(shapes, got: int):
 
 
 def init_body_stores(struct_def, call, shape, bindings, decls: dict, rets=None):
-    """`([(field, slot, value)], refusal)` — an `__init__` body's STORES.
-
-    The store-only view of `init_body_steps`: the steps model uses to
-    decide field values (`struct_ctor_field_value`) reads exactly this,
-    and an effectful statement contributes no store -- a field an effect
-    reads is answered by the emitters' ordered steps, never from here."""
-    steps, refusal = init_body_steps(struct_def, call, shape, bindings,
-                                     decls, rets)
-    if refusal is not None:
-        return (None, refusal)
-    return ([(s[1], s[2], s[3]) for s in steps if s[0] == "store"], None)
-
-
-def init_body_steps(struct_def, call, shape, bindings, decls: dict, rets=None):
-    """`([(kind, …)], refusal)` — an `__init__` body as ORDERED STEPS.
-
-    A step is `("store", field, slot, value)` -- the store triple
-    `init_body_stores` has always returned -- or `("effect", expr)`, a
-    discarded-result CALL statement (`writer.write_string(name)`)
-    transformed by `_init_effect_value` into an expression evaluable at
-    the construction site, in the position the source body puts it.
-    `CONSTRUCTION_INIT_STEPS`' payload is this list; a body with no
-    effect step is decided as `CONSTRUCTION_INIT` stores instead, so the
-    straight-line contract is byte-identical to what it was.
+    """`([(field, slot, value)], refusal)` — an `__init__` body as STORES.
 
     The lowering of a user-defined constructor, and the whole of what premise
     (B2) used to be a refusal about.  A `__init__` does not have to be CALLED to
@@ -1213,7 +1177,7 @@ def init_body_steps(struct_def, call, shape, bindings, decls: dict, rets=None):
     placed = {field: child.name
               for field, _slot, child
               in struct_nested_frame_fields(struct_def, decls)}
-    steps = []
+    stores = []
     for stmt in (getattr(method, "body", None) or []):
         if isinstance(stmt, F.PassStmt):
             continue
@@ -1222,24 +1186,6 @@ def init_body_steps(struct_def, call, shape, bindings, decls: dict, rets=None):
             # A docstring.  `expr("a string")` is a statement here and has no
             # effect in the language, so skipping it is the semantics rather
             # than a convenience.
-            continue
-        if isinstance(stmt, F.ExprStmt) \
-                and isinstance(stmt.value, F.CallExpr):
-            # An EFFECTFUL statement: a call whose result the body discards
-            # (`writer.write_string(name)`).  Inlined at the construction
-            # site in body order -- the same position the stores around it
-            # occupy -- once `_init_effect_value` has made it evaluable
-            # there (parameters substituted, receiver reads lifted, method
-            # calls lifted to the free function a method call always
-            # becomes by emit time).  Anything the transform cannot make
-            # evaluable at the site refuses the body by name, as every
-            # other non-store statement always has.
-            effect, refusal = _init_effect_value(
-                struct_def, stmt.value, params, bindings, rets,
-                framed_names, call, decls)
-            if refusal is not None:
-                return (None, refusal)
-            steps.append(("effect", effect))
             continue
         if not isinstance(stmt, F.AssignStmt):
             # Everything this walk inlines is a plain `self.<field> = <expr>`
@@ -1313,8 +1259,8 @@ def init_body_steps(struct_def, call, shape, bindings, decls: dict, rets=None):
                                               decls)
             if refusal is not None:
                 return (None, refusal)
-            steps.append(("store", field, slot, value))
-    return (steps, None)
+            stores.append((field, slot, value))
+    return (stores, None)
 
 
 def struct_ctor_field_value(struct_def, call, field, decls: dict = None):
@@ -2011,50 +1957,6 @@ def init_receiver_rewrite(struct_def, value, call, decls):
             f"what is left is a shape with no address to compute from"))
 
 
-def _expand_self_comptime_aliases(struct_def, value, _depth: int = 0):
-    """`value` with every `Self.<comptime alias>` read replaced by the
-    alias's own expression from `struct_def.comptime_aliases`.
-
-    An inlined `__init__` body is emitted at the CONSTRUCTION SITE, in
-    the calling function, where `Self` names nothing -- `Span.__init__`'s
-    `self._data = Self._PointerType.unsafe_dangling()` (step-22 row 40:
-    `sys/arg.mojo`'s `Span[StaticString, ImmStaticOrigin]()`) read `Self`
-    as a free name and refused, although `_PointerType` is a comptime
-    alias the struct itself declares, so its expression needs no scope
-    the site lacks. Expansion is textual substitution of a DECLARED
-    alias (deep-copied per use, bounded recursion for alias-of-alias),
-    exactly as the monomorphizer substitutes a template parameter; a
-    `Self.<name>` that is no declared alias is left untouched and keeps
-    today's refusal. The alias expression's own names are type-position
-    names in every measured use (`Pointer[Self.T, ...]`), which
-    `_init_type_position_names` already exempts -- and in an
-    instantiated struct its parameters are already substituted."""
-    aliases = getattr(struct_def, "comptime_aliases", None) or {}
-    if not aliases or _depth > 8:
-        return value
-
-    def rec(node, depth):
-        if (isinstance(node, F.MemberExpr)
-                and isinstance(getattr(node, "obj", None), F.IdentExpr)
-                and node.obj.name == "Self"
-                and getattr(node, "member", None) in aliases):
-            return rec(_copy.deepcopy(aliases[node.member]), depth + 1)
-        if isinstance(node, list):
-            return [rec(x, depth) for x in node]
-        if isinstance(node, tuple):
-            return tuple(rec(x, depth) for x in node)
-        if _dataclasses.is_dataclass(node) and not isinstance(node, type):
-            for f in _dataclasses.fields(node):
-                try:
-                    setattr(node, f.name, rec(getattr(node, f.name), depth))
-                except Exception:
-                    pass
-            return node
-        return node
-
-    return rec(_copy.deepcopy(value), 0)
-
-
 def _init_store_value(struct_def, value, params, bindings, rets,
                       framed_names, call=None, decls=None):
     """`(value_node, refusal)` — what one `self.<f> = …` stores.
@@ -2064,7 +1966,6 @@ def _init_store_value(struct_def, value, params, bindings, rets,
     `init_body_stores` reads as the walk it is; each of the five is a fact
     about ONE right-hand side and none of them is about the walk.
     """
-    value = _expand_self_comptime_aliases(struct_def, value)
     if isinstance(value, F.IdentExpr) and value.name in _INIT_SINGLETON_NAMES:
         return (value, None)
     if isinstance(value, F.IdentExpr):
@@ -2104,9 +2005,7 @@ def _init_store_value(struct_def, value, params, bindings, rets,
         struct_def, value, call, decls or {})
     if receiver_refusal is not None:
         return (None, receiver_refusal)
-    # The free-name check is asked of the PRE-LIFT right-hand side (with
-    # `Self.<alias>` already expanded above -- a declared alias's own
-    # expression, whose names are type-position), not of the
+    # The free-name check is asked of the ORIGINAL right-hand side, not of the
     # lifted one, and the ordering is the whole of why: the lift's own output
     # contains names that are not the body's — the callee it named
     # (`S_scale`) and whatever caller's expressions the parameter substitution
@@ -2121,247 +2020,6 @@ def _init_store_value(struct_def, value, params, bindings, rets,
     if refusal is not None:
         return (None, refusal)
     return (lifted, None)
-
-
-def _init_stable_binding(node) -> bool:
-    """Is `node` evaluable any number of times with the same value?
-
-    A PARAMETER substituted into an effectful statement may be read more
-    than once (receiver and argument, say), and its caller's expression
-    is moved to the effect's position in the body -- so only an
-    expression with no evaluation to repeat qualifies: a bare name (the
-    caller's own local/parameter, read identically at every occurrence)
-    or a literal.  A call, a field chain over a call, anything whose
-    reading could observe or produce a different word the second time is
-    not stable, and an effect that needs it is refused rather than
-    silently re-evaluating the caller's program at a new point in it.
-    This is the effect-statement form of the store rule's bare-parameter
-    restriction, widened only to "a name or a literal" because an effect
-    statement is a whole expression, not one right-hand side."""
-    if isinstance(node, F.IdentExpr):
-        return True
-    return type(node).__name__.endswith("Literal")
-
-
-def _init_param_substitute(node, stable, param_names, type_names):
-    """`node` with every parameter read replaced by its stable binding.
-
-    A read of a parameter whose binding is not stable (or which has no
-    binding and no default) raises `_CtorReceiverUnlowerable`: the
-    refusal is decided here, per read, because a parameter that is never
-    read by the effect cannot refuse a body that never mentions it.
-    Type-position names bind nothing and are left alone, as
-    `_init_free_names` leaves them; the singletons likewise.  A node the
-    walk does not change is returned as-is (identity is the caller's
-    change test), exactly as `_ctor_receiver_rewrite` rebuilds."""
-    if isinstance(node, F.IdentExpr):
-        if node.name in type_names or node.name in _INIT_SINGLETON_NAMES:
-            return node
-        if node.name in param_names:
-            if node.name in stable:
-                return _copy.deepcopy(stable[node.name])
-            raise _CtorReceiverUnlowerable(
-                f"a read of the parameter `{node.name}`, whose caller's "
-                f"expression is not a plain name or a literal: substituting "
-                f"it into an effectful statement would evaluate the "
-                f"caller's expression at the effect's position, once per "
-                f"read, which is a different program from the one the "
-                f"source wrote")
-        return node
-    if isinstance(node, (CtorReceiver, CtorField)):
-        # The block is named by the construction call, whose arguments are
-        # the CALLER's own expressions in the caller's scope -- descending
-        # into them would substitute by a name match in a scope this walk
-        # is not in.
-        return node
-    if isinstance(node, (list, tuple)):
-        rebuilt = [_init_param_substitute(x, stable, param_names, type_names)
-                   for x in node]
-        if all(new is old for new, old in zip(rebuilt, node)):
-            return node
-        return tuple(rebuilt) if isinstance(node, tuple) else rebuilt
-    names = _node_field_names(node) if node is not None else None
-    if not names:
-        return node
-    changed = {}
-    for name in names:
-        if name in ("line", "col"):
-            continue
-        old = getattr(node, name, None)
-        if old is None or isinstance(old, str):
-            continue
-        new = _init_param_substitute(old, stable, param_names, type_names)
-        if new is not old:
-            changed[name] = new
-    return node if not changed else dataclasses.replace(node, **changed)
-
-
-def _init_effect_lift(ctx, node):
-    """`node` with every method call lifted to its free function.
-
-    Bottom-up, because a lifted call's receiver may itself contain one
-    (`recv.m().n()` lifts inside-out).  The lift is `_rewrite_method_calls`'
-    rule asked at the construction site: the member must be declared by
-    exactly one struct of this image, the receiver must be a bare name
-    (a field chain's type is a question this walk cannot ask -- it is
-    refused, as a subscript/call receiver is refused there), and a
-    receiverless method gets no receiver word.  A callee rooted at a
-    TYPE name (`Pointer.unsafe_dangling()`, a `Self.<alias>` chain the
-    alias expansion left) is left exactly as the stores leave it: the
-    emitters already answer those, and lifting one would hand a type
-    name to a method as its receiver."""
-    if isinstance(node, (CtorReceiver, CtorField)):
-        return node        # as in `_init_param_substitute`: a leaf here
-    if isinstance(node, (list, tuple)):
-        rebuilt = [_init_effect_lift(ctx, x) for x in node]
-        if all(new is old for new, old in zip(rebuilt, node)):
-            return node
-        return tuple(rebuilt) if isinstance(node, tuple) else rebuilt
-    names = _node_field_names(node) if node is not None else None
-    if names:
-        changed = {}
-        for name in names:
-            if name in ("line", "col"):
-                continue
-            old = getattr(node, name, None)
-            if old is None or isinstance(old, str):
-                continue
-            new = _init_effect_lift(ctx, old)
-            if new is not old:
-                changed[name] = new
-        if changed:
-            node = dataclasses.replace(node, **changed)
-    if not isinstance(node, F.CallExpr):
-        return node
-    func = node.func
-    if isinstance(func, F.SubscriptExpr):
-        raise _CtorReceiverUnlowerable(
-            f"`{spelled(func)}`, a bracketed method call in an effectful "
-            f"`__init__` statement: the brackets are a specialization and "
-            f"this inlining does not carry them")
-    if not isinstance(func, F.MemberExpr):
-        return node
-    member = func.member
-    recv = func.obj
-    if isinstance(recv, F.IdentExpr) and recv.name in (ctx.decls or {}):
-        return node        # rooted at a type name: the emitters' question
-    if not isinstance(recv, F.IdentExpr):
-        raise _CtorReceiverUnlowerable(
-            f"`{spelled(func.obj)}.{member}(…)`, a method call on a "
-            f"receiver that is not a plain name in an effectful `__init__` "
-            f"statement: which struct the receiver is cannot be read off "
-            f"its shape here")
-    owners = _ctor_method_owners(ctx, member)
-    if not owners:
-        raise _CtorReceiverUnlowerable(
-            f"a call to `{member}(…)`, which no struct this image declares "
-            f"has as a method")
-    if len(owners) > 1:
-        raise _CtorReceiverUnlowerable(
-            f"a call to `{member}(…)`, which {len(owners)} structs of this "
-            f"image declare as a method ({', '.join(st.name for st in owners)}) "
-            f"and this path dispatches a method by NAME alone, so it cannot "
-            f"say which one of them the source means")
-    owner = owners[0]
-    method = next((m for m in struct_methods(owner) if m.name == member),
-                  None)
-    args = list(getattr(node, "args", None) or [])
-    if method is not None and method_receiver_name(method) is not None:
-        args = [recv] + args
-    return F.CallExpr(
-        func=F.IdentExpr(name=method_function_name(owner.name, member)),
-        args=args, kwargs=list(getattr(node, "kwargs", None) or []))
-
-
-def _init_effect_value(struct_def, value, params, bindings, rets,
-                       framed_names, call=None, decls=None):
-    """`(expr, refusal)` — one effectful `__init__` STATEMENT at its site.
-
-    The statement form of `_init_store_value`: the same five facts, asked
-    of a discarded-result call instead of a right-hand side.
-      * `Self.<alias>` reads expand (`_expand_self_comptime_aliases`);
-      * a construction of a FRAMED struct inside the effect refuses, for
-        the store's reason -- its block is reserved per SITE in the
-        function whose body names the call, and an inlined body has no
-        such site for a call it does not spell;
-      * receiver reads resolve against the block
-        (`init_receiver_rewrite`: `self.m(…)` lifts, `self.f` loads);
-      * PARAMETER reads substitute only a stable binding
-        (`_init_param_substitute` -- a name or a literal; anything else
-        would re-evaluate the caller's expression at the effect's
-        position, once per read);
-      * the dead-blob check a store's right-hand side takes, and the
-        method lift (`_init_effect_lift`), because a body inlined at a
-        construction site never passed through the rewrite that lifts
-        every other method call in the image.
-    A name the effect reads that is none of those -- a local of the
-    `__init__` -- cannot reach here: the only statements accepted before
-    an effect in this body are stores and effects, neither of which
-    introduces a local, so a name read at this point is the caller's or
-    the image's, which is what the site resolves."""
-    value = _expand_self_comptime_aliases(struct_def, value)
-    framed = _init_framed_construction(value, framed_names)
-    if framed is not None:
-        return (None, construction_init_body_refusal(
-            struct_def.name,
-            f"`{framed}(…)`, a construction of a struct whose receiver is a "
-            f"frame: its block is reserved per call SITE in the prologue of "
-            f"the function whose body names the call, and a body inlined into a "
-            f"construction elsewhere has no such site"))
-    lifted, receiver_refusal = init_receiver_rewrite(
-        struct_def, value, call, decls or {})
-    if receiver_refusal is not None:
-        return (None, receiver_refusal)
-    stable = {}
-    param_names = set()
-    for pname, default in params:
-        param_names.add(pname)
-        src = bindings.get(pname) if pname in bindings else default
-        if src is not None and _init_stable_binding(src):
-            stable[pname] = src
-    try:
-        substituted = _init_param_substitute(
-            lifted, stable, param_names,
-            _init_type_position_names(lifted))
-    except _CtorReceiverUnlowerable as why:
-        return (None, construction_init_body_refusal(struct_def.name, str(why)))
-    refusal = construction_arg_dead_blob_refusal(
-        struct_def.name, "of this `__init__`", substituted, rets, struct_def)
-    if refusal is not None:
-        return (None, refusal)
-    ctx = _CtorCtx(struct=struct_def, call=call, decls=decls or {})
-    try:
-        lifted_effect = _init_effect_lift(ctx, substituted)
-    except _CtorReceiverUnlowerable as why:
-        return (None, construction_init_body_refusal(struct_def.name, str(why)))
-    # A receiver-writeback mutator (a one-field struct's mutating method
-    # with no declared return) is planned per call SITE in the function
-    # body that spells it (`receiver_writeback_plan`, keyed by the call
-    # node's identity, with the receiver's local address-taken) -- an
-    # inlined effect is in no body a plan walks, and the emitters read a
-    # call that is not a statement of the function being emitted as a
-    # VALUE use of a call that has none.  Refused here, by name, rather
-    # than discovered there: the same program with the method declaring
-    # a return type, or the writer a multi-field struct, inlines.
-    if isinstance(lifted_effect, F.CallExpr) \
-            and isinstance(lifted_effect.func, F.IdentExpr):
-        callee = lifted_effect.func.name
-        for st in (decls or {}).values():
-            for m in struct_methods(st):
-                if method_function_name(st.name, m.name) != callee:
-                    continue
-                if struct_is_one_field(st) \
-                        and receiver_writeback_name(m) is not None \
-                        and not declared_returns_a_value(m):
-                    return (None, construction_init_body_refusal(
-                        struct_def.name,
-                        f"`{spelled(value)}`, a call to "
-                        f"{st.name}.{m.name}(…), a one-field struct's "
-                        f"mutating method with no declared return: its "
-                        f"receiver writeback is planned per call site in "
-                        f"the body that spells it, and an inlined effect "
-                        f"is in no such body"))
-    return (lifted_effect, None)
 
 
 def _init_framed_construction(value, framed_names):
@@ -2479,15 +2137,7 @@ def _init_type_position_names(value) -> set:
             continue
         callee = node.func
         base = callee
-        # A member chain rooted at a type constructor is the same
-        # type-position shape with a method tail:
-        # `Pointer[Self.T, Self.origin].unsafe_dangling()` (Span's
-        # `__init__`, step-22 row 40, once `Self._PointerType` has
-        # been expanded by `_expand_self_comptime_aliases`). A member
-        # chain rooted at anything else (`Self.make()`, a local's
-        # method) keeps today's answer -- its root name is no type
-        # constructor, so nothing here exempts it.
-        while isinstance(base, (F.SubscriptExpr, F.MemberExpr)):
+        while isinstance(base, F.SubscriptExpr):
             base = getattr(base, "obj", None)
         if not isinstance(base, F.IdentExpr):
             continue
@@ -3107,7 +2757,6 @@ def struct_construction_plan(struct_def, call, decls: dict,
     | `CONSTRUCTION_DEFAULT` | — | the existing `S()`: every field at its own default, and every placed nested frame brought up |
     | `CONSTRUCTION_POSITIONAL` | `[(field, slot)]` in DECLARATION ORDER, one per argument | evaluate each argument, store it at `base + 8·slot` |
     | `CONSTRUCTION_INIT` | `[(field, slot, value)]` in the CONSTRUCTOR BODY's order | every field at its default first, then evaluate each `value` and store it at `base + 8·slot` |
-    | `CONSTRUCTION_INIT_STEPS` | `[("store", field, slot, value) / ("effect", expr)]` in the CONSTRUCTOR BODY's order | as `CONSTRUCTION_INIT`, with each `effect` evaluated (result discarded) at its own position between the stores |
     | `CONSTRUCTION_COPY` | the slot count | evaluate the source, then `n`-slot copy into the fresh block |
 
     `slot` is `None` in the positional payload exactly when the struct is a
@@ -3197,11 +2846,10 @@ def struct_construction_plan(struct_def, call, decls: dict,
         if why is not None:
             return (None, construction_init_arity_refusal(
                 name, shapes, len(args), why, missing=list(why_names)))
-        steps, refusal = init_body_steps(struct_def, call, shape, bindings,
-                                         decls, rets)
+        stores, refusal = init_body_stores(struct_def, call, shape, bindings,
+                                           decls, rets)
         if refusal is not None:
             return (None, refusal)
-        stores = [(s[1], s[2], s[3]) for s in steps if s[0] == "store"]
         # A ONE-FIELD struct whose constructor stores into its only field: the
         # inlined store is the whole value, so the one-word rule applies here for
         # the reason `one_word_store_refusal`'s docstring gives. Read off
@@ -3236,8 +2884,6 @@ def struct_construction_plan(struct_def, call, decls: dict,
         # emitters bring every slot up first exactly as `S()` does.  A default
         # that cannot be materialized is refused by them, by field, as it is
         # for `S()`.
-        if any(kind == "effect" for kind, *_rest in steps):
-            return ((CONSTRUCTION_INIT_STEPS, steps), None)
         return ((CONSTRUCTION_INIT, stores), None)
     # Everything below is a struct that declares NO constructor, which is what
     # makes these three the right questions here: `S(...)` fills the FIELD LIST
@@ -3370,10 +3016,8 @@ def struct_construction_plan(struct_def, call, decls: dict,
 
 def one_word_construction(struct_def, call, decls: dict, candidates: dict,
                           rets=None, mappings=None) -> tuple:
-    """`(effects, value, refusal)` — the ONE WORD a construction of a
-    zero-or-one-field struct evaluates to at the site, the effectful
-    `__init__` statements to emit before it (in body order), or why there
-    is not one.
+    """`(value, refusal)` — the ONE WORD a construction of a zero-or-one-field
+    struct evaluates to at the site, or why there is not one.
 
     `value` is an AST node for the emitter to evaluate, or None for "a fresh
     word" — the zero a construction that stores nothing evaluates to.  The two
@@ -3399,45 +3043,20 @@ def one_word_construction(struct_def, call, decls: dict, candidates: dict,
             if ret_ann is not None:
                 ret_base = annotation_base_name(ret_ann)
                 if ret_base == getattr(struct_def, 'name', None):
-                    return ((), args[0], None)
+                    return (args[0], None)
     plan, refusal = struct_construction_plan(struct_def, call, decls, candidates,
                                              rets, mappings)
     if refusal is not None:
-        return ((), None, refusal)
+        return (None, refusal)
     # `CONSTRUCTION_DEFAULT` carries NO payload at all (it is the one-element
     # `(CONSTRUCTION_DEFAULT,)`), so the payload is read by arity and not by
     # indexing: the emitters' old `plan[1]` was a shape that would have raised
     # the moment a partial construction came back as DEFAULT, and the fix for a
     # wrong answer is not a second wrong answer wearing an IndexError.
     payload = plan[1] if len(plan) > 1 else ()
-    if plan[0] == CONSTRUCTION_INIT_STEPS:
-        # The word is the LAST store's value, evaluated at its own step.
-        # Effects before it emit before that evaluation, in body order --
-        # the `FormatStruct` shape (`writer.write_string(name)` then a
-        # store).  An effect AFTER the final store has nowhere to go: the
-        # value is in the result register and emitting the effect would
-        # clobber it, so it refuses by name rather than reordering the
-        # body.  Earlier stores' values are dropped exactly as the
-        # store-only one-word rule has always dropped them.
-        steps = list(payload)
-        store_at = [i for i, s in enumerate(steps) if s[0] == "store"]
-        last = store_at[-1] if store_at else None
-        late = [s for i, s in enumerate(steps)
-                if s[0] == "effect" and last is not None and i > last]
-        if late:
-            return ((), None, construction_init_body_refusal(
-                struct_def.name,
-                f"`{spelled(late[0][1])}`, an effectful statement after the "
-                f"final store of a one-field struct: the construction's word "
-                f"is that store's value, already in the result register when "
-                f"the effect would run, and emitting it there would clobber "
-                f"the value the construction evaluates to"))
-        effects = tuple(s[1] for i, s in enumerate(steps)
-                        if s[0] == "effect" and (last is None or i < last))
-        return (effects, steps[last][3] if last is not None else None, None)
     if plan[0] in (CONSTRUCTION_INIT, CONSTRUCTION_DEFAULT):
-        return ((), payload[-1][2] if payload else None, None)
-    return ((), construction_supplied_argument(call), None)
+        return (payload[-1][2] if payload else None, None)
+    return (construction_supplied_argument(call), None)
 
 
 def construction_supplied_argument(call):
@@ -4793,25 +4412,6 @@ def nested_frame_constructor_stores(struct_def, decls: dict, candidates=None,
     if refusal is not None:
         return (None, f"bringing up a nested {name} runs its constructor, and "
                       f"that constructor is not lowered: {refusal}")
-    if plan[0] == CONSTRUCTION_INIT_STEPS:
-        # A bring-up emits STORES at an offset in another object's block;
-        # an effectful statement has no caller scope at a bring-up (there
-        # is no construction call, only the synthesized zero-argument one
-        # above, whose bindings are defaults).  Refused by name through
-        # the same wrapper as every other unlowerable bring-up body --
-        # silently dropping the effect (and, with it, the stores) would
-        # be the wrong answer this function exists to not give.
-        effect = next((s[1] for s in plan[1] if s[0] == "effect"), None)
-        if effect is not None:
-            return (None, f"bringing up a nested {name} runs its "
-                          f"constructor, and that constructor is not "
-                          f"lowered: `{spelled(effect)}`, an effectful "
-                          f"statement in a constructor this bring-up "
-                          f"cannot emit (a frame bring-up writes stores "
-                          f"at an offset and has no construction site to "
-                          f"evaluate an effect in)")
-        return ([(s[1], s[2], s[3]) for s in plan[1] if s[0] == "store"],
-                None)
     if plan[0] == CONSTRUCTION_INIT:
         return (list(plan[1]), None)
     # `CONSTRUCTION_DEFAULT` for a declared `__init__` means the plan found one

@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import ExceptHandler, MatchCase, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _pair_key, _as_dict, _as_list
+from fire_compiler import ExceptHandler, MatchCase, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _pair_key
 import regex_compile
 import mlir
 from mojo.middle.types import *  # noqa: F401,F403
@@ -242,21 +242,6 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
     # untyped `.get()` miss in the compiled compiler is the truthy None box,
     # so the default never applied and every slot got the box as its type.
     pair_elem = gen._nested_elem_types[it_val] if it_val in gen._nested_elem_types else 'int64_t'
-    # A `zip(a, b)` / `enumerate(x)` RESULT records a pair-spec LIST
-    # `[first, second]` in `_nested_elem_types`, not the joined ctype the
-    # fallback below assumes -- handing that list to `list_suffix` crashed
-    # `for i, (a, b) in enumerate(zip(...)):` (and the comprehension twin)
-    # with `'list' object has no attribute 'strip'`. Read it through the
-    # same `_as_dict` untyped view `_nested_pair_spec` (backend emit_infra)
-    # uses: the table is declared `dict[str, str]` yet holds a list here,
-    # so a typed read boxes/truncates it on the self-hosted path. Slot i's
-    # type is then spec[i], falling back to int64_t past the spec's end.
-    _pair_spec = []
-    _pair_tbl: dict = _as_dict(gen._nested_elem_types)
-    if it_val in _pair_tbl:
-        _pv = _pair_tbl[it_val]
-        if isinstance(_pv, list):
-            _pair_spec = _as_list(_pv)
     elems = []
     # `_as_str` on every appended slot type: the source metadata dicts
     # (_tuple_slot_types / _nested_elem_types / _dict_items_val_elems)
@@ -270,60 +255,10 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
                           else 'char *') if i == 0
                          else _as_str(value_elem or 'int64_t'))
         elif slot_types is not None and i < len(slot_types):
-            # The recorded slot type of a small-int literal is `int` -- the
-            # 32-bit C spelling `_lower_IntLiteral` answers -- and a list of
-            # tuple literals records those static ctypes on the OUTER list
-            # (`_lower_list_literal`'s tuple-slot inheritance). A tuple-
-            # UNPACK binding needs the 64-bit WORD, not the literal's
-            # storage: the slot's kind is a runtime fact (the inner tuple's
-            # kinds row -- the list can be mutated after the record), int 0
-            # is the one ambiguous word (it is also the None word of an
-            # absent optional), and a box cannot be held in 32 bits. The
-            # accessor dispatch (`list_suffix`) reads both spellings
-            # identically; the boxed-slot bind's `is_word` gate
-            # (`_emit_boxed_slot_bind`'s callers) and the declaration do
-            # not. The test is the lattice predicate, not `== 'int'`: on the
-            # self-hosted path the table hands back a word, and `==` there
-            # is an ADDRESS compare (the `_str_eq` reasoning).
-            # bugs/CODEGEN_tuple_slot_is_none_nested.
-            _st = _as_str(slot_types[i])
-            elems.append('int64_t' if gimple_ctypes.TypeLattice.is_int_word(_st) else _st)
-        elif _pair_spec:
-            elems.append(_as_str(_pair_spec[i]) if i < len(_pair_spec) else 'int64_t')
+            elems.append(_as_str(slot_types[i]))
         else:
             elems.append(_as_str(pair_elem))
     return elems
-
-def _tuple_slot_types_plain_int(gen, it_val) -> bool:
-    """True when the iterable's recorded tuple-slot types are ALL plain-int
-    words (`TypeLattice.is_int_word`: `int` / `int64_t`) -- the one recorded
-    shape a list of tuples can carry: every other kind's row marks the inner
-    tuple mixed, and the record is dropped at the literal's append
-    (`_lower_list_literal`'s `_ev_mixed`), leaving the no-slot-record case
-    the boxed arms already cover.
-
-    Such a slot's STATIC type says int, but the bind still cannot trust it
-    for the kind question: the inner tuple's runtime kinds row is the truth
-    (the list can be mutated after the record), and int 0 is the one
-    ambiguous word -- it is also the None word of an absent optional, so a
-    bare-word bind made `a is None` answer True for the integer 0. The
-    boxed-slot bind (`_emit_boxed_slot_bind`) answers exactly this: the
-    tagged read boxes the zero as the shared 'v' VALUE box, so `is None`
-    asks the box (`mojo_word_is_none`) and the integer 0 answers False.
-    Presence test then indexed read, never `.get()` plus `is None` on a
-    default (the compiled compiler's miss is the truthy None box) -- the
-    bare `.get()` + `is None` shape `_fl_no_slot_record` already uses. The
-    spelling test is the lattice predicate, NOT a `==` on the entry: on the
-    self-hosted path the table hands back a word, and `==` there is an
-    ADDRESS compare that never matches (the `_str_eq` reasoning).
-    """
-    _sts = gen._tuple_slot_types.get(_as_str(it_val))
-    if _sts is None or len(_sts) == 0:
-        return False
-    for _i in range(len(_sts)):
-        if not gimple_ctypes.TypeLattice.is_int_word(_as_str(_sts[_i])):
-            return False
-    return True
 
 def starred_slot_index(slots: list) -> int:
     """Which slot of an unpacking target is `*`-starred, or -1 for none.
@@ -423,54 +358,6 @@ def starred_slot_name(slot: str) -> str:
     return _s
 
 
-def _emit_boxed_slot_bind(gen, cvn: str, ptr: str, idx: str) -> None:
-    """Bind ONE unknown-kind tuple slot to its target C name `cvn`.
-
-    The ONE rule the tuple-slot binders share -- `_gen_for_list`'s
-    `_emit_target_assign`, `_compr_list_loop`'s `_emit_slot_assign`,
-    `_zip_bind_slot`'s nested arm, and the two enumerate twins -- for the
-    slot whose compile-time kind nothing recorded: a list of tuples carries
-    no per-slot types the bind can TRUST on the outer list. The record a
-    tuple-literal list does inherit (`_tuple_slot_types_plain_int`) is the
-    literal's static storage, not proof the word is never a box -- int 0 is
-    the one ambiguous word -- and every other kind's row drops the record
-    at the literal's append (`_ev_mixed`), or nothing recorded it at all (a
-    parameter, a call result). The inner tuples carry runtime kinds rows no
-    table here keys by the outer name. The slot's kind is therefore a
-    RUNTIME fact, and the read is the single-target kinds arm's
-    (`mojo_list_get_boxed_tagged`, see `_gen_for_list`'s `_mkv` arm and
-    `_compr_list_loop`'s kinds arm): an int slot answers with its bare word
-    EXCEPT zero -- the one ambiguous value, it is also the NULL/None word of
-    an absent optional -- which comes back as the shared 'v' VALUE box.
-
-    The marks are the single-target arm's three: boxed (the name represents
-    its word as a box), boxed_container (the container-kind dispatch
-    renderer that knows a dict from an int -- a nested container slot comes
-    back as its bare POINTER, and `mojo_cstr_or_int_str`'s only container
-    arm is a LIST, so without it a dict value printed as its address), and
-    -- the half this helper exists for -- maybe-none: an `is None` on the
-    target must ask the box (`mojo_word_is_none`), and a boxed-but-unmarked
-    target fell back to the bare-word compare against 0, which answered
-    True for the integer 0 (bugs/CODEGEN_tuple_slot_is_none_nested).
-    Deliberately NOT `_word_mark_tagged`: a str slot's read is the bare
-    `char *`, and a tagged mark made print/f-string spell it via
-    `mojo_repr_boxed`, which prints a heap string's ADDRESS (the same
-    exclusion the single-target kinds arm documents).
-
-    `idx` is the slot index as an already-spelled C expression (a literal
-    index or an emitted temp name): `_rt_args` joins its args as text and
-    `_as_str` is deliberately identity, so a Python int here would raise
-    inside `_rt_call` (see `_zip_bind_slot`'s nested-arm note). Callers
-    spell it `f"{i}"` / `str(j)` / the index temp, as they always did.
-    """
-    _raw = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
-                        [_as_str(ptr), _as_str(idx)])
-    gen._word_mark_boxed(cvn)
-    gen._word_mark_boxed_container(cvn)
-    gen._word_mark_maybe_none(cvn)
-    gen._copy(f"{cvn}", f"{_raw}")
-
-
 def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
                             stop: str, slot_elem, boxed: bool = False) -> None:
     """`name = <list_ptr>[start:stop]`, emitted as a real counted loop.
@@ -564,81 +451,6 @@ def _emit_starred_slot_from_value(gen, name: str, value_ctype: str,
         _iv = gen._cast('int64_t', _as_str(value))
         gen._void_call('mojo_list_append_int',
                        [('MojoList *', _dst), ('int64_t', _iv)])
-
-
-def _register_bare_tuple_target(gen, vn: str, slot_elems: list) -> None:
-    """Record the element facts of a tuple bound to ONE name — the bare
-    target of `for p in zip(xs, ys)` / `[p for p in zip(xs)]`, and the
-    single target of `for p in enumerate(xs)` / `[p for p in enumerate(xs)]`:
-    `_elem_types[vn]` is the joined slot type (the homogeneous one when every
-    slot agrees, else the int64_t word the mixed row's slots share) and
-    `_tuple_slot_types` the per-slot list, exactly the pair a tuple LITERAL
-    records on its temp (emit_exprs `_lower_tuple_literal`). The comprehension
-    append propagates both onto its result, which is what routes the result's
-    repr to the tuple-aware helpers; a subscript on the bare name reads its
-    slot accessor from `_tuple_slot_types`."""
-    _joined = _as_str(slot_elems[0]) if slot_elems else 'int64_t'
-    for _e in slot_elems:
-        if _as_str(_e) != _joined:
-            _joined = 'int64_t'
-    if slot_elems and _joined:
-        _elem_put(gen, vn, _joined)
-    _sts = []
-    for _e in slot_elems:
-        _sts.append(_as_str(_e) if _e else 'int64_t')
-    gen._tuple_slot_types[vn] = _sts
-
-
-def _emit_enumerate_pair(gen, idx_expr: str, val_expr: str, val_ctype: str,
-                         kinded_value: bool = False) -> str:
-    """Build one `(index, value)` pair for a SINGLE-target `enumerate` loop as
-    a fresh `MojoList *` marked as a tuple, with its per-slot kinds recorded
-    so the generic tuple repr/index paths see the same value CPython binds.
-
-    CPython binds the whole `(index, element)` pair to a single loop target;
-    the pair is the marked 2-slot list representation this area already uses
-    (`_lower_builtin_enumerate_value`, `mojo_zip`, `_zip_synthesize_tuple`).
-    Slot 0 is the (start-offset) index under 'i'; slot 1 goes under the kind
-    `val_ctype` names — str, double, bool, bytes and every other kind each
-    have a kinded appender, so a `MojoList` pair built here renders slot 1 by
-    its real kind instead of its address/bits. `kinded_value` is for a
-    runtime-described list slot (`loop_elem_needs_kinded_read`): the value is
-    already a tagged word and `mojo_list_append_word` records the kind it
-    carries. Returns the pair temp's C name; callers copy it to the target."""
-    TL = gimple_ctypes.TypeLattice
-    pair = gen._new_temp('MojoList *')
-    gen._rt_into(pair, 'mojo_list_new', [])
-    gen._emit_call('void', '', 'mojo_list_append_kinded',
-                   [('MojoList *', pair), ('int64_t', _as_str(idx_expr)),
-                    ('char', "'i'"), ('char', "'i'")])
-    _vx = _as_str(val_expr)
-    _vc = _as_str(val_ctype) if val_ctype else ''
-    if kinded_value:
-        gen._emit_call('void', '', 'mojo_list_append_word',
-                       [('MojoList *', pair), ('int64_t', _vx)])
-    elif TL.is_cstr(_vc) or TL.is_str(_vc):
-        gen._emit_call('void', '', 'mojo_list_append_str_kinded',
-                       [('MojoList *', pair), ('const char *', _vx)])
-    elif TL.is_double(_vc):
-        gen._emit_call('void', '', 'mojo_list_append_double_kinded',
-                       [('MojoList *', pair), ('double', _vx),
-                        ('char', "'i'")])
-    elif TL.is_bool(_vc):
-        _bw = _vx if TL.is_word(_vc) else gen._cast('int64_t', _vx)
-        gen._emit_call('void', '', 'mojo_list_append_kinded_bool',
-                       [('MojoList *', pair), ('int64_t', _bw)])
-    elif TL.is_bytes(_vc):
-        _byw = _vx if TL.is_word(_vc) else gen._cast('int64_t', _vx)
-        gen._emit_call('void', '', 'mojo_list_append_kinded_bytes',
-                       [('MojoList *', pair), ('int64_t', _byw)])
-    else:
-        _kind = TL.slot_kind_byte(_vc if _vc else 'int64_t')
-        _wv = _vx if TL.is_word(_vc) else gen._cast('int64_t', _vx)
-        gen._emit_call('void', '', 'mojo_list_append_kinded',
-                       [('MojoList *', pair), ('int64_t', _wv),
-                        ('char', "'" + _kind + "'"), ('char', "'i'")])
-    gen._rt_void('mojo_mark_as_tuple', [f"{pair}"])
-    return pair
 
 
 def _single_loop_target_name(target):

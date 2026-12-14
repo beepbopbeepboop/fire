@@ -1033,34 +1033,6 @@ def generate_x86_64_proof(prog, code, info) -> str:
     # same table, on this backend and on arm64's.
     tc = {"typed": typed, "vtypes": vtypes, "call_types": call_types,
           "str_addrs": dict(info.get("str_addrs") or {})}
-    # The walked-segment scan's inputs (round 33, locus 1; the
-    # arm64 twin is in `generate_arm64_proof`): the emitted code
-    # bytes, the label table, the extern stub addresses and each
-    # programme function's label range (its entry to the next
-    # function's entry or the image end, whichever is smaller) —
-    # `_walked_segment_offsets` decodes the caller fn's window
-    # out of these.  A tc built anywhere else carries no sect
-    # and the scan yields None (the `_walks_*` companion stands
-    # alone, as before).
-    _sect_labels = dict(info.get("labels") or {})
-    _sect_entries = {g.name: _sect_labels[g.name] for g in functions
-                     if getattr(g, "name", None) in _sect_labels}
-    _sect_ranges = {}
-    for _nm, _e in _sect_entries.items():
-        _cands = [v for v in _sect_entries.values() if v > _e]
-        _cands.append(base_addr + len(code))
-        _sect_ranges[_nm] = (_e, min(_cands))
-    _sect_sites = {}
-    for e in (info.get("extern_calls") or []):
-        if isinstance(e, dict) and "sym" in e and "addr" in e:
-            _sect_sites.setdefault(e["sym"], []).append(e["addr"])
-    tc["sect"] = {
-        "arch": "x86_64", "base": base_addr, "labels": _sect_labels,
-        "extern": {e["sym"]: e["addr"]
-                   for e in (info.get("extern_calls") or [])
-                   if isinstance(e, dict) and "sym" in e and "addr" in e},
-        "extern_sites": _sect_sites,
-        "code": code, "ranges": _sect_ranges}
     # Attach structs (arm64's `generate_arm64_proof` twin): without it
     # every scope derived from this tc renders struct constructions as
     # calls with no model, and a Template field's construction-site
@@ -1121,22 +1093,14 @@ def generate_x86_64_proof(prog, code, info) -> str:
     if _conv_chains:
         _template_chains = ((_template_chains + "\n\n" + _conv_chains)
                             if _template_chains else _conv_chains)
-    _fns_by_name_x86 = {getattr(g, "name", ""): g
-                        for g in (getattr(prog, "functions", None) or [])}
     _tie_emitted = (f"theorem {func_name}_post_extern_template_" in _template_chains
                     or f"theorem {func_name}_post_extern_conversion_" in _template_chains
                     or bool(AP._tstring_param_arrivals(fn))
                     or bool(AP._tstring_field_arrivals(
                         fn, tc.get("structs_by_name") or tc.get("structs") or {}))
                     or bool(AP._tstring_call_result_bindings(
-                        fn, _fns_by_name_x86,
-                        tc.get("structs_by_name") or tc.get("structs") or {}))
-                    or bool(AP._tstring_direct_call_sites(
-                        fn, _fns_by_name_x86,
-                        tc.get("structs_by_name") or tc.get("structs") or {}))
-                    or bool(AP._tstring_list_call_sites(
-                        fn, _fns_by_name_x86,
-                        tc.get("structs_by_name") or tc.get("structs") or {})))
+                        fn, {getattr(g, "name", ""): g
+                             for g in (getattr(prog, "functions", None) or [])})))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 
     parts = [_PREAMBLE.format(

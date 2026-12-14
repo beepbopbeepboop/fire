@@ -450,18 +450,8 @@ def _rewrite_closures_in_stmt(stmt, visible_keys, closures):
 
 
 def _rewrite_closures_in_exprs_on_stmt(stmt, visible_keys, closures):
-    # Assign-like: value, target. The target DOES have calls when it is a
-    # subscript store — `d[k(1)] = v` calls the nested `k` from inside the
-    # target's bracket, and AugAssign's target is the same shape — so the
-    # target was walked here after measuring the alternative: a store
-    # through a nested-def call in index position kept the UNLIFTED callee
-    # name, the emitter bound it as an extern symbol nothing provides, and
-    # the image refused at link ("would bind 1 symbol(s): k") where the
-    # same call in a value position (`print(k(1))`, a read subscript)
-    # rewrote to the lifted `main_k__def1` and answered. A bare-name
-    # target is a no-op in the walker, so walking it changes nothing else.
-    for attr in ("value", "iterable", "condition", "subject", "test",
-                 "target"):
+    # Assign-like: value, target (target won't have calls usually)
+    for attr in ("value", "iterable", "condition", "subject", "test"):
         e = getattr(stmt, attr, None)
         if e is not None and not isinstance(e, list):
             _rewrite_closures_in_expr(e, visible_keys, closures)
@@ -1910,8 +1900,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
 
 
 def _without_own_template_bodies(source_path: str, stmts: list,
-                                 concrete_generics: bool = False,
-                                 drop_dead_fn_templates: bool = False) -> list:
+                                 concrete_generics: bool = False) -> list:
     """`stmts` with THIS source's generic template declarations dropped.
 
     One call, two call sites, and the reason it is a function rather than an
@@ -1932,18 +1921,6 @@ def _without_own_template_bodies(source_path: str, stmts: list,
     `_method_exports`' source set and would publish its methods under the
     template's own name, so turning it on for a library is an ABI decision that
     belongs with the generics document rather than here.
-
-    `drop_dead_fn_templates` is the FUNCTION-template half of the same
-    seam (step-22-c round 10): drop a function template's original when
-    no statement left in this image binds its name
-    (`monomorph._dead_fn_template_names`, read off the post-rewrite
-    list). The executable passes it — its statement list IS the whole
-    image by the time this runs (the clones were appended and the calls
-    rewritten in `_imported_structs`) — and the library does not: a
-    dylib compiles several sources and this helper sees one at a time,
-    so a sibling source's call would be invisible and the drop could
-    strand it; the library's demanded originals already drop by name in
-    `build_module_dylib`.
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
     try:
@@ -1952,9 +1929,7 @@ def _without_own_template_bodies(source_path: str, stmts: list,
     except OSError:
         return stmts
     keep = MM.concrete_struct_templates(source) if concrete_generics else ()
-    return MM.without_template_bodies(
-        stmts, source, keep=keep,
-        drop_dead_fn_templates=drop_dead_fn_templates)
+    return MM.without_template_bodies(stmts, source, keep=keep)
 
 
 def _own_template_structs(source_path: str) -> frozenset:
@@ -2146,16 +2121,10 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
     symbol does not exist.
     """
     from formal.imports import (build_module_dylib, dylib_chain,
-                                imported_modules, imported_modules_with_reexports,
-                                own_module_identity,
+                                imported_modules, own_module_identity,
                                 resolve_module_path,
                                 unresolvable_import_errors)
-    # A name imported through a re-export is published by the defining
-    # submodule, not by the module the file spelled (`from pkg import helper`
-    # where `pkg/__init__.mojo` re-exports `.impl`). Without that submodule on
-    # the link line the bare call has no symbol to bind -- see
-    # `imported_modules_with_reexports`.
-    mods = imported_modules_with_reexports(stmts, relative_to=source_path)
+    mods = imported_modules(stmts)
     if not mods:
         return []
     if fmt_wants_macho(arch):
@@ -2224,74 +2193,21 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # binds.  Read from `stmts`, so it must be asked BEFORE any rewrite
         # turns `Pair[Int]()` into the concrete `Pair_Int()` — afterwards the
         # brackets are gone and the answer would be empty.
-        from formal.imports import (check_library_free_calls,
-                                    _instantiation_demands_with_provenance,
+        from formal.imports import (check_library_free_calls, instantiation_demands,
                                     library_free_edges, module_source_text,
                                     template_closure)
         # ONE closure walk for all direct imports — the product that §4a measures.
         closure = template_closure(
             [path for _, path in resolved], project_root=source_path)
         demands = {}
-        # The bare-inferred provenance half of the same merge (step-22-c
-        # round 5), carried beside `demands` into `build_module_dylib` so the
-        # defining library publishes a bare-inferred value-function
-        # instantiation the importer's demap binds.  `library_free_edges`
-        # below reads `demands` alone, as it always has.
-        demands_bare = {}
         for mod, path in resolved:
-            dep_demands, dep_bare = _instantiation_demands_with_provenance(
+            for other, wanted in instantiation_demands(
                     path, module_source_text(source_path),
-                    project_root=source_path, closure=closure)
-            for other, wanted in dep_demands.items():
+                    project_root=source_path, closure=closure).items():
                 merged = dict(demands.get(other) or {})
                 for tmpl, args in wanted.items():
                     merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
                 demands[other] = merged
-            for other, wanted in dep_bare.items():
-                merged = dict(demands_bare.get(other) or {})
-                for tmpl, args in wanted.items():
-                    merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
-                demands_bare[other] = merged
-        # The demands this program's OWN concretely-instantiated template
-        # bodies state (step-22-c round 7, locus 3 executable half): a bare
-        # inner call inside a generic own template infers nothing at its
-        # generic source (`Scalar[dtype]`), correctly — but the instantiated
-        # body this program compiles (`Scalar[DType.float32]`) binds it, and
-        # only that body knows.  Walk those bodies HERE, before the dep
-        # libraries are built, exactly as `build_module_dylib` walks its
-        # nested texts on the library path; the demap half
-        # (`formal/imports.py::imported_instantiations`) walks the same
-        # bodies for the rewrite, so the two readers cannot disagree.
-        from formal.imports import (_existential_demands_attributed,
-                                    _merge_demand_tables,
-                                    _own_nested_instantiated_texts)
-        _nested_texts = _own_nested_instantiated_texts(source_path)
-        for _mod, path in resolved:
-            for _text in _nested_texts:
-                dep_demands, dep_bare = _instantiation_demands_with_provenance(
-                        path, _text, project_root=source_path,
-                        closure=closure)
-                _merge_demand_tables(demands, dep_demands)
-                _merge_demand_tables(demands_bare, dep_bare)
-        # The existential-witness demands this program states on its imports
-        # (step-22-c round 7, locus 5): a concrete-witness call to a
-        # `Some[Trait]`-taking definition clones that definition into THIS
-        # program's image (`formal/imports.py::imported_instantiations`,
-        # asked later on the same text), and the defining library drops its
-        # original under the same demand — so the demand has to reach the
-        # dep builds below, before any of them is built.  Read from the
-        # program's source text, as `demands` above is, for the same reason,
-        # and from its instantiated bodies for the same locus-3 reason.
-        demands_exist = _existential_demands_attributed(
-                module_source_text(source_path),
-                [path for _mod, path in resolved], closure=closure,
-                project_root=source_path)
-        for _text in _nested_texts:
-            _merge_demand_tables(
-                demands_exist,
-                _existential_demands_attributed(
-                    _text, [path for _mod, path in resolved],
-                    closure=closure, project_root=source_path))
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2301,10 +2217,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # concrete name or refuse one that binds nothing.
         library_free = library_free_edges(source_path, stmts,
                                           project_root=source_path,
-                                          demands=demands,
-                                          demands_existential=demands_exist)
-        check_library_free_calls(source_path, stmts, library_free,
-                                 demands_existential=demands_exist)
+                                          demands=demands)
+        check_library_free_calls(source_path, stmts, library_free)
         # For library-free edges that are constants-only modules, parse them and
         # publish their constants to our symbol table so they can be inlined.
         from formal.imports import module_source_text
@@ -2332,9 +2246,7 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
                                            project_root=source_path,
                                            _parent=parent, demands=demands,
-                                           closure=closure,
-                                           demands_bare_inferred=demands_bare,
-                                           demands_existential=demands_exist)
+                                           closure=closure)
             except ImportBuildError as e:
                 # A host module whose source exports nothing (constants only) is
                 # refused by the host-module wording and its advice, not by the
@@ -2572,15 +2484,8 @@ def compile_formal(source_path: str, output: str = None,
     # construction of it (`Marker(b.a)`, the argument inferred or annotated) is
     # a local whose binding needs the declaration here to get a home. The
     # library path does not pass it (see `_without_own_template_bodies`).
-    # `drop_dead_fn_templates=True` rides the same order for the function
-    # twin: the rewrite above is what makes liveness readable — a call it
-    # rewrote no longer spells the template's name, so its original is
-    # dead in this image and leaves unanalysed, while a call it did not
-    # rewrite (the local machinery's all-literal bracket) keeps the
-    # original the backends emit.
     stmts = _without_own_template_bodies(source_path, stmts,
-                                         concrete_generics=True,
-                                         drop_dead_fn_templates=True)
+                                         concrete_generics=True)
     # …and the target again, because the dylib builds above republished it as
     # the dylib's own Mach-O target. This is the one place the two genuinely
     # differ (an `--fmt=elf` build on a Mac asks for an ELF image and a Mach-O
@@ -2735,8 +2640,7 @@ def compile_formal(source_path: str, output: str = None,
                          imported_modules(stmts) if import_dylibs else None,
                          _line, _own_template_structs(source_path),
                          _import_module_bindings(stmts)
-                         if import_dylibs else None,
-                         importer_path=source_path)
+                         if import_dylibs else None)
     except CodegenError as e:
         raise FormalBuildError(str(e))
     if import_dylibs:
@@ -3568,8 +3472,7 @@ def _own_structs(structs) -> list:
 def _run_late_checks(stmts: list, functions: list, structs: list,
                      symbols: dict, slots: dict,
                      imported_module_names, link_line=None,
-                     own_template_structs=None, module_bindings=None,
-                     importer_path: str = None) -> None:
+                     own_template_structs=None, module_bindings=None) -> None:
     """Publish this unit's module-level tables, then run every late check.
 
     ONE function for the two front ends, and the reason is a measured drift
@@ -3721,7 +3624,6 @@ def _run_late_checks(stmts: list, functions: list, structs: list,
                          link_line=link_line,
                          import_aliases=_import_aliases(stmts),
                          own_template_structs=own_template_structs,
-                         importer_path=importer_path,
                          module_bindings=module_bindings)
 
 
@@ -7843,145 +7745,6 @@ def _erase_literal_attribute_reads(node):
         if replacement is not value:
             setattr(node, fname, replacement)
     return node
-
-
-def _rewrite_isinstance_literal_answers(functions, stmts) -> None:
-    """`isinstance(<pure literal>, <plain builtin type>)` → its boolean.
-
-    The same shape of rewrite, in the same place, for the same measured
-    reason as `_rewrite_literal_attribute_reads`: the refusal pre-pass
-    (`model.not_lowered_builtin_refusal`) runs BEFORE this point and steps
-    aside for exactly the calls `model.isinstance_literal_answer` accepts,
-    so the answer has to be materialised as the literal it is before
-    anything downstream reads a call nothing classifies.
-
-    **What it buys, and what the refusal said instead.** The table row said
-    "a value's answer at run time, against a type object, is a question no
-    register here can be asked" — true of a VALUE, false of this call: in
-    `isinstance(3, int)` there is no run-time value and no type object, only
-    a literal whose kind the build can read and a plain name denoting a
-    builtin. Measured before on both architectures:
-    `printf("%d", 1 if isinstance(3, int) else 0)` refused by name while
-    CPython answers 1.
-
-    **Everything the rewrite does NOT touch keeps the refusal.** A name or
-    call receiver (`isinstance(v, int)`, `isinstance(f(), int)` — the walk
-    result in `test_regress_stale_budget_literal_fix.py`), an impure literal
-    (a call inside a list literal, an interpolated string — folding would
-    DROP its evaluation), a tuple of types, and a type name this function
-    or module binds (`var int = ...`) all stay refused, guarded by the same
-    predicate the pre-pass consumed and by this module not defining or
-    importing `isinstance` itself.
-    """
-    from formal.imports import imported_bound_names
-    module_shadow = {getattr(st, "name", None)
-                     for st in (stmts or [])
-                     if isinstance(st, (F.FunctionDef, F.StructDef))}
-    module_shadow.discard(None)
-    module_shadow |= set(imported_bound_names(stmts))
-    if "isinstance" in module_shadow:
-        return
-    for fn in functions:
-        _erase_isinstance_literal_answers(getattr(fn, "body", None),
-                                          fn, module_shadow)
-
-
-def _erase_isinstance_literal_answers(node, fn, module_shadow):
-    """`node` with every foldable `isinstance(...)` replaced by its boolean.
-
-    The `_erase_literal_attribute_reads` traversal, unchanged: functional
-    over lists, in place over dataclass fields, children first so a nested
-    `isinstance(isinstance(3, int), bool)` folds inside-out. A folded call
-    is replaced whole — sound because the predicate only accepts PURE
-    literal receivers, whose evaluation has no effects to drop.
-    """
-    return _erase_call_rewrites(node, fn, module_shadow,
-                                _isinstance_literal_replacement)
-
-
-def _isinstance_literal_replacement(call, fn, module_shadow):
-    answer = M.isinstance_literal_answer(call, fn, module_shadow)
-    if answer is None:
-        return None
-    return F.BoolLiteral(value=answer,
-                         line=getattr(call, "line", 0),
-                         col=getattr(call, "col", 0))
-
-
-def _erase_call_rewrites(node, fn, module_shadow, replace):
-    """`node` with every call `replace` answers replaced by its answer.
-
-    The one traversal behind both erasures above and below (`isinstance`
-    literals and GPU introspection answers): functional over lists, in
-    place over dataclass fields, children first. `replace(call, fn,
-    module_shadow)` returns the replacement node or None; a replaced call
-    is substituted whole, which is sound for both predicates — a pure
-    literal receiver has no effects to drop, and an introspection call
-    takes no arguments at all.
-    """
-    if isinstance(node, (list, tuple)):
-        moved = None
-        for i, x in enumerate(node):
-            replacement = _erase_call_rewrites(x, fn, module_shadow, replace)
-            if replacement is x:
-                continue
-            if moved is None:
-                moved = list(node)
-            moved[i] = replacement
-        if moved is None:
-            return node
-        return tuple(moved) if isinstance(node, tuple) else moved
-    for fname in getattr(node, "__dataclass_fields__", ()):
-        if fname in ("line", "col"):
-            continue
-        value = getattr(node, fname, None)
-        if value is None or isinstance(value, (int, float, str, bool)):
-            continue
-        replacement = _erase_call_rewrites(value, fn, module_shadow, replace)
-        if replacement is not value:
-            setattr(node, fname, replacement)
-    if isinstance(node, F.CallExpr):
-        replacement = replace(node, fn, module_shadow)
-        if replacement is not None:
-            return replacement
-    return node
-
-
-def _rewrite_gpu_introspection_answers(functions, stmts) -> None:
-    """`_mojo_gpu_kernel_count()` and its three siblings → 0.
-
-    Beside the `isinstance` rewrite, in the same place, for the companion
-    measured reason: these four calls name the gimple path's device
-    runtime, which the formal path does not compile at all — there are no
-    registered kernels, no device and no dispatches in a formal image, so
-    the honest answer to "did anything go to the GPU?" is 0, which is
-    exactly what the gimple empty sidecar says
-    (`device_glue_common.empty_sidecar`). Left in the tree, the calls
-    reached the link audit as symbols nothing provides
-    (`test_llm/dumb_gemm.mojo`, measured: three undefined `_mojo_gpu_*`
-    symbols after the Float32 conversion slice). Gated per name by
-    `model.gpu_introspection_answer`: a module definition/import or a
-    function-local binding of the name keeps the call untouched.
-    """
-    from formal.imports import imported_bound_names
-    module_shadow = {getattr(st, "name", None)
-                     for st in (stmts or [])
-                     if isinstance(st, (F.FunctionDef, F.StructDef))}
-    module_shadow.discard(None)
-    module_shadow |= set(imported_bound_names(stmts))
-    for fn in functions:
-        _erase_call_rewrites(getattr(fn, "body", None),
-                             fn, module_shadow,
-                             _gpu_introspection_replacement)
-
-
-def _gpu_introspection_replacement(call, fn, module_shadow):
-    answer = M.gpu_introspection_answer(call, fn, module_shadow)
-    if answer is None:
-        return None
-    return F.IntLiteral(value=int(answer), raw="0",
-                        line=getattr(call, "line", 0),
-                        col=getattr(call, "col", 0))
 
 
 def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
@@ -16289,8 +16052,7 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                          imported_module_names=None, link_line=None,
                          import_aliases: dict = None,
                          own_template_structs=None,
-                         module_bindings: dict = None,
-                         importer_path: str = None) -> None:
+                         module_bindings: dict = None) -> None:
     """Refuse every name a function reads that no table in the compiler places.
 
     A LATE check, called beside `check_frame_field_blob_premises` and
@@ -16879,45 +16641,6 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 call.args[0], dialect_ctx, unit_fields, struct_names))
             if isinstance(call.func, F.SubscriptExpr):
                 dialect_brackets.setdefault(id(root), call.func)
-        # Whether a subscript's base is a KNOWN DICT WHOSE KEYS ARE ALL
-        # CONTAINERS, for the tuple-index question in the loop below (built
-        # lazily, on the first subscript that asks, so a function with no
-        # tuple-key subscript never pays for the scan). This pass runs
-        # before emission, so the emitters' flow-sensitive `_dict_vars` is
-        # not available here; the evidence is the whole-function writer
-        # census `ValueKinds.dict_keys_are_all_containers` carries — every
-        # literal pair key and every `d[k] = v` store key in this function
-        # writes a blob, the name's every binding is the one literal in
-        # `dict_inits()` (a plain `d = {}` ASSIGNMENT reaches that
-        # tombstone even though it never reaches `_dict_names`), and no
-        # escape retracts it. Dict-NESS alone stopped being the question
-        # when the scan went element-wise: `_emit_key_blob_eq` dereferences
-        # every candidate key as a blob, so a known dict with a scalar key
-        # in it faulted (signal 11, both architectures) on
-        # `{1: "x"}` read with `(1, 2)` — measured. A dict this function
-        # did not build from a visible literal (a parameter, a call
-        # result, a member field) states no writers and declines, which
-        # keeps its refusal; the emitters ask the same census as defence
-        # in depth for the bases this loop skips. The element conjunct is
-        # the emitters' contract, not an invention: both materialise a
-        # container-literal key and compare it element-wise at RUN time
-        # against the candidate blob, so a computed element (a name, an
-        # arithmetic expression, a call) whose value is one word compares
-        # by that word — the same model scalar dict keys use. What keeps a
-        # spelling refused is an element that builds a container (or a
-        # float) anywhere in its subtree, whose word is a blob address or
-        # a bit pattern rather than its equality
-        # (`model.container_key_is_admissible` is the one rule both emitters
-        # and this pass ask).
-        _dict_scan = []
-
-        def _known_dict_tuple_key(s):
-            if not M.container_key_is_admissible(s.index):
-                return False
-            if not _dict_scan:
-                _dict_scan.append(M.ValueKinds(fn))
-            return M.dict_scan_keys_are_containers(_dict_scan[0], s.obj)
-
         for sub in M.iter_nodes(fn.body):
             if isinstance(sub, F.IdentExpr):
                 # `exempt_roots` is the OTHER half of the rule the arm below
@@ -17006,10 +16729,10 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                     and not type_application and not value_callee \
                     and id(sub) not in type_positions \
                     and M.mlir_dialect_op_name(sub) is None:
-                why = M.multi_index_refusal_for(
-                    sub, _known_dict_tuple_key(sub),
-                    _callee_defs(functions), structs_by_name,
-                    own_template_structs)
+                why = M.multi_index_refusal_for(sub, False,
+                                                _callee_defs(functions),
+                                                structs_by_name,
+                                                own_template_structs)
                 if why is None and M.is_external_call_template(sub) \
                         and id(sub) not in xc_callees:
                     # A well-formed template that is not a call's callee: a
@@ -17032,8 +16755,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         why = M.mlir_template_refusal(outer)
                         if why is None and M.mlir_dialect_op_name(outer) is None:
                             why = M.multi_index_refusal_for(
-                                outer, _known_dict_tuple_key(outer),
-                                _callee_defs(functions), structs_by_name)
+                                outer, False, _callee_defs(functions),
+                                structs_by_name)
                         break
             if why is None and isinstance(sub, F.SubscriptExpr) \
                     and id(root_ident) in bracket_callee_roots:
@@ -17536,37 +17259,6 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 # has the better answer, the gate stands down.
                 cname = node.name
                 csym = M.module_symbol(cname)
-                if (csym is not None
-                        and getattr(csym, "site", None) == "imported"):
-                    # An ALIASED re-export (`from pkg import aliased` where
-                    # pkg writes `from leaf import base as aliased`) resolves to
-                    # (leaf, base) -- the DEFINING module and name -- but the
-                    # bare symbol carries the alias `aliased`, which leaf does
-                    # not publish, so the link audit would refuse a correct
-                    # call. Re-resolve it on the defining name before the audit
-                    # asks whether the line publishes it. Measured:
-                    # `test_formal_imports.py`'s aliased re-export through a
-                    # package `__init__`.
-                    from formal.imports import _resolve_binding_alias as _rba
-                    # Resolve from the ORIGINAL binding (import_aliases), not the
-                    # already-resolved symbol: `aliased` is in leaf only because
-                    # the resolution followed pkg's re-export, so asking leaf for
-                    # `aliased` finds nothing. import_aliases holds
-                    # `aliased -> (pkg, aliased)`, and following pkg's re-export
-                    # gives (leaf, base).
-                    _orig_mod, _orig_name = import_aliases.get(
-                        cname, (csym.module, cname))
-                    _res = _rba(_orig_mod, _orig_name,
-                                importer_path or "", importer_path or ".")
-                    if _res is None and _orig_mod != csym.module:
-                        _res = _rba(csym.module, cname,
-                                    importer_path or "", importer_path or ".")
-                    if _res is not None:
-                        _dmod, _dname = _res
-                        _dsym = M.module_symbol(_dname)
-                        if _dsym is not None and \
-                                getattr(_dsym, "module", None) == _dmod:
-                            cname, csym = _dname, _dsym
                 if (id(node) in bare_callees and link_line
                         and cname not in structs_by_name
                         and csym is not None
@@ -20352,19 +20044,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # string literal — `bugs/FORMAL_dataclass_runtime_reflection.md`'s three
     # `fields()` loops all name a field with `f.name`, and those keep refusing.
     _rewrite_literal_attribute_reads(functions, stmts)
-    # …and `isinstance(<pure literal>, <plain builtin type>)` → its boolean,
-    # for the same reason, in the same place, beside the `getattr` rewrite:
-    # the pre-pass above stepped aside for exactly the calls
-    # `model.isinstance_literal_answer` accepts, and an unanswered call left
-    # in the tree is a call nothing downstream classifies. Gated on this
-    # module not defining or importing `isinstance`, and on the type name
-    # not being bound by the enclosing function or module.
-    _rewrite_isinstance_literal_answers(functions, stmts)
-    # …and the GPU introspection entry points → 0, beside it: this path
-    # compiles no device code, so "did anything go to the GPU?" is answered
-    # 0 in the text (the gimple empty sidecar's semantics) rather than at
-    # the link audit as symbols nothing provides.
-    _rewrite_gpu_introspection_answers(functions, stmts)
     # …and a target query IN a body, which the constant substitution cannot
     # reach: `__mlir_attr[...]` is an expression, not a name, and a function
     # that asks the build what it is compiling for has to get the answer
@@ -22843,7 +22522,6 @@ def _runtime_word_calls(ordered: list) -> list:
     # together after the walk — see the arm at the end of this function.
     saw_print = []
     saw_tstring = []
-    saw_template_text_call = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -22858,14 +22536,6 @@ def _runtime_word_calls(ordered: list) -> list:
             fn = node.func
             if isinstance(fn, F.IdentExpr) and fn.name == "print":
                 saw_print.append(True)
-            if isinstance(fn, F.IdentExpr) \
-                    and fn.name in ("str", "repr", "String"):
-                # `str(t)`/`repr(t)`/`String(t)` over a Template invent the
-                # same `mojo_template_repr` call the `print(t)` arm does
-                # (the emitters' intercept), and no CallExpr spells it —
-                # the conjunction at the end of this function asks for
-                # this half exactly as it asks for the `print` half.
-                saw_template_text_call.append(True)
             if isinstance(fn, F.IdentExpr) and fn.name not in local \
                     and fn.name.startswith(M.GIMPLE_RUNTIME_PREFIX):
                 entry = abi.get(fn.name)
@@ -22939,17 +22609,14 @@ def _runtime_word_calls(ordered: list) -> list:
 
     for fn in (ordered or []):
         walk(getattr(fn, "body", None))
-    if (saw_print or saw_template_text_call) and saw_tstring \
+    if saw_print and saw_tstring \
             and abi.get(M.TSTRING_REPR_HELPER) is not None \
             and M.TSTRING_REPR_HELPER not in local:
         # A `print(<template>)` invents this call at emission too (the
         # `TemplatePrintOperand` arm hands the struct pointer to
-        # `mojo_template_repr`), and so does a `str(<template>)` /
-        # `repr(<template>)` / `String(<template>)` call (the emitters'
-        # intercept hands the same operand to the same arm), and no
-        # CallExpr in the source spells it. Asked as the CONJUNCTION of
-        # its two halves — a `print` or text-conversion call somewhere
-        # and a t-string literal somewhere — because
+        # `mojo_template_repr`), and no CallExpr in the source spells
+        # it. Asked as the CONJUNCTION of its two halves — a `print`
+        # call somewhere and a t-string literal somewhere — because
         # the scan has no kind map to ask whether THIS print's operand
         # is the Template: the superset direction the docstring
         # states (a program that prints only integers beside a bound
@@ -22970,7 +22637,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1253 entry points, 617 of them word-shaped,
+    §3.1 for the word-shaped surface (1223 entry points, 599 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -23919,8 +23586,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
                        constants: dict = None, traits: list = None,
                        source: str = None, fmt: str = "macho",
                        variables: list = None,
-                       containers: list = None,
-                       manifests_by_module: dict | None = None) -> dict:
+                       containers: list = None) -> dict:
     """A dylib for a module whose whole API is RE-EXPORTED — a package
     `__init__.mojo` — or whose whole API is TRAIT DECLARATIONS.
 
@@ -23991,14 +23657,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
     reads `traits` so the names are visible to a reader without re-parsing the
     source, the same reason `module` and `reexports` are read back.
     """
-    # A TEMPLATE re-export is out of the plain-symbol set for the type
-    # reason: a generic/existential name has no plain symbol in the
-    # defining library — each instantiation (or witness clone) is the
-    # symbol, reached through the demand machinery under its mangled
-    # name — so asking "provided" of the plain name refused every
-    # namespace module forwarding a template (row 31's chain).
-    functions = {n: v for n, v in reexports.items()
-                 if v[1] not in ("type", "template")}
+    functions = {n: v for n, v in reexports.items() if v[1] != "type"}
     # A re-exported name is missing only if NO module this one imports provides
     # it — by SYMBOL or, for a constant, by VALUE. A constant has no symbol to
     # forward, so counting it missing refused every package that re-exports one
@@ -24077,8 +23736,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
                                          module=module, constants=constants,
                                          variables=variables,
                                          containers=containers)
-    _record_namespace(manifest_path, reexports, dylib_syms, traits=traits,
-                      manifests_by_module=manifests_by_module)
+    _record_namespace(manifest_path, reexports, dylib_syms, traits=traits)
     if linked:
         _record_link_deps(manifest_path, linked)
     return {
@@ -24185,7 +23843,7 @@ def _namespace_containers(reexports: dict, linked: list) -> list:
 
 
 def _record_reexports(manifest_path: str, reexports: dict,
-                      dylib_syms: dict, manifests_by_module: dict = None) -> None:
+                      dylib_syms: dict) -> None:
     """Record what this library FORWARDS, for a library that also has code.
 
     **The half of `_record_namespace` that is not about being a namespace**, and
@@ -24212,32 +23870,10 @@ def _record_reexports(manifest_path: str, reexports: dict,
     The SYMBOL is looked up under the entry's `defining_name`, not under the
     key, for the reason `_record_namespace` gives: `from x import f as g`
     publishes `g` and the symbol is `f`'s.
-
-    **The symbol comes from the DEFINING module's manifest, not from this
-    library's own `dylib_syms`.** A re-exporting module that is also a
-    namespace (an `__init__.mojo` whose whole body is re-exports) has an empty
-    `dylib_syms`, so `dylib_syms.get(v[2])` records no symbol at all — and the
-    consumer then binds the ALIAS as if it were a real name, which is the
-    `aliased`-emitted-but-nothing-provides link failure. The defining module
-    (`v[0]`) is on this library's link line (`linked`), so its own manifest is
-    what says which symbol it really exports; `manifests_by_module` is that map.
     """
-    def _symbol(defining_module: str, defining_name: str):
-        # The defining module's manifest is the authority on the symbol it
-        # exports. Fall back to this library's own symbols only when the
-        # defining module is not on the link line (a re-export whose dependency
-        # was not built, which `_record_namespace`'s missing-definition check
-        # already refuses separately).
-        if manifests_by_module:
-            _map = manifests_by_module.get(defining_module) or {}
-            _sym = _map.get(defining_name)
-            if _sym:
-                return _sym
-        return dylib_syms.get(defining_name)
-
     def _mark(payload):
         payload["reexports"] = {
-            n: {"module": v[0], "kind": v[1], "symbol": _symbol(v[0], v[2]),
+            n: {"module": v[0], "kind": v[1], "symbol": dylib_syms.get(v[2]),
                 "defines": v[2]}
             for n, v in sorted(reexports.items())}
 
@@ -24245,8 +23881,7 @@ def _record_reexports(manifest_path: str, reexports: dict,
 
 
 def _record_namespace(manifest_path: str, reexports: dict,
-                      dylib_syms: dict, traits: list = None,
-                      manifests_by_module: dict | None = None) -> None:
+                      dylib_syms: dict, traits: list = None) -> None:
     """Mark a manifest as a NAMESPACE library and record what it forwards.
 
     The `kind` field is what makes an empty `exports` list legal to read back
@@ -24282,8 +23917,7 @@ def _record_namespace(manifest_path: str, reexports: dict,
 
     update_dylib_manifest(manifest_path, _mark)
     if reexports:
-        _record_reexports(manifest_path, reexports, dylib_syms,
-                          manifests_by_module=manifests_by_module)
+        _record_reexports(manifest_path, reexports, dylib_syms)
 
 
 def compile_formal_dylib(source_paths: list, output: str = None,
@@ -24412,12 +24046,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # reference to `leaf_base_<hash>`, or the library builds and then fails to
     # load with "Symbol not found" for a function its sibling defines.
     linked = load_dylib_manifests(link_dylibs)
-    # A re-export's symbol comes from the DEFINING module's manifest (see
-    # `_record_reexports`): a namespace library being built has an empty
-    # `dylib_syms`, so asking it would record no symbol and the consumer would
-    # bind the alias as a real name. Build the defining-module map once here.
-    manifests_by_module = {m.get("module") or "": m.get("map") or {}
-                           for m in linked}
     ordered = []
     seen: dict = {}
     structs_by_file: dict = {}
@@ -24786,8 +24414,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             # library has no code, so it cannot be the writer of `G`.
             variables=library_variables,
             containers=library_containers,
-            traits=[],
-            manifests_by_module=manifests_by_module)
+            traits=[])
     if not entries and not reexports and not traits:
         raise FormalBuildError(no_public_api_reason(source_paths))
     # `entries`, not a second `_export_entries` call: the gate above and this
@@ -24831,38 +24458,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             constants=_namespace_constants(reexports, constants, linked),
             variables=_namespace_variables(reexports, linked),
             containers=_namespace_containers(reexports, linked),
-            traits=traits,
-            manifests_by_module=manifests_by_module)
-
-    if not ordered:
-        # Every function this module declared was DROPPED under a demand
-        # (existential-witness / template-instantiation / variadic-arity
-        # drops in `build_module_dylib`): the definitions live as clones
-        # in consumer images, and what remains of this module is its
-        # declared TYPES, whose layout consumers read from its source.
-        # The library it needs is the symbol-less one (empty trie) the
-        # branches above emit for the source-declares-nothing shapes --
-        # not the backend's "no function definitions to compile", which
-        # reads like a codegen gap in a file whose remaining API is
-        # types (step-22 row 36 locus (iii): a sole existential method
-        # cloned per witness emptied its defining library).
-        if prove:
-            raise FormalBuildError(
-                f"{os.path.basename(source_paths[0])} has no function "
-                f"definitions left to compile -- every declared function "
-                f"was dropped under an instantiation demand and lives "
-                f"as a clone in its consumers -- so it compiles to a "
-                f"library with no code, and there is nothing to prove.")
-        return _namespace_library(
-            output, install_name, arch, {}, dylib_syms, dep_install,
-            linked, fmt=fmt,
-            source=source_paths[0],
-            module=(module_prefixes or {}).get(source_paths[0])
-            or _module_prefix(source_paths[0]),
-            constants={n: constants[n]
-                       for n in _publishable_constant_names(constants)},
-            variables=library_variables,
-            containers=library_containers,
             traits=traits)
 
     # Transform cross-module variable accesses to accessors in library code too.
@@ -25077,8 +24672,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         # `forwarded` table from both, and a name the manifest omits is a name
         # no consumer can bind. See `_record_reexports`.
         if reexports:
-            _record_reexports(manifest_path, reexports, dylib_syms,
-                              manifests_by_module=manifests_by_module)
+            _record_reexports(manifest_path, reexports, dylib_syms)
         result = {
             "manifest_path": manifest_path,
             "path": output,
@@ -25277,8 +24871,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # aliased` and defines `own`, `prog` does `from mid import aliased` and
     # calls it. Correct Mojo, refused. Same tree with the alias removed builds.
     if reexports:
-        _record_reexports(manifest_path, reexports, dylib_syms,
-                          manifests_by_module=manifests_by_module)
+        _record_reexports(manifest_path, reexports, dylib_syms)
 
     result = {
         "manifest_path": manifest_path,

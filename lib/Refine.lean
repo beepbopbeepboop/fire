@@ -228,10 +228,9 @@ second, weaker version of the same claim: for a frame that is empty, or that
 sits entirely above `sp`, the old predicate is *recovered*, not replaced.
 
 Nothing here is reachable yet.  No emitter produces a by-reference receiver and
-no generated proof mentions these names; they are the callee-contract
-half of the wide-receiver-by-reference design (doc deleted), landed
-first because they are the part that has to be right before any codegen
-can be. -/
+no generated proof mentions these names; they are the callee-contract half of
+`bugs/FORMAL_wide_receiver_by_reference.md`, landed first because they are the
+part that has to be right before any codegen can be. -/
 
 /-- **Frame preservation, modulo the receiver frame.**  Everything `FrameOk`
     says, except that the callee may have rewritten the `n` slots of a receiver
@@ -319,8 +318,8 @@ exactly what makes the new obligation about the other direction: the copy has to
 land in that block and nowhere else below `SP`.
 
 Two things about the statement below are decisions rather than consequences,
-and they are the answer to the request that asked for it (the
-4-to-3-contracts interface request, which asked for a confirmation of
+and they are the answer to the request that asked for it
+(`bugs/INTERFACE_REQUEST_4_to_3_contracts.md`, which asked for a confirmation of
 the shape rather than a proof of one):
 
 * **The clause is about 8-byte WORDS, not bytes.**  The copy-out writes whole
@@ -874,9 +873,8 @@ theorem contract_sound_tree (p : Prog) (mojo_res : UInt64 → UInt64) (BASE PATH
 
 /-! ## 4d. What answered the interface request
 
-The 4-to-3-contracts interface request asked for a confirmation of the
-SHAPE of this contract before the emitters were written, and said so
-explicitly:
+`bugs/INTERFACE_REQUEST_4_to_3_contracts.md` asked for a confirmation of the
+SHAPE of this contract before the emitters were written, and said so explicitly:
 "if the predicate you want is about something else — a different region, or a
 two-invocation statement about the caller rather than the callee — it is cheaper
 to say so now than after the emitters are written."  Two answers, both recorded
@@ -884,9 +882,8 @@ above: the clause is about 8-byte WORDS rather than bytes, and the recovery is
 one-directional rather than the `↔` the sibling predicate gets.  Both are the
 honest forms; the bidirectional one would have been false.
 
-The 4-to-formal-build interface request went with it — its three items
-were done when it was written and this was the only thing it was
-holding open.
+`bugs/INTERFACE_REQUEST_4_to_formal_build.md` went with it — its three items were
+done when it was written and this was the only thing it was holding open.
 
 The one obligation this section deliberately does NOT discharge is the content of
 the copy: "after copying all `n` slots, block slot `k` holds source slot `k`"

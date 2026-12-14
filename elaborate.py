@@ -657,22 +657,7 @@ def unbound_param_is_inferable(template_src: str, name: str) -> bool:
 #: without it a mention spelling the erased origin deduced nothing and
 #: the whole bracket declined.
 _ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False',
-                     'MutAnyOrigin': 'True',
-                     # The remaining builtin aliases whose `mut` their
-                     # declaration pins (`std/origin/__init__.mojo`,
-                     # measured): the `Any`/`Unsafe`/`Untracked` pairs
-                     # through `AnyOrigin[mut=...]`-family templates and
-                     # `ImmStaticOrigin` through its MLIR attribute
-                     # (`!lit.origin<false>`, step-22 row 40). Without a
-                     # row here a bracket over one of these aliases
-                     # deduced no prefix at all (`Span[StaticString,
-                     # ImmStaticOrigin]` on the formal path, row 40).
-                     'ImmutAnyOrigin': 'False',
-                     'ImmUnsafeAnyOrigin': 'False',
-                     'MutUnsafeAnyOrigin': 'True',
-                     'ImmUntrackedOrigin': 'False',
-                     'MutUntrackedOrigin': 'True',
-                     'ImmStaticOrigin': 'False'}
+                     'MutAnyOrigin': 'True'}
 #: An origin EXPRESSION in an origin-annotated slot (`origin_of(self)` in
 #: `_LinkedListIter[..., origin_of(self), forward=False]`, `value.origin`
 #: in `_SpanIter[T, value.origin, forward=False]`): no alias names its
@@ -4436,25 +4421,6 @@ def _struct_ctor_anns(module_src: str, struct_name: str) -> list:
     return _out
 
 
-def _is_c_shape_type_spelling(text: str) -> bool:
-    """True when an `arg_ctypes` string is a codegen C shape spelling
-    (`'NotMovable *'`, `'MojoList *'`, `'int64_t'`, `'double'`) rather than a
-    Mojo type name (`'Int'`, `'Writer'`, `'List[Int]'`).
-
-    `infer_struct_type_args` accepts Mojo annotation strings from the formal
-    bare-call reader and C shape strings from the codegen constructor
-    inference. Only the former may be bound directly as a type argument; a C
-    pointer spelling bound as a Mojo type (`S[NotMovable *]`) names nothing,
-    so every conformance check against it silently accepted."""
-    _t = text.strip()
-    if '*' in _t:
-        return True
-    return bool(re.fullmatch(
-        r'(?:(?:unsigned|signed)\s+)?(?:void|char|short|int|long|float|'
-        r'double|_Bool|size_t|ssize_t|[ui](?:nt)?(?:8|16|32|64)_t)',
-        _t))
-
-
 def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
                            fill_defaults: bool = False, arg_mojo_types=None):
     """Type args for a `Struct(...)` CONSTRUCTOR call from that call's argument
@@ -4512,15 +4478,6 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
         for _ai in range(len(anns)):
             ann = anns[_ai]
             ct = arg_ctypes[_ai]
-            # A bare literal's C type is often not on this path (`None`): the
-            # constructor argument is a value, not a type parameter, so it must
-            # not block binding the type parameters from the OTHER arguments.
-            # Without this, `Box(w, "hello")` never inferred T because the
-            # literal's None ct poisoned the whole binding (FormatStruct). A
-            # None ct on a TYPE parameter position still leaves it unbound and
-            # the caller refuses, so no wrong type is inferred.
-            if ct is None:
-                continue
             # A caller-proven Mojo type for this argument (`_unify_param_ann`'s
             # `arg_mojo`): a constructor argument that is itself a struct
             # construction (`S(NotMovable(1))`) has C type `NotMovable *`,
@@ -4532,31 +4489,6 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
             _amojo = None
             if arg_mojo_types and _ai < len(arg_mojo_types):
                 _amojo = arg_mojo_types[_ai]
-            # The argument-annotation path hands back a Mojo TYPE NAME as a
-            # string (`'Int'`, `'Writer'`), not a ctype object. Bind the type
-            # parameter to that spelling directly, stripping `Self.`/`ref[..]`
-            # prefixes to the parameter they name. This is what lets a bare
-            # generic construction infer its type argument from a plain
-            # argument instead of refusing (the 56 undefined-call sites).
-            #
-            # Only when no proven Mojo type exists AND the string actually
-            # names a Mojo type: the codegen callers also put C shape
-            # spellings in `arg_ctypes` (`'NotMovable *'`, `'int64_t'`), and
-            # binding a type parameter to one of those produced `S[NotMovable
-            # *]` -- an unresolvable type, so the conformance check accepted
-            # it and the diagnostic was lost (moco_4400 red at a681403982).
-            _base = ann
-            for _pref in ('const ref[', 'ref[', 'Self.'):
-                if _base.startswith(_pref):
-                    _base = _base[len(_pref):]
-                    break
-            if _base.endswith(']'):
-                _base = _base[:_base.rfind(']')]
-            if (isinstance(ct, str) and _amojo is None
-                    and _base in params and not _base.startswith('Self.')
-                    and not _is_c_shape_type_spelling(ct)):
-                binding.setdefault(_base, ct)
-                continue
             for k, v in _unify_param_ann(ann, params, ct, _amojo).items():
                 binding.setdefault(k, v)
         # A fill_defaults-mode constructor earns a VOTE only when it bound at

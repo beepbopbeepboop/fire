@@ -1803,21 +1803,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
     # `for i, byte in enumerate(s.bytes())` — the ONLY inner that subset
     # builds is the bytes iterator; any other siter inner refuses here (the
     # measured pre-branch refusal), not a guess.
-    # 2026-12-16 (bug:CODEGEN_enumerate_siter_bytes_start_unregistered): the
-    # optional `start` argument is accepted here too (`len(args) in (1, 2)`).
-    # The gate used to be `len(args) == 1`, so `enumerate(s.bytes(), 2)`
-    # registered NOTHING: the emit side still lowered the call (the
-    # `_SIterBytes *` type is what the char* table branch answers,
-    # registration or not) and referenced `_SIterEnumPair` /
-    # `_alloc__SIterEnumPair`, which no typedef section had emitted — gcc
-    # failed with `unknown type name '_SIterEnumPair'`. The record itself is
-    # start-agnostic (the emit side re-reads the start from the call node via
-    # `enumerate_start_nodes` — positional or `start=` keyword — exactly as
-    # the list-container path does), so only the gate's arity widened. Other
-    # arities (0, 3+) still fall through to `resolve_container`, which
-    # refuses a non-local/non-range/non-factory container loudly; a non-bytes
-    # siter inner still refuses in the block below.
-    if (base == 'enumerate' and len(args) in (1, 2)
+    if (base == 'enumerate' and len(args) == 1
             and isinstance(args[0], CallExpr)
             and isinstance(args[0].func, MemberExpr)
             and getattr(args[0].func, 'member', None) in _SITER_METHODS):
@@ -3509,31 +3495,6 @@ def _rewrite_inner_bodies(work, base, concrete):
                             f'({concrete.count(old)} hit(s)) for {old[:40]!r}...')
                 return None
             concrete = concrete.replace(old, new)
-        if base == '_ListIter' and re.search(r'\bPointer\[Bool\s*,', concrete):
-            # A MojoList stores int64_t word slots, but the template's
-            # `_data: Pointer[Bool]` gives the generated `_Bool *` pointer a
-            # ONE-BYTE stride, so slot 1+ read inside slot 0: a literal
-            # `[False, True]` iterated as `(False, False)` (masking the
-            # bool/None zip kind bug's second element). Type the pointer as
-            # the word slots it really addresses, and convert each loaded
-            # word back to Bool at the return.
-            _data_ptr = re.compile(r'(var _data:\s*Pointer\[)Bool(\s*,)')
-            if not _data_ptr.search(concrete):
-                work.refuse('_ListIter[Bool]: _data Pointer[Bool] field '
-                            'anchor missing')
-                return None
-            concrete = _data_ptr.sub(r'\1Int\2', concrete, count=1)
-            for old, new in (
-                    ('return self._data[self._index - 1]',
-                     'return self._data[self._index - 1] != 0'),
-                    ('return self._data[self._index]',
-                     'return self._data[self._index] != 0')):
-                if concrete.count(old) != 1:
-                    work.refuse('_ListIter[Bool]: element read anchor missing '
-                                f'or ambiguous ({concrete.count(old)}) for '
-                                f'{old[:40]!r}')
-                    return None
-                concrete = concrete.replace(old, new)
         return concrete
     elif base == '_TakeIterator':
         # Try multiple patterns - be flexible about formatting
@@ -4884,7 +4845,7 @@ def _materialize(work, key):
 
 # ── the entry point ────────────────────────────────────────────────────────
 
-def run(gen, stmts: list) -> list:
+def run(gen, stmts: list):
     """Materialize in-TU instantiations for `stmts`; returns the extra
     top-level statements to append to them, and fills `gen._intu_funcs` /
     `_intu_structs` (what this compile DEFINES) and `gen._intu_func_args` /

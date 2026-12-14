@@ -812,29 +812,7 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1133),   # --fix writes the live figure
-    # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
-    # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
-    # `MojoList *` parameter), the box-shaped sibling of the int/str/double
-    # pair renderers that routes a bytes second slot through `mojo_bytes_repr`
-    # instead of the int fallback reading the pointer word. Word stays 617,
-    # box 635 -> 636, total 1252 -> 1253 and the word share 49.3% -> 49.2%;
-    # `runtime/fire_runtime.c` grew to 1420 KB.
-    # 1131 -> 1132 (2026-12-15, landing the file-flush fix): ONE name, read
-    # off the call on the live header: `mojo_flush` (`void`, one
-    # `MojoFileHandle` parameter) -- the runtime half of `f.flush()` on an
-    # open() handle, which had no lowering arm in either file-handle path
-    # and raised AttributeError from the unknown-receiver stub compiled.
-    # Word-shaped by the live rule (a `void *` parameter is one word), so
-    # word 616 -> 617, box stays 635, total 1251 -> 1252; it is defined in
-    # the core runtime unit in both `#if USE_PYTHON` arms, so the §6
-    # exported row moves with the word row (520 -> 521) and, taking a
-    # `void *` parameter, the handle count with it (76 -> 77), reachable
-    # unchanged at 444 and the unexported gap unchanged at 96. Declared
-    # OUTSIDE the `__MOJO_STDLIB_MODE__` guard its neighbours use, because
-    # nothing in the Mojo stdlib defines `mojo_flush` (the guard exists
-    # for the stdlib-defined open/close pair), so a stdlib-mode unit that
-    # lowers `.flush()` must still see the prototype.
+    for header, want in (('fire_runtime.h', 1103),   # --fix writes the live figure
     # 1080 -> 1101 (2026-12-13, the `gate-formal-doc-truth` census repair):
     # TWENTY-ONE net declarations, read off the header by diffing the scan
     # at the 1080 rung (33c2ea2ff) against HEAD -- 21 added, none removed,

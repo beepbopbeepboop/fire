@@ -1,0 +1,160 @@
+# step-22 verdicts (chunk a)
+
+| # | file | verdict | message (first 100 chars) | reason / fix | commit |
+|---|------|---------|---------------------------|-------------|--------|
+| 1 | bootstrap_test_classes.mojo | T | create_point returns a frame address, and the returned-frame convention needs a caller to reserve a block and pass its address — and create_point is this | create_point returns a frame address but is the ENTRY, causing convention mismatch |  |
+| 2 | formal/build.py | T | build: parse error: /Users/mrs/net/chatgpt/claude/mojo-reference2/formal/build.py:19162:19: Unexpected COLON(':') | not Mojo source |  |
+| 3 | formal/hostmods/subprocess.mojo | T | build: run returns a frame address, so it needs one hidden word for the caller's block — and it already takes 14 arguments, which is this path's whole argument | build: run returns a frame address but takes 14 args, exceeding ABI budget |  |
+| 4 | formal/x86_64_decode.py | T | build: decode_one returns a frame address on one path and falls off the end of its body on another, so a caller that reserved a block for the result would read a block nobody wrote: the bytes are whatever the scratch held. Every path that leaves the function must return a frame address, so that the caller's one reservation is the right one — give the last branch a `return the frame in 'decode_one_insn()'` as well, or copy a field out instead of returning the object | not Mojo source |  |
+| 5 | runtime/stdlib_wrapper.mojo | T | build: main: `now` is called, and it is imported from `time`, so the call has to bind a symbol `time` exports. **`time` declares no function or struct named `now` at all** | time is not declared in time module |  |
+| 6 | t1.mojo | T | build: sys.exit(): `sys` is a linked module but it exports no `exit`, so the call has no symbol to bind. What it does export: api_version, byteorder, flush_output, get_coroutine_origin_tracking_depth, get_int_max_str_digits, getdefaultencoding, getfilesystemencodeerrors, getfilesystemencoding, …. A name `doc/ABI.md`'s export rule excludes (a leading `_`, a generic template, an overload, or a C library symbol such as `exit` or `write`) is not advertised | time's `exit` not exported; need proper export rule for sys module |  |
+| 7 | test_arm64_encoders.py | T | build: parse error: test_arm64_encoders.py:933:0: Expected RPAREN got EOF('') | not Mojo source |  |
+| 8 | test_char_star_local_regress.py | T | build: print() cannot tell whether SubscriptExpr is a string or a number on the formal arm64 path, and guessing would print an address as if it were text (or a number as if it were text) | print() cannot reliably determine string vs number on arm64 path |  |
+| 9 | test_dict_literal_container_key_pin.py | T | build: d['a'] is a subscript whose index is a tuple. A value here is one 64-bit word and a list is a flat blob of words, so a tuple index has no representation on this path | tuple index has no representation for dict key lookup |  |
+| 10 | test_exception_object_attributes_regression.py | T | build: f.read() is a method call on a value, and this backend lowers only add, append, clear, close, write (on a file descriptor) and the string methods count, endswith, find, lower, lstrip, rstrip, startswith, strip, upper — the receiver is a name on this path, and 'read' is not one of those methods of those receivers, so adding it to either table would be a guess about what it means on 'int' | f.read() not supported for file-like objects |  |
+| 11 | test_formal_globals.py | T | build: parse error: test_formal_globals.py:2332:0: Expected RPAREN got EOF('') | not Mojo source |  |
+
+TOTALS: T=11 M=0 S=0 C=0
+
+## 2026-11-22: row 5 is a false positive -- `now` is an intended ABSENT fixture
+
+`runtime/stdlib_wrapper.mojo`'s `from time import now` is not a defect. It is the
+measured fixture for the formal model's `reflect.EXCL_ABSENT` answer -- "the
+module declares no name under this spelling at all", the fifth answer that is
+NOT an exclusion (`formal/model/module.py:2037`, which names this exact line:
+"every one of the four enumerated rules was false about
+`formal/hostmods/time.mojo`, which declares no `now` at all"). The file is a
+69-byte deliberate negative case, and the model handles it explicitly. No fix.
+
+## 2026-11-22: rows 2, 7 and 11 contradict the sweep's own premise
+
+Their reason reads "not Mojo source", but `tools/formal_sweep.py`'s docstring is
+explicit that the sweep covers "`*.py` / `*.mojo`" because "Mojo is a Python
+superset, so .py files are valid inputs". So a `.py` file failing the arm64 build
+is a RESULT, not a reason to dismiss the row -- the same verdict appears in chunk
+b (rows 12, 13, 25) and chunk c (row 25). Either the premise or the verdict
+wording is wrong; until that is settled these rows should not be read as
+"dismissed". What is true is that the arm64 path does not implement Python-only
+constructs (annotations at those columns), which is a coverage statement, not a
+false positive.
+
+## 2026-12-13: partial fix landed (branch `work/a20n09-step-22-verdicts-a`, commit `68cdcb008`)
+
+Re-measured every row on the current tree with
+`fire.py build --formal --no-prove --backend=arm64 <file>`. Per-row state:
+
+| # | file | current verdict |
+|---|------|-----------------|
+| 1 | bootstrap_test_classes.mojo | BUILDS. `create_point` now returns `Int` (file changed upstream 2026-11-30); the T verdict is stale. |
+| 2 | formal/build.py | Parse error gone. Now `not-answerable/unresolved-import` (8 named imports). Note the sweep's `find_source_files` skips `formal/*.py` today, so this row is not in sweep scope any more. |
+| 3 | formal/hostmods/subprocess.mojo | BUILDS with admitted contracts (exit 0). Resolved upstream (`CompletedProcess` constructor signature, 2026-12-10). |
+| 4 | formal/x86_64_decode.py | STILL REFUSES — see below. |
+| 5 | runtime/stdlib_wrapper.mojo | Unchanged, by design (false positive, above). |
+| 6 | t1.mojo | Unchanged, by design: `sys.exit` absence is the settled ABI export rule (`formal/hostmods/sys.mojo:54`), and `test_formal_toplevel.py` asserts this refusal is CORRECT. Not a fix target short of overturning that rule. |
+| 7 | test_arm64_encoders.py | PARSE FIXED by this lane. Now refuses at a host import (`importlib.util`) — `not-answerable`, past the parser. |
+| 8 | test_char_star_local_regress.py | Still refuses: formal `print()` cannot type a subscript result (`formal/model/builtins.py`). Genuine formal-backend feature work; remains. |
+| 9 | test_dict_literal_container_key_pin.py | Still refuses: tuple index has no representation on the formal path (`formal/model/layout.py:2742`). Remains. |
+| 10 | test_exception_object_attributes_regression.py | File DELETED by its own fix commit (2026-12-09, `182310a61`). Row moot. |
+| 11 | test_formal_globals.py | PARSE FIXED by this lane. Now refuses at an unresolved import (`exec_budget`) — `not-answerable`, past the parser. |
+
+### What landed: the parser fix behind rows 7 and 11 (commit `68cdcb008`)
+
+Both files died with `Expected RPAREN got EOF` at the last line, but the
+token stream is balanced — the parser desynced mid-file. Root cause: the
+convention-prefix guards in `_parse_unpack_target`,
+`_parse_generator_target` (two sites) and `_parse_for` skipped a leading
+`_CONV_KWS` word (`imm`, `out`, `var`, …) as a prefix unless followed by
+`in`, `:` or `,`. In last place in a parenthesised target the next token is
+`)`, so `for (t1, t2, rn, imm) in ...` (row 7, line 154) and
+`for backend, (rc2, out) in got.items():` (row 11, line 2099) swallowed the
+name as a prefix, consumed the `)` as a name, and ran to EOF. Fix: add
+`RPAREN` to the exclusions at all four sites, plus `RBRACKET` in the
+generator-target guards (that parser also handles `[...]` patterns). Pin:
+`test_gimple.py` case `conv_kw_word_last_in_paren_for_target`.
+
+### Row 4: exact locus for the next round
+
+`formal/x86_64_decode.py` still refuses with "`_modrm_fields` returns a
+frame address on one path and falls off the end of its body on another",
+even though every path returns the tuple. The refusing predicate is
+`formal/model/frames.py::returns_on_every_path` (line 124): its walk
+returns `False` at the first `IfStmt` whose branches do not all return,
+ignoring any later `return` — which contradicts its own docstring ("the
+last statement of the list must be a return"). A source-side
+single-exit restructure of `_modrm_fields` was tried (3000-case CPython
+equivalence held, `test_x86_64_decode.py` passed) and changed the verdict
+not at all, so it was reverted; the fix is analyzer-side. Next round: make
+the IfStmt arm fall through to subsequent statements when not every branch
+returns, then prove it with the formal suites plus a sweep regression
+check (functions currently refused as frame-returns will be admitted, so
+caller block reservation changes — that is the point, and the blast radius
+to measure). Proving tests: `test_x86_64_decode.py`, formal build of the
+file, `test_formal_frame_len.py`, and the formal buckets.
+
+### Verification (this lane)
+
+- Both row 7/11 files now parse (30/31 top-level statements, 0 recovered
+  errors); formal builds move past parse to `not-answerable` (above).
+- Snippets (`for (t1, imm)`, `for backend, (rc2, out)`, single-paren
+  `for (imm)` over tuple and bare items, comprehension forms) run under
+  `fire.py run` byte-identical to CPython, including 1-tuple semantics.
+- `python3 tools/suite.py stdlib`: RESOURCE-capped at the default 4 GB
+  ceiling on first run; rerun with `MEMLIMIT_GB=8` → `stdlib-syntax`
+  PASS (peak 2.3 GB), `stdlib-dylib` DISABLED by design (its bug doc is
+  the switch). No unexpected-failure increase.
+- `test_gimple.py` run directly (the suite `gimple` job is disabled by an
+  xhard doc): 491 passed / 8 failed, the new pin among the passes.
+  Baseline at unmodified HEAD in a temp worktree: 490 / 8 with an
+  IDENTICAL failure set — zero regressions from the parser change.
+
+### What remains
+
+Rows 4, 8, 9 are genuine formal-backend gaps (row 4's analyzer locus
+above; rows 8/9 are the `print()` typing and tuple-index refusals). Rows
+5 and 6 are settled by design. Rows 1, 2, 3, 10 are resolved or moot
+upstream. Rows 7 and 11 are parse-fixed; their remaining refusals are
+target facts (host/unresolved imports), not Mojo-source defects.
+
+## 2026-12-13: row 4 fixed (branch `work/a20n193-step-22-verdicts-a`, commit `ca963f2b4`)
+
+`returns_on_every_path` in `formal/model/frames.py` no longer answers
+`False` at the first `IfStmt` whose branches do not all return. The
+sibling walk continues past an `if` that does not guarantee a return
+(no `else`, or a then/`elif`/`else` arm that falls through): the paths
+it lets through reach the following statements, and it is the end of
+the list, not the first non-returning `if`, that falls off the end. An
+`else` that falls off the end with no later return still answers
+`False`. Pins in `test_returned_frame_layout.py` (28 passed): the row-4
+shape (`if mod == 3: return ...; <more work>; return ...`), a nested
+fall-through inside a branch, all-branches-return, early-return-then-
+trailing-`raise` (`decode_one`'s shape), and else-falls-off-the-end.
+
+Blast radius, measured: the predicate's two callers are the
+returned-frame decision (`formal/build.py`) and the returned-container
+blob sizing (`formal/model/values.py`); both now admit exactly the
+functions whose every path reaches a `return`/`raise`, which is the
+correct strict answer in both places. Baseline-vs-fix sweep check on
+`formal/x86_64_decode.py` (`fire.py build --formal --no-prove
+--backend=arm64`): at the unmodified HEAD it refuses "`_modrm_fields`
+returns a frame address on one path and falls off the end of its body
+on another"; with this change that refusal is gone and the build
+advances to the next, unrelated refusal behind it (`insn.next_offset`
+named in value position is a bound method, not a word). The file still
+does not build end-to-end; that bound-method gap is not row 4.
+
+Verification (this lane, all under `tools/memslot.py --gb 8`):
+`test_returned_frame_layout.py` 28/28; `test_formal_run.py`
+PASS=1408 FAIL=0; `test_formal_returned_frame.py` 48 passed (including
+"a callee that does not return on every path is still refused" via
+`test_formal_frame_return_overloads.py`, 8/8 groups);
+`test_formal_frame_len.py` 10/10; `test_x86_64_decode.py` ok;
+`test_formal_sweep.py` 143 tests OK; `test_formal_returnless_census.py`
+18 tests OK. No gate/bootstrap/native/full-check run (lane rules).
+
+### What remains
+
+Rows 8 and 9 unchanged: row 8 is the formal `print()` subscript typing
+(`formal/model/builtins.py`), row 9 the tuple-index representation
+(`formal/model/layout.py`). Row 4's locus is closed; the file's next
+refusal (`insn.next_offset` as a value) is a separate bound-method gap
+for whoever re-sweeps this chunk.

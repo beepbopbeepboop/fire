@@ -2234,19 +2234,10 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
         st[0] = 1
         return int(node.value)
     if isinstance(node, IdentExpr):
-        # Presence test, not `.get()` miss + isinstance: in the compiled
-        # compiler a typed-dict miss is the bare word 0, which
-        # `isinstance(v, int)` ANSWERS TRUE for -- a PARAMETER `a` folded
-        # as the constant 0 and `return a + 1` compiled (in the self-hosted
-        # binary only; the reference C is byte-identical) to
-        # `_t1 = 1LL; return _t1;`, the left operand never emitted
-        # (q1/t5 corpus, a20n493 family (1)). `eval_const`'s Ident arm
-        # below already guards presence this way; this arm now matches.
-        if node.name in bindings:
-            v = bindings[node.name]
-            if isinstance(v, (int, bool)) and not isinstance(v, str):
-                st[0] = 1
-                return int(v)
+        v = bindings.get(node.name)
+        if isinstance(v, (int, bool)) and not isinstance(v, str):
+            st[0] = 1
+            return int(v)
         return 0
     if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
         uv: int = _eci(node.operand, bindings, call_hook, conforms_to_pred, st, strict, hk)
@@ -2269,18 +2260,6 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
             # answer is taken: a truthy string/list left is an operand
             # VALUE `or`/`and` must return, which this evaluator cannot
             # spell, so those keep declining.
-            # Decline detection is the FLAGGED state, never `eval_const`'s
-            # None: compiled, a declined fold is the bare word 0, which the
-            # isinstance tests below read as the int 0 -- `a + 1` over a
-            # parameter folded to 1 in the self-hosted binary (the left
-            # operand never emitted; q1/t5 corpus) while this same arm
-            # declined correctly in the reference. CONST_UNKNOWN (-1) is
-            # distinct from every folded answer in both worlds; only a
-            # foldable-and-answered left reaches the value tests, whose
-            # bool/int answers are then genuine.
-            if eval_const_bool_state(node.left, bindings, None,
-                                     conforms_to_pred) == CONST_UNKNOWN:
-                return 0
             _lv = eval_const(node.left, bindings, None, conforms_to_pred)
             if isinstance(_lv, bool):
                 l = int(_lv)

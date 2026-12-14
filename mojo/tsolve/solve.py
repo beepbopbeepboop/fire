@@ -1,4 +1,4 @@
-"""The fixpoint of the whole-closure type solver (bugs/focus/GIR_type_solver.md, 2.3).
+"""The fixpoint of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.3).
 
 `solve(prog)` fills `prog.vars`. It is a worklist over the flows: each flow
 evaluates its source term and joins the result into its destination variable.
@@ -139,7 +139,7 @@ class _Solver:
                     # (no call-site evidence) then answered `none`, lowered to `void`,
                     # and an import-cycle back-edge froze that `void`: the definition
                     # was emitted returning nothing and the caller read a zero word
-                    # where python prints the number (bugs/focus/GIR_type_solver.md,
+                    # where python prints the number (bugs/hard/GIR_type_solver.md,
                     # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
                     # refuse such an answer; absorption hid it from the guard.
                     return sty.BOT
@@ -347,20 +347,13 @@ def mul_of(l, r):
     other operand may still be `bot`); with no determinate side a `bot` operand waits
     (unknown joins wait), and anything else is the operands' join, numeric promotion
     included."""
-    # Truthiness, not `is not None`: `_repeated`'s declined answer is the
-    # bare word 0 in the compiled compiler (an `STy | None` return spelled
-    # as one word), which `is not None` reads as PRESENT -- `mul_of`
-    # returned that 0 as the term's type and `Solver.run` faulted reading
-    # its `.kind` (q4: `return a * 2` segfaulted the self-hosted binary in
-    # Solver_run). An STy is never falsy in the reference (no __bool__),
-    # so truthiness is the same test there and the right one compiled.
     if r.kind == 'int' or r.kind == 'bool' or r.kind == 'bot':
         rep = _repeated(l)
-        if rep:
+        if rep is not None:
             return rep
     if l.kind == 'int' or l.kind == 'bool' or l.kind == 'bot':
         rep = _repeated(r)
-        if rep:
+        if rep is not None:
             return rep
     if l.kind == 'bot' or r.kind == 'bot':
         return sty.BOT
@@ -420,7 +413,7 @@ _DICT_TO_NONE = ('update', 'clear')
 
 
 def builtin_method(recv: sty.STy, name: str, t: Term, solver: _Solver) -> sty.STy:
-    """The result of a method of a builtin container or string (bugs/focus/GIR_type_solver.md, 2.3)."""
+    """The result of a method of a builtin container or string (bugs/hard/GIR_type_solver.md, 2.3)."""
     if recv.kind == 'str':
         if name in _STR_TO_STR:
             return sty.STR
@@ -504,7 +497,7 @@ def eval_term(prog: Program, t: Term) -> sty.STy:
 
 
 def solve(prog: Program) -> None:
-    """Fill `prog.vars` with the least solution of the flows (bugs/focus/GIR_type_solver.md, 2.3)."""
+    """Fill `prog.vars` with the least solution of the flows (bugs/hard/GIR_type_solver.md, 2.3)."""
     if not prog.vars:
         return
     s = _Solver(prog)

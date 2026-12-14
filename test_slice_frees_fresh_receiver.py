@@ -1,19 +1,11 @@
-"""Regression test: a fresh string/list receiver of a slice is freed after it.
+"""Regression test: a fresh string receiver of a slice is freed after the slice.
 
 `s.upper()[1:3]`, `s.replace("a", "b")[::2]` and `s[1:4][1:2]` each build a
 string temp that exists only to be sliced. The slice reads the temp and
 returns a NEW string (`mojo_cstr_slice_cp` / `mojo_cstr_slice_step` always
 malloc their result, never their receiver), so the receiver temp was leaked
 on every evaluation -- the containers-and-strings live set of the 2026-12-08c
-census (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`, design (1)).
-
-The list twin (a20n456): `[1, 2, 3, 4, 5][1:4][1:2]` leaked its inner slice
-temp the same way (`mojo_list_slice` copies the element words into a new
-list and never aliases its receiver, in both the plain and stepped arms).
-The list free is the PLAIN `mojo_list_free` only: a receiver marked as
-owning its string elements (`s.split(",")`, the `_owned_str_elem_vals`
-set) declines, because the outer slice borrows those element pointers and
-an owned-strings teardown would free them under the result.
+census (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`, design (1)).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate
 every other read-and-discard consumer uses: a named receiver
@@ -118,88 +110,6 @@ def test_slice_of_named_receiver_is_not_freed():
         '    return t[1:3]\n'))
     (recv,) = _slice_receivers(lines)
     assert len(_free_indices(lines, recv)) == 1, "\n".join(lines)
-
-
-def test_list_slice_of_slice_frees_the_inner_slice_after_the_outer_slice():
-    lines = _lines(_compile(
-        'def f() -> int:\n'
-        '    return len([1, 2, 3, 4, 5][1:4][1:2])\n'))
-    recvs = _slice_receivers(lines, producer="mojo_list_slice")
-    assert len(recvs) == 2, "\n".join(lines)
-    _assert_freed_once_after_read(lines, recvs[1], fn="mojo_list_free")
-
-
-def test_stepped_list_slice_frees_a_fresh_receiver_after_the_slice():
-    lines = _lines(_compile(
-        'def g(x: list) -> list:\n'
-        '    return [x, x]\n'
-        '\n'
-        'def f() -> int:\n'
-        '    return len(g(1)[::2])\n'))
-    (recv,) = _slice_receivers(lines, producer="mojo_list_slice_step")
-    # The stepped arm materializes its receiver (`_t9 = _t1` for the call
-    # argument); the freed temp is that copy's SOURCE, the call result.
-    _src = None
-    for line in lines:
-        _m = re.match(r"\s*%s = (\w+);" % re.escape(recv), line)
-        if _m:
-            _src = _m.group(1)
-    assert _src is not None and _src != recv, "\n".join(lines)
-    _assert_freed_once_after_read(lines, _src, fn="mojo_list_free")
-
-
-def test_list_slice_of_slice_frees_only_the_inner_list_buffer():
-    # String elements are borrowed by the outer slice: the inner temp is
-    # torn down with the PLAIN list free, never the owned-strings teardown.
-    lines = _lines(_compile(
-        'def f() -> int:\n'
-        '    return len(["a", "bb", "ccc", "dddd"][1:3][0:1])\n'))
-    recvs = _slice_receivers(lines, producer="mojo_list_slice")
-    assert len(recvs) == 2, "\n".join(lines)
-    _assert_freed_once_after_read(lines, recvs[1], fn="mojo_list_free")
-    assert not any("mojo_list_free_owned_strs" in line for line in lines), \
-        "\n".join(lines)
-
-
-def test_list_slice_of_named_receiver_frees_only_the_inner_slice():
-    lines = _lines(_compile(
-        'def f(x: list) -> int:\n'
-        '    return len(x[1:3][0:1])\n'))
-    recvs = _slice_receivers(lines, producer="mojo_list_slice")
-    assert len(recvs) == 2, "\n".join(lines)
-    # The parameter itself is never freed by a slice; the inner slice temp
-    # (the outer slice's receiver) is freed once, after the outer read.
-    assert _free_indices(lines, recvs[0], fn="mojo_list_free") == [], "\n".join(lines)
-    _assert_freed_once_after_read(lines, recvs[1], fn="mojo_list_free")
-
-
-def test_list_slice_of_split_result_declines_the_receiver_free():
-    # A `split` result sole-owns its strings (`_owned_str_elem_vals`); the
-    # outer slice borrows them, so neither free flavour may touch the
-    # receiver here (leaking it is the safe direction).
-    lines = _lines(_compile(
-        'def f(s: str) -> int:\n'
-        '    return len(s.split(",")[1:3])\n'))
-    (recv,) = _slice_receivers(lines, producer="mojo_list_slice")
-    assert _free_indices(lines, recv, fn="mojo_list_free") == [], "\n".join(lines)
-    assert _free_indices(lines, recv, fn="mojo_list_free_owned_strs") == [], \
-        "\n".join(lines)
-
-
-def test_runtime_list_slice_of_slice_reads_are_unchanged_by_the_free():
-    from test_gimple import program_stdout_linked
-    src = ('def main():\n'
-           '    total = 0\n'
-           '    for i in range(1000):\n'
-           '        total = total + len([1, 2, 3, 4, 5][1:4][1:2])\n'
-           '        total = total + len(["a", "bb", "ccc", "dddd"][1:3][0:1])\n'
-           '        total = total + len("a,b,c".split(",")[1:3])\n'
-           '    print(total)\n')
-    stdout, _c_src, error = program_stdout_linked(src)
-    assert not error, error
-    # Per iteration: [2,3,4][1:2] is 1 element, ["bb","ccc"][0:1] is 1,
-    # and the split slice is 2 elements.
-    assert stdout.strip() == str(1000 * (1 + 1 + 2)), stdout
 
 
 def test_runtime_slice_reads_are_unchanged_by_the_free():

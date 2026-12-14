@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole-closure type solver (mojo/tsolve, bugs/focus/GIR_type_solver.md, section 4).
+"""The whole-closure type solver (mojo/tsolve, bugs/hard/GIR_type_solver.md, section 4).
 
 Pure unit tests: no backend, no compile. Each `join` row, each `from_annotation`
 row, each `ret_ctype` row is checked; then small programs are summarized and
@@ -49,7 +49,7 @@ def _ret(files, name, mod='main', root='main'):
 
 
 class JoinTable(unittest.TestCase):
-    """bugs/focus/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
+    """bugs/hard/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
 
     def test_bot_is_the_identity(self):
         self.assertIs(join(BOT, INT), INT)
@@ -82,7 +82,7 @@ class JoinTable(unittest.TestCase):
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
 
     def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/focus/GIR_type_solver.md 2.1 rule 4, as amended by the
+        # Numeric promotion (bugs/hard/GIR_type_solver.md 2.1 rule 4, as amended by the
         # S2 shadow measurement): Python promotes int op float to float, and the
         # backend emits `double` for both corpus rows that reach this join
         # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
@@ -128,7 +128,7 @@ class JoinTable(unittest.TestCase):
 
 
 class FromAnnotation(unittest.TestCase):
-    """bugs/focus/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
+    """bugs/hard/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
 
     CLASSES = {'Tok': 'Tok'}
 
@@ -176,7 +176,7 @@ class FromAnnotation(unittest.TestCase):
 
 
 class LowerRows(unittest.TestCase):
-    """bugs/focus/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
+    """bugs/hard/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
 
     class _Gen:
         def _resolve_type(self, name):
@@ -286,7 +286,7 @@ class Origins(unittest.TestCase):
                'def use(t: Tok):\n    return t.put(1)\n')
         sol = _solve({'main': src})
         put = sol.prog.fns['/t/main.py\x1fTok.put']
-        into_v = [fl for fl in sol.prog.flows if fl.dst == put.param_vars[1]]
+        into_v = [fl for fl in sol.prog.flows if fl.dst == put.params[1]]
         self.assertTrue(into_v)
         self.assertIn('/t/main.py:6', [fl.origin for fl in into_v])
 
@@ -784,7 +784,7 @@ class Repetition(unittest.TestCase):
 
     The summarizer joined the operands of every `*`, so `text * times` with `text` a str from
     the call sites answered `dyn` (`join(str, int)`): the ERASED rows `params/04:repeat_text`
-    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/focus/GIR_type_solver.md)."""
+    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/hard/GIR_type_solver.md)."""
 
     def test_a_str_variable_times_an_int_is_a_str(self):
         # params/04_default_bool_flags.py `repeat_text`: the str arrives by call site,
@@ -841,7 +841,7 @@ class Repetition(unittest.TestCase):
 
 class IntFloatPromotion(unittest.TestCase):
     """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/focus/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
+    (bugs/hard/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
     where `join(int, float) = dyn` answered the boxed word (ERASED). Both
     corpus shapes, plus the ternary and annotation-union forms of the same join."""
 
@@ -878,7 +878,7 @@ class DiscardedCalls(unittest.TestCase):
     like `print`) is never evaluated, so the callee's params stayed `bot` and every type derived
     from them collapsed: `print(c.open(42))` left `open`'s param unknown and a field written from
     it stayed `none` where the honest answer is the join with the argument's type (the S2 corpus
-    run, bugs/focus/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
+    run, bugs/hard/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
     evaluated; the sink variable it joins into is read by nothing."""
 
     _BOX = ('class Box:\n'
@@ -927,7 +927,7 @@ class DiscardedCalls(unittest.TestCase):
 
 
 class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/focus/GIR_type_solver.md 2.3).
+    """A `*`/`**` spread in a call is not an argument of its own (bugs/hard/GIR_type_solver.md 2.3).
 
     The parser puts a spread in the same `e.args` list as the positional expressions, and the
     summarizer flowed every entry as one argument: the spread got a positional parameter of its
@@ -1385,7 +1385,7 @@ class MethodErasable(unittest.TestCase):
 
 
 class ErasedMethodAdoption(unittest.TestCase):
-    """S3 `erased` for METHODS, across a module boundary (bugs/focus/GIR_type_solver.md).
+    """S3 `erased` for METHODS, across a module boundary (bugs/hard/GIR_type_solver.md).
 
     `Queue.dequeue` returns a str on one arm and a value from a list the solver cannot
     type on the other: the solver answers `dyn`, the backend measured `char *`. The
@@ -1441,7 +1441,7 @@ class ErasedMethodAdoption(unittest.TestCase):
 
 
 class ErasedGetitemAdoption(unittest.TestCase):
-    """S3 `erased` for `__getitem__` (bugs/focus/GIR_type_solver.md, corpus `classes/25_getitem_method`).
+    """S3 `erased` for `__getitem__` (bugs/hard/GIR_type_solver.md, corpus `classes/25_getitem_method`).
 
     `Pair.__getitem__` returns a str on one arm and an int on the other: the solver answers
     `dyn`, the backend measured `char *`. The definer returns the tagged word, and the
@@ -1769,19 +1769,17 @@ class ParameterAndLayoutReports(unittest.TestCase):
 
 class AdoptParameters(unittest.TestCase):
     """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
-    the word takes the solver's pointer (`funcs_shared._solver_param_adoption`)."""
+    the word takes the solver's pointer/_Bool/double (`funcs_shared._solver_param_adoption`)."""
 
     class _Sol:
-        def __init__(self, names, answer, kind='list'):
-            self.names, self.answer, self.kind = names, answer, kind
+        def __init__(self, names, answer):
+            self.names, self.answer = names, answer
         def knows(self, path, name):
             return name == 'f'
         def param_names(self, path, name):
             return self.names
         def param_ctype(self, gen, path, name, i):
             return self.answer
-        def param_kind(self, path, name, i):
-            return self.kind
         def path_of(self, name):
             return ''
 
@@ -1792,17 +1790,14 @@ class AdoptParameters(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
-            self._param_box_names = {}
 
     class _Fn:
         name = 'f'
         params = [('a', None), ('b', None)]
 
-    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b'), kind='list', box_names=None):
+    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b')):
         from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol(list(names), answer, kind))
-        if box_names is not None:
-            gen._param_box_names = box_names
+        gen = self._Gen(self._Sol(list(names), answer))
         old = os.environ.get('FIRE_TSOLVE_PARAMS')
         os.environ['FIRE_TSOLVE_PARAMS'] = flag
         try:
@@ -1815,28 +1810,10 @@ class AdoptParameters(unittest.TestCase):
         return got, gen._tsolve_ledger
 
     def test_refines_boxed_word_and_logs_once(self):
-        for want in ('char *', 'MojoList *'):
+        for want in ('char *', 'MojoList *', '_Bool', 'double'):
             got, ledger = self._adopt(want)
             self.assertEqual(got, want)
             self.assertEqual(ledger, ['adopted f#1 solver=' + want + ' measured=int64_t'])
-
-    def test_bool_double_tuple_and_boxed_params_keep_the_word(self):
-        # Measured exclusions (flags-on corpus runtime harness): a `double`
-        # answer can be int-float promotion over mixed call sites
-        # (`flow/13` printed 3.0 for 7 // 2), a `_Bool` answer meets
-        # stage-5c call-arg boxing (`params/32`'s `show=False` read True),
-        # a tuple-kind answer changes subscript readers (`params/35`), and
-        # a stage-5c boxed parameter receives its arguments boxed by kind.
-        for answer in ('_Bool', 'double'):
-            got, ledger = self._adopt(answer)
-            self.assertEqual(got, 'int64_t', answer)
-            self.assertEqual(ledger, [])
-        got, _ = self._adopt('MojoList *', kind='tuple')
-        self.assertEqual(got, 'int64_t')
-        got, _ = self._adopt('char *', box_names={'f': {'b'}})
-        self.assertEqual(got, 'int64_t')
-        got, _ = self._adopt('char *', box_names={'f': {'a'}})
-        self.assertEqual(got, 'char *')
 
     def test_flag_off_is_the_measured_type(self):
         self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
@@ -1895,45 +1872,6 @@ class AdoptParameters(unittest.TestCase):
         self.assertNotEqual(off, on, 'FIRE_TSOLVE_PARAMS=1 left `find`\'s signature unchanged: ' + off)
         self.assertIn('MojoList *', on)
         self.assertIn('int64_t', off.split(',')[0])
-
-    def test_flagged_program_builds_and_prints_what_python_prints(self):
-        # The definition adopted `MojoList *` while the forward declaration
-        # (the inferred-params arm of `_gmp_emit_func_prototypes`, which
-        # bypasses `_param_ctype`) stayed `int64_t`: gcc rejected the pair
-        # with "conflicting types for 'find_...'" (`min/none_print.py`,
-        # `params/14` through the flags-on corpus harness). The prototype
-        # now asks the same solver decision as the definition.
-        import subprocess
-        import tempfile
-        import gimple_codegen
-        from build_config import find_gcc
-        here = os.path.dirname(os.path.abspath(__file__))
-        with tempfile.TemporaryDirectory() as d:
-            entry = os.path.join(d, 'main.py')
-            with open(entry, 'w') as f:
-                f.write(self.SOURCE)
-            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
-                                      capture_output=True, text=True)
-            self.assertEqual(expected.returncode, 0, expected.stderr[-400:])
-
-            def run():
-                return gimple_codegen.compile_to_gimple(
-                    self.SOURCE, do_imports=True, filename=entry)
-            c_src = _with_flag('FIRE_TSOLVE_PARAMS', '1', run)
-            self.assertRegex(c_src, r'int64_t find_\w+ \(MojoList \*, int64_t\);')
-            c_file = os.path.join(d, 'case.c')
-            exe = os.path.join(d, 'case.exe')
-            with open(c_file, 'w') as f:
-                f.write(c_src)
-            runtime = os.path.join(here, 'runtime')
-            cc = subprocess.run([find_gcc(), '-fgimple', '-I' + runtime, '-o', exe,
-                                 c_file, os.path.join(runtime, 'fire_runtime.c'), '-lm'],
-                                capture_output=True, text=True)
-            self.assertEqual(cc.returncode, 0,
-                             '\n'.join(ln for ln in cc.stderr.splitlines() if ' error:' in ln)[:800])
-            got = subprocess.run([exe], capture_output=True, text=True)
-        self.assertEqual(got.returncode, 0)
-        self.assertEqual(got.stdout, expected.stdout)
 
 
 def _with_flag(name, value, fn):
@@ -2084,14 +2022,8 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         self.assertIn('Node * next;', self._field_line(on).replace('Node *next;', 'Node * next;'))
 
     def test_local_flag_changes_a_local_ctype_and_default_is_byte_identical(self):
-        # PARAMS pinned off for both generations: with S4 on, `cur = n`
-        # infers `Node *` from the adopted parameter type alone — the locals
-        # flag's own effect is only visible with S4 held off.
-        def gen(locals_):
-            return _with_flag('FIRE_TSOLVE_PARAMS', '0',
-                              lambda: self._generate('', locals_))
-        base = gen('')
-        on = gen('1')
+        base = self._generate('', '')
+        on = self._generate('', '1')
         self.assertNotEqual(base, on)
         self.assertRegex(self._local_decl(on), r'Node \*\s*cur;')
         self.assertNotRegex(self._local_decl(base), r'Node \*\s*cur;')
@@ -2106,7 +2038,7 @@ class AdoptFieldsAndLocals(unittest.TestCase):
 
 
 class AdoptCrossModule(unittest.TestCase):
-    """S4/S5/S6 across a module boundary (bugs/focus/GIR_type_solver.md, Status
+    """S4/S5/S6 across a module boundary (bugs/hard/GIR_type_solver.md, Status
     2026-12-12 items (2)/(3): the importer side of another module's METHOD was
     not wired, and S5's fields were read by every importer's layout with only a
     single-file corpus to see them).
@@ -2188,8 +2120,6 @@ class AdoptCrossModule(unittest.TestCase):
             return ['self', 'start']
         def param_ctype(self, gen, path, name, i):
             return 'Node *' if path == '/t/a.py' else ''
-        def param_kind(self, path, name, i):
-            return 'struct'
         def path_of(self, name):
             return '/t/a.py' if name in ('Node.sum_two', 'sum_two') else ''
 
@@ -2295,137 +2225,6 @@ class AdoptCrossModule(unittest.TestCase):
             c_src = _with_flag('FIRE_TSOLVE_PARAMS', '1',
                                 lambda: _with_flag('FIRE_TSOLVE_FIELDS', '1',
                                                    lambda: _with_flag('FIRE_TSOLVE_LOCALS', '1', run)))
-            c_file = os.path.join(d, 'case.c')
-            exe = os.path.join(d, 'case.exe')
-            with open(c_file, 'w') as f:
-                f.write(c_src)
-            runtime = os.path.join(here, 'runtime')
-            cc = subprocess.run([find_gcc(), '-fgimple', '-I' + runtime, '-o', exe,
-                                 c_file, os.path.join(runtime, 'fire_runtime.c'), '-lm'],
-                                capture_output=True, text=True)
-            self.assertEqual(cc.returncode, 0,
-                             '\n'.join(ln for ln in cc.stderr.splitlines() if ' error:' in ln)[:800])
-            got = subprocess.run([exe], capture_output=True, text=True)
-        self.assertEqual(got.returncode, 0)
-        self.assertEqual(got.stdout, expected.stdout)
-
-
-class AdoptLoopLocals(unittest.TestCase):
-    """S6 loop targets (bugs/focus/GIR_type_solver.md, Status 2026-12-14): a `for`
-    target is not in the inferred-locals dict `_solver_local_adoption`
-    post-processes, so its declaration came from the loop emitter's element
-    type — `int64_t` whenever nothing recorded the iterable's element type
-    (the `--locals` report's REFINED rows `params/15`/`params/23`: dict-key
-    loops over `sorted(d.keys())`). `_gen_for_list` now asks
-    `_solver_loop_target_ctype` before declaring a plain-loop target whose
-    element type is unknown, and seeds the answer as the iterable's element
-    type so the declaration and the read accessor agree."""
-
-    class _Sol:
-        def __init__(self, names):
-            self.names = names
-
-        def knows(self, path, name):
-            return name == 'show'
-
-        def param_names(self, path, name):
-            return self.names
-
-        def local_ctype(self, gen, path, name, local):
-            return 'char *' if local == 'k' else ''
-
-        def path_of(self, name):
-            return ''
-
-    class _Gen:
-        def __init__(self, sol):
-            self._tsolve = sol
-            self._current_filename = '/tmp/m.py'
-            self._current_struct_name = ''
-            self._tsolve_logged = {}
-            self._tsolve_ledger = []
-
-    class _Fn:
-        name = 'show'
-        params = [('table', None)]
-
-    def _loop(self, varname='k', flag='1', names=('table',)):
-        from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol(list(names)))
-        gen._current_func_node = self._Fn
-        got = _with_flag('FIRE_TSOLVE_LOCALS', flag,
-                         lambda: funcs_shared._solver_loop_target_ctype(gen, varname))
-        return got, gen._tsolve_ledger
-
-    def test_loop_target_refined_to_a_pointer_and_logged_once(self):
-        got, ledger = self._loop()
-        self.assertEqual(got, 'char *')
-        self.assertEqual(ledger, ['adopted-loop show:k solver=char * measured=int64_t'])
-        got, ledger = self._loop()
-        self.assertEqual(got, 'char *')
-
-    def test_flag_off_a_parameter_and_other_parameters_keep_the_word(self):
-        self.assertEqual(self._loop(flag='')[0], '')
-        self.assertEqual(self._loop(flag='0')[0], '')
-        self.assertEqual(self._loop(varname='table')[0], '')
-        self.assertEqual(self._loop(names=('other',))[0], '')
-        self.assertEqual(self._loop(varname='zz')[0], '')
-
-    SOURCE = ('def show(table):\n'
-              '    keys = sorted(table.keys())\n'
-              '    for k in keys:\n'
-              '        print(k)\n'
-              '    return len(keys)\n'
-              'def total(table):\n'
-              '    s = 0\n'
-              '    for k in sorted(table.keys()):\n'
-              '        s = s + table[k]\n'
-              '    return s\n'
-              'def main():\n'
-              '    print(show({"b": "bee", "a": "ay"}))\n'
-              '    print(total({"x": 3, "y": -1}))\n'
-              'main()\n')
-
-    def _generate(self, flag):
-        import gimple_codegen
-        import tempfile
-
-        def run():
-            with tempfile.TemporaryDirectory() as d:
-                src = os.path.join(d, 'main.py')
-                with open(src, 'w') as f:
-                    f.write(self.SOURCE)
-                return gimple_codegen.compile_to_gimple_cached(
-                    self.SOURCE, do_imports=True, filename=src)
-        return _with_flag('FIRE_TSOLVE_LOCALS', flag, run)
-
-    def test_flag_declares_dict_key_loop_targets_char_star(self):
-        off = self._generate('')
-        on = self._generate('1')
-        self.assertIn('int64_t k;', off)
-        self.assertNotIn('char * k;', off)
-        # Both loop shapes: over the `keys` local and inline over the call.
-        self.assertGreaterEqual(on.count('char * k;'), 2)
-        self.assertNotIn('int64_t k;', on)
-
-    def test_flagged_program_builds_and_prints_what_python_prints(self):
-        import subprocess
-        import tempfile
-        import gimple_codegen
-        from build_config import find_gcc
-        here = os.path.dirname(os.path.abspath(__file__))
-        with tempfile.TemporaryDirectory() as d:
-            entry = os.path.join(d, 'main.py')
-            with open(entry, 'w') as f:
-                f.write(self.SOURCE)
-            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
-                                      capture_output=True, text=True)
-            self.assertEqual(expected.returncode, 0, expected.stderr[-400:])
-
-            def run():
-                return gimple_codegen.compile_to_gimple(
-                    self.SOURCE, do_imports=True, filename=entry)
-            c_src = _with_flag('FIRE_TSOLVE_LOCALS', '1', run)
             c_file = os.path.join(d, 'case.c')
             exe = os.path.join(d, 'case.exe')
             with open(c_file, 'w') as f:

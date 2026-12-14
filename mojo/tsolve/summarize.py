@@ -1,4 +1,4 @@
-"""The AST to `Program` pass of the whole-closure type solver (bugs/focus/GIR_type_solver.md, 2.3).
+"""The AST to `Program` pass of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.3).
 
 `summarize_closure(root_path, root_stmts, load)` walks the import closure of the
 root breadth-first, declares every module-level name, and then summarizes every
@@ -48,7 +48,7 @@ class _Mod:
     def __init__(self, path: str, stmts: list):
         self.path: str = path
         self.stmts: list = stmts
-        self.top_names: dict = {}    # name -> _Binding (module level; NOT `names`: another class here has a list field `names`, and the compiled attribute typing is per bare name)
+        self.names: dict = {}        # name -> _Binding (module level)
         self.imports: dict = {}      # module ref -> abspath, or '' when external
         self.wildcards: list = []    # abspaths of `from m import *`
         self.submods: dict = {}      # `from pkg import sub`: local name -> abspath of pkg.sub
@@ -248,7 +248,7 @@ def _plain_target_name(target):
     return None
 
 
-def _ts_target_names(target) -> list:
+def _target_names(target) -> list:
     """Every name a for/comprehension target binds, or None when it is not names or tuples
     of names (the GIR type solver precision fix, 4.2i: nested and starred targets included)."""
     plain = _plain_target_name(target)
@@ -443,7 +443,7 @@ def _assigned_names(stmts: list, out: dict) -> None:
         elif isinstance(st, N.VarDecl):
             _add_ann(out, st.name, st.type_ann)
         elif isinstance(st, N.ForStmt):
-            names = _ts_target_names(st.target)
+            names = _target_names(st.target)
             if names is not None:
                 for n in names:
                     _add_ann(out, n, None)
@@ -574,12 +574,12 @@ class _Summarizer:
         for mod in self.order:
             self._resolve_wildcards(mod)
         for cs0 in self.class_list:
-            # Typed locals: `cs.field_vars` on the untyped list element is a dynamic
+            # Typed locals: `cs.fields` on the untyped list element is a dynamic
             # getattr word, and the `for` over it read a dict as a list
             # (`mojo_list_get_int` on a MojoDict: the self-hosted compiler
             # crashed on the first program that defines a class).
             cs: ClassSummary = cs0
-            fields: dict[str, int] = cs.field_vars
+            fields: dict[str, int] = cs.fields
             for name in fields:
                 self.prog.field_index.setdefault(name, []).append(fields[name])
 
@@ -590,7 +590,7 @@ class _Summarizer:
             elif isinstance(st, N.StructDef):
                 self._declare_struct(mod, st)
             elif isinstance(st, N.ImportStmt):
-                self._bind_import(mod.top_names, mod, st)
+                self._bind_import(mod.names, mod, st)
             elif isinstance(st, N.FromImportStmt):
                 path = mod.imports.get(st.module, '')
                 if st.wildcard:
@@ -599,12 +599,12 @@ class _Summarizer:
                 for pair in st.names:
                     local = pair[1] if pair[1] else pair[0]
                     if path:
-                        mod.top_names[local] = _Binding('alias', '', -1, path, pair[0])
+                        mod.names[local] = _Binding('alias', '', -1, path, pair[0])
                         sub = mod.imports.get(st.module + '.' + pair[0], '')
                         if sub:
                             mod.submods[local] = sub
                     else:
-                        mod.top_names[local] = _Binding('extern', st.module + '.' + pair[0], -1, '', '')
+                        mod.names[local] = _Binding('extern', st.module + '.' + pair[0], -1, '', '')
             elif isinstance(st, N.AssignStmt):
                 if isinstance(st.target, N.IdentExpr):
                     self._declare_module_var(mod, st.target.name, st.type_ann)
@@ -634,28 +634,28 @@ class _Summarizer:
             names[name] = _Binding('dyn', '', -1, '', '')
 
     def _declare_module_var(self, mod: _Mod, name: str, ann) -> None:
-        b = _bind(mod.top_names.get(name))
+        b = _bind(mod.names.get(name))
         if b is not None and b.kind == 'var':
             return
         var = self.prog.new_var(name)
         if ann:
             self.prog.pin_ann(var, ann, self._names_for(mod))
-        mod.top_names[name] = _Binding('var', '', var, '', '')
+        mod.names[name] = _Binding('var', '', var, '', '')
 
     def _declare_module_fn(self, mod: _Mod, node) -> None:
         key = func_key(mod.path, node.name)
-        prev = _bind(mod.top_names.get(node.name))
+        prev = _bind(mod.names.get(node.name))
         if prev is not None and prev.kind == 'func':
             # A second definition of one name: an overload set. Both are undecidable.
             self.prog.fns[prev.key].decidable = False
-            mod.top_names[node.name] = _Binding('dyn', '', -1, '', '')
+            mod.names[node.name] = _Binding('dyn', '', -1, '', '')
             fs = self._new_fn(mod.path, node.name, '', node, '', self._names_for(mod))
             fs.decidable = False
             self.pending.append((fs, node, mod, None))
             return
         fs = self._new_fn(mod.path, node.name, '', node, key, self._names_for(mod))
         self.prog.fns[key] = fs
-        mod.top_names[node.name] = _Binding('func', key, -1, '', '')
+        mod.names[node.name] = _Binding('func', key, -1, '', '')
         self.pending.append((fs, node, mod, None))
 
     def _declare_struct(self, mod: _Mod, node) -> None:
@@ -671,20 +671,20 @@ class _Summarizer:
             cs.unique = False
         else:
             self.prog.classes[name] = cs
-        mod.top_names[name] = _Binding('class', name, -1, '', '')
+        mod.names[name] = _Binding('class', name, -1, '', '')
         for f in node.fields:
             if isinstance(f, N.VarDecl):
                 var = self.prog.new_var(f.name)
                 if f.type_ann:
                     self.prog.pin_ann(var, f.type_ann, self._names_for(mod))
-                cs.field_vars[f.name] = var
+                cs.fields[f.name] = var
         for m in node.methods:
             if isinstance(m, N.FunctionDef):
                 names: list = []
                 _self_field_targets(m.body, names)
                 for fname in names:
-                    if fname not in cs.field_vars:
-                        cs.field_vars[fname] = self.prog.new_var(fname)
+                    if fname not in cs.fields:
+                        cs.fields[fname] = self.prog.new_var(fname)
         for m in node.methods:
             if isinstance(m, N.FunctionDef):
                 key = func_key(mod.path, name + '.' + m.name)
@@ -694,7 +694,7 @@ class _Summarizer:
                 else:
                     fs.key = key
                     self.prog.fns[key] = fs
-                cs.method_fns[m.name] = fs
+                cs.methods[m.name] = fs
                 self.pending.append((fs, m, mod, cs))
 
     def _new_fn(self, path: str, name: str, cls: str, node, key: str, names: dict) -> FnSummary:
@@ -711,7 +711,7 @@ class _Summarizer:
             pname = node.params[i][0]
             ptype = node.params[i][1]
             var = self.prog.new_var(pname)
-            fs.param_vars.append(var)
+            fs.params.append(var)
             fs.param_names.append(pname)
             declared = True
             if pname.startswith('*'):
@@ -744,17 +744,17 @@ class _Summarizer:
             if path not in self.mods:
                 continue
             target: _Mod = self.mods[path]
-            for name in target.top_names:
-                if name.startswith('_') or name in mod.top_names:
+            for name in target.names:
+                if name.startswith('_') or name in mod.names:
                     continue
-                mod.top_names[name] = _Binding('alias', '', -1, path, name)
+                mod.names[name] = _Binding('alias', '', -1, path, name)
         # `from pkg import sub` names the submodule when `pkg` has no such name.
         for name in mod.submods:
-            b = _bind(mod.top_names.get(name))
+            b = _bind(mod.names.get(name))
             if b is None or b.kind != 'alias':
                 continue
             if self.resolve_name(b.src_mod, b.src_name) is None:
-                mod.top_names[name] = _Binding('module', mod.submods[name], -1, '', '')
+                mod.names[name] = _Binding('module', mod.submods[name], -1, '', '')
 
     def _names_for(self, mod: _Mod) -> dict:
         """The annotation names visible in `mod`: every unique closure class by its bare name,
@@ -786,9 +786,9 @@ class _Summarizer:
         if path not in self.mods or depth > 32:
             return None
         mod: _Mod = self.mods[path]
-        if name not in mod.top_names:
+        if name not in mod.names:
             return None
-        b: _Binding = _bind(mod.top_names[name])
+        b: _Binding = _bind(mod.names[name])
         if b.kind == 'alias':
             if not b.src_mod:
                 return None
@@ -812,7 +812,7 @@ class _Summarizer:
         for i in range(len(node.params)):
             pname = node.params[i][0]
             bare = pname.lstrip('*')
-            scope.locals[bare] = _Binding('var', '', fs.param_vars[i], '', '')
+            scope.locals[bare] = _Binding('var', '', fs.params[i], '', '')
         self._predeclare(scope, node.body)
         for pname in node.param_defaults:
             dexpr = node.param_defaults[pname]
@@ -821,7 +821,7 @@ class _Summarizer:
             dterm = self._term(scope, dexpr)
             idx = _param_slot(fs, pname)
             if idx >= 0:
-                self._flow(dterm, fs.param_vars[idx])
+                self._flow(dterm, fs.params[idx])
         self._block(scope, node.body)
         self._run_deferred(scope)
         if not _terminates(node.body):
@@ -1249,18 +1249,18 @@ class _Summarizer:
     def _local_var(self, scope: _Scope, name: str) -> int:
         """The variable an assignment to `name` writes."""
         if scope.fn is None:
-            b = scope.mod.top_names.get(name)
+            b = scope.mod.names.get(name)
             if b is not None and b.kind == 'var':
                 return b.var
             var = self.prog.new_var(name)
-            scope.mod.top_names[name] = _Binding('var', '', var, '', '')
+            scope.mod.names[name] = _Binding('var', '', var, '', '')
             return var
         if name in scope.globals:
-            b = scope.mod.top_names.get(name)
+            b = scope.mod.names.get(name)
             if b is not None and b.kind == 'var':
                 return b.var
             var = self.prog.new_var(name)
-            scope.mod.top_names[name] = _Binding('var', '', var, '', '')
+            scope.mod.names[name] = _Binding('var', '', var, '', '')
             return var
         if name in scope.nonlocals:
             s = scope.parent
@@ -1697,8 +1697,8 @@ class _Summarizer:
         cs: ClassSummary = self.prog.classes[cname]
         if not cs.unique:
             return const_term(sty.DYN)
-        if '__init__' in cs.method_fns:
-            init: FnSummary = cs.method_fns['__init__']
+        if '__init__' in cs.methods:
+            init: FnSummary = cs.methods['__init__']
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
         return const_term(sty.struct_of(cname))
 
@@ -1774,7 +1774,7 @@ def _param_slot(fs: FnSummary, name: str) -> int:
 
 
 def summarize_closure(root_path: str, root_stmts: list, loader) -> Program:
-    """The summary of the import closure of `root_stmts` (bugs/focus/GIR_type_solver.md, 2.3).
+    """The summary of the import closure of `root_stmts` (bugs/hard/GIR_type_solver.md, 2.3).
 
     `loader.resolve(ref, importer_path)` returns a ModuleFile, or None for a module that is
     not in the closure (an external one)."""

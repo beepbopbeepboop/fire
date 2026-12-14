@@ -9375,22 +9375,6 @@ print(list(enumerate(["a", "b"])))
 print(list(enumerate(["a", "b"], start=5)))
 """, "[(1, 7), (2, 8)]\n[(0, 'a'), (1, 'b')]\n[(5, 'a'), (6, 'b')]\n")
 
-    # The BYTES value form: the pair spec's second slot is `MojoBytes *`,
-    # which `_list_repr_fn`'s pair branch had no arm for, so the list routed
-    # to the generic `mojo_repr_list_pairs` and its int fallback printed the
-    # element's pointer as a decimal ADDRESS (`[(0, 4309868608), ...]`).
-    # `mojo_repr_list_pairs_b` reads slot 1 through the bytes renderer. The
-    # str/int value forms and the two-target for-loop form already worked and
-    # are pinned here as guards (2026-12-16 fix).
-    test_gimple_stdout("gimple_enumerate_value_bytes_pair_repr", """\
-print(list(enumerate([b'a', b'b'])))
-print(list(enumerate([7, 8])))
-print(list(enumerate(['a', 'b'])))
-for i, v in enumerate([b'a', b'b']):
-    print(i, v)
-""", "[(0, b'a'), (1, b'b')]\n[(0, 7), (1, 8)]\n"
-       "[(0, 'a'), (1, 'b')]\n0 b'a'\n1 b'b'\n")
-
     # The `for` and comprehension forms were already right — pinned so the
     # value-position work cannot regress them.
     test_gimple_stdout("gimple_enumerate_for_and_comprehension_unchanged", """\
@@ -20410,7 +20394,7 @@ def test_genexp_over_range_next_shapes_match_cpython():
     """`next((i for i in range(...) if ...), default)` — the exact shapes
     the self-hosted stage2 binary refuses with `generator expression could
     not be compiled into a generator: __genexp_0`
-    (bugs/focus/GATE_red_recover-land_2026-11-02-part5-part2.md, fire.py
+    (bugs/hard/GATE_red_recover-land_2026-11-02-part5-part2.md, fire.py
     defs 8-19, `_first_input_index`). Three shapes, one per capture class:
     no capture (pure-iter outer inlined), a list parameter captured both
     by the outer `range(1, len(argv))` and by the condition (the

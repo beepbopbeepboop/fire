@@ -1,0 +1,203 @@
+SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part5, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
+
+# GIR self-hosted compiler: per-program worklist
+
+One line per failing class. Fix one, check it, delete the line. Delete this file when empty.
+Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/cmp_one.sh`
+(MOJOC=binary), corpus `tools/pydiff_corpus`, 293 programs.
+Measured with mojoc77 (HEAD, 2026-12-12): 267 SAME, 25 DIFF, 1 crash of 293 (mojoc76 246/46/1; mojoc75 228/64/1; mojoc51 before master's large merge 232/60/1). The only crash is params/41, which BOTH engines refuse alike (needs the `_mojo_dflt_` cell feature, patches/c4.md) — not a divergence. Second bootstrap (tools/bootstrap_dylib.py): 93/93 dylibs build, stage-A link ~24 min; stage A's python-level exceptions inside the compiled compiler were removed by the typed-read fixes, the remaining stage-A divergences are output diffs (re-measure with `python3 tools/bootstrap_dylib.py use`). [mojoc79: 276 SAME, no regressions vs mojoc77; full self-hosted --dump-full now reaches import compilation and dies in exprtypes._gmi_nested_struct_defs (list read of boxed element) while compiling fire_compiler] [mojoc104 (after upstream churn broke self-host to 0 SAME): 276 SAME of 293; 3 baseline programs strings/32, flow/14, params/33 still DIFF; see /tmp/gcdev/patches/stab.md]
+
+Open crashes:
+- containers/34 segfault (`mojo_set_sorted(NULL)` in typed except; descendant-list fix landed in source, still crashes: re-trace on mojoc31).
+- funcs/28 `object is not subscriptable`: `arg_pairs: list` annotation landed, still crashes; next suspect the one-pair path in `lower_call_args`.
+- params/41: refused by the Python reference too (mutable kw-only default on a generator); not a self-host bug, needs the `_mojo_dflt_` cell design in /tmp/gcdev/patches/c4.md.
+
+Open, untraced (agent notes in /tmp/gcdev/patches/*.md):
+- repr of containers holding None/bool use the generic `_mojo_repr_list` instead of `mojo_repr_list_kinds` (`_RuntimeKinded` list-subclass tag lost compiled): strings/17, strings/19, strings/20.
+- `repr("\x00")` prints `''` (a `'\x00'` literal compiles to an empty C string): strings/18.
+- `!a` conversion dropped on a literal f-string: strings/10.
+- keyword-argument packing for bare-statement calls: funcs/26; `*extra` slot padded with 0: params/30.
+- untyped `acc` parameter gets int64_t: funcs/32, params/21.
+- mojoc intermittently segfaults in gen_module_impl on trivial programs, and always when the program sits in the binary's cwd.
+
+Systemic finding (2026-12-10, do not retry blindly): ~150 GimpleGen attributes are assigned OUTSIDE `__init__` and read as `getattr(gen, '_x', default)`. A direct read `gen._x` after a dynamic store works self-hosted, but `getattr(gen, '_x', default)` on an attribute `__init__` never declares returned the default (this hid `_local_top_level_func_stmt_ids`, fixed by declaring it). Declaring ALL of them as `= None` crashed the compiled compiler at startup (`object is not iterable` in gen_module: readers with a non-None default such as `()` now got the erased None). Do it per attribute, matching each reader's default, with a stdlib compile and a self-host rebuild per small group. Candidates: /tmp/gcdev/attr_plan.json (108 None-only, 24 MIXED, 18 SAME); `_intu_local_copy_structs` is MIXED (readers pass `()` and `None`) and broke compile_stdlib when declared as None.
+
+Master-tip self-host build break (2026-12-11): after master absorbed other lanes' typing work, `python3 fire.py build fire.py` refuses several modules with "a name bound to a container or pointer value ... also bound to a tagged generator word" (a parameter or local rebound to a different kind). Fixed on this branch: `cpp_core._cpp_literal_slot_ctype`, `_cpp_lower_posix_idioms`, the async-with protocol slots, `emit_calls._cont_arg` holders. STILL REFUSED at the last build (mojoc56): `myinterpreter.py` — `'args'` (MojoList *) and `'value'` (_AutoStubValue *) rebound in some function (find with `grep -a "ERROR: compiling" build log`; candidates for `args`: eval_CallExpr/invoke at the `args = _mojo_builtin_args(...)` rebind). Last good measurement is mojoc51 (232 SAME); no new measurement is possible until these refusals are cleared.
+
+Scan/emission agreement for `gen`/`self` params exposes more of the same class (2026-12-11): seeding the scan's unannotated `gen`/`self` first params from `_selfhost_gen_self_param_ctype` (`resolve_shared._infer_return_elem_type` + `_infer_local_var_types_core`; patch preserved at tree root `b-scan-seeding.patch`, NOT landed) makes the scan type receivers `GimpleGen *` as emission does — but in a monolith build it then refuses `cpp_core` (bisected: with seeding, 2 refusals and the module dropped from `fire.ci`; without, clean). Mechanism: dict-get bindings off `gen` (`gen._generator_api.get(...)` cpp_core.py:2792, `getattr(gen, '_cpp_generator_var_api', {}).get(...)` :1060/:2441/:6734, `_generator_home_api.get` :2815/:13145, and `_cpp_tagged_next_api`'s triple-bound `api` :3481-3485) scan-type `MojoDict *` instead of the int64 word the slot historically carried, and the tagged-word store refusal (emit_stmts) fires. Cure per the landed pattern above (`_star: int = -1` slots, no-rebind helpers): annotate the word-slot locals `: int` or split names per binding; instance count unenumerated (the compile aborts at the first). Land the seeding together with those cures. (The `-Wint-conversion` build break that prompted this investigation is fixed without it: the frozen GimpleGen sigs now agree with the definitions — `emit_funcs._sgfs_inferred_ret` presence seeding plus word-annotation preference, and the `GimpleGen._get_fn_body -> list` annotation; gcc-verified.)
+
+## Status 2026-12-13 (gir-build: master self-host build unblocked in pieces; binary NOT yet produced)
+
+`python3 fire.py build fire.py` on master 09013261b failed in gcc. Measured causes, each fixed at its
+emitter and pinned by `test_gir_build_gimple_operands.py`:
+
+1. **Host python moved to 3.15.2.** The dylib compiles CPython `argparse`/`_colorize`/`warnings`
+   (`CPYTHON_DYLIB_MODULES`) from the host's Lib. 3.15's `_colorize` has `type X = Literal[...]`
+   (PEP 695), which the parser read as the expression `type` plus an EAGER assignment, so module init
+   referenced `typing.Literal` as a function: undefined `_typing_Literal`, every program aborted at
+   load (this is the cause of the deleted `CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined`).
+   Fix: `_parse_stmt` parses `type NAME[..] = expr` as an `is_alias` AssignStmt with the new
+   `is_type_stmt` flag; `_gen_toplevel` does not evaluate it (struct table entry added in module_gen).
+2. With that gone, `_colorize`'s module scope (`ANSIColors.__dict__.items()`) aborts at load in the
+   dylib constructor, and 3.15 `argparse` itself does not compile (re.sub callback closure
+   `_mojo_cb_..._expand_help_colorize` undeclared in 5 subclasses). The companions exist only to bind
+   argparse's references, so `build_stdlib_dylib` now leaves them out when argparse did not compile.
+   OPEN: argparse's closure-callback declaration gap (dylib `skip` count is 1, not 0, on python 3.15).
+3. `fire_compiler` `self._parse_funcdef([])` etc: `_spread_default_value` passed `(int64_t)0` as a call
+   argument (GIMPLE needs an SSA temp); now `_call_expr` with a typed pair (the "invalid argument to
+   gimple call" at fire_compiler.py:11169).
+4. `_cast`/`_cast_into`/`_copy` emitted `(int64_t)-2` and `_t = 0;` for word destinations (padding of
+   `hint_star: int = -2`); routed through `_new_val`'s safe negative-literal spelling.
+5. `_rt_args`: a string-pool global `_slit_N` is a VAR_DECL, now copied to a temp (myinterpreter
+   `_MojoInvokeWrapper.__call__` `**kwargs` binder).
+6. `_imported_overload_home_module` needs `-> str` (self-host conflicting-types).
+7. Hidden `_clscell_<attr>` typedef fields of function-scoped classes (myinterpreter's
+   `_MojoFloatLiteralType`, `sentinel`, `frozendict`) were registered in the imported module's temp gen
+   but the typedef is rendered by the root gen: `_cell_struct_fields` is now shared like
+   `struct_field_types` (emit_resolve).
+
+Verified: compile_stdlib 610 passed / 0 failed; dylib skip 1 (argparse, python 3.15); test_tsolve 209 OK
+(it was failing on master from item 1); the standalone gcc compile of `fire --dump` of fire_compiler,
+myinterpreter and the `--dump-full` small repros is clean. Three `fire.py build fire.py` runs were used
+(first killed by memcap's default 20 min limit: pass `--time-limit-min 90`, a build takes 20-28 min at
+~15 GB; second and third found items 3-7). A fourth full build has NOT run, so the corpus count is
+unmeasured (mojoc122 stays the last measured: 279 SAME).
+
+## Status 2026-12-13 (gir-reg: self-host regression round, mojoc122)
+
+Evidence root: /Users/mrs/net/chatgpt/claude/gir-artifacts (per-program results `prog/res*.txt`, harness `prog/cmp_t.sh`,
+write-up `patches/reg.md`, net fix `reg/fix.diff` + `reg/fix_runtime.diff`, disassembly diff tools `reg/fcmp.py`, `reg/fd2.py`).
+
+Landed: the 13 regressions of mojoc113 against mojoc104 (classes/25, containers/30, flow/13,15,16,18,41,43, funcs/20,29,37,
+min/try_except, params/08) came from three defects, all fixed:
+- bare `except:` capture decided by `ownership_destruct._exc_candidate_name`, whose `_starts_upper` test read a boxed `exc_type`
+  through an unwrapping `isinstance(x, str)` (now `_starts_lower`, byte-level);
+- pairs repr (`emit_infra._list_repr_fn`): `_nested_elem_types` read untyped (typed helpers `_nested_pair_spec`/`_nested_elem_text`);
+- runtime `_slot_box_cached`: the per-slot box cache was sized once and read past its end after an append, so a 1-char string
+  came back as a "box" (the funcs/39 flake); the cache now grows with the list (`test_ptr_registry.py --group boxkinds`).
+
+Measured (mojoc122, 2026-12-13): 279 SAME of 293, a superset of mojoc104's 276 (funcs/39 SAME 8/8 runs); 13 DIFF + params/41.
+Still differing (`prog/res122.txt`): classes/07, flow/14, 24, 35, funcs/09, 22, 26, 27, min/big_int_bitwise, min/ptr_print,
+params/32, 33, strings/32. flow/14, params/33 and strings/32 were already DIFF in mojoc104 (patches/stab.md); the rest are
+the older untyped-word clusters (default-argument capture, kwargs/varargs packing `*extra` padded with 0, global constants,
+gen-with-args). params/41 is refused by both engines (`_mojo_dflt_` cell design in patches/c4.md), not a self-host divergence.
+Next step per cluster: diff the program's .ci against the reference (`prog/cmp_t.sh`, output in /tmp/gcdev/cmpt/<name>/{s,p}) and
+apply the `reg/fcmp.py` disassembly diff against mojoc104.
+
+`--dump-full fire.py` by the compiled compiler: NOT achieved. Last data (patches/full3.md, full4.md): the run dies or is memcap-killed
+(70 GB / 90 min on mojoc88; mojoc111 repro of module_gen 31 min, ~2.9 GB live, ownership_check SIGSEGV fixed by `not sdef`).
+Open sub-errors: module_gen `//`, ownership_check `+`, `load_module_from_path`. No whole-fire run was made this round (40 GB rule).
+Master itself (d3cd868c2) is not self-host-buildable: gcc fails at fire_compiler.py:11169 "invalid argument to gimple call"
+(log: reg/drv_master_build.log); the build tree used was e6f1b06ad-based. Next step: bisect master's first bad commit with `reg/drv.py`.
+
+Held back (not landed; diffs preserved in gir-artifacts/stale-diffs/): `wt-d2.diff` (d2c: 9 more programs but flow/33 segfaults ~50%
+of runs; suspects `desired.append(f + '')` in module_gen, `_exc_name_text` read in stmts_shared) and `wt-gc.diff` (GC docs, plus S4
+type-solver parameter adoption behind `FIRE_TSOLVE_PARAMS=1`, default off). Type solver status: bugs/hard/GIR_type_solver.md stays.
+||||||| d3cd868c2
+
+
+## Status (2026-12-13, planning round on branch `work/a20n05-gir-selfhost-worklist`): this file is not empty; do not delete it yet
+
+No code changed this round. The blocker for every remaining item below is the same and is not
+this lane's to spend: a self-hosted binary built from the current tree (`tools/selfhost_probe.py
+build`, ~10 GB / memcap 30 per the part docs, over this lane's 8 GB memslot budget). Every part
+doc below names that build the integrator's step. What this round did: measured the reference
+path on the current tree, mapped every line above to its part doc, and transcribed the two
+scratch-note designs (`c4.md`, `attr_plan.json` in the gir lane's scratch dir) into durable
+form here, since scratch is not a bug queue.
+
+### Measured this round (reference path, current tree)
+
+- `python3 tools/pydiff.py` (reference-compiled program vs CPython) over the 16 corpus programs
+  the lines above name — strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32, 41, 42;
+  params/21, 30, 33; containers/34; flow/14 — prints `16 programs: OK 16`, exit 0, peak 2.1 GB
+  under an 8 GB memslot. So the reference halves of parts 4 (repr kinds), 5 (NUL literal),
+  6 (`!a`), 7 (statement kwargs) and 9 (untyped params) are landed and correct; what remains
+  for them is only the self-hosted probe verdict, which needs the binary above.
+- Line 25 (master-tip build break, mojoc56) is superseded: mojoc104 recovered the self-host to
+  276 SAME of 293 (commit `a6ab8d09e`), past the refusals it lists. A later self-host build on
+  checkpoint `36610b9c4` also completed and linked (recorded 2026-12-13 in the parked
+  `GIR_selfhost_compiled_output_diverges` record). No build from current master was run or
+  claimed this round; that measurement is still owed by whoever builds next.
+- mojoc104's non-SAME set (17 of 293: 16 DIFF + the params/41 refusal) is: classes/07,
+  flow/14, flow/24, flow/35, funcs/09, funcs/14, funcs/22, funcs/26, funcs/27, funcs/40,
+  min/big_int_bitwise, min/ptr_print, min/sort_tuples, params/32, params/33, strings/32.
+  Of these, funcs/26 is part 7's live item. Strings/32, flow/14 and params/33 (line 8's
+  "3 baseline programs") have no part doc — they exist only in this file.
+
+### Line-by-line disposition (where each line above now lives)
+
+- containers/34 segfault → part 1, parked in `bugs/xhard/`. Not live work for this queue.
+- funcs/28 `object is not subscriptable` → part 2 and subparts, parked in `bugs/xhard/`, except
+  the live leaf `bugs/GIR_selfhost_worklist-part2-part2-part2.md` (add3 spread shapes; reference
+  pin landed there, binary verdict owed).
+- params/41 refusal half → part 3, closed and deleted on master (commit `273c9e9e8`), pinned by
+  `test_params41_reference_refusal.py`. The compile half (`_mojo_dflt_` cell) was explicitly
+  left open in this file by that commit — see programme A below. It is recorded nowhere else.
+- repr kinds (strings/17, 19, 20) → part 4 family, live in `bugs/hard/` (parts 4, 4-part2,
+  4-part3, 4-part5; part4-part1 and part4-part3-part3 are parked in `bugs/xhard/`). Reference
+  halves landed; `test_gir_selfhost_worklist_part4.py` is the proving test, needs `SELFHOST_OUT`.
+- `repr("\x00")` (strings/18) → part 5, live in `bugs/hard/`; reference fix landed (modified
+  UTF-8 `C0 80`), proving test `test_gir_selfhost_worklist_part5.py` needs `SELFHOST_OUT`.
+- `!a` on literal f-strings (strings/10) → part 6, live in `bugs/hard/`; reference guard and
+  row-annotation fix landed, proving test `test_gir_selfhost_worklist_part6.py` needs
+  `SELFHOST_OUT`.
+- Statement kwargs (funcs/26) → part 7 family, live in `bugs/hard/` and `bugs/` leaves
+  (part7-part3 is the closer); proving test `test_gir_selfhost_worklist_part7.py`.
+- `*extra` padded with 0 (params/30) → part 8, live in `bugs/hard/`; proving test
+  `test_gir_selfhost_worklist_part8.py` needs `SELFHOST_OUT`.
+- Untyped `acc`/`items` (funcs/32, params/21) → part 9 family, live in `bugs/hard/` (part9,
+  part9-part3; part9-part2 parked in `bugs/xhard/`); proving tests
+  `test_gir_selfhost_worklist_part9.py`, `test_gir_selfhost_worklist_part9_first_negative.py`.
+- mojoc cwd segfault → part 10, live in `bugs/hard/`.
+
+### Remaining programmes recorded only in this file (the reason it stays)
+
+A. **params/41 compile half.** Today both engines refuse: `_refuse_dropped_companion`
+   (`gimple_codegen.py`, called from `compile_to_gimple` and
+   `compile_to_gimple_parallel_frozen`) fires because `def g(x, *, t=[])` falls off the
+   stack-switch path — `_unrepresentable_kwonly` / `_default_is_faithful_literal`
+   (`mojo/middle/coro.py`) accept only None/bool/int/float/str literals and bare names, so a
+   container kwonly default routes the generator to the C++20 companion the single-.ci entry
+   points cannot return. The cell mechanism already exists for non-generators
+   (`_gmi_register_mutable_default_cells`, `module_gen.py`; consumed in `calls_shared.py`) but
+   is unreachable for a lowered generator: the stack-switch body carries no `param_defaults`.
+   Plan (from the c4 scratch design, transcribed 2026-12-13): (1) carry the container defaults
+   onto the lowered body fd (or register their cells from the coro meta), and (2) relax
+   `_default_is_faithful_literal` for containers only where that cell is registered
+   (top-level defs). Relaxing (2) alone pads a NULL list and crashes — do not land it alone.
+   Proving tests: `test_params41_reference_refusal.py` must flip to a compile-success pin;
+   `fire.py --dump-full` on params/41 exits 0 with a `_mojo_dflt_g_t` cell in the `.ci`;
+   pydiff on params/41 OK.
+B. **Systemic undeclared GimpleGen attributes** (line 23). The scratch plan counts 150
+   candidates (108 None-only, 24 MIXED, 18 SAME) but is stale in at least one entry, measured
+   today: `_intu_local_copy_structs` is classified None-only there, yet its readers pass `()`
+   (`emit_methods.py`, the `getattr(gen, '_intu_local_copy_structs', ())` gate) and `None`
+   (`elab_intu.py`, `getattr(gen, '_intu_local_copy_structs', None)`) — it is MIXED, exactly as
+   line 23 warns. Re-derive the plan from current readers before declaring anything.
+   Plan unchanged: per attribute, match each reader's default, small groups, with
+   `python3 tools/suite.py stdlib` and a self-host rebuild + corpus SAME count per group.
+   Bulk `= None` declaration is known-harmful (line 23) — do not retry.
+C. **Scan seeding + cpp_core word-slot cures** (line 27). Verified unlanded today: no
+   `_selfhost_gen_self_param_ctype` use in `mojo/middle/resolve_shared.py`;
+   `b-scan-seeding.patch` at the tree root is still the whole proposal. Cure sites have moved
+   since line 27 was written; current dict-get bindings off `gen` in `cpp_core.py` include the
+   `getattr(gen, '_cpp_generator_var_api', {}).get(...)` reads and `gen._generator_api.get` /
+   `gen._generator_home_api.get` reads, plus `_cpp_tagged_next_api`. Plan unchanged: land the
+   seeding together with `: int` annotations or split names at those bindings (instance count
+   still unenumerated — the monolith compile aborts at the first refusal, so enumerate by
+   repeated build-fix cycles), proving with stdlib compile + a monolith self-host build in
+   which `cpp_core` is not dropped from `fire.ci`.
+D. **mojoc104 non-SAME remainder with no part doc**: strings/32, flow/14, params/33 (and the
+   other mojoc104 DIFFs listed above that no live part owns). Each needs, first, a current-tree
+   binary and a `cmp_one`-style diff (self-hosted vs reference `.ci`) to localise; the
+   reference path already matches CPython for strings/32, flow/14, params/33 (measured above),
+   so these are self-host divergences, not reference bugs.
+
+### Done when (unchanged)
+
+Delete this file when empty. It is not empty: programmes A–D above are recorded only here, and
+the live part docs (part 4/5/6/7/8/9 families and their leaves in `bugs/` and `bugs/hard/`)
+still await their `SELFHOST_OUT` probe verdicts. The next round that can move this file is the
+integrator's binary build: build once from master, run the part proving tests listed above,
+record each verdict on its own part doc, and only then prune lines here.

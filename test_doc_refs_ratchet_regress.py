@@ -294,35 +294,24 @@ def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
         f'ratchet red after the gate-doc-refs gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
-    # The arm64 coverage doc that carried the svc citation moved through
-    # `bugs/mid/` (9fa2c55a4), `bugs/hard/` (1aa343d92, resumed cdf00545d)
-    # and `bugs/focus/` (1863d6031) without this pin following, and was
-    # then DELETED with its fix (the extended-register closure landed:
-    # shard-8 elaboration, both Lean probes, AXIOM_CLOSURE re-pin, and
-    # `formal-call-proofgen` exit 0, 2026-12-14). The citation it carried
-    # is therefore asserted gone tree-wide instead: no live .py/.md file
-    # outside this one may name the deleted svc stem in any spelling.
-    coverage_stem = 'FORMAL_arm64_instruction_coverage'
-    for _cls in ('focus', 'hard', 'mid', 'xhard'):
-        assert not os.path.exists(
-            os.path.join(HERE, 'bugs', _cls, coverage_stem + '.md')), \
-            f'the arm64 coverage doc is back in bugs/{_cls}/; it left ' \
-            f'with its fix and this pin must not be re-pointed at it'
-    _self = os.path.abspath(__file__)
-    for _root, _dirs, _files in os.walk(HERE):
-        _dirs[:] = [d for d in _dirs if d not in (
-            '.git', 'build', 'recover', 'tools/rustbench')]
-        for _name in _files:
-            if not _name.endswith(('.py', '.md')):
-                continue
-            _path = os.path.join(_root, _name)
-            if os.path.abspath(_path) == _self:
-                continue
-            with open(_path, encoding='utf-8', errors='replace') as _f:
-                _text = _f.read()
-            assert svc_deleted not in _text, \
-                f'{os.path.relpath(_path, HERE)} names the deleted svc ' \
-                f'pin stem again (fix commit 0a94a8f6b)'
+    # The arm64 coverage doc moved into its class directory in 9fa2c55a4
+    # (`bugs/mid/`) and again in 1aa343d92 (`bugs/hard/`) without updating
+    # this pin, and was parked into the xhard directory by e403c4f80;
+    # the text asserted below is unchanged by any of the moves, and this
+    # pin follows the doc to the parked directory.
+    with open(os.path.join(HERE, 'bugs', 'xhard',
+                           'FORMAL_arm64_instruction_coverage.md'),
+              encoding='utf-8') as f:
+        formal_text = f.read()
+    assert svc_deleted + '.md' not in formal_text, \
+        'the arm64 coverage doc cites the deleted svc pin doc again'
+    assert 'bugs/' + svc_deleted + '.md' not in formal_text, \
+        'the arm64 coverage doc cites the deleted svc pin doc by path again'
+    assert svc_deleted not in formal_text, \
+        'the arm64 coverage doc names the deleted svc pin stem again, ' \
+        'even without a suffix'
+    assert '0a94a8f6b' in formal_text, \
+        'the arm64 coverage doc no longer names the svc pin fix commit'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs',
                      'FORMAL_arm64_coverage_cites_deleted_svc_pin_doc' + '.md')), \
@@ -340,16 +329,9 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
     root, where it no longer lives. The citation is retargeted to the class
     directory and the job's `disabled=` marker and this filing both leave with
     the fix. The doc has since moved again, to `bugs/hard/` (1aa343d92),
-    which updated the OPEN_WORK row with it, was then parked into
-    the xhard directory by e403c4f80, which updated the row again, and
-    resumed to `bugs/hard/` by cdf00545d, which updated the row with it;
-    the doc then moved to `bugs/focus/` in the 2026-12-14 reorg
-    (1863d6031) — which this pin did not follow — and was DELETED with
-    its fix on 2026-12-14 (steps 1-4 of its closing sequence green:
-    fresh shard-8 elaboration, both Lean probes, AXIOM_CLOSURE re-pin,
-    `formal-call-proofgen` exit 0). This pin now asserts the end state
-    of that sequence: the doc exists in no class directory, and the
-    open-work index names it at no path — root, parked, hard or focus.
+    which updated the OPEN_WORK row with it, and was then parked into
+    the xhard directory by e403c4f80, which updated the row again; this
+    pin follows it there, asserting neither retired path is named.
     This pin asserts the citing text itself, not only a green ratchet,
     so raising a baseline ceiling cannot mask a reintroduced citation; the
     stem is assembled below so this file does not itself become a citation."""
@@ -357,21 +339,23 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
     assert result.returncode == 0, \
-        f'ratchet red after the arm64 coverage doc was deleted:\n' \
+        f'ratchet red after the 2026-12-09 gain was retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     stem = 'FORMAL_arm64_instruction_coverage'
-    for _where in ('bugs/' + stem + '.md', 'bugs/focus/', 'bugs/hard/',
-                   'bugs/mid/', 'bugs/xhard/'):
-        assert not os.path.exists(os.path.join(HERE, _where, stem + '.md')
-                                  if _where.endswith('/') else
-                                  os.path.join(HERE, _where)), \
-            f'{stem} is back at {_where}; it left with its fix'
+    moved = os.path.join(HERE, 'bugs', 'xhard', stem + '.md')
+    assert os.path.exists(moved), \
+        f'{stem} is not in the parked directory; the open-work row must ' \
+        f'follow it, not name a path that has stopped existing'
     with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
         open_work = f.read()
-    for _cls in ('', 'focus/', 'hard/', 'mid/', 'xhard/'):
-        assert 'bugs/' + _cls + stem + '.md' not in open_work, \
-            f'the open-work index cites the deleted arm64 coverage doc ' \
-            f'at bugs/{_cls}{stem}.md again'
+    assert 'bugs/' + stem + '.md' not in open_work, \
+        'the open-work index cites the arm64 coverage doc at the root again, ' \
+        'where it no longer lives'
+    assert 'bugs/hard/' + stem + '.md' not in open_work, \
+        'the open-work index cites the arm64 coverage doc in its retired ' \
+        'class directory again, where it no longer lives'
+    assert 'bugs/xhard/' + stem + '.md' in open_work, \
+        'the open-work index lost its arm64 coverage row'
 
 
 def test_gate_doc_refs_c57b6813_gains_are_retargeted():
@@ -773,7 +757,7 @@ def test_gate_doc_refs_688759c0_gains_are_retargeted():
     move rewrites the citations in the tree it sees, and a branch cut
     BEFORE that move lands afterwards with the old path still in its
     text --
-      * `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md`
+      * `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md`
         cites the part-1 doc at the bugs/ root. The part-1 doc has lived
         in `bugs/mid/` and then `bugs/hard/` since the split
         (`b3b330087`, moved into `bugs/hard/` by `0373d4dfe`), while the
@@ -1536,15 +1520,9 @@ def test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers():
     OF a parked doc still resolves. The planted-corpus half is pinned
     in test_dangling_doc_refs.py; this pin asserts the tree-level
     facts: the ratchet is green, this job is enabled, the filing doc
-    has left, the parked prefix is pruned from the candidates, and a
-    live class-directory file still is a candidate. The parked record
-    this pin first watched (the gate-gimple record) has since resumed
-    to `bugs/hard/` (d52a74bb6) and left with its fix (513acde30), so
-    no parked directory remains on this tree and the exclusion itself
-    is proved by the planted corpus; what this pin adds is that the
-    resumed record stays gone and the prune took nothing live. The
-    parked stem is assembled below so this file does not itself become
-    a citation."""
+    has left, a parked record exists on disk yet is not a candidate,
+    and a live class-directory file still is. The parked stem is
+    assembled below so this file does not itself become a citation."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -1567,10 +1545,9 @@ def test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers():
         'with the fix that re-enables this job'
     import dangling_doc_refs as d  # noqa: E402 — after the sys.path line
     parked = 'bugs/' + 'xhard/' + 'gate-gimple' + '.md'
-    assert not os.path.exists(os.path.join(HERE, parked)), \
-        'the gate-gimple parked record is back at its parked path; it ' \
-        'resumed to bugs/hard/ (d52a74bb6) and left with its fix ' \
-        '(513acde30) -- a re-filed occurrence takes a new name'
+    assert os.path.exists(os.path.join(HERE, parked)), \
+        'the parked record this pin watches is gone from disk; the ' \
+        'exclusion below would prove nothing about a real park'
     got = d.candidates()
     assert parked not in got, \
         'a parked record is listed as a live citer again; the ' \
@@ -1580,132 +1557,6 @@ def test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers():
     assert 'bugs/hard/README.md' in got, \
         'a live class-directory file dropped out of the walk with ' \
         'the parked prefix; the prune took too much'
-
-
-def test_gate_doc_refs_b11f1eed_gains_are_retargeted():
-    """The b11f1eed69 gate filing (ledger: last good 52c275088e, first bad
-    c7fd5a36ac, a merge; seen red at b11f1eed69 on both this job and
-    `doc-refs`): the ratchet was red on master, alone, for 38 files -- the
-    unpark move artefact one round after the cf4aa5a3 pin above, plus four
-    citations of docs deleted with their fixes.
-      * thirty-four files cited a doc at its parked xhard/ path after the
-        unpark moves took the docs to bugs/hard/ (the stdlib-closure doc
-        to the bugs/ root); the GIR worklist part-9 part-2-part2 doc also
-        cited its part-3 sibling at the root after that doc moved to
-        bugs/hard/. Every such citation now names the class directory (or
-        the root) the doc actually lives in -- the docs are open work, so
-        a retarget rather than a delete is the fix;
-      * the QA postcheckin doc named the formal-doc-truth filing by path
-        in the commit that deleted it (562070486, landing b2e7e65a3);
-      * the contextlib doc named the coro star-args str/double doc by
-        path after 10ee514eb deleted it with its fix;
-      * the recover-land part-2 doc named its parent part-1 doc by path
-        after 8d17f3461 deleted it with its fix; and
-      * the instance-module sidecar pin named the gate-gimple doc by path
-        after 513acde30 deleted it when it re-enabled that job.
-    The last four now name the bug and its fix commit instead of the
-    deleted path. Both filing docs leave with the fix and both jobs come
-    back enabled (pinned below). The red reproduced alone on master
-    (`--ratchet` exited 1 naming 38 files), so it was not load. This pin
-    asserts the citing texts themselves, not only a green ratchet, so
-    raising a baseline ceiling cannot mask a reintroduced citation. The
-    stems are assembled below so this file does not itself become a
-    citation."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the b11f1eed69 gains were retargeted:\n' \
-        f'{result.stdout}{result.stderr}'
-    # Both filing docs leave with the fix, and both jobs come back enabled.
-    sys.path.insert(0, os.path.join(HERE, 'tools'))
-    import suite  # noqa: E402 — after the sys.path line
-    for job in ('doc-refs', 'doc-refs-ratchet-regress'):
-        spec = suite.REGISTRY[job]
-        assert not spec.disabled, \
-            f'{job} is switched off again (disabled={spec.disabled!r}); its ' \
-            f'b11f1eed69 filing doc left with the fix, so the marker cannot ' \
-            f'come back'
-        assert not spec.expect, \
-            f'{job} is marked known-failing again (expect={spec.expect!r})'
-    for stem in ('gate-doc-refs', 'gate-doc-refs-ratchet-regress'):
-        assert not os.path.exists(
-            os.path.join(HERE, 'bugs', stem + '.md')), \
-            f'the {stem} filing doc is back in the queue after its fix'
-    # The unpark retargets, one per shape: parked -> hard, parked -> root,
-    # and root -> hard.
-    diverges = 'GIR_selfhost_compiled_output_diverges'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', diverges + '.md')), \
-        f'{diverges} left bugs/hard/; its work is still open, so the ' \
-        f'citations should have been retargeted, not the doc deleted'
-    with open(os.path.join(HERE, 'bugs', 'hard', 'gate-native-dumpfull.md'),
-              encoding='utf-8') as f:
-        dumpfull_text = f.read()
-    assert 'bugs/' + 'xhard/' + diverges + '.md' not in dumpfull_text, \
-        'gate-native-dumpfull cites the diverges doc at its parked path again'
-    assert 'bugs/hard/' + diverges + '.md' in dumpfull_text, \
-        'gate-native-dumpfull lost its pointer to the diverges doc in bugs/hard/'
-    closure = 'CODEGEN_python_stdlib_closure_compilation'
-    assert os.path.exists(os.path.join(HERE, 'bugs', closure + '.md')), \
-        f'{closure} left the bugs/ root; retarget the citer, do not delete it'
-    with open(os.path.join(HERE, 'build_stdlib_dylib.py'),
-              encoding='utf-8') as f:
-        dylib_text = f.read()
-    assert 'bugs/' + 'xhard/' + closure + '.md' not in dylib_text, \
-        'build_stdlib_dylib cites the closure doc at its parked path again'
-    assert 'bugs/' + closure + '.md' in dylib_text, \
-        'build_stdlib_dylib lost its pointer to the closure doc at the root'
-    part9p3 = 'GIR_selfhost_worklist-part9-part3'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'focus', part9p3 + '.md')), \
-        f'{part9p3} left bugs/focus/; retarget the citer, do not delete it'
-    part9p2p2 = 'GIR_selfhost_worklist-part9-part2-part2'
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs', 'focus', part9p2p2 + '.md')), \
-        f'the {part9p2p2} doc is back in the queue after its funcs/32 ' \
-        'identical closure (a20n435); a re-filed occurrence takes a new name'
-    # The four deleted-doc citations now name the bug and its fix commit.
-    # The QA postcheckin part doc is superseded differently: it was itself
-    # deleted when the formal-doc-truth peak-row refresh it existed solely
-    # for landed, so its retargeted citation of the deleted gate filing is
-    # gone with it. Stays-gone pins both lane docs so neither re-enters the
-    # queue (a re-filed occurrence takes a new name).
-    qa_part = 'QA_formal_postcheckin-part1'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', qa_part + '.md')), \
-        f'the {qa_part} doc is back in the queue after its peak-row fix'
-    assert not os.path.exists(os.path.join(
-        HERE, 'bugs', 'hard', 'QA_formal_postcheckin' + '.md')), \
-        'the QA_formal_postcheckin lane record is back in bugs/hard/ after its closure'
-    coro_deleted = 'CODEGEN_coro_star_args_str_double_elements_yield_as_int'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', coro_deleted + '.md')), \
-        f'the deleted {coro_deleted} doc is back; its fix deleted it'
-    # The contextlib doc itself was deleted with its a20n490 fix
-    # (4561041dd, 5eb5747c7, 58554b424), so its former citation of the
-    # deleted coro star-args doc (fix commit 10ee514eb) is moot:
-    # the doc is gone from both trees it lived in.
-    for _ctx_dir in ('focus', 'hard'):
-        assert not os.path.exists(os.path.join(
-            HERE, 'bugs', _ctx_dir,
-            'COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_'
-            'something_not_a_structure_or_union.md')), \
-            'the deleted-with-its-fix contextlib doc is back in bugs/' + _ctx_dir
-    parent5 = 'GATE_red_recover-land_2026-11-02-part5'
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs', 'hard', parent5 + '.md')), \
-        f'the deleted {parent5} doc is back; its fix deleted it'
-    with open(os.path.join(HERE, 'bugs', 'hard', parent5 + '-part2.md'),
-              encoding='utf-8') as f:
-        part2_text = f.read()
-    assert 'bugs/hard/' + parent5 + '.md' not in part2_text, \
-        'the recover-land part-2 doc cites its deleted parent doc again'
-    assert '8d17f3461' in part2_text, \
-        'the recover-land part-2 doc no longer names its parent fix commit'
-    with open(os.path.join(HERE, 'test_instance_module_object_links_sidecar.py'),
-              encoding='utf-8') as f:
-        sidecar_text = f.read()
-    assert 'bugs/hard/' + 'gate-gimple' + '.md' not in sidecar_text, \
-        'the sidecar pin cites the deleted gate-gimple doc again'
-    assert '513acde30' in sidecar_text, \
-        'the sidecar pin no longer names the gate-gimple delete commit'
 
 
 if __name__ == '__main__':
@@ -1741,5 +1592,4 @@ if __name__ == '__main__':
     test_docs_ratchet_two_files_red_is_retired()
     test_gate_doc_refs_847f30dc_gain_is_retargeted()
     test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers()
-    test_gate_doc_refs_b11f1eed_gains_are_retargeted()
     print('regression: PASS')

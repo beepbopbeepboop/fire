@@ -20,7 +20,6 @@ import re
 # switch the iota+xorshift64 stream on for a directed divergence hunt.
 import determinism_trace as _dtrace
 
-from fire_compiler import for_target_is_tuple, for_target_single_name
 from fire_compiler import (
     IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral,
     EllipsisLiteral, NoneLiteral,
@@ -77,7 +76,7 @@ from mojo.middle.resolve_shared import (
 )
 # The enumerate-loop element-read rule, shared with the `for` statement and
 # `_gen_for_enumerate` (see its docstring in loops_shared).
-from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_slot_elems, _emit_boxed_slot_bind, _register_bare_tuple_target, _emit_enumerate_pair
+from mojo.middle.loops_shared import loop_elem_needs_kinded_read
 # gimple_gen_coro is reached via `gimple_codegen.gimple_gen_coro` below,
 # not a separate import of its own here -- see gimple_codegen.py's own
 # module-level `import gimple_gen_coro` and its comment on why a
@@ -302,29 +301,6 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         gimple_ctypes._debug_note(f'CPython Lib/ detection failed for {importer_dir!r}', e)
     if _cpython_lib:
         search_dirs.append(_cpython_lib)
-    # A dylib-member module (`warnings`/`_py_warnings`/`argparse`/
-    # `_colorize`, `build_stdlib_dylib.CPYTHON_DYLIB_MODULES`) reached from
-    # a CLIENT compile whose importer sits nowhere near a CPython Lib:
-    # the walk above can only find a checkout's `Lib/` from inside that
-    # checkout, so a client in /tmp resolved `import warnings` to no
-    # source at all -- `_find_symbol_home_pair` then could not walk
-    # `warnings`' re-export to `_py_warnings`, and `warnings.simplefilter`
-    # fell to the module-not-compiled marker stub although the dylib
-    # defines it. Append the HOST Lib roots (the sysconfig anchor
-    # `build_stdlib_dylib._cpython_lib_roots` uses, plus checkout anchors)
-    # LAST, and only for a member name: any other module's resolution is
-    # unchanged, so a project's own `os.py` (or the compiler's own
-    # `import os`) can never be shadowed into inlining the host Lib.
-    # Inlining is still refused for a member by
-    # `_is_cpython_dylib_member_path` at the bare-import site; this only
-    # makes the member's SOURCE readable for home resolution.
-    try:
-        _host_roots = _dylib_member_host_roots(gen, module_name)
-    except Exception:
-        _host_roots = []
-    for _hr in _host_roots:
-        if _hr and _hr not in search_dirs:
-            search_dirs.append(_hr)
     mojo_paths = []
     _seen_dirs: list = []
     for d in search_dirs:
@@ -538,7 +514,7 @@ def _module_missing(gen, module_name: str) -> bool:
     # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
     # guard at all, so a platform-neutral `Lib/` checkout names both sides of
     # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (the Lib/contextlib compile-fail bug, closed a20n490,
+    # other platform (bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
     # 2026-12-02). At this point membership means "the name is real; this
     # host's build just does not carry it", so the failure belongs to run time
     # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
@@ -848,15 +824,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
         if os.path.exists(path):
-            # A dylib-member module's HOST Lib source is on the candidate list so
-            # symbol-home resolution can READ it (`_dylib_member_host_roots`), but it
-            # must never be COMPILED here: the dylib already defines its symbols, and
-            # inlining it drags in the whole CPython Lib graph (`types`, `re`,
-            # `email.*`, `pydoc`, ...), each refusing with `# ERROR: compiling imported
-            # module` and re-compiled at every import site. A `fire.py build fire.py`
-            # that ran ~25 min before the host roots were added then ran past 90 min.
-            if _is_cpython_dylib_member_path(_as_str(module_name), _as_str(path)):
-                continue
             if isinstance(path, str) and path.endswith('.mojoc'):
                 # A precompiled signature artifact: read the signatures, no
                 # statements to inline (there is no code in the artifact).
@@ -2097,57 +2064,6 @@ def _module_marker_attribute_reads(stmts: list) -> dict:
     return out
 
 
-def _dylib_member_host_roots(gen, module_name: str) -> list:
-    """The host CPython Lib roots to search for `module_name` when it is a
-    monolithic-dylib member (`build_stdlib_dylib.CPYTHON_DYLIB_MODULES`),
-    else an empty list. The membership tuple and the roots are computed
-    once per gen and cached on it (`_dylib_members_cache` /
-    `_dylib_host_roots_cache`, flat lists -- the self-host tuple trap
-    `_bare_import_bindings` documents), because `_module_candidate_paths`
-    asks per imported name and a live `import build_stdlib_dylib` per
-    ask is a filesystem-free sys.modules hit in the interpreted compiler
-    but a raise-and-catch per ask in the compiled one. Local imports
-    only, same discipline as `_is_cpython_dylib_member_path` below (this
-    runs inside the self-hosted compiler too)."""
-    _members = getattr(gen, '_dylib_members_cache', None)
-    if _members is None:
-        _members = []
-        try:
-            import build_stdlib_dylib as _bsdm_hr
-            for _mbr in _bsdm_hr.CPYTHON_DYLIB_MODULES:
-                _members.append(_as_str(_mbr))
-        except Exception:
-            pass
-        _roots = []
-        try:
-            import sysconfig as _sysconfig_hr
-            _std = _sysconfig_hr.get_path('stdlib')
-            if _std:
-                _roots.append(_as_str(_std))
-        except Exception:
-            pass
-        try:
-            import imports as _imp_hr
-            _sd = os.path.dirname(os.path.abspath(__file__))
-            for _anchor in (_sd, os.getcwd()):
-                _r = _imp_hr.cpython_lib_root(_anchor)
-                if _r and _as_str(_r) not in _roots:
-                    _roots.append(_as_str(_r))
-        except Exception:
-            pass
-        try:
-            gen._dylib_members_cache = _members
-            gen._dylib_host_roots_cache = _roots
-        except Exception:
-            pass
-        _roots_out = _roots
-    else:
-        _roots_out = getattr(gen, '_dylib_host_roots_cache', None) or []
-    if _as_str(module_name) not in _members:
-        return []
-    return list(_roots_out)
-
-
 def _is_cpython_dylib_member_path(mod: str, path: str) -> bool:
     """True when `path` is the host CPython Lib file for a module compiled
     into the monolithic stdlib dylib (`build_stdlib_dylib.
@@ -2290,7 +2206,7 @@ def _import_scan_cond_state(gen, cond) -> int:
     reported as `error: unable to locate module '_winapi'` while the emitted
     C contained no trace of the branch (measured: the same file builds, links
     and runs correctly once that diagnostic is suppressed; see
-    the Lib/contextlib compile-fail bug, closed a20n490).
+    bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
     A condition this compiler cannot fold answers `-1` and everything is
     scanned exactly as before, so an unprovable arm keeps its diagnostic.
 
@@ -2465,18 +2381,6 @@ def _register_link_imports(gen, stmts: list) -> list:
                     alias = gimple_ctypes._fi_alias(_fip11)
                     info = exports.get(name)
                     sym = alias if alias else name
-                    # A CLASS import (`from datetime import date`) must
-                    # record its struct alias here too (a20n467): the
-                    # module-scope twin `_register_sym` does, but link
-                    # mode's registrations never reach it, so a bare
-                    # read of the class name (`date.today()`) found no
-                    # alias record and lowered to the undeclared-name
-                    # placeholder 0 — the tag word the class-value arm
-                    # in `_lower_IdentExpr` keys on was never recorded.
-                    # The writer is self-gating (returns None harmlessly
-                    # for functions), so recording unconditionally here
-                    # cannot capture a function name.
-                    gen._note_struct_import_alias(stmt.module, sym, name)
                     # Overload registration must NOT be gated on `not info`:
                     # `exports`/`info` (the dylib-reflection or source-scan
                     # ABI lookup) records exactly ONE signature per bare
@@ -3416,22 +3320,9 @@ def _ret_void(gen) -> None:
 
 
 def _void_call(gen, fname: str, arg_pairs: list) -> tuple:
-    """Emit a void call and answer its value: Python's `None`.
-
-    A C-void callee is, in Python, a function/method that returns `None`
-    (implicitly or by mutating its receiver), so the value handed back is
-    the marked refs-none word (`emit_methods._mutator_none_value`: an
-    `int64_t` 0 marked refs-none, so a same-type store carries the mark,
-    `_lbt_boxed_none_compare` keeps the word compare, and print/str spell
-    it `None` through `mojo_word_str_or_none`). The old bare `int` 0 was
-    unmarked, so every void call used as a value -- a dict/set mutator,
-    a logging shim method, a user void method, an `is_void(ret_type)`
-    call -- printed `0` and folded `x is None` to False where CPython
-    answers `None`/True. Callers that discard the result (every
-    statement-position use) are unaffected: the marked temp is simply
-    unused."""
+    """Emit a void call, return ('int', zero_temp)."""
     gen._emit_call('void', '', fname, arg_pairs)
-    return gmp._mutator_none_value(gen)
+    return 'int', gen._new_val('int', '0')
 
 
 def _emit_label(gen, label: str, freq_hint: str = ''):
@@ -3997,24 +3888,29 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # decimal address while `str(x)`, `print(x)` and `'%s' % x` were right.
     # The container arms below are the same ones `_stringify_value` uses.
     rat, rav = ginf.retype_boxed_container(gen, rat, rav)
-    # A `d[k]` read whose value type was unknown at compile time: the read's
-    # word IS the value, so its repr is the word's own kind (`mojo_repr_word`
-    # dispatches by kind: a box by its kind byte, a str slot QUOTED, any other
-    # word its decimal). This used to RE-READ the slot through (dict, key):
-    # the re-read answers the slot's CURRENT value, so a mutation between the
-    # read and the repr changed the answer — measured 2026-12-14
-    # (reference-compiled vs CPython): `i = d["i"]; d["i"] = 99; repr(i)`
-    # printed 99 for the stored 3 (an int-domain read is not dyn-marked, so
-    # the kind arm above did not fire and this fallback re-read). The word
-    # carries the kind itself, so the re-read is gone (the same principle as
-    # `_box_escaping_dict_slot_read`'s fix); the record is still the gate that
-    # says this word came from a `d[k]` read.
+    # A `d[k]` read whose value type was unknown at compile time: the slot's
+    # runtime kind (None/True/1.5/...) is recoverable from (dict,key).
     _dsr = getattr(gen, '_dict_slot_reads', {})
     _dsr_hit = _dsr.get(rav)
     if _dsr_hit is None and enode is not None and isinstance(enode, gimple_ctypes.IdentExpr):
         _dsr_hit = _dsr.get(_as_str(enode.name))
     if gimple_ctypes.TypeLattice.is_int_word(rat) and _dsr_hit is not None:
-        return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
+        _dv, _kv, _kk = _dsr_hit
+        if _kk == 'str':
+            return gen._call_expr('char *', 'mojo_dict_repr_slot',
+                                  [('MojoDict *', _dv), ('char *', _kv)])
+        if _kk == 'word':
+            # The recorded key is the raw word, not a char* (BUG-2026-032):
+            # the `_kw` twin renders the same slot, where the char* spelling
+            # cast the word to a C string pointer and dereferenced it.
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_kw',
+                                  [('MojoDict *', _dv), ('int64_t', _kv)])
+        if _kk == 'bytes':
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
+                                  [('MojoDict *', _dv), ('MojoBytes *', _kv)])
+        if _kk == 'none':
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_none',
+                                  [('MojoDict *', _dv)])
     # A call result may be a boxed dict-slot value carrying its runtime kind.
     if gimple_ctypes.TypeLattice.is_int_word(rat) and isinstance(enode, gimple_ctypes.CallExpr):
         return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
@@ -4120,16 +4016,10 @@ def _intern_string(gen, escaped: str) -> str:
 
 
 def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
-                         enode=None, width_ints: list | None = None,
-                         bstr: bool = False) -> str:
+                         enode=None, width_ints: list | None = None) -> str:
     """Render one %-spec's operand to `char *`, applying any width or
-    precision in `full_spec` via a real C sprintf (see _sprintf_n) for the
-    conversions that can use it; str-formatting `%c` goes to the runtime's
-    UTF-8/code-point renderer instead. The one exception is bytes `%c`
-    (`bstr` with `conv == 'c'`), which renders straight to a fresh
-    `MojoBytes *` through the byte-oriented runtime helpers: its caller in
-    `_lower_bytes_percent_format` must not wrap that result in
-    `mojo_bytes_from_cstr`, or a NUL byte would truncate it.
+    precision in `full_spec` via a real C sprintf (see _sprintf_n)
+    rather than reimplementing printf-style padding by hand.
 
     `enode` is the operand's AST node when the caller has it. It carries the
     only thing that distinguishes a bool from an int 0/1 — a bool's lowered C
@@ -4191,113 +4081,43 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         ginf.note_fresh_result(gen, buf)
         return buf
     if conv == 'c':
-        # CPython's `%c` accepts an integer CODE POINT in [0, 0x110000) or a
-        # ONE-CHARACTER STRING, renders it as UTF-8, and pads by code point
-        # (width forms included). The old lowering routed the bare form
-        # through `mojo_char_to_str((char)n)` and every width/prefixed form
-        # through C `sprintf("%c")` -- both byte-level, so 233 came out as
-        # raw E9 and 0x1f600 as the empty string (low byte 00). The runtime
-        # helpers own the whole contract (UTF-8 encode, code-point padding,
-        # CPython's OverflowError/TypeError messages); the codegen only
-        # classifies the operand so a statically-typed str never goes
-        # through a word cast and a float/bignum keeps its runtime kind.
-        #
-        # `bstr` is the BYTES %-formatting path: `b"%c" % 65` is one RAW
-        # byte (never a UTF-8 code point), an int operand must be in
-        # [0, 256), and a single-byte bytes operand contributes its byte.
-        # The old lowering pointer-cast a `MojoBytes *` operand to int64_t
-        # and printed the address's low byte (`b"%c" % b"\xe9"` -> `b'0'`),
-        # accepted a str operand as if it were the byte, and truncated an
-        # out-of-range int silently. The byte-oriented runtime helpers own
-        # the whole contract (range/length validation, CPython's
-        # OverflowError/TypeError messages, width padding) and return a
-        # fresh `MojoBytes *` directly -- never a char *, so a NUL byte
-        # survives the `mojo_bytes_from_cstr` wrap the caller applies to
-        # every other spec. The codegen only classifies the operand: a
-        # statically-typed bytes takes the `_bytes` entry point, a
-        # statically-typed str is boxed as a 'p' word so the word helper
-        # names it "str", and everything else follows the str arm's word
-        # classification (a float/bignum keeps its runtime kind).
-        if bstr:
-            _spec_t = gen._new_val('char *', gen._intern_string(
-                gimple_ctypes._c_escape(full_spec)))
-            _dyn1 = (gen._to_int64('int', width_ints[0])
-                     if len(width_ints) > 0 else '0LL')
-            _dyn2 = (gen._to_int64('int', width_ints[1])
-                     if len(width_ints) > 1 else '0LL')
-            if gimple_ctypes.TypeLattice.is_bytes(et):
-                buf = gen._call_expr(
-                    'MojoBytes *', 'mojo_percent_c_bytes',
-                    [('char *', _spec_t), ('int64_t', _dyn1),
-                     ('int64_t', _dyn2), ('MojoBytes *', ev)])
+        # CPython's `%c` accepts an integer CODE or a ONE-CHARACTER STRING;
+        # a str operand is the character itself, never its pointer. Reading
+        # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
+        # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
+        # the character as text, so the spec's conversion becomes `s`.
+        # Any spec that is not the bare `%c` carries a width or precision --
+        # a static one (`%5c`, in the spec text) or a dynamic one (`%*c`, whose
+        # operand is in `width_ints`) -- and goes through sprintf, which
+        # applies it. Only the bare `%c` reaches the char_to_str / operand
+        # paths below, which have no width to apply. (They used to drop a
+        # static width: `"%5c" % 72` printed `H`, not `    H`.)
+        # Not a leak on the bare path: `mojo_char_to_str` answers a pointer
+        # into a static 256-entry table (fire_runtime.c), never a fresh block,
+        # so its result must NOT be freed here or anywhere.
+        if gimple_ctypes.TypeLattice.is_cstr(et):
+            if full_spec != '%c':
+                # The sprintf copies the character out of the operand into a
+                # buffer it mallocs: the operand is dead once it returns, and
+                # the buffer is the piece.
+                buf = gen._sprintf_n(full_spec[:-1] + 's',
+                                     list(width_ints) + [ev])
                 ginf.free_fresh_read_operand(gen, enode, et, ev)
-            elif gimple_ctypes.TypeLattice.is_cstr(et):
-                word = gen._call_expr('int64_t', 'mojo_box_from_str',
-                                      [('char *', ev)])
-                buf = gen._call_expr(
-                    'MojoBytes *', 'mojo_percent_c_bytes_word',
-                    [('char *', _spec_t), ('int64_t', _dyn1),
-                     ('int64_t', _dyn2), ('int64_t', word)])
-                ginf.free_fresh_read_operand(gen, enode, et, ev)
-            else:
-                if (gimple_ctypes.TypeLattice.is_fp16(et)
-                        or gimple_ctypes.TypeLattice.is_double(et)
-                        or gimple_ctypes.TypeLattice.is_c_float(et)):
-                    fv = (ev if gimple_ctypes.TypeLattice.is_double(et)
-                          else gen._cast('double', ev))
-                    word = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                          [('double', fv)])
-                elif enode is not None and gen._is_none_literal(enode):
-                    word = gen._call_expr('int64_t', 'mojo_box_none', [])
-                elif (gimple_ctypes.TypeLattice.is_int_word(et)
-                      and (gen._word_may_be_box(_as_str(ev))
-                           or gen._word_is_dyn(_as_str(ev)))):
-                    word = _as_str(ev)
-                else:
-                    word = gen._to_int64(et, ev)
-                buf = gen._call_expr(
-                    'MojoBytes *', 'mojo_percent_c_bytes_word',
-                    [('char *', _spec_t), ('int64_t', _dyn1),
-                     ('int64_t', _dyn2), ('int64_t', word)])
+                ginf.note_fresh_result(gen, buf)
+                return buf
+            return ev
+        nv = gen._to_int64(et, ev)
+        if full_spec != '%c':
+            # A width form (`%5c` or `%*c`): C takes the code as an `int`, so
+            # route it through sprintf rather than the `mojo_char_to_str` path
+            # below, which has no width to apply and takes a `char`.
+            args = list(width_ints)
+            args.append(nv)
+            buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
             ginf.note_fresh_result(gen, buf)
             return buf
-        _spec_t = gen._new_val('char *', gen._intern_string(
-            gimple_ctypes._c_escape(full_spec)))
-        _dyn1 = (gen._to_int64('int', width_ints[0])
-                 if len(width_ints) > 0 else '0LL')
-        _dyn2 = (gen._to_int64('int', width_ints[1])
-                 if len(width_ints) > 1 else '0LL')
-        if gimple_ctypes.TypeLattice.is_cstr(et):
-            buf = gen._call_expr(
-                'char *', 'mojo_percent_c_str',
-                [('char *', _spec_t), ('int64_t', _dyn1),
-                 ('int64_t', _dyn2), ('char *', ev)])
-            ginf.free_fresh_read_operand(gen, enode, et, ev)
-        else:
-            if (gimple_ctypes.TypeLattice.is_fp16(et)
-                    or gimple_ctypes.TypeLattice.is_double(et)
-                    or gimple_ctypes.TypeLattice.is_c_float(et)):
-                fv = (ev if gimple_ctypes.TypeLattice.is_double(et)
-                      else gen._cast('double', ev))
-                word = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                      [('double', fv)])
-            elif enode is not None and gen._is_none_literal(enode):
-                word = gen._call_expr('int64_t', 'mojo_box_none', [])
-            elif (gimple_ctypes.TypeLattice.is_int_word(et)
-                  and (gen._word_may_be_box(_as_str(ev))
-                       or gen._word_is_dyn(_as_str(ev)))):
-                # A tagged word: pass it whole so the runtime can see a
-                # float/bignum/str/None box instead of `mojo_box_int`
-                # truncating a float or unwrapping a box's payload.
-                word = _as_str(ev)
-            else:
-                word = gen._to_int64(et, ev)
-            buf = gen._call_expr(
-                'char *', 'mojo_percent_c_word',
-                [('char *', _spec_t), ('int64_t', _dyn1),
-                 ('int64_t', _dyn2), ('int64_t', word)])
-        ginf.note_fresh_result(gen, buf)
-        return buf
+        cv = gen._cast('char', nv)
+        return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
         nv = gen._to_int64(et, ev)
         # A may-be-box operand (`"%d" % (run_batch(...) & MASK)` -- the
@@ -4587,7 +4407,7 @@ def _bare_name_target_names(target) -> set:
     """The names a store target REBINDS (as opposed to mutates in place): a
     bare name, or the bare names of a tuple/list target (`a, b = ...`). A
     subscript or member target (`p[0] = 3`, `p.x = y`) names the object being
-    mutated, not a rebinding of it — `_ex_target_names`' deliberate
+    mutated, not a rebinding of it — `_target_names`' deliberate
     over-approximation would count it as a binding of `p`, which is exactly
     what a `List` local's element-type proof must not do (`sort(p)` after
     `p[0] = 3` must still see `p`'s element type)."""
@@ -4595,7 +4415,7 @@ def _bare_name_target_names(target) -> set:
         return set()
     if isinstance(target, (gimple_ctypes.IdentExpr, gimple_ctypes.TupleExpr,
                            gimple_ctypes.ListExpr)):
-        return gex._ex_target_names(target)
+        return gex._target_names(target)
     if isinstance(target, str):
         return {target}
     return set()
@@ -6861,33 +6681,20 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     second. See `_lower_comprehension`'s call site for why this needs
     its own path rather than falling through to `_compr_list_loop`."""
     target_str = gen0.target.strip()
-    # A SINGLE target (`[x for x in enumerate(seq)]`) binds the whole
-    # (index, element) PAIR, exactly as CPython and the statement loop do;
-    # the old split put the user's name in the index slot and dropped the
-    # value into an internal `_enum_val`, so the result was `[0, 1]`. The
-    # lowering reads the halves into fresh temps and builds the marked pair
-    # (`_emit_enumerate_pair`) the append stores.
-    single_target = None
-    if not for_target_is_tuple(target_str):
-        single_target = _as_str(for_target_single_name(target_str)).strip()
-    if single_target is not None:
-        idx_var = gen._new_temp('int64_t')
-        val_var = None
-    else:
-        inner_str = (target_str[1:-1].strip()
-                     if (target_str.startswith('(') and target_str.endswith(')'))
-                     else target_str)
-        # Bracket-AWARE split, matching every other loop path (_gen_for_list,
-        # _gen_for_enumerate, _gen_for_zip): a naive `inner_str.split(',')` tore
-        # the nested slot of `for i, (pn, _pt) in enumerate(params)` into the
-        # fragments `(pn` / `_pt)`, and `(pn` was then handed straight to
-        # `_declare_var` — emitting the hard C syntax error `int64_t (pn;`.
-        # (Real: this compiler's own `_struct_method_overload_ids` param scan,
-        # only reachable once `zip()` got a lowering and the enclosing pass
-        # stopped running zero times.)
-        parts = [p.strip() for p in gen._split_top_level_comma(inner_str)]
-        idx_var = parts[0] if len(parts) >= 1 and parts[0] else '_enum_i'
-        val_var = parts[1] if len(parts) >= 2 and parts[1] else '_enum_val'
+    inner_str = (target_str[1:-1].strip()
+                 if (target_str.startswith('(') and target_str.endswith(')'))
+                 else target_str)
+    # Bracket-AWARE split, matching every other loop path (_gen_for_list,
+    # _gen_for_enumerate, _gen_for_zip): a naive `inner_str.split(',')` tore
+    # the nested slot of `for i, (pn, _pt) in enumerate(params)` into the
+    # fragments `(pn` / `_pt)`, and `(pn` was then handed straight to
+    # `_declare_var` — emitting the hard C syntax error `int64_t (pn;`.
+    # (Real: this compiler's own `_struct_method_overload_ids` param scan,
+    # only reachable once `zip()` got a lowering and the enclosing pass
+    # stopped running zero times.)
+    parts = [p.strip() for p in gen._split_top_level_comma(inner_str)]
+    idx_var = parts[0] if len(parts) >= 1 and parts[0] else '_enum_i'
+    val_var = parts[1] if len(parts) >= 2 and parts[1] else '_enum_val'
 
     elem = gen._elem_of(it_val)
     # The list's per-slot kinds when only the RUNTIME knows them: the value
@@ -6906,46 +6713,31 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     # and the failure it describes was real: a comprehension target named like
     # a module global rebound that global for the rest of the function).
     gi = []
+    gi.append((idx_var, ginf._compr_bind_target(gen, _as_str(idx_var), 'int64_t')))
+    # A nested tuple value slot (`for i, (a, b) in enumerate(pairs)`) is not
+    # itself a variable: bind the element into a fresh temp and unpack its
+    # own slots from that below, mirroring _gen_for_enumerate's val_is_tuple
+    # path. `_nested_elem_types` supplies the inner slot accessor.
     val_names = None
-    _val_ctype = ('int64_t' if _kinded_elem
-                  else (elem if elem else 'int64_t'))
-    _single_had_tst = False
-    _single_old_tst = None
-    if single_target is not None:
-        idx_c = _as_str(idx_var)
-        val_var = gen._new_temp(_val_ctype)
-        val_c = _as_str(val_var)
-        _single_had_tst = single_target in gen._tuple_slot_types
-        _single_old_tst = gen._tuple_slot_types.get(single_target)
-        gi.append((single_target, ginf._compr_bind_target(
-            gen, single_target, 'MojoList *')))
-        _register_bare_tuple_target(gen, single_target,
-                                    ['int64_t', _val_ctype])
+    if val_var.startswith('(') and val_var.endswith(')'):
+        val_names = [v.strip() for v
+                     in gen._split_top_level_comma(val_var[1:-1].strip())]
+        val_var = gen._new_temp('int64_t')
+        _var_put(gen, val_var, 'int64_t')
     else:
-        gi.append((idx_var, ginf._compr_bind_target(gen, _as_str(idx_var), 'int64_t')))
-        # A nested tuple value slot (`for i, (a, b) in enumerate(pairs)`) is not
-        # itself a variable: bind the element into a fresh temp and unpack its
-        # own slots from that below, mirroring _gen_for_enumerate's val_is_tuple
-        # path. `_nested_elem_types` supplies the inner slot accessor.
-        if val_var.startswith('(') and val_var.endswith(')'):
-            val_names = [v.strip() for v
-                         in gen._split_top_level_comma(val_var[1:-1].strip())]
-            val_var = gen._new_temp('int64_t')
-            _var_put(gen, val_var, 'int64_t')
-        else:
-            gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
-                                                   'int64_t' if _kinded_elem
-                                                   else (elem if elem else 'int64_t'))))
-        # Emitted references go through _cname: _declare_var renames targets
-        # colliding with C reserved identifiers (`index` is a POSIX function →
-        # `_var_index`), and emitting the raw Python name wrote an UNDECLARED
-        # identifier while body reads resolved through _c_names to the declared
-        # but never-assigned mangled name (GCC: "lvalue required as left
-        # operand of assignment"; real repro: Tools/scripts/summarize_stats.py's
-        # `{kind_to_text(index, opcode): value for (index, value) in
-        # enumerate(failure_kinds) if value}`).
-        idx_c = gen._cname(idx_var)
-        val_c = gen._cname(val_var)
+        gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
+                                               'int64_t' if _kinded_elem
+                                               else (elem if elem else 'int64_t'))))
+    # Emitted references go through _cname: _declare_var renames targets
+    # colliding with C reserved identifiers (`index` is a POSIX function →
+    # `_var_index`), and emitting the raw Python name wrote an UNDECLARED
+    # identifier while body reads resolved through _c_names to the declared
+    # but never-assigned mangled name (GCC: "lvalue required as left
+    # operand of assignment"; real repro: Tools/scripts/summarize_stats.py's
+    # `{kind_to_text(index, opcode): value for (index, value) in
+    # enumerate(failure_kinds) if value}`).
+    idx_c = gen._cname(idx_var)
+    val_c = gen._cname(val_var)
 
     len64 = gen._rt_call('int64_t', 'mojo_list_len', [it_val])
     idx64 = gen._new_val('int64_t', '(int64_t)0')
@@ -6989,17 +6781,12 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
         # Unpack the nested tuple slot bound above into its own names, with
         # the accessor matching the inner tuple's recorded slot type.
         _pair_ptr = gen._cast('MojoList *', f"{val_c}")
-        # Per-slot inner types from the ONE shared rule, as in
-        # `_gen_for_enumerate`: a `zip(...)` result records a pair-spec
-        # LIST in `_nested_elem_types`, and the single joined type read
-        # here crashed `list_suffix` on it.
-        _slot_elems = _tuple_unpack_slot_elems(gen, it_val, len(val_names))
+        _pair_elem = gen._nested_elem_types.get(it_val, 'int64_t')
+        _pair_suf = gimple_ctypes.TypeLattice.list_suffix(_pair_elem)
         for _vi in range(len(val_names)):
             _vn = val_names[_vi]
             if _vn == '_':
                 continue
-            _pair_elem = _slot_elems[_vi] if _vi < len(_slot_elems) else 'int64_t'
-            _pair_suf = gimple_ctypes.TypeLattice.list_suffix(_pair_elem)
             gi.append((_vn, ginf._compr_bind_target(gen, _vn, _pair_elem)))
             _vc = gen._cname(_vn)
             _vt = _elem_name(gen.var_types.get(_vn, _pair_elem))
@@ -7012,46 +6799,17 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                     gen._copy(f"{_vc}", f"{_bv}")
                     gen._actual_types[_vn] = 'char *'
             else:
+                _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
                 if gimple_ctypes.TypeLattice.is_word(_vt):
-                    # The ONE shared unknown-kind slot bind
-                    # (`loops_shared._emit_boxed_slot_bind`), exactly as
-                    # `_gen_for_enumerate`'s tuple arm: the tagged read
-                    # boxes the ambiguous zero as the shared 'v' VALUE box
-                    # and the marks make `is None` ask the box instead of
-                    # comparing the integer 0 with the None word (the
-                    # comprehension twin of
-                    # bugs/CODEGEN_tuple_slot_is_none_nested).
-                    _emit_boxed_slot_bind(gen, _vc, _pair_ptr, f"{_vi}")
+                    gen._copy(f"{_vc}", _iv)
                 else:
-                    _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
                     gen._safe_coerce_emit('int64_t', _vt, _iv, _vc)
-    if single_target is not None:
-        _pair = _emit_enumerate_pair(gen, idx_c, val_c, _val_ctype,
-                                     kinded_value=_kinded_elem)
-        gen._copy(f"{gen._cname(single_target)}", _pair)
-    # The index slot holds this loop's plain int64 counter (plus `start`),
-    # never None and never a pointer: carry the proven-integer mark across
-    # the append so `i is None` folds instead of comparing the integer 0
-    # with the bare-0 None word. Scoped to the append, like
-    # `_compr_range_loop`'s target mark (emit_infra.py).
-    if single_target is None:
-        _idx_was_int = gen._word_is_int_word(idx_c)
-        gen._word_mark_int_word(idx_c)
-        gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-        if not _idx_was_int:
-            gen._word_unmark_int_word(idx_c)
-    else:
-        gen._gen_compr_append(node, gen0, res, res_type, bb_post)
+    gen._gen_compr_append(node, gen0, res, res_type, bb_post)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     # The comprehension is over: every name it bound is the enclosing
     # function's own binding again (see `ginf._restore_binding`).
     for _gn in gi:
         ginf._restore_binding(gen, _gn[0], _gn[1])
-    if single_target is not None:
-        if _single_had_tst:
-            gen._tuple_slot_types[single_target] = _single_old_tst
-        elif single_target in gen._tuple_slot_types:
-            del gen._tuple_slot_types[single_target]
 
 
 def _compr_str_loop(gen, node, gen0, res: str, res_type: str, it_val: str):

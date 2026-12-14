@@ -436,7 +436,7 @@ def build_solver_signatures(root_path: str) -> dict:
         for i in range(sol.param_count(path, name)):
             c = sol.param_ctype(fake, path, name, i)
             cts.append(c)
-            kinds.append(sol.prog.vars[fs.param_vars[i]].kind)
+            kinds.append(sol.prog.vars[fs.params[i]].kind)
             if c != '':
                 claimed += 1
         if claimed == 0:

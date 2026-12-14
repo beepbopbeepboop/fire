@@ -326,46 +326,6 @@ def main():
      '1267650600228229401496703205376\n1267650600228229401496703205376\n4\n4\n'
      '1125899906842624\n1125899906842624\n',
      ['mojo_sar_word', 'mojo_floordiv_word', 'mojo_mod_word'], []),
-    # --- the floor-div/mod SIGN RULE, both word arms (fixed 2026-12-16) -----
-    # The pydiff-ratchet red at e14037b1ad: flow/19's loop binds its targets
-    # through the tagged list reads, so `//`/`%` route to
-    # mojo_floordiv_word/mojo_mod_word, and their plain-int arms carried the
-    # guard `x >= 0 || y < 0 || x % y == 0` -- which SKIPS the floor
-    # correction for a POSITIVE dividend over a NEGATIVE divisor, answering
-    # C's truncation: 7 // -2 printed -3 and 7 % -2 printed 1 where CPython
-    # answers -4 and -1. The guard is now the sign-differ test
-    # __mojo_floordiv already uses (`(x ^ y) < 0`). The shape is flow/19's
-    # own: list-of-pairs loop, VARIABLE divisor (a literal divisor would take
-    # the _fw_lit_divmod inline path, which was already correct).
-    ("word_floordiv_mod_plain_arm_sign_rule", '''\
-def main():
-    pairs = [(7, 2), (-7, 2), (7, -2), (-7, -2), (0, 5), (-1, 3)]
-    for a, b in pairs:
-        print(a, b, a // b, a % b)
-''',
-     '7 2 3 1\n-7 2 -4 1\n7 -2 -4 -1\n-7 -2 3 -1\n0 5 0 0\n-1 3 -1 2\n',
-     ['mojo_floordiv_word', 'mojo_mod_word'], []),
-    # The SAME contract on the bignum arm, found while fixing the plain one:
-    # _bi_divmod gave the remainder the DIVISOR's sign up front and then the
-    # floor adjustment added b on top -- double-counted. (2**200) % -7
-    # answered -11 and (-2**200) % 7 answered 11; CPython answers -3 and 3.
-    # r now carries the DIVIDEND's sign (the truncated C remainder), so the
-    # adjustment's r + b lands on the divisor's sign, the floor rule. The
-    # quotients were already right; the pins check both halves.
-    ("word_floordiv_bignum_mixed_sign_remainders", '''\
-def main():
-    x = 2 ** 200
-    print(x // -7, x % -7)
-    y = 0 - x
-    print(y // 7, y % 7)
-    print(x // 7, x % 7)
-    print(y // -7, y % -7)
-''',
-     '-229562577751284325077423156048737514646028999111827547900197 -3\n'
-     '-229562577751284325077423156048737514646028999111827547900197 3\n'
-     '229562577751284325077423156048737514646028999111827547900196 4\n'
-     '229562577751284325077423156048737514646028999111827547900196 -4\n',
-     ['mojo_floordiv_word', 'mojo_mod_word', 'mojo_ipow'], []),
     # The fw CONTRACT: an Int64-annotated parameter keeps NATIVE C on a
     # shift — wrapping is the dtype's semantics there (the same rule `+ - *`
     # follows; real Mojo refuses an out-of-dtype value at the call site),

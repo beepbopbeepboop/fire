@@ -693,102 +693,6 @@ def test_ratchet() -> None:
             check(True, f"{code}: {n}")
 
 
-# Caller emitted BEFORE the callee, whose arms mix a dict-parameter subscript
-# of struct values (`mapping[k]`), a list comprehension and the bare untyped
-# parameter. The definition widens to the word `int64_t` (struct-union arms);
-# the inference passes must answer the same, or the earlier caller's result
-# temp is declared with the pass's `MojoList *` against an `int64_t`
-# definition (`copy-int-ptr`). Measured first on module_gen's
-# `_subst_ident_tree`, whose `mapping` values are AST nodes: the passes did
-# not seed the dict-value contract (`_param_dict_val_types`) that `gen_func`
-# seeds into `_dict_val_types` before inferring, so the subscript arm typed
-# as the word there and as the struct pointer at the definition.
-DICT_PARAM_SRC = '''\
-class Node:
-    name: str
-
-
-def caller(body: list) -> list:
-    mapping: dict = {}
-    mapping["x"] = Node("n")
-    out: list = []
-    for bs in body:
-        out.append(subst(bs, mapping))
-    return out
-
-
-def subst(node, mapping: dict):
-    if isinstance(node, Node) and node.name in mapping:
-        return mapping[node.name]
-    if isinstance(node, list):
-        return [subst(x, mapping) for x in node]
-    return node
-'''
-
-
-def test_dict_param_return_agreement() -> None:
-    print("unit: inference passes and definition agree on a mixed-arm callee")
-    with tempfile.TemporaryDirectory() as d:
-        src = os.path.join(d, 'dict_param_case.py')
-        with open(src, 'w') as fh:
-            fh.write(DICT_PARAM_SRC)
-        r = subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'),
-                            '--dump', src], cwd=d,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        check(r.returncode == 0, f"dump dict-param case (exit {r.returncode})")
-        if r.returncode != 0:
-            return
-        ci = os.path.join(d, 'dict_param_case.ci')
-        check(os.path.isfile(ci), "dict-param case dumped (.ci present)")
-        if not os.path.isfile(ci):
-            return
-        # The case only exercises the widening if the definition really is
-        # the word; a future inference change that answers differently (and
-        # consistently) at both sites must update this pin deliberately.
-        with open(ci) as fh:
-            text = fh.read()
-        check('int64_t subst_' in text,
-              "mixed-arm callee widens to int64_t at its definition")
-        _mod, rep = lint(ci)
-        for f in rep.findings:
-            print(f"        {os.path.basename(ci)}:{f.out_line}: {f.code}: "
-                  f"{f.detail} in {f.fn}: {f.stmt}")
-        check(len(rep.findings) == 0,
-              f"dict-param case lints clean ({len(rep.findings)} findings)")
-
-
-def test_module_accessor_named_only() -> None:
-    """`sys.modules` module-object accessors are emitted for NAMED modules
-    only. 2f5b172ec1 hoisted `_mo_obj_name`/`_mo_obj_safe`/`_mo_acc_emitted`
-    out of the globals block (fixing the no-globals arm's unbound read) but
-    bound `_mo_obj_name` to the "root" fallback, so every UNNAMED unit -- a
-    bare main/`--dump` module, a generic-instantiation template -- emitted a
-    `_mojo_moduleattr_get_root`/`_set_root` pair whose `(void)name;`/
-    `(void)out;`/`(void)v;` miss arms the typed-IR linter counts as
-    cast-illegal: 4 findings per dump, 52 over the CORPUS, the gate's
-    gimple-lint job red. An unnamed unit is a private template object, not
-    an importable module; every one of them would claim the fallback name
-    and conflate their globals."""
-    print("module accessors: named modules only")
-    from fire_compiler import py_tokenize, Parser
-    from gimple_codegen import GimpleGen
-
-    def emit(src: str, **kw) -> str:
-        gen = GimpleGen(emit_entry_points=False, **kw)
-        return gen.gen_module(Parser(py_tokenize(src)).parse_module())
-
-    src = "def f(x: int64) -> int64:\n    return x\n"
-    unnamed = emit(src)
-    check('_mojo_moduleattr_get_' not in unnamed,
-          "an unnamed unit emits no module-object accessor (the 'root' pair "
-          "lints as cast-illegal)")
-    named = emit(src, module_name='mymod')
-    check('_mojo_moduleattr_get_mymod' in named
-          and '_mojo_moduleattr_set_mymod' in named,
-          "a named module with no globals emits its accessor pair "
-          "(the empty-arm `sys.modules[__name__]` answer)")
-
-
 def main() -> int:
     which = sys.argv[1:] or ['unit', 'ratchet']
     if 'unit' in which:
@@ -801,8 +705,6 @@ def main() -> int:
         test_text_calls()
         test_text_casts()
         test_text_cf()
-        test_dict_param_return_agreement()
-        test_module_accessor_named_only()
     if 'ratchet' in which:
         test_ratchet()
     print(f"\n{'FAILED' if _fails else 'passed'}: {_fails} failure(s)")

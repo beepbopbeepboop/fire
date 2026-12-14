@@ -67,34 +67,6 @@ with tempfile.TemporaryDirectory() as td:
     # definition too: it is callable from the dylib whether or not it clashes.
     wa = B._defined_symbols('gcc', weak[:-2] + '.o', include_weak=True)
     check('include_weak counts a weak definition', any('gpu_stub' in x for x in wa))
-    # Localizing a STRONG clash must demote only the named symbol: a weak
-    # definition the clash set never named has to stay weak-external in the
-    # copy so the linker still merges it with every other object's copy.
-    # The keep list nmedit sees is built in _localize_symbols; with weak
-    # defs excluded from it, nmedit demoted them to file-local as a side
-    # effect (each localized copy then carried its own private counter).
-    mixed = os.path.join(td, 'mixed.c')
-    open(mixed, 'w').write('#include <stdint.h>\n'
-                           '__attribute__((weak)) int64_t weak_counter(void) { return 0; }\n'
-                           'int64_t dup_fn(void) { return 1; }\n'
-                           'int64_t keep_fn(void) { return 2; }\n')
-    subprocess.run(['cc', '-c', mixed, '-o', mixed[:-2] + '.o'], check=True)
-    mobj = mixed[:-2] + '.o'
-    mclash = {x for x in B._defined_symbols('gcc', mobj) if 'dup_fn' in x}
-    check('the mixed object\'s strong clash is the named symbol only',
-          len(mclash) == 1
-          and any('weak_counter' in x
-                  for x in B._defined_symbols('gcc', mobj, include_weak=True)))
-    medited = B._localize_symbols(mobj, mclash, td, 'mixed')
-    check('a strong clash beside a weak definition is localizable', bool(medited))
-    if medited:
-        msurf = B._defined_symbols('gcc', medited, include_weak=True)
-        check('the named strong symbol is localized in the copy',
-              not any('dup_fn' in x for x in msurf))
-        check('localizing a strong clash does not demote weak definitions',
-              any('weak_counter' in x for x in msurf))
-        check('localizing a strong clash keeps the other strong definitions',
-              any('keep_fn' in x for x in msurf))
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)

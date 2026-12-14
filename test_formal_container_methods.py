@@ -773,176 +773,10 @@ TUPLE_CASES = [
      "written as a refusal on the reasoning that a tuple is a blob with no hash "
      "value, and that reasoning was wrong — the comparison is structural, not "
      "by hash, and the measurement said so"),
-    ("t_key_literal_insert", ["d = {}", "d[(1, 2)] = 7"], "d[(1, 2)]",
-     "a canonical literal tuple key STORE that MISSES: the needle blob "
-     "is materialised and pushed, so the insert writes its pointer as "
-     "the key word and the read compares element-wise at run time, "
-     "answering CPython's 7 on both architectures (this pin was "
-     "`t_key_literal_r`, a build-and-stop NO_ANSWER, before the "
-     "materialised insert landed)"),
-    ("t_key_literal_insert_twice", ["d = {}", "d[(1, 2)] = 7", "d[(3, 4)] = 9"],
-     ("v=%d %d %d\\n", ["d[(1, 2)]", "d[(3, 4)]", "len(d)"]),
-     "two literal-tuple inserts into one empty dict: both pairs land, "
-     "each reads back through the element-wise compare, and the count "
-     "is the two insertions"),
-    ("t_key_literal_read", ['d = {("a",): 7}'], 'd[("a",)]',
-     "a canonical literal tuple key READ on a known dict: placement "
-     "admits it (known-dict evidence plus canonical elements) and both "
-     "backends compare element-wise, answering CPython's value"),
-    ("t_key_literal_store_hit", ['d = {("a",): 7}', 'd[("a",)] = 9'],
-     'd[("a",)]',
-     "a canonical literal tuple key STORE that hits the existing pair: "
-     "the element-wise scan finds it and stores through it on both "
-     "architectures"),
-    ("t_key_literal_2tuple_read", ["d = {(1, 2): 7}"], "d[(1, 2)]",
-     "the two-element canonical spelling, answered element-wise (count, "
-     "then each element word) on both architectures"),
-    ("t_key_computed_name", ["d = {}", "x = 1", "d[(x, 2)] = 7"], "d[(1, 2)]",
-     "a tuple key with a COMPUTED element (a name): the needle blob is "
-     "materialised with the name's word in it and compared element-wise "
-     "at run time, so the literal spelling reads the pair the name "
-     "spelling inserted — cross-spelling, both architectures (this pin "
-     "was `t_key_computed_r`, a placement refusal, before the run-time "
-     "compare landed)"),
-    ("t_key_computed_binop", ["d = {}", "d[(1 + 1, 2)] = 7"], "d[(2, 2)]",
-     "a computed arithmetic element, read back through the literal "
-     "spelling of its value: run-time element-wise compare, both "
-     "architectures"),
-    ("t_key_computed_str_name", ["d = {}", 's = "a"', "d[(s,)] = 7"],
-     'd[("a",)]',
-     "a computed STRING element held in a name (the interned literal's "
-     "word): the literal spelling reads the pair the name inserted, "
-     "both architectures"),
-    ("t_key_literal_del", ["d = {(1, 2): 7, (3, 4): 9}", "del d[(1, 2)]"],
-     ("v=%d len=%d\\n", ["d[(3, 4)]", "len(d)"]),
-     "`del` with a canonical tuple key: the dict-known answer admits it, "
-     "the del scan compares element-wise at run time, the RIGHT pair is "
-     "removed (the other still reads back), both architectures"),
-    ("t_key_computed_del", ["x = 1", "d = {(1, 2): 7}", "del d[(x, 2)]"],
-     "len(d)",
-     "`del` with a computed element: the name spelling removes the pair "
-     "the literal spelling inserted, both architectures"),
-    ("t_key_name_reverse",
-     ["d = {}", "t = (1, 2)", "d[(1, 2)] = 7"], "d[t]",
-     "the REVERSE cross-spelling ANSWERs: a NAME-bound tuple needle "
-     "`d[t]` compares element-wise at run time (count, then each element "
-     "word — the run-time-count form of the literal compare), so it "
-     "meets the pair the literal spelling inserted, both architectures. "
-     "This pin was `t_key_name_reverse_stop`, a NO_ANSWER stop on the "
-     "raw-pointer model, before the dyn compare landed; the same-name "
-     "model in `t_hash_r` is subsumed by it, not contradicted"),
-    ("t_key_name_del",
-     ["d = {(1, 2): 7, (3, 4): 9}", "t = (1, 2)", "del d[t]"],
-     ("v=%d len=%d\\n", ["d[(3, 4)]", "len(d)"]),
-     "`del` with a NAME-bound tuple needle: the del scan takes the same "
-     "run-time-count compare, so the name spelling removes the pair the "
-     "literal spelling inserted and the other pair still reads, both "
-     "architectures"),
-    ("t_key_name_scalar_stop",
-     ["d = {1: 7}", "t = (1, 2)", "v = d[t]"], NO_ANSWER,
-     "a name-bound tuple needle on a SCALAR-keyed dict keeps the "
-     "raw-pointer compare: the all-containers census declines, so no "
-     "candidate is dereferenced as a blob and the read STOPS with the "
-     "KeyError diagnostic (CPython raises KeyError for this program "
-     "too) — the gate is what stands between this pin and locus 1's "
-     "fault"),
-    ("t_key_nested_r", ["d = {}", "d[((1, 2),)] = 7"], None,
-     "a NESTED container element is still refused at placement "
-     "(`model.container_key_is_admissible`): its word is a blob address, "
-     "and two equal nested tuples are two addresses, so the word "
-     "compare would miss a key that is there"),
-    ("t_key_float_r", ["d = {}", "d[(1.5,)] = 7"], None,
-     "a FLOAT element is still refused at placement: a float's bit "
-     "pattern is not its equality (`-0.0 == 0.0`, `nan != nan`), so the "
-     "word compare cannot be trusted with it"),
-    ("t_key_mixed_literal_r", ["d = {1: 7}", "v = d[(1, 2)]"], None,
-     "a tuple needle on a dict whose literal wrote a SCALAR key: the "
-     "element-wise scan dereferences every candidate key as a blob, and "
-     "the integer `1` as an address faulted (signal 11, both "
-     "architectures) where CPython raises KeyError — refused at "
-     "placement (`ValueKinds.dict_keys_are_all_containers`) rather than "
-     "emitted over a candidate it cannot dereference"),
-    ("t_key_mixed_insert_r", ["d = {1: 7}", "d[(1, 2)] = 9", "v = d[(1, 2)]"],
-     None,
-     "the legitimate MIXED dict — scalar literal key, tuple store, tuple "
-     "read-back, which CPython ANSWERS with 9 — is refused rather than "
-     "faulting: the read-back scan meets the integer candidate first "
-     "and dereferenced it as a blob (signal 11, both architectures). "
-     "Refusal is the honest answer for a table whose writers are not "
-     "all containers; answering it needs a candidate the scan can "
-     "classify at run time, which a word cannot carry"),
-    ("t_key_scalar_store_r", ["d = {}", "d[1] = 7", "v = d[(1, 2)]"], None,
-     "a SCALAR STORE is a writer too: `d[1] = 7` makes the table "
-     "mixed-keyed even though the literal wrote nothing, so the tuple "
-     "read refuses instead of dereferencing the stored integer"),
-    ("t_key_mixed_del_r", ["d = {1: 7, (1, 2): 9}", "del d[(1, 2)]"], None,
-     "`del` with a tuple needle on a mixed-keyed dict: the del scan is "
-     "the dict scan's compare, so it carries the same candidate-safety "
-     "refusal rather than dereferencing the scalar pair"),
-    ("t_key_empty_read_stop", ["d = {}", "v = d[(1, 2)]"], NO_ANSWER,
-     "an empty dict with NO writers at all: the all-containers evidence "
-     "is vacuous, the scan runs over zero candidates and misses, so the "
-     "program STOPS with the KeyError diagnostic where CPython raises — "
-     "the third outcome, not a refusal"),
-    ("t_key_concat_insert_read",
-     ["d = {}", "def k(s):", "    return s + \"!\"", "d[(k(\"a\"),)] = 7"],
-     'd[("a!",)]',
-     "a COMPUTED STRING element INSERTED under a nested helper's "
-     "concatenation, read back through the LITERAL spelling: the element "
-     "compares by CONTENT (the concat buffer is not interned, so the "
-     "word compare missed it — row 9's file), both architectures. The "
-     "nested call also sits in a STORE target's bracket, which the "
-     "closure rewrite now walks"),
-    ("t_key_concat_needle_hit",
-     ['d = {("a!",): 7}', "def k(s):", "    return s + \"!\""],
-     'd[(k("a"),)]',
-     "the reverse spelling: a literal-inserted pair read through a "
-     "COMPUTED needle element (the helper's concatenation) — content "
-     "compare meets it where the word compare stopped, both "
-     "architectures"),
-    ("t_key_concat_mixed_pos_stop",
-     ['d = {(1,): 1, ("a",): 2}', "def k(s):", "    return s + \"!\"",
-      'v = d[(k("a"),)]'], NO_ANSWER,
-     "a computed string needle on a dict whose writers DISAGREE at "
-     "position 0 (an int-keyed tuple and a string-keyed one): the "
-     "content census declines the position because a candidate there "
-     "may not be a string, so the word compare stands and the read "
-     "STOPS with the KeyError diagnostic where CPython answers 2 — a "
-     "pinned stop, not a dereference"),
-    ("t_in_dict_literal",
-     ["d = {(1, 2): 7}"], "1 if (1, 2) in d else 0",
-     "container membership on a DICT haystack whose keys are all "
-     "containers: the needle compares element-wise at run time and "
-     "MEETS the key, both architectures (admitted around "
-     "`container_membership_refusal` by the all-containers census — "
-     "the same evidence as the lookup scan)"),
-    ("t_in_dict_miss",
-     ["d = {(1, 2): 7}"], "1 if (3, 4) in d else 0",
-     "the miss side of the same admission: a needle no key equals "
-     "answers 0 by exhausting the scan, not by dereferencing past a "
-     "candidate"),
-    ("t_in_dict_name",
-     ["d = {(1, 2): 7}", "t = (1, 2)"], "1 if t in d else 0",
-     "a NAME-bound needle in a container-keyed dict: the run-time-"
-     "count compare meets the literal-inserted key (and `t not in d` "
-     "inverts it), both architectures"),
-    ("t_in_dict_computed",
-     ["d = {}", "x = 1", "d[(x, 2)] = 7"], "1 if (1, 2) in d else 0",
-     "a computed-element STORE read back by membership under the "
-     "literal spelling: the store's key blob is a candidate the "
-     "membership compare reads element-wise, both architectures"),
-    ("t_in_dict_scalar_r",
-     ["d = {1: 7}", "v = 1 if (1, 2) in d else 0"], None,
-     "a container needle on a SCALAR-keyed dict keeps the named "
-     "membership refusal: the census declines, and a compare that "
-     "dereferenced the integer key as a blob would fault (locus 1's "
-     "shape at the membership site)"),
-    ("t_in_list_r",
-     ["a = [(1, 2)]", "v = 1 if (1, 2) in a else 0"], None,
-     "a container needle on a LIST haystack keeps the named refusal "
-     "even though the list holds a tuple: list elements carry no key "
-     "census, and a scalar element would be dereferenced as a blob by "
-     "the same loop — the admission is dict-only by construction"),
+    ("t_key_literal_r", ["d = {}", "d[(1, 2)] = 7"], None,
+     "the same key spelled as a LITERAL is refused by "
+     "`model.multi_index_refusal_for` — a different gate from the name case "
+     "above, and the pair of rows is what says which spelling is which"),
 ]
 
 ALIAS_CASES = [
@@ -1068,12 +902,8 @@ OPERATOR_CASES = [
      "`in` with a CONTAINER needle: answered 1 on arm64 and 0 on x86-64 where "
      "CPython answers 1, and 0 on BOTH once the needle is a NAME"),
     ("o_in_dict_container_needle",
-     ["d = {(1, 2): 7}"], "1 if (1, 2) in d else 0",
-     "the same through a dict, where the scan is over KEYS at stride 16 — "
-     "ANSWERED now behind the all-containers census (every key here is a "
-     "tuple blob, so the dyn compare may dereference each candidate). "
-     "This pin was the refusal row for this shape before the dict "
-     "admission landed; the list-haystack row above keeps its refusal"),
+     ["d = {(1, 2): 7}", "v = 1 if (1, 2) in d else 0"], None,
+     "the same through a dict, where the scan is over KEYS at stride 16"),
     ("o_int_or", ["a = 6", "b = 3"], "a | b",
      "the operator `|` on two INTEGERS is a bitwise or and answers 7 on both "
      "backends: the row that a `|` gate keyed on the operator rather than on "
@@ -1282,7 +1112,6 @@ _NAMED_REFUSAL_FRAGMENTS = (
     "set element whose equality is not a word comparison",
     "which this build cannot establish to be a set",   # set_add_receiver_refusal
     "is the element of a set comprehension and is a",  # set_comprehension_element_refusal
-    "dereferences every candidate key as a blob",  # container_key_candidate_refusal
 )
 
 

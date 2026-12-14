@@ -6,9 +6,8 @@
 # so the arm never ran and the arm64 machine model's reading of `Rn = 31` in the
 # SUB-register branch was never contradicted by a proof in the corpus.
 #
-# That reading is the defect the arm64-neg-is-shadowed-by-the-sub-register-arm
-# bug names (fixed, doc deleted, closed 471e0e5b9): the branch read
-# `arm64_reg_or_sp 31 s`, so the model
+# That reading is the defect `bugs/FORMAL_arm64_neg_is_shadowed_by_the_sub_
+# register_arm.md` names: the branch read `arm64_reg_or_sp 31 s`, so the model
 # computed `sp - x` for an instruction whose result is `-x`.  The generator's own
 # `_step_rhs` always said `arm64_reg 31 s`, so the step-result lemma for this
 # word could not be closed by `exact`-ing the library's — the two disagreed about

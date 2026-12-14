@@ -38,21 +38,10 @@ import mlir
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import (for_target_is_tuple, for_target_single_name,
-                           for_target_names, for_target_tree, target_slots)
+                           for_target_tree, target_slots)
 import mojo.middle.types as gimple_ctypes
-# Top-level, not function-local: the match lowering below reads
-# `formal_model.match_pattern_kind` etc. through this alias, and in the
-# compiled self-host closure a function-local `from formal import
-# diagnostics` binds a module object that does not carry the classifier
-# (`compile_to_gimple failed: match_pattern_kind`, gate-ab-native class
-# D) -- the same qualified top-level pattern every other cross-module
-# call in this tier uses. `formal.diagnostics` imports nothing at module
-# level (its fire_compiler read is lazy), so this is not the circular
-# import the old function-local form was defending against; that cycle
-# was with `formal.model`, which diagnostics was extracted to avoid.
-from formal import diagnostics as formal_model
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 
@@ -85,7 +74,7 @@ from mojo.middle.stmts_shared import _note_rtobj_binding
 from mojo.middle.stmts_shared import (
     _annotation_container_elem_type, _annotation_dict_nested_val_type, _annotation_dict_val_type, _as_str, _assign_target, _collect_isinstance_narrowings, _handler_bind_name,
     _handler_exc_name, _is_except_as_member_target, _is_genexp, _isinstance_narrow_struct, _iter_ast, _narrow_key_for_expr,
-    _note_dict_read_src, _note_dict_rebind, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
+    _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
 )
 from mojo.middle.types import _is_empty_container_literal
 from mojo.middle.calls_shared import _is_pointer_ctype
@@ -430,24 +419,6 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
     # iterator, and restarting its cursor at 0 would rewind it.
     _rebind = name in gen.var_types
     if _rebind and itc.has_cursor(gen, gen._cname(name)):
-        # `it = iter(it)` over the cursor itself is the iterator, and the
-        # identity lowering of `iter()` leaves the record untouched
-        # (restarting its cursor at 0 would rewind it). Every other
-        # `it = iter(<expr>)` is a rebind to a fresh container, which the
-        # record cannot describe: its 'src', 'full', 'cursor' and element
-        # kind still name the first container, so a later or branch-merged
-        # `next(it)` reads the wrong storage and kind. Refuse honestly so
-        # the module falls back to source (where the program is right)
-        # instead of emitting a silent wrong answer.
-        _arg0 = value.args[0]
-        if not (isinstance(_arg0, IdentExpr)
-                and _as_str(_arg0.name) == _as_str(name)):
-            raise RuntimeError(
-                f"cannot compile module: iterator `{name}` is rebound to a "
-                "different iterable while it already has a cursor; a cursor "
-                "cannot be rebound to a new container (the element kind and "
-                "cursor position belong to the first one) -- falling back to "
-                "interpreting this module from source instead")
         return False
     at, av = gen.lower_expr(value.args[0])
     at = gen._get_actual_type(at, av)
@@ -549,85 +520,7 @@ def _maybe_narrow_genexp_local(gen, name, value) -> bool:
     return True
 
 
-def _bool_value_verdict(gen, value) -> bool:
-    """The `_record_bool_valued` verdict for a binding's VALUE: does it hold
-    a Python bool? One implementation, shared by the record site
-    (`_record_bool_valued`) and the store-mirror site
-    (`_mirror_own_global_bool`), so the two can never answer differently for
-    one value.
-
-    No try/except inside: both callers wrap the call in their own
-    best-effort handler, exactly as `_record_bool_valued` always wrapped the
-    whole chain -- a node `_quick_type` cannot type raises, and the record
-    keeps its previous answer rather than being cleared on a question the
-    compiler could not answer."""
-    # A local captured by a nested def is boxed: its first binding became
-    # `__mojo_box_new_i64(<init>)`, so look through the box to the value.
-    if (isinstance(value, gimple_ctypes.CallExpr)
-            and isinstance(value.func, gimple_ctypes.IdentExpr)
-            and _as_str(value.func.name) == '__mojo_box_new_i64' and len(value.args) == 1):
-        value = value.args[0]
-    if isinstance(value, gimple_ctypes.BoolLiteral):
-        return True
-    if gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
-        return True
-    # The quick-type test cannot see a bool VALUE whose declared type is a
-    # plain int word: a local rebound from int to a bool (`b = 5; b = True`)
-    # keeps its `int64_t` slot, so `_quick_type` on the name answers
-    # `int64_t` while the name IS in `_bool_valued` -- and a binding from
-    # that name (a match capture `case w:` over `b`) then printed `1` where
-    # `print(b)` said `True` (measured 2026-12-14). The shared predicate
-    # (`is_python_bool_expr`, the one every repr consumer consults) sees
-    # that evidence, a bool field or imported-global bool, and a
-    # `_Bool`-returning call; recording its answer keeps a copied name's
-    # formatting in agreement with the expression it was copied from.
-    return bool(gimple_exprtypes.is_python_bool_expr(gen, value))
-
-
-def _mirror_own_global_bool(gen, name, value, force_bool=False) -> None:
-    """Apply a store's bool verdict to `_own_global_bool` -- the record a
-    bare non-local read of an own-module global consults
-    (`exprtypes.is_python_bool_expr`). Called at the sites that WRITE the
-    module's globals field for the name, so the record a later read sees
-    always describes what the field holds: the seed pass
-    (`module_gen._gmp_seed_own_global_bools`) ran before any function body
-    was lowered, and a store that rebinds the global afterwards -- a
-    `global`-declared store, a toplevel store, or the AssignStmt global-
-    routing branch's read-then-write store (`g = g + 1` in a function whose
-    name is this module's global) -- has to clear (or set) the record the
-    same way `_record_bool_valued` clears `_bool_valued`, or
-    `def f(): global g; g = 7; print(g)` would still print False from the
-    seed's `g = False`.
-
-    The set is mutated through the `_as_set` view and keyed by the name's
-    TEXT for the same reasons as `_bool_valued` (see `_record_bool_valued`).
-    `force_bool` carries a positive verdict from the LOWERED value (a
-    `_Bool` result, which the AST-only `_bool_value_verdict` cannot see
-    before lowering), the same way `_record_bool_valued` takes it.
-    Best-effort by contract: a name this module never concluded a type for
-    is not an own global and is left alone."""
-    try:
-        key = _as_str(name)
-        _ogvt = getattr(gen, '_own_global_var_types', None) or {}
-        if key not in _ogvt:
-            return
-        _own_names = getattr(gen, '_own_global_bool', None)
-        if _own_names is None:
-            return
-        _own_view = _as_set(_own_names)
-        _is_bool = (_bool_value_verdict(gen, value) if not force_bool
-                    else True)
-        if _is_bool:
-            _own_view.add(key)
-        else:
-            _own_view.discard(key)
-    except Exception:
-        # Same best-effort posture as `_record_bool_valued`: a record this
-        # cannot decide simply keeps its previous answer.
-        pass
-
-
-def _record_bool_valued(gen, name: str, value, force_bool=False) -> None:
+def _record_bool_valued(gen, name: str, value) -> None:
     """Remember that `name` holds a bool, so `print` can format it as
     True/False.
 
@@ -638,6 +531,12 @@ def _record_bool_valued(gen, name: str, value, force_bool=False) -> None:
     consulted only by the print dispatch, so this adds no claim to the type
     lattice itself."""
     try:
+        # A local captured by a nested def is boxed: its first binding became
+        # `__mojo_box_new_i64(<init>)`, so look through the box to the value.
+        if (isinstance(value, gimple_ctypes.CallExpr)
+                and isinstance(value.func, gimple_ctypes.IdentExpr)
+                and _as_str(value.func.name) == '__mojo_box_new_i64' and len(value.args) == 1):
+            value = value.args[0]
         # Keyed by the name's TEXT through the same `_as_str` view the lookup
         # side (`is_python_bool_expr`, via `_name_set_has`) reads with: the
         # record side's target read and the lookup side's `IdentExpr.name`
@@ -650,30 +549,12 @@ def _record_bool_valued(gen, name: str, value, force_bool=False) -> None:
         # header -- the defect `_name_set_has` was written for).
         key = _as_str(name)
         bool_names = _as_set(gen._bool_valued)
-        # The verdict (BoolLiteral / quick-type / shared-predicate chain)
-        # lives in `_bool_value_verdict`, shared with the store-mirror site
-        # so the two records can never disagree about one value. A
-        # `force_bool` says the LOWERED value already proved it a `_Bool`
-        # result (e.g. `next()` over a bool iterator).
-        _is_bool = (_bool_value_verdict(gen, value) if not force_bool
-                    else True)
-        if _is_bool:
+        if isinstance(value, gimple_ctypes.BoolLiteral):
+            bool_names.add(key)
+        elif gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
             bool_names.add(key)
         else:
             bool_names.discard(key)
-        # Mirror the verdict into the own-module-global record when this
-        # bind ACTUALLY REBINDS a module global -- a toplevel bind, or a
-        # `global`-declared name inside a function. (The AssignStmt
-        # global-routing branch mirrors its own store at the write site --
-        # `_mirror_own_global_bool` there -- which also covers the
-        # read-then-write bare-name store.) A LOCAL bind
-        # of a global-shaped name (no `global` declaration) is not a
-        # rebind under Python scoping and is left alone -- the read side's
-        # `var_types` gate already refuses the record for it.
-        if (getattr(gen, '_in_toplevel_gen', False)
-                or gimple_exprtypes._name_set_has(
-                    getattr(gen, '_func_declared_globals', None), name)):
-            _mirror_own_global_bool(gen, name, value, force_bool)
     except Exception:
         # _quick_type is best-effort by contract; a node it cannot type
         # simply leaves the name unmarked (the old behaviour).
@@ -826,19 +707,13 @@ def _gen_stmt_VarDecl(gen, node):
         # A `var`-declared name bound to more than one scalar kind in this
         # function is the int64_t box, exactly as its plain-assignment twin
         # (`ginf.mixed_scalar_locals`): box the initializer by its kind.
-        # `_ann_absent`, not `type_ann is None`: on the compiled path an
-        # unannotated VarDecl's annotation slot reaches this lowering as
-        # the erased word 0, which `is None` reads as annotated -- every
-        # unannotated container/string local then declared `int64_t`
-        # where the reference declares `MojoList *`/`char *` from the
-        # initializer's own type (gate-ab-native class E).
-        _mixed_box = (_ann_absent(node.type_ann) and isinstance(node.name, str)
+        _mixed_box = (node.type_ann is None and isinstance(node.name, str)
                       and ',' not in node.name
                       and ginf.mixed_box_name(gen, node.name))
         if _mixed_box:
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, node.name)
         # Type inference: if no annotation, use the value's type instead of 'int'
-        if _ann_absent(node.type_ann):
+        if node.type_ann is None:
             ctype = vtype
             # An unannotated integer local is Int (64-bit), not the C
             # `int` an int32-range literal lowers to: the pre-pass
@@ -854,29 +729,6 @@ def _gen_stmt_VarDecl(gen, node):
             ctype = gen._resolve_type(node.type_ann)
             if isinstance(ctype, str) and ctype.startswith('MojoTuple_'):
                 gen._ensure_tuple_struct(node.type_ann)
-        # MOJO_DEBUG diagnostic (gate-ab-native class E): the chosen
-        # ctype vs the initializer's own vtype, with the annotation slot
-        # as read on THIS path -- the erased-absent shape the compiled
-        # binary hands this gate is what the note exists to record.
-        if os.environ.get('MOJO_DEBUG'):
-            gimple_ctypes._debug_note(
-                'VarDecl ctype',
-                f'name={node.name!r} type_ann={node.type_ann!r} '
-                f'vtype={vtype!r} ctype={ctype!r}')
-        # The plain-AssignStmt factory pin, at its VarDecl twin: a
-        # `var g = mk_str("<")` factory result lowers to the word, and
-        # declaring the slot `int64_t` routes `g(">")` through the fnptr
-        # arm whose return lookup answers a stale same-name global record
-        # (measured: `True` for the str result, identical to the assign
-        # shape). The evidence is the callee's return record, read by the
-        # one helper both sites share; the name-keyed carry below
-        # (`carry_callable_ret_from_call`) runs after this declaration and
-        # cannot choose the slot type.
-        if (not _gbanner and _ann_absent(node.type_ann)
-                and gimple_ctypes.TypeLattice.is_int_word(ctype)
-                and (v in gen._bound_method_ret_types
-                     or ginf.factory_bound_method_ret(gen, node.value))):
-            ctype = 'MojoBoundMethod *'
         if not _gbanner:
             ginf._bind_local_decl(gen, node.name, ctype)
         # Use the actual declared type (may differ if variable was already declared
@@ -924,8 +776,7 @@ def _gen_stmt_VarDecl(gen, node):
         _ann_et = _annotation_container_elem_type(gen, node.type_ann, actual_dst)
         _init_is_empty = (_ann_et is not None
                           and _is_empty_container_literal(node.value))
-        _record_bool_valued(gen, node.name, node.value,
-                            gimple_ctypes.TypeLattice.is_bool(vtype))
+        _record_bool_valued(gen, node.name, node.value)
         if ((gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype))
                 and v in gen._elem_types and not _init_is_empty):
             _elem_put(gen, node.name, gen._elem_types[v])
@@ -941,7 +792,7 @@ def _gen_stmt_VarDecl(gen, node):
                 if v in gen._dict_nested_val_types:
                     gen._dict_nested_val_types[node.name] = gen._dict_nested_val_types[v]
         # If value has element type tracking (e.g. split result), propagate to inferred var
-        if _ann_absent(node.type_ann) and v in gen._elem_types:
+        if node.type_ann is None and v in gen._elem_types:
             _elem_put(gen, node.name, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
@@ -952,20 +803,20 @@ def _gen_stmt_VarDecl(gen, node):
         # the local-variable spelling (only a bare
         # `struct.unpack(...)[1]` would see it). Mirrors _elem_types
         # exactly, including the `type_ann is None` guard.
-        if _ann_absent(node.type_ann) and v in gen._struct_slot_kinds:
+        if node.type_ann is None and v in gen._struct_slot_kinds:
             gen._struct_slot_kinds[node.name] = gen._struct_slot_kinds[v]
         # And the companion marker for the reads the per-slot kinds cannot
         # answer — iteration and a computed subscript — which need the
         # runtime's own record on the value. Same guard, same reason: it is
         # the local name the read is keyed on, not the unpack temp.
-        if _ann_absent(node.type_ann) and gen._word_has_slot_kinds(v):
+        if node.type_ann is None and gen._word_has_slot_kinds(v):
             gen._word_mark_slot_kinds(node.name)
         # Same propagation for a `struct.Struct(...)` handle's format string,
         # which is what lets `var s = struct.Struct('<if')` then
         # `s.unpack(buf)` recover the per-slot kinds. Same shape, same
         # `type_ann is None` guard, same reason: without it only the inline
         # `struct.Struct('<if').unpack(buf)` spelling would know its format.
-        if _ann_absent(node.type_ann) and v in gen._struct_formats:
+        if node.type_ann is None and v in gen._struct_formats:
             gen._struct_formats[node.name] = gen._struct_formats[v]
         # `var g = counter(3)` / `var task = create_task(f())` — the
         # `var`-keyword spelling of a declaration lowers through THIS
@@ -1433,14 +1284,20 @@ def _join_dict_store(gen, key: str, value_node, vtype: str):
         return 'mixedbox'
     if _kind is None:
         return None
-    # The join itself — including the `int64_t`-beside-a-struct-pointer rule
-    # (a recorded `int64_t` is the STORAGE default, not evidence, so a struct
-    # pointer replaces it; otherwise `players["ann"].win()` lost its class
-    # method, classes/15) — lives in `exprtypes.dict_store_kind_join`, because
-    # Phase 1.7's global store-hit join must reach the identical answer for a
-    # module-level dict. What stays here is the per-function ordering this
-    # path and only this path has: the `None`-seen bookkeeping.
-    _joined_vt = gimple_exprtypes.dict_store_kind_join(_prev_vt, _kind)
+    # A previous `int64_t` is the STORAGE default, not evidence of an integer
+    # value: an empty-literal default or an untyped first store records it, and
+    # joining it with a real struct pointer turned the dict into 'mixed', so
+    # `players["ann"].win()` could not resolve to the class method and went
+    # through the runtime's dynamic call — which cannot fill the method's
+    # defaulted arguments (classes/15). A struct pointer kind is strictly more
+    # informative than the default, so it replaces it.
+    if (gimple_ctypes.TypeLattice.is_int_word(_prev_vt) and _kind
+            and gimple_ctypes.TypeLattice.ends_in_star(_kind)
+            and not gimple_ctypes.TypeLattice.is_cstr(_kind)):
+        _prev_vt = None
+    _joined_vt = gimple_exprtypes.dict_kind_join(_prev_vt, _kind)
+    if gimple_ctypes.TypeLattice.is_bool(_joined_vt):
+        _joined_vt = 'int64_t'
     if _seen_key in gen._dict_none_seen and _joined_vt not in (None, 'none'):
         # A boxed `None` is one of the kinds this dict holds: only that
         # fact makes the None convention the box (see
@@ -1503,18 +1360,6 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_val_types[tname] = gen._dict_val_types[v]
             if v in gen._dict_nested_val_types:
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
-        # An EMPTY `{}` initialiser is a storage default, not evidence of an
-        # int64 value type. When Phase 1.7's store-hit join already recorded
-        # the global dict's value type (`_global_dict_val_types`, e.g. a
-        # function stores `d["x"] = 2.5`), seed the name from that instead:
-        # otherwise the module-level read after the function call saw the
-        # default int64 and took the boxed subscript accessor, casting the
-        # box word to double. Mirrors the list arm above.
-        if (_as_str(tname) in gen._global_dict_val_types
-                and value_node is not None
-                and _is_empty_container_literal(value_node)):
-            gen._dict_val_types[_as_str(tname)] = \
-                _as_str(gen._global_dict_val_types[_as_str(tname)])
         # ...and the KEY DOMAIN, for the same reason and by the same route: a
         # later `d.keys()` reads the global back into a fresh temp
         # (`_lower_IdentExpr` copies this entry onto it), and without it an
@@ -2231,7 +2076,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
     if (isinstance(node.target, gimple_ctypes.MemberExpr)
             and isinstance(node.target.obj, gimple_ctypes.IdentExpr)
             and getattr(node, 'value', None) is not None):
-        _sp_t = _var_spelling(gen, node.target.obj.name, '')
+        _sp_t = _elem_name(gen.var_types.get(node.target.obj.name, ''))
         if not gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
             _sp_t = gen.lower_expr(node.target.obj)[0]
         if gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
@@ -2267,14 +2112,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         return
     vtype, v = gen.lower_expr(node.value)
     if (isinstance(node.target, gimple_ctypes.IdentExpr)
-            and gimple_ctypes.TypeLattice.is_bool(vtype)):
-        # The lowered value is a `_Bool` (e.g. `next(it)` over a bool
-        # iterator or a comparison): tell the bool-value record, which the
-        # AST-only walk above cannot see through a call. The slot type may
-        # still be an int word (the arithmetic-safe representation), so the
-        # record is what keeps print/repr spelling it True/False.
-        _record_bool_valued(gen, node.target.name, node.value, True)
-    if (isinstance(node.target, gimple_ctypes.IdentExpr)
             and _as_str(node.target.name) in gen._str_accumulators):
         # Reassigning an owned string accumulator: free the value it replaces
         # (ginf.str_accumulator_store). The store below is unchanged.
@@ -2295,18 +2132,14 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # A None stored into a heap-boxed capture cell is the shared None box
         # (see boxed_capture_none_store), not the bare word 0.
         vtype, v = ginf.boxed_capture_none_store(gen, tname, node.value, vtype, v)
-        # Both per-name dict records propagate-or-clear at this binding: the
-        # slot-read mapping (later reads/prints of the name recover the
-        # slot's runtime kind) and the read-SOURCE pair (the None-identity /
-        # `==`-double / `not` / truthiness consumers re-read through the
-        # tagged twin) -- see the helper's docstring for the measured shapes
-        # it repairs -- `x = d[k]` then `if x:` / `not x` / `x == 0` /
-        # `x is None` all answered off the box's ADDRESS, because the boxed
-        # accessor answers a double/bool/None slot with a non-zero box and
-        # the records stayed on the subscript's temp. One implementation,
-        # shared with the `_assign_target` (tuple-unpack) binding site in
-        # `mojo/middle/stmts_shared.py`.
-        _note_dict_read_src(gen, tname, v)
+        # Propagate `d[k]` slot-read tracking to the assigned local name so
+        # later reads/prints of the name can recover the slot's runtime kind.
+        _dsr = getattr(gen, '_dict_slot_reads', None)
+        if _dsr is not None:
+            if v in _dsr:
+                _dsr[_as_str(tname)] = _dsr[v]
+            else:
+                _dsr.pop(_as_str(tname), None)
         # Track frozendict/dict fromkeys callable values
         try:
             if v in gen._frozendict_fromkeys_callables:
@@ -2465,7 +2298,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # bare-name write to an own global no local shadows), decided NOW,
         # before the keep-box arm below can declare a shadowing local and
         # change the answer.
-        _will_global_store = ginf.bare_write_targets_global(gen, _as_str(tname))
+        _will_global_store = (
+            _as_str(tname) in gen._global_var_types
+            and (gen._in_toplevel_gen
+                 or tname in gen._func_declared_globals
+                 or (tname not in gen.var_types
+                     and getattr(gen, '_global_to_module', {}).get(tname) in (
+                         None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
         # A box-holding global destination keeps the box: unwrapping a None
         # box with `mojo_box_word` below stores the bare word 0 in the
         # field, and every later read (now marked a box read by the seeded
@@ -2647,10 +2486,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         folded = gen._try_const_fold_str(node.value)
         if folded is not None:
             gen._const_str_locals[_pair_key(gen.current_func_name, tname)] = folded
-        # Write to module struct when `global x` was declared in this function,
-        # at module scope, or for a bare-name assignment whose RHS already
-        # read this module's global during this function's lowering (the
-        # BUG-2026-018 read-then-write parity shape `_passed = _passed + 1`).
+        # Write to module struct when `global x` was declared in this function.
         # Always target THIS module's own struct (self._current_module_ctx),
         # never `_global_to_module.get(tname)` — that map is a SHARED,
         # whole-tree, "first module to claim this bare name wins" map, so
@@ -2661,14 +2497,20 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # cross_contamination_via_imported_stmts.md's write-side addendum).
         # A `global tname` statement unambiguously means THIS function's
         # own enclosing module's global under real Python scoping.
+        # A bare-name write whose name is THIS module's own global and that
+        # no local/param shadows routes to the globals struct too — same
+        # interpreter-parity fix as _write_dest's (BUG-2026-018): the read
+        # half of `_passed + 1` already resolved to the module global while
+        # this write used to create a dead local, so check()/assert_* in
+        # test_framework.mojo silently lost every increment under --jit.
         # Ownership guard mirrors the IdentExpr read path exactly
         # (_global_to_module is None or ours), so this can never redirect a
         # genuine local into some OTHER inlined module's same-named global.
-        # A write-only binding of a global-shaped name stays a LOCAL: with no
-        # prior global read in this function, Python scoping and fire.py's
-        # interpreter both bind a fresh local and leave the module global
-        # untouched.
-        if ginf.bare_write_targets_global(gen, tname):
+        if (((tname in gen._func_declared_globals
+                or (tname not in gen.var_types
+                    and getattr(gen, '_global_to_module', {}).get(tname) in (
+                        None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
+                and tname in gen._global_var_types):
             safe_module = gimple_ctypes._c_field_name(gen._current_module_ctx or "root")
             field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(tname)}"
             # The struct field's REAL declared C type can differ from the
@@ -2687,16 +2529,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # and d["key"] on a global dict falls back to mojo_dict_get_int
             # instead of mojo_dict_get_str — see BUG-2026-043.
             _note_global_store_types(gen, tname, vtype, v, node.value)
-            # This store wrote the globals field: keep the own-module-global
-            # bool record (`_own_global_bool`) describing what the field now
-            # holds, so a later bare read of the name formats True/False off
-            # the value actually stored. Covers the `global`-declared store
-            # AND this branch's read-then-write bare-name store (the
-            # read-then-write arm of the gate above) — the write is the
-            # event, so the mirror belongs here rather than predicted at the
-            # `_record_bool_valued` call earlier in this method.
-            _mirror_own_global_bool(gen, tname, node.value,
-                                    gimple_ctypes.TypeLattice.is_bool(vtype))
             return
         # Genuine module-scope statement (we're generating THIS module's own
         # _toplevel()/_{module}_toplevel() body — see _in_toplevel_gen) whose
@@ -2740,12 +2572,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # half that this one had. The callable return-type tables are in
             # there too, for the reason the helper's own docstring gives.
             _note_global_store_types(gen, tname, vtype, v, node.value)
-            # Same field-write mirror as the branch above (idempotent with
-            # the toplevel gate in `_record_bool_valued`): this store wrote
-            # the globals field, so the own-global bool record must
-            # describe what it now holds.
-            _mirror_own_global_bool(gen, tname, node.value,
-                                    gimple_ctypes.TypeLattice.is_bool(vtype))
             return
         # Regular local variable assignment
         # Set True below when the RHS is a syntactically EMPTY container
@@ -2969,32 +2795,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             if _pin_to_ground_truth and gimple_ctypes.TypeLattice.is_int_word(ctype) \
                     and not gimple_ctypes.TypeLattice.is_int_word(vtype) and gimple_ctypes.TypeLattice.ends_with_star(vtype):
                 ctype = vtype
-            # A bound-method VALUE (a factory call result, `g =
-            # mk_str("<")`) whose lowered type is the word: the factory's
-            # declared return is the word (its own return-type inference
-            # cannot name the closure), so the pin above cannot see the
-            # pointer — but the value's bound-method record can.
-            # Declaring the local `int64_t` routed its later call through
-            # the plain-fnptr arm, whose return-type lookup found the
-            # stale same-name record from an unrelated toplevel binding
-            # (`g = lambda x: x > 1` at module scope, `_Bool`) and printed
-            # `True` for the str result (a20n467 regression via
-            # 0e1e956f7's write-only-local routing, which stopped the
-            # store from overwriting the global record that used to
-            # mask this). The value's own record is ground truth: pin
-            # the slot to `MojoBoundMethod *` so the call dispatches as
-            # the bound call it is. The temp itself is NOT in
-            # `_bound_method_ret_types` on the merged tree (measured: the
-            # table is empty at this site; only the callee's return record
-            # in `_return_bound_method_ret_types` knows) -- the carry below
-            # (`carry_callable_ret_from_call`) reads that record onto the
-            # NAME after this declaration, which is too late to choose the
-            # slot type, so this pin reads it here too
-            # (`factory_bound_method_ret`, the one helper both sites share).
-            if _pin_to_ground_truth and gimple_ctypes.TypeLattice.is_int_word(ctype) \
-                    and (v in gen._bound_method_ret_types
-                         or ginf.factory_bound_method_ret(gen, node.value)):
-                ctype = 'MojoBoundMethod *'
             # `s: Set[Int] = {}` — an ANNOTATED assignment declares a
             # container kind, and an empty `{}` is a dict DISPLAY: evidence
             # for the dict and nothing else. Without this the annotation is
@@ -3199,7 +2999,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # per-slot record instead (see the `_maybe_kinds_vals` check in
         # `_lower_Subscript`'s list branch and in `_gen_for_list`).
         #
-        # Same absent-annotation guard as the VarDecl path: an ANNOTATED
+        # Same `type_ann is None` guard as the VarDecl path: an ANNOTATED
         # local is declared as some other container on purpose, so the
         # initializer's own side tables describe a value it is not.
         if getattr(node, 'type_ann', None) is None:
@@ -4380,16 +4180,6 @@ def _gen_stmt_AugAssignStmt(gen, node):
             dst = 'int64_t'
         gen._track_pointer_actual_type(tname, dst, v, vtype)
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
-        # The augmented store REBINDS the target to the operator's result --
-        # a value that is never a copy of a recorded `d[k]` read -- so both
-        # per-name dict records must not survive it: an un-cleared record
-        # made every consumer plus the repr answer off the OLD entry (the
-        # measured `z = d["f"]; z += 1; print(z)` printing False for the
-        # `mojo_add_words` result 1 that is correctly on the word). The
-        # in-place arms above (`lst += other`, `s |= other`, a struct
-        # `__iOP__`) return before this store and rebind nothing, so their
-        # name keeps its value and any record with it.
-        _note_dict_read_src(gen, tname, v)
         # BUG-2026-035 residual D: the aug store hook. The fake BinaryOp's
         # result `v` was just lowered — if THIS operation went native (both
         # operands fw-evidenced), `v` is an fw temp and the target keeps its
@@ -5306,13 +5096,7 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
                 or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
-            # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
-            # `dict[str, str]` of SPELLINGS. Storing the `Type` object itself
-            # put a non-str into a str-valued table, which the self-hosted
-            # binary read back as a box, so every call site recorded a
-            # garbage element type for the call result and `print(f(0))`
-            # took the generic `_mojo_repr_list` (containers/01).
-            gen._return_elem_types[gen.current_func_name] = _elem_name(gen._elem_types[v])
+            gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]
             # A list of CONTAINERS (a list of tuples, `[(k, v) for ...]`, or a
             # generator expression materialised as one) also has its inner
             # element type recorded on the returned value. Carry it with the
@@ -5578,44 +5362,6 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._cast_into(zero, 'int64_t', '0')
         gen._binop_into(b, n, '!=', zero)
         return b
-    # A dict entry read (`if d[k]:`, or `if x:` over an `x = d[k]` binding):
-    # the read's word IS the value — the boxed subscript accessor answers a
-    # kind-1/3/4 slot (double, bool, None) with its own box and an int/str
-    # slot with its bare word — so truthiness asks `mojo_truthy_word` of THAT
-    # word, which dispatches by kind (a box recurses into its payload, a
-    # char* by emptiness, a container by length, any other word by nonzero).
-    # This used to RE-READ the entry through the tagged twin: the re-read
-    # answers the entry's CURRENT value, so a mutation between the read and
-    # the test changed the answer — measured 2026-12-14 (reference-compiled
-    # vs CPython): `x = d["f"]; d["f"] = True; if x:` printed truthy for the
-    # stored False, and the `not` arm (which delegates here) answered false
-    # too. The re-read was left from the layout where the subscript handed
-    # back the raw slot; the word carries the kind itself (the same principle
-    # as `_box_escaping_dict_slot_read`'s fix). The record is still the gate:
-    # it says this word came from a `d[k]` read whose kind is a runtime fact.
-    #
-    # The record arm sits BEFORE the char*/pointer arms, and answers for
-    # every non-floating static type: the forced handler binding
-    # (`except ... as e:` binds `e` as `char *` for the handler's extent —
-    # `_emit_except_handler`) keeps that `char *` static type after the body
-    # rebinds `e = d["f"]`, so the word in the slot is a box pointer cast to
-    # `char *`; the old placement (word-ctypes only, after the cstr arm)
-    # truth-tested it as a C string (`mojo_truthy_cstr`), reading the box's
-    # non-empty header bytes as truthy for a stored False. The record is keyed
-    # by the presented word (`_dict_record_keys`) and says the word is a
-    # kind-carrying read, whichever static type the slot carries. A double /
-    # float slot is excluded: the assignment already converted the read to
-    # the numeric value (not the kind-carrying word), so its own `!= 0.0`
-    # arm is the correct test.
-    _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
-    if (_dsrc is not None
-            and not (gimple_ctypes.TypeLattice.is_double(ctype)
-                     or gimple_ctypes.TypeLattice.is_c_float(ctype))):
-        _dw = val if gimple_ctypes.TypeLattice.is_word(ctype) else gen._cast('int64_t', val)
-        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', _dw)])
-        _dtb = gen._new_temp('_Bool')
-        gen._binop_into(_dtb, _dtn, '!=', '0')
-        return _dtb
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         n = gen._call_expr('int', 'mojo_truthy_cstr', [('char *', val)])
         b = gen._new_temp('_Bool')
@@ -5647,7 +5393,16 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._cast_into(zero, 'int64_t', '0')
         gen._binop_into(b, ip, '!=', zero)
         return b
-    # (The dict-read-source record arm is above the cstr/pointer arms.)
+    # A dict entry read (`if d[k]:`): the untagged read hands a str or a mixed value back as
+    # its bare pointer or word, so truthiness asks the tagged twin (the same entry, every kind
+    # boxed) with mojo_truthy_word. The twin is re-read at once, so the dict is unchanged.
+    _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
+    if _dsrc is not None and gimple_ctypes.TypeLattice.is_word(ctype):
+        _dtw = ggc._tagged_dict_reread(gen, _dsrc)
+        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', _dtw)])
+        _dtb = gen._new_temp('_Bool')
+        gen._binop_into(_dtb, _dtn, '!=', '0')
+        return _dtb
     if gimple_ctypes.TypeLattice.is_word(ctype) and (
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
             or val in gen._cur_untyped_params
@@ -6682,6 +6437,7 @@ def _extract_match_args_from_structdef(gen, sd, n_given, cname):
 
 def _resolve_class_match_args(gen, func, args, line):
     """Return list of attribute names to bind for positional class subpatterns."""
+    from formal import diagnostics as formal_model
     n = len(args)
     cname = _pattern_class_struct_name(gen, func)
     sd = _structdef_for_name(gen, cname) if cname else None
@@ -6701,6 +6457,7 @@ def _resolve_class_match_args(gen, func, args, line):
 
 
 def _mapping_pattern_refuse(gen, top_pattern, match_case):
+    from formal import diagnostics as formal_model
     raise formal_model.CodegenError(formal_model.match_pattern_refusal(
         "mapping pattern", formal_model.spelled(top_pattern),
         getattr(gen, 'function_name', '<module>'),
@@ -6726,6 +6483,7 @@ def _mapping_pattern_bind(gen, bindings, seen, name, ctype, cval,
     if name == '_':
         return
     if name in seen:
+        from formal import diagnostics as formal_model
         raise formal_model.CodegenError(
             f"multiple assignments to name '{name}' in pattern")
     seen.add(_as_str(name))
@@ -6811,163 +6569,6 @@ def _match_mapping_dict(gen, subj_ref, subj_type, pattern, fail_bb,
                              bindings, seen, top_pattern, match_case)
 
 
-def _match_capture_decl_type(gen, name, src_type):
-    """The C type a match capture's FIRST declaration takes.
-
-    The capture's own lowered type (`src_type`) alone truncates a later
-    rebind to a wider or different kind -- the capture is final at its
-    declaration (`match 7: case v: v = 3000000000` declared `int v`).
-    A plain local instead declares the function-wide joined type from
-    `_infer_local_var_types` (which now joins the capture binding and
-    the arm bodies' rebinds the same way), so the capture declares that
-    hint when there is one. A name bound to more than one kind has no
-    single C type at all: it declares the `int64_t` box, and its capture
-    store is boxed by kind (`_match_capture_store`), exactly like a
-    plain mixed local's stores."""
-    if ginf.mixed_box_name(gen, name):
-        return 'int64_t'
-    _inferred = getattr(gen, '_inferred_var_types', None) or {}
-    _hint = (_inferred.get(gen.current_func_name, {}) or {}).get(name)
-    if _hint:
-        return _as_str(_hint)
-    return src_type
-
-
-def _match_capture_store(gen, name, value_node, src_type, src_v):
-    """`(src_type, src_v)` ready to store into capture `name`: boxed by
-    kind when the name is a box-holding (mixed-kind) local, unchanged
-    otherwise. Mirrors the assignment arm's `box_mixed_store` call."""
-    if ginf.mixed_box_name(gen, name):
-        _bv, _bt = ginf.box_mixed_store(gen, value_node, src_type, src_v, name)
-        return _bt, _bv
-    return src_type, src_v
-
-
-def _match_bound_names(gen):
-    """The names a bare pattern name reads as a VALUE rather than a
-    capture: locals declared so far, globals, parameters, and the
-    builtin type spellings. One implementation, shared by the comptime
-    fast path's capture test (`_match_stmt_const_arm`) and the runtime
-    lowering's classifier bound set in `_gen_stmt_MatchStmt`."""
-    _bound = set(getattr(gen, 'var_types', set()) or ())
-    _bound |= set(getattr(gen, '_global_var_types', {}).keys())
-    _bound |= set(getattr(gen, '_own_global_var_types', {}).keys())
-    _bound |= set(getattr(gen, 'func_param_names', []) or ())
-    _bound |= {'Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64',
-               'Float16', 'Float32', 'Float64', 'Bool', 'String', 'NoneType', 'type'}
-    return _bound
-
-
-def _match_stmt_const_arm(gen, node):
-    """Decide a `match` at compile time, or decline to.
-
-    The comptime fast path's whole job is to emit the ONE body the
-    runtime lowering would emit for a constant subject (the
-    `comptime __match dtype:` shape), so its contract is a proof, not
-    a heuristic: return the matched case node only when the arm is
-    proven (every earlier case proven non-matching, this case's
-    pattern proven matching with no binding to make, its guard proven
-    true or absent); return None only when every case is proven
-    non-matching; anything else -- a capture (which binds, and the
-    fast path binds nothing), a class pattern, a pattern or guard the
-    folder cannot decide, a dotted pattern over a non-dtype subject --
-    returns False and the caller falls through to the runtime
-    lowering, which is the one implementation of those shapes.
-
-    Two pieces of evidence are deliberately NOT trusted:
-
-    - `_comptime_propagated` names. `_comptime_vals` mixes true
-      comptime bindings with the post-store cache of RUNTIME locals
-      (`n = 7` records n=7; a later non-constant rebind never deletes
-      the record), so a propagated name is neither a compile-time
-      subject nor compile-time pattern evidence -- the same
-      conservative decline `_eval_const_int_fold` makes (BUG-2026-035).
-      The subject and every pattern/guard fold against the bindings
-      MINUS those names.
-    - A case body's own guess. The pre-fix fast path skipped whatever
-      it could not classify and its no-match fallback emitted the
-      first wildcard arm, which is how `case v:` in front of `case _:`
-      printed the wildcard arm for every constant subject spelling and
-      an undecidable guard printed the wildcard arm for both guard
-      values (measured 2026-12-13; pin
-      `test_match_comptime_fastpath.py`).
-
-    Value patterns are decided by the folder's own `subject ==
-    pattern` fold over the subject SPELLING, not by comparing two
-    folded constants: that fold is the arm that compares DType
-    spellings by name, so `DType.float32` against `.float16` folds
-    False where the raw markers `('DType', 'float32')` and `('.',
-    'float16')` would merely differ and the pre-fix permissive
-    first-dotted-wins matched the wrong case.
-    """
-    try:
-        import mojo.middle.comptime as _comptime_mod
-        _all_bindings = getattr(gen, '_comptime_vals', {}) or {}
-        _propagated = getattr(gen, '_comptime_propagated', None) or ()
-        _bindings = {}
-        for _k in _all_bindings:
-            if _k in _propagated or _as_str(_k) in _propagated:
-                continue
-            _bindings[_k] = _all_bindings[_k]
-        _subj_const = _comptime_mod.eval_const(node.subject, _bindings)
-        if _subj_const is None:
-            return False
-        _bound = _match_bound_names(gen)
-        _subj_is_dtype = _comptime_mod._is_dtype_value(_subj_const) or (
-            isinstance(_subj_const, tuple) and len(_subj_const) == 2
-            and _subj_const[0] == '.')
-        for _mc in getattr(node, 'cases', []) or []:
-            _patterns = _flatten_or_patterns(getattr(_mc, 'patterns', []) or [])
-            _matched = False
-            for _pat in _patterns:
-                if isinstance(_pat, gimple_ctypes.IdentExpr):
-                    if _pat.name == '_':
-                        _matched = True
-                        break
-                    if _pat.name not in _bound:
-                        # Capture: irrefutable, and it BINDS the subject.
-                        # The fast path emits a body and binds nothing,
-                        # so this arm is the runtime lowering's.
-                        return False
-                elif isinstance(_pat, gimple_ctypes.DottedLiteral):
-                    if not _subj_is_dtype:
-                        # `.NAME` over a non-dtype const subject: the
-                        # runtime lowering resolves it against the
-                        # subject's struct type or refuses it by name.
-                        # Guessing here would silence that refusal.
-                        return False
-                elif isinstance(_pat, gimple_ctypes.CallExpr) or isinstance(_pat, gimple_ctypes.DictExpr):
-                    # Class patterns bind captures / test isinstance;
-                    # mapping patterns are refused by name. Both belong
-                    # to the runtime lowering (or its refusal).
-                    return False
-                elif isinstance(_pat, gimple_ctypes.BinaryOp) and _pat.op in ('as', '|'):
-                    return False
-                _fold = _comptime_mod.eval_const(
-                    gimple_ctypes.BinaryOp(op='==', left=node.subject, right=_pat),
-                    _bindings)
-                if _fold is None:
-                    return False
-                if _fold:
-                    _matched = True
-                    break
-            if not _matched:
-                continue
-            if getattr(_mc, 'guard', None) is not None:
-                _g = _comptime_mod.eval_const_bool_state(
-                    getattr(_mc, 'guard'), _bindings)
-                if _g == 0:
-                    # CONST_FALSE: this arm cannot run; next case.
-                    continue
-                if _g != 1:
-                    # CONST_UNKNOWN: the runtime guard decides.
-                    return False
-            return _mc
-        return None
-    except Exception:
-        return False
-
-
 def _gen_stmt_MatchStmt(gen, node):
     """`match subject: case p1: ... case p2, p3: ... case _: ...`
 
@@ -6982,38 +6583,79 @@ def _gen_stmt_MatchStmt(gen, node):
     references that temp via a synthetic IdentExpr rather than re-lowering
     `node.subject`, since re-lowering would re-evaluate it (with side
     effects) once per pattern."""
-    # Try to resolve as comptime match first (e.g. comptime match dtype:).
-    # `_match_stmt_const_arm` returns the one proven arm (emit its body
-    # only), None when no arm can match (emit nothing), or False to
-    # decline to the runtime lowering below -- the one implementation of
-    # captures, class patterns, guards and every undecidable shape.
-    _const_arm = _match_stmt_const_arm(gen, node)
-    if _const_arm is not False:
-        if _const_arm is not None:
-            _bscope = ginf._open_block_scope(gen)
-            for _s in getattr(_const_arm, 'body', []) or []:
-                gen.gen_stmt(_s)
-            ginf._close_block_scope(gen, _bscope)
-        return
+    # Try to resolve as comptime match first (e.g. comptime match dtype:)
+    try:
+        import mojo.middle.comptime as _comptime_mod
+        _bindings = getattr(gen, '_comptime_vals', {}) or {}
+        _subj_const = _comptime_mod.eval_const(node.subject, _bindings)
+        if _subj_const is not None:
+            # Try to find matching case
+            for _ci, _mc in enumerate(getattr(node, 'cases', []) or []):
+                _patterns = getattr(_mc, 'patterns', []) or []
+                _patterns_flat = _flatten_or_patterns(_patterns)
+                _matched = False
+                for _pat in _patterns_flat:
+                    # wildcard
+                    if isinstance(_pat, gimple_ctypes.IdentExpr) and _pat.name == '_':
+                        _matched = True
+                        break
+                    # try to evaluate pattern
+                    _pat_const = _comptime_mod.eval_const(_pat, _bindings)
+                    if _pat_const is not None and _pat_const == _subj_const:
+                        _matched = True
+                        break
+                    # DottedLiteral like .float16
+                    if isinstance(_pat, gimple_ctypes.DottedLiteral):
+                        _matched = True  # be permissive for now
+                        break
+                    # MemberExpr
+                    if isinstance(_pat, gimple_ctypes.MemberExpr):
+                        _matched = True  # be permissive for DType.float16 style
+                        break
+                if _matched:
+                    # Check guard if present
+                    if getattr(_mc, 'guard', None) is not None:
+                        _g = _comptime_mod.eval_const_bool_state(getattr(_mc, 'guard'), _bindings)
+                        if _g == 0:
+                            continue  # guard failed
+                        if _g == -1:
+                            break  # can't resolve, fall through to runtime
+                    # Emit only this case
+                    _bscope = ginf._open_block_scope(gen)
+                    for _s in getattr(_mc, 'body', []) or []:
+                        gen.gen_stmt(_s)
+                    ginf._close_block_scope(gen, _bscope)
+                    return
+            # No match found but we had a const subject - try to find wildcard
+            for _ci, _mc in enumerate(getattr(node, 'cases', []) or []):
+                _patterns = getattr(_mc, 'patterns', []) or []
+                _patterns_flat = _flatten_or_patterns(_patterns)
+                for _pat in _patterns_flat:
+                    if isinstance(_pat, gimple_ctypes.IdentExpr) and _pat.name == '_':
+                        if getattr(_mc, 'guard', None) is not None:
+                            _g = _comptime_mod.eval_const_bool_state(getattr(_mc, 'guard'), _bindings)
+                            if _g == 0:
+                                continue
+                            if _g == -1:
+                                break
+                        _bscope = ginf._open_block_scope(gen)
+                        for _s in getattr(_mc, 'body', []) or []:
+                            gen.gen_stmt(_s)
+                        ginf._close_block_scope(gen, _bscope)
+                        return
+                else:
+                    continue
+                break
+    except Exception:
+        pass
 
     # The pattern classifier and its refusal sentences come from
-    # `formal.diagnostics` (the module-level `formal_model` import at the
-    # top of this file), NOT `formal.model`: importing the 50,000-line
-    # model here put all of it in the self-host closure.
+    # `formal.diagnostics`, NOT `formal.model`: importing the 50,000-line
+    # model here put all of it in the self-host closure. Imported here, not at
+    # the top, to avoid circular imports.
+    from formal import diagnostics as formal_model
 
     subj_type, subj_v = gen.lower_expr(node.subject)
-    if subj_v not in gen.var_types:
-        # `lower_expr` hands back literal TEXT for a literal subject
-        # (`7`, `1.5`, ...), and the synthetic IdentExpr below would
-        # re-read that text as an undeclared variable -- `(int64_t)0
-        # /* ct param or undeclared: 7 */`, so `match 7: case 7 if x > 0:`
-        # compared 0 == 7 and took the wildcard arm (measured 2026-12-13;
-        # the comptime fast path used to mask it by guessing that arm).
-        # Materialize the subject into a temp, once, as any other
-        # multiply-read operand is. A declared temp/local subject keeps
-        # its name: the dict read-source record the bare-capture arm
-        # propagates is keyed by that word.
-        subj_v = gen._new_val(subj_type, subj_v)
     subj_ref = gimple_ctypes.IdentExpr(name=subj_v)
 
     bb_merge = gen._new_bb()
@@ -7062,7 +6704,12 @@ def _gen_stmt_MatchStmt(gen, node):
                         getattr(pattern, 'line', 0) or getattr(match_case, 'line', 0) or 0))
                 pattern = _resolved
             # Ask the formal model whether this pattern is allowed here.
-            _bound = _match_bound_names(gen)
+            _bound = set(getattr(gen, 'var_types', set()) or ())
+            _bound |= set(getattr(gen, '_global_var_types', {}).keys())
+            _bound |= set(getattr(gen, '_own_global_var_types', {}).keys())
+            _bound |= set(getattr(gen, 'func_param_names', []) or ())
+            _bound |= {'Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64',
+                      'Float16', 'Float32', 'Float64', 'Bool', 'String', 'NoneType', 'type'}
             kind = formal_model.match_pattern_kind(pattern, _bound)
             if kind == "class pattern (type test)":
                 # `case C():` or positional-capture-only `case C(x):` — isinstance
@@ -7088,34 +6735,10 @@ def _gen_stmt_MatchStmt(gen, node):
                         cname = getattr(subpat, 'name', None)
                         attr_name = _ma_names[_ma_i]
                         if cname is not None and cname != '_':
-                            _attr_node = gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name)
-                            at, av = gen.lower_expr(_attr_node)
+                            at, av = gen.lower_expr(gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name))
                             if cname not in gen.var_types:
-                                gen._declare_var(_as_str(cname),
-                                                 _match_capture_decl_type(gen, cname, at))
-                            _cat, _cav = _match_capture_store(gen, cname, _attr_node, at, av)
-                            gen._safe_coerce_emit(_cat, _elem_name(gen.var_types.get(cname, _cat)), _cav,
-                                                  gen._cname(cname))
-                            # A positional capture REBINDS the name to a
-                            # lowered value that is never a copy of a
-                            # recorded `d[k]` read, so both per-name dict
-                            # records must not survive it -- the same
-                            # propagate-or-clear rule the assignment, with
-                            # leaf, for-target and walrus binds take.
-                            # Un-cleared, every consumer plus the repr
-                            # answered off the OLD entry (measured
-                            # 2026-12-13, reference-compiled vs CPython:
-                            # `x = d["f"]; match o: case C(x): if x:` printed
-                            # falsy and `print(x)` printed False for the
-                            # captured 7; `n = d["n"]` re-read the entry for
-                            # `x is None`). The store goes through the
-                            # C-keyword rename and the record is keyed by
-                            # the name, which is what the consumers present.
-                            _note_dict_read_src(gen, cname, av)
-                            # The bool-evidence record, as at the bare
-                            # capture below: a bool field captured into an
-                            # int-typed local must still print `True`.
-                            _record_bool_valued(gen, cname, _attr_node)
+                                gen._declare_var(cname, at)
+                            gen._safe_coerce_emit(at, _elem_name(gen.var_types.get(cname, at)), av, cname)
                     gen._goto(f"{arm_bb}")
                     cv = None
             elif kind == "mapping pattern":
@@ -7134,8 +6757,7 @@ def _gen_stmt_MatchStmt(gen, node):
                                     match_case)
                 for _cname, _cat, _cav in _mbindings:
                     if _cname not in gen.var_types:
-                        gen._declare_var(_cname,
-                                         _match_capture_decl_type(gen, _cname, _cat))
+                        gen._declare_var(_cname, _cat)
                     gen._safe_coerce_emit(
                         _cat, _elem_name(gen.var_types.get(_cname, _cat)),
                         _cav, _cname)
@@ -7154,39 +6776,8 @@ def _gen_stmt_MatchStmt(gen, node):
             elif kind == "capture":
                 # Unbound bare name: assign subject to it, then this arm always
                 # runs (the pattern list stops here). The formal emitter's
-                # _lower_one_case has already bound this name in its local set,
-                # but this path declares the C local itself: without the
-                # declaration the store below emitted `y = _t;` for a name the
-                # function never declares, so `match o: case y:` failed to
-                # gimplify ("'y' undeclared", measured 2026-12-13). The store
-                # goes through the C-keyword rename, and the capture is a
-                # name binding like any other: it takes the same
-                # propagate-or-clear rule as the assignment/walrus stores, so
-                # `match d["f"]: case y: if y:` re-reads the entry the
-                # subject's recorded read describes instead of testing the
-                # box's address.
-                if pattern.name not in gen.var_types:
-                    gen._declare_var(pattern.name,
-                                     _match_capture_decl_type(gen, pattern.name, subj_type))
-                _cst, _csv = _match_capture_store(gen, pattern.name, node.subject,
-                                                  subj_type, subj_v)
-                gen._safe_coerce_emit(
-                    _cst, _elem_name(gen.var_types.get(pattern.name, _cst)),
-                    _csv, gen._cname(pattern.name))
-                _note_dict_read_src(gen, pattern.name, subj_v)
-                # The bool-evidence record every other name binding takes
-                # (the assignment/VarDecl/augassign stores all call
-                # `_record_bool_valued`): a bool-valued subject whose
-                # lowering type is a plain int word -- a `True`/`False`
-                # literal, a `bool(x)` call, a local rebound from int to a
-                # bool -- captures into an int local, and without the mark
-                # the repr consumers format that `1`/`0` as an int where
-                # `print` of the subject itself says `True`/`False`
-                # (measured 2026-12-14). The declaration keeps the lowered
-                # (wide) type, so a later rebind of the capture widens and
-                # clears the mark by the assignment rule, exactly as a
-                # plain bool local's does.
-                _record_bool_valued(gen, pattern.name, node.subject)
+                # _lower_one_case has already bound this name in its local set.
+                gen._copy(f"{pattern.name}", subj_v)
                 gen._goto(f"{arm_bb}")
                 break
             else:
@@ -7289,11 +6880,16 @@ def _gen_stmt_MultiAssignStmt(gen, node):
             # module's own struct directly (self._current_module_ctx),
             # not `_global_to_module.get(tname)` — see
             # _gen_stmt_AssignStmt's identical branch for why.
-            if ginf.bare_write_targets_global(gen, tname):
-                # Same routing as _gen_stmt_AssignStmt's branch above: a
-                # declared/toplevel store or the BUG-2026-018 read-then-write
-                # parity shape lands on this module's globals struct; a
-                # write-only bare-name binding stays a local.
+            if (((tname in gen._func_declared_globals
+                    or (tname not in gen.var_types
+                        and getattr(gen, '_global_to_module', {}).get(tname) in (
+                            None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
+                    and tname in gen._global_var_types):
+                # Same BUG-2026-018 interpreter-parity extension as
+                # _gen_stmt_AssignStmt's branch above (un-shadowed bare-name
+                # writes to this module's own globals land on the globals
+                # struct, matching both the IdentExpr read path and the
+                # interpreter's dynamic scope chain).
                 safe_module = gimple_ctypes._c_field_name(gen._current_module_ctx or "root")
                 field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(tname)}"
                 gtype = gen._global_dst_ctype(tname)
@@ -7549,19 +7145,6 @@ def _gen_stmt_ForStmt(gen, node):
     # lands on the same target both times.
     if isinstance(node.target, str) and not for_target_is_tuple(node.target):
         node.target = for_target_single_name(node.target)
-    # The loop REBINDS every target name to iteration elements -- values that
-    # are never copies of a recorded `d[k]` read -- so a record the name
-    # carried from an earlier binding cannot survive the loop: the consumers
-    # would re-read the old entry for a name that has moved off (measured
-    # 2026-12-12: `x = d["f"]; for x in [1, 2]: pass; if x:` printed the
-    # re-read entry where CPython prints the element's answer, and
-    # `print(x)` printed the entry instead of the element). This is the one
-    # point before any path binds, so every for path (range / enumerate /
-    # zip / zip_longest / generic / unrolled / regex) is covered, and any
-    # record a path itself makes for element reads -- made after this --
-    # stands. A starred leaf binds its name without the star.
-    for _drt in for_target_names(node.target):
-        _note_dict_rebind(gen, _drt[1:].strip() if _drt.startswith('*') else _drt)
     # `for i in reversed(range(...))` — rewrite to an equivalent descending
     # `range(...)` ForStmt and take the fast integer-loop path, instead of
     # `_lower_builtin_reversed` (which only materializes list/str/bytes and
@@ -8096,7 +7679,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # never actually invoking the captured function at all. See
         # _lower_call's own identical guard a few hundred lines up for
         # the same fix already proven correct there.
-        _var_ctype = _var_spelling(gen, raw_name, '')
+        _var_ctype = _elem_name(gen.var_types.get(raw_name, ''))
         # Statement-level twin of _lower_named_call's builtin-container
         # bound-method guard (`append = l.append; append(x)` with the
         # value discarded) — must precede the fnptr guard below for the
@@ -8212,20 +7795,6 @@ def _gen_stmt_ExprStmt(gen, node):
         # all, so without this its prototype was never recorded and the
         # call stayed an implicit declaration.
         ggc._ensure_libc_self_extern(gen, raw_name)
-        # A `**` spread in statement position binds by parameter NAME through
-        # the value-consuming path's binder (`_lower_named_call` routes it
-        # to `_try_lower_call_with_dict_spreads` before lowering anything);
-        # this generic path has no spread dict, so it passed the mapping as
-        # a positional argument or dropped it (`f(1, **{"a": 2})` ran with
-        # a=1 where CPython raises the multiple-values TypeError, and a
-        # clean `f(**{"a": 1})` never bound `a` from the dict). Every
-        # special-cased callee above (async, closures, builtins, fnptrs)
-        # has already returned, so the remaining names are exactly the
-        # plain named calls `_lower_call` owns; discard its result.
-        if ggc._call_has_double_star_spread(node.value):
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
-            return
         # The same argument lowering the value-consuming call path uses
         # (`_lower_named_call` -> `lower_call_args`): a tuple-recorded or
         # literal `*spread` expands to per-slot pairs here too. This used to
@@ -8358,18 +7927,8 @@ def _gen_stmt_ExprStmt(gen, node):
             # trailing-run offset (`param_defaults` only holds entries for
             # params THAT HAVE one, starting at the first defaulted
             # position).
-            # The recorded defaults through `_pdefs_for`'s typed-local
-            # presence tests, exactly as `_lnc_pad_args` reads them: an
-            # untyped `.get(a) or .get(b) or []` chain stops at a miss,
-            # whose None box is truthy in the compiled compiler (see
-            # `_pdefs_for`'s own docstring). Measured in the self-hosted
-            # binary: this twin's omitted-default slots padded with the
-            # next slot's default (subscript build) or with 0 (unpacking
-            # build), while the value twin — `_pdefs_for` source, plain
-            # unpacked keys, `_as_str` lookup — pads its own defaults
-            # correctly (`identical` on a value-position omitted-default
-            # probe against the same binary). Mirror those forms here.
-            _dflts = ggc._pdefs_for(gen, fname, raw_name)
+            _dflts = (gen._func_param_defaults.get(fname)
+                      or gen._func_param_defaults.get(raw_name) or [])
             _n_req = len(expected_params) - len(_dflts)
             kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
             # By parameter NAME when the callee's names line up with its C
@@ -8387,24 +7946,13 @@ def _gen_stmt_ExprStmt(gen, node):
                 _star_s = gen._func_vararg_slot.get(fname, -1)
                 if _star_s < 0:
                     _star_s = gen._func_vararg_slot.get(raw_name, -1)
-            # UNPACK each pair (`for _dpn_s, _dpv_s in _dflts`), never
-            # subscript it (`_dp[0]` / `_dp[1]`), and key by the plain
-            # unpacked name — the value twin `_lnc_pad_args`'s exact build
-            # (`{pn: _dv for pn, _dv in _dflts}`, lookup `_as_str(...)`
-            # below). The recorded pairs are built by
-            # `param_default_pairs`' explicit loop-append; reading those
-            # loop-built pairs back by subscript is measured-misaligning
-            # in the self-hosted binary (an omitted `b` padded with `c`'s
-            # default, funcs/41 `_t8`/`_t14` and funcs/43 likewise), and
-            # routing the unpacking build's key/lookup through the
-            # cross-module `ggc._ggc_as_str` view missed outright
-            # (omitted slots padded 0) against the same binary — while
-            # the value twin's plain-key/`_as_str` forms pad correctly
-            # there. A miniature of this loop (loop-built pairs +
-            # subscript comprehension + runtime-string slot lookup) is
-            # likewise WRONG/CRASH under the reference compiler while
-            # the unpacking form is OK.
-            _dflt_by_pos_s = {_dpn_s: _dpv_s for _dpn_s, _dpv_s in _dflts}
+            # One `str` view for both ends: the imported `_as_str`
+            # quick-types an erased-word in the self-hosted binary, and the
+            # key (from the recorded defaults) and the lookup (from
+            # `_callee_slot_layout`'s names) are different string objects,
+            # so a pointer-stringified key would miss. Same view as the
+            # kwarg LOOKUP above (`ggc._ggc_as_str`).
+            _dflt_by_pos_s = {ggc._ggc_as_str(_dp[0]): _dp[1] for _dp in _dflts}
             _pos = len(arg_pairs)
             while _pos < len(expected_params):
                 # A `'...'` packing sentinel is not a fillable parameter —
@@ -8446,11 +7994,7 @@ def _gen_stmt_ExprStmt(gen, node):
                     continue
                 _dv = None
                 if _slot_names_s is not None:
-                    # `_as_str` lookup, the value twin's form (see the
-                    # build comment above): the plain unpacked keys and
-                    # this lookup agree in the self-hosted binary, as
-                    # `_lnc_pad_args`'s identical pair does.
-                    _dv = _dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))
+                    _dv = _dflt_by_pos_s.get(ggc._ggc_as_str(_slot_names_s[_pos]))
                 elif _dflts and 0 <= _pos - _n_req < len(_dflts):
                     _dv = _dflts[_pos - _n_req][1]
                 # The declared parameter type decides the shape of "no
@@ -9013,9 +8557,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     restore_c_name = None
     was_except_as_char = False
     added_except_as = False
-    bound_except_tag = False
-    had_except_tag = False
-    restore_except_tag = None
     had_var_type = False
     restore_var_type = None
     # `_as_str`, not the bare call result: `_handler_bind_name` has
@@ -9082,16 +8623,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             if not was_except_as_char:
                 gen._except_as_names.add(bind_name)
                 added_except_as = True
-            # Snapshot the caught exception's type tag while it is the live
-            # exception: `type(e).__name__` reads it (the bound value is the
-            # message `char *`, which would otherwise classify as "str"), and
-            # a nested handler in this body can overwrite `_mojo_exc_type`.
-            had_except_tag = bind_name in gen._except_as_name_tags
-            restore_except_tag = gen._except_as_name_tags.get(bind_name)
-            _etag_tmp = gen._new_temp('int64_t')
-            gen._rt_into(_etag_tmp, 'mojo_exc_type_get', [])
-            gen._except_as_name_tags[bind_name] = _etag_tmp
-            bound_except_tag = True
 
         # Bind through a fresh, guaranteed-unique C temp rather than
         # declaring `handler.name` itself as a plain local: GCC's raw
@@ -9267,11 +8798,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             del gen.var_types[bind_name]
         if added_except_as:
             gen._except_as_names.discard(bind_name)
-        if bound_except_tag:
-            if had_except_tag:
-                gen._except_as_name_tags[bind_name] = restore_except_tag
-            else:
-                gen._except_as_name_tags.pop(bind_name, None)
     if _exc_obj_bound:
         gen._exc_obj_names.discard(bind_name)
 
@@ -9485,66 +9011,6 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     gen._emit_label(bb_ok)
 
 
-def _absent_from_import_module(gen, stmt) -> str:
-    """The absent-accelerator module name a try-body `from X import ...`
-    names, or '' when X resolves to a real home in this compile.
-
-    Only a RELAXED compile asks (the dylib driver's real-Lib rule in
-    `build_stdlib_dylib.compile_module_to_c`): a Lib translator has no
-    interpreter fallback, so a from-import of a CPython builtin C
-    accelerator the compiled world does not carry (`_warnings` in
-    Lib/warnings.py) previously fake-succeeded -- it emitted no C at
-    all, the try body ran its success path, and the source's own
-    pure-Python fallback (`except ImportError: _setup_defaults()`)
-    never ran. Resolvable means any source home this compiler can
-    already find for the name: `_parsed_import`'s candidate paths
-    (which include the host Lib roots for a dylib member, the
-    emit_resolve round-6 rule) or a local sibling's exports. Relative
-    imports and the runtime-provided `sys`/`builtins` never qualify.
-    """
-    if not getattr(gen, 'relaxed_imports', False):
-        return ''
-    _mod = _as_str(stmt.module)
-    if not _mod or _mod.startswith('.'):
-        return ''
-    if _mod == 'sys' or _mod == 'builtins':
-        return ''
-    if _mod in getattr(gen, '_compiled_modules', {}):
-        return ''
-    try:
-        _pi = gen._parsed_import(_mod)
-    except Exception:
-        return ''
-    if _pi and _as_str(_pi[0]):
-        return ''
-    try:
-        _exp = gen._local_sibling_module_exports(_mod)
-    except Exception:
-        _exp = None
-    if _exp and _exp[0]:
-        return ''
-    return _mod
-
-
-def _try_catches_import_error(gen, node) -> bool:
-    """True when some handler of this TryStmt would catch the
-    ModuleNotFoundError an absent from-import raises: a bare handler,
-    `except ImportError`/`ModuleNotFoundError` (the descendant-tag
-    dispatch matches the subclass), or the universal Exception /
-    BaseException catch-alls."""
-    for _h in (node.handlers or []):
-        if _h.exc_type is None:
-            return True
-        if gen._handler_exc_name(_h) is None:
-            return True
-        for _nm in _handler_exc_all_names(gen, _h):
-            _n = _as_str(_nm)
-            if (_n == 'ImportError' or _n == 'ModuleNotFoundError'
-                    or _n == 'Exception' or _n == 'BaseException'):
-                return True
-    return False
-
-
 def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
     # See _reset_func's own comment on `_func_used_setjmp` -- this
     # function's body is about to emit a real `setjmp`, so whichever
@@ -9625,28 +9091,8 @@ def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
         _frame.bb_finally = bb_finally
     ginf.push_emit_frame(gen, _frame)
     _bscope = ginf._open_block_scope(gen)
-    # An absent-accelerator from-import directly in the try body (see
-    # `_absent_from_import_module`) raises ModuleNotFoundError here --
-    # the failure CPython would deliver for the missing C module --
-    # instead of the no-C fake success that used to run the try body's
-    # success path. Only when a handler actually catches ImportError:
-    # the source already wrote the fallback, this makes it reachable.
-    _imp_catch = _try_catches_import_error(gen, node)
     for s in node.body:
-        _absent_mod = ''
-        if _imp_catch and isinstance(s, FromImportStmt):
-            _absent_mod = _absent_from_import_module(gen, s)
-        if _absent_mod:
-            gen.gen_stmt(RaiseStmt(CallExpr(
-                IdentExpr('ModuleNotFoundError'),
-                [StringLiteral(_as_str("No module named '" + _absent_mod + "'"))])))
-            # The RaiseStmt dispatch sets no terminal flag, so the try
-            # body's remaining success-path statements would still emit
-            # after `mojo_raise ()` (unreachable, but dead C the handler
-            # never needed): stop the body here.
-            gen._last_was_terminal = True
-        else:
-            gen.gen_stmt(s)
+        gen.gen_stmt(s)
         if gen._last_was_terminal:
             _had_terminal = True
             break
@@ -10118,25 +9564,7 @@ def _with_bind_leaf(gen, name: str, val_type, val) -> None:
     # object — never fw-evidenced — and this store bypasses `_write_dest`,
     # so the central discard cannot see it. Clear any stale provenance.
     ginf._fw_set_local(gen, name, False)
-    # The store's lvalue is the name's C identifier, not the source name: a
-    # target named after a C keyword is declared `_kw_<name>` (`_declare_var`,
-    # `_param_safe_name`), and writing the source spelling emitted invalid C
-    # (`with Ctx() as int:` failed to gimplify with "expected identifier or
-    # '(' before '='", measured 2026-12-13).
-    gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val,
-                          gen._cname(name))
-    # The `as` store REBINDS the name to `__enter__`'s result -- a value
-    # that is never a copy of a recorded `d[k]` read -- so both per-name
-    # dict records must not survive it: an un-cleared record made every
-    # consumer plus the repr answer off the OLD entry (measured
-    # 2026-12-12, reference-compiled vs CPython: `x = d["f"]; with Ctx(7)
-    # as x: if x:` printed falsy and `print(x)` printed False for 7, and
-    # `n = d["n"]; with Ctx(0) as n: if n is None:` printed yes). This
-    # leaf is the one store every with-target spelling funnels through
-    # (plain, tuple-tree leaves via `_with_bind_tree`), and it takes the
-    # same propagate-or-clear `_note_dict_read_src` the assignment and
-    # augassign stores take, keyed by the word reads present.
-    _note_dict_read_src(gen, name, val)
+    gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val, name)
 
 
 def _with_bind_tree(gen, tree, val_type, val) -> None:
@@ -10163,15 +9591,6 @@ def _with_bind_tree(gen, tree, val_type, val) -> None:
             elif _i == _star:
                 _start = gen._new_val('int64_t', gen._cast('int64_t', f"{_i}"))
                 _stop = f"({_ln} - {_after})" if _after else f"{_ln}"
-                # The starred slot bypasses `_with_bind_leaf` (it binds a
-                # fresh remainder list inside `_emit_starred_slot_list`),
-                # so it takes the rebind clear itself: a record the name
-                # carried (`y = d["f"]; with Ctx() as (x, *y): print(y)`)
-                # re-read the old entry for the list (measured 2026-12-12:
-                # printed False). The fresh list's word is minted inside
-                # the helper -- not a lowered expression word available
-                # here -- which is `_note_dict_rebind`'s exact case.
-                _note_dict_rebind(gen, starred_slot_name(_child))
                 _emit_starred_slot_list(gen, _lp, starred_slot_name(_child),
                                         f"{_start}", _stop,
                                         gen._elem_of(_lp))

@@ -1733,15 +1733,7 @@ def refuse_multi_slot_target_over_nontuple_generator(stmts: list) -> None:
                 callee = _nontuple_generator_callee(
                     defs_by_name, target, getattr(clause, 'iterable', None),
                     shadowed)
-                # Truthiness, not `is not None`: this helper's declined
-                # answer is the bare word 0 in the compiled compiler (its
-                # return is `str | None` spelled as one word), which
-                # `is not None` reads as PRESENT -- measured: every
-                # function-scope `for` in a module with any def raised the
-                # refusal here while the reference declined it. A callee
-                # name is never empty, so truthiness is the same test in
-                # the reference and the right one compiled.
-                if callee:
+                if callee is not None:
                     raise multi_slot_comprehension_refusal(target, callee)
         elif (isinstance(node, N.ForStmt)
               and not getattr(node, 'is_async', False)):
@@ -1749,9 +1741,7 @@ def refuse_multi_slot_target_over_nontuple_generator(stmts: list) -> None:
             callee = _nontuple_generator_callee(
                 defs_by_name, target, getattr(node, 'iterable', None),
                 shadowed)
-            # Truthiness for the same erased-None reason as the
-            # comprehension twin above.
-            if callee:
+            if callee is not None:
                 raise multi_slot_for_refusal(target, callee)
 
 
@@ -4502,21 +4492,6 @@ def _dyn_arg_ok(a, double_names) -> bool:
     return False
 
 
-def _dyn_args_ok(inner, double_names) -> bool:
-    """The argument half of `_dyn_value_call_ok`: every positional is a
-    literal or a non-double name (no star spreads -- the composition
-    arm packs positionally only) and every keyword value likewise."""
-    for _a in (getattr(inner, 'args', None) or []):
-        if isinstance(_a, N.UnaryOp):
-            return False
-        if not _dyn_arg_ok(_a, double_names):
-            return False
-    for _kn, _kv in (getattr(inner, 'kwargs', None) or []):
-        if not _dyn_arg_ok(_kv, double_names):
-            return False
-    return True
-
-
 def _dyn_value_call_ok(inner, name, shadow_names, call_bound_names,
                        double_names) -> bool:
     """True iff `await name(...)` is the composition shape: `name` is a
@@ -4531,7 +4506,15 @@ def _dyn_value_call_ok(inner, name, shadow_names, call_bound_names,
     (the C++ param-callee arm remains the fallback for those)."""
     if name not in shadow_names or name not in call_bound_names:
         return False
-    return _dyn_args_ok(inner, double_names)
+    for _a in (getattr(inner, 'args', None) or []):
+        if isinstance(_a, N.UnaryOp):
+            return False
+        if not _dyn_arg_ok(_a, double_names):
+            return False
+    for _kn, _kv in (getattr(inner, 'kwargs', None) or []):
+        if not _dyn_arg_ok(_kv, double_names):
+            return False
+    return True
 
 
 def _await_held_handle(node):
@@ -4573,22 +4556,12 @@ def _is_async_method_call(node) -> bool:
 
 def _await_stmt_ok(s, task_vars: set, nested_names=frozenset(),
                    shadow_names=frozenset(), call_bound_names=frozenset(),
-                   double_names=frozenset(), callable_words=frozenset(),
-                   capturing_nested=frozenset()) -> bool:
+                   double_names=frozenset(), callable_words=frozenset()) -> bool:
     inner = s.value.value
     if _is_asyncio_sleep_call(inner) or _is_asyncio_sock_recv_call(inner):
         return True
     _tn = _await_target_name(inner)
     if _tn is not None:
-        # A DIRECT await of a capturing nested def of this (async)
-        # body: the callee materializes as the C++ nested closure
-        # (see `_nested_def_captures`), so the SS drive addresses it
-        # through the dyn-value helper, not a `__mgco_` `_start` --
-        # admitted only under the dyn arm's argument discipline
-        # (no spreads, no double names). Capture-free nested defs
-        # keep the defined-callee whitelist below (SS-hoisted).
-        if _cm_as_str(_tn) in capturing_nested:
-            return _dyn_args_ok(inner, double_names)
         if _bare_async_callable_ok(_tn, nested_names, shadow_names):
             return True
         # A callable WORD -- a parameter/alias proven by
@@ -4640,42 +4613,6 @@ def _scan_task_vars(fn: N.FunctionDef) -> set:
     return tv
 
 
-def _nested_def_captures(fn: N.FunctionDef, nested_def) -> bool:
-    """True iff the `async def` directly nested in `fn`'s body reads a
-    name `fn` binds (parameter or local) without binding it itself --
-    a closure capture. This is the split the stack-switch hoist
-    itself makes: a capture-free nested def of an async body is
-    hoisted to a `__mgco_` unit the SS drive loop can resume, while a
-    capturing one is left to the C++ nested-closure pass (measured:
-    its word is a cpp `{base}_make_closure` bound method whose
-    `_start` returns a `MojoAsync *` the SS resume loop dereferences
-    as a `MojoGenerator *` -- rc138 crash, where CPython answers the
-    captured sum). Capturing nested defs therefore route through
-    the cross-backend dyn-value drive (`__mojo_async_run_dyn_value`)
-    at both eligibility (`_async_awaits_ok`) and lowering
-    (`_lower_one_async`'s value-name set), never the SS loop."""
-    _enc = _await_bound_names(fn)
-    _own = _scope_bound_names(nested_def)
-    for _n in _walk(nested_def):
-        if isinstance(_n, N.IdentExpr):
-            _nm = _cm_as_str(_n.name)
-            if _nm in _enc and _nm not in _own:
-                return True
-    return False
-
-
-def _capturing_nested_names(fn: N.FunctionDef) -> set:
-    """Names of the `async def`s directly in `fn`'s body that capture
-    `fn`'s names (`_nested_def_captures`)."""
-    _out = set()
-    for _s in (getattr(fn, 'body', None) or []):
-        if (isinstance(_s, N.FunctionDef)
-                and getattr(_s, 'is_async', False)
-                and _nested_def_captures(fn, _s)):
-            _out.add(_cm_as_str(_s.name))
-    return _out
-
-
 def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
     """Names in `fn`'s tree bound to a callable VALUE -- the evidence
     `_await_drive_stmts` needs to leave a fresh `await w(args)` as an
@@ -4694,9 +4631,7 @@ def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
       * a local bound from such a name (`f = w`), transitively;
       * a local bound from a bare async-def name (`w = mul`, a nested
         `async def`'s name included -- its value materializes as the
-        hoisted unit's `_start` word; a CAPTURING nested def's name
-        is excluded here and admitted as dyn-value provenance
-        instead, see `_nested_def_captures`).
+        hoisted unit's `_start` word).
 
     A name bound from anything else (a literal, a call result, an
     arithmetic expression) is deliberately NOT evidence: `n = 1;
@@ -4720,16 +4655,6 @@ def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
                 if pann in _NONCALLABLE_PARAM_ANNS or pann in _STRUCT_NAMES:
                     continue
             cv.add(pname)
-    # A local bound from a CAPTURING nested async def of this body
-    # (`f = inner` where inner closes over this body's names) is
-    # deliberately NOT callable-word evidence: its word materializes
-    # as the C++ nested closure's bound method, whose handle the SS
-    # resume loop cannot drive (see `_nested_def_captures`). Those
-    # locals are admitted instead as dyn-value provenance
-    # (`_async_awaits_ok`'s widened call-bound set), which packs the
-    # arguments and drives either backend's handle. Capture-free
-    # nested defs keep the evidence below (SS-hoisted `_start` word).
-    _cap_nested = _capturing_nested_names(fn)
     binds = []
     for s in _walk(fn):
         if not isinstance(s, (N.AssignStmt, N.VarDecl)):
@@ -4746,8 +4671,7 @@ def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
     while changed:
         changed = False
         for tname, src in binds:
-            if tname not in cv and (src in cv or (src in async_sources
-                                                  and src not in _cap_nested)):
+            if tname not in cv and (src in cv or src in async_sources):
                 cv.add(tname)
                 changed = True
     return cv
@@ -5172,7 +5096,7 @@ def _async_cm_sibling_eligible(sdef, m: N.FunctionDef) -> bool:
     return False
 
 
-def _async_awaits_ok(fn: N.FunctionDef, nested: bool = False) -> bool:
+def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     """Every AwaitExpr must be a bare ExprStmt's value, or directly an
     Assign/VarDecl's value, with a recognized inner shape -- the only
     forms _rewrite_async_stmts desugars. Anything else (nested inside a
@@ -5198,45 +5122,20 @@ def _async_awaits_ok(fn: N.FunctionDef, nested: bool = False) -> bool:
     # call-bound callee to `_dyn_value_call_ok` (below) instead of
     # refusing it outright.
     nested_names = _nested_async_names(fn.body)
-    # Capturing nested defs of this body route through the dyn-value
-    # arm (see `_nested_def_captures`): direct awaits of them are
-    # admitted under `_dyn_args_ok` only, and locals bound FROM them
-    # (`f = inner`) join the dyn-value provenance set below instead
-    # of the callable-word evidence. A `nested=True` fn is itself
-    # hoisted from a sync body, so ITS nested defs are SS-hoisted in
-    # turn and keep the defined-callee arm -- no capturing set.
-    capturing_nested = set() if nested else _capturing_nested_names(fn)
     shadow_names = set()
     call_bound_names = set()
     for _pn, _pa in (fn.params or []):
         shadow_names.add(_cm_as_str(_pn).lstrip('*'))
     for _bs in (fn.body or []):
         for _bn in _walk(_bs, True):
-            _bv = getattr(_bn, 'value', None)
-            # Dyn-value provenance, widened past the plain call-bound
-            # shape (`f = make()`): a name bound from an AWAIT of a
-            # call (`f = await factory(...)` -- the async-factory
-            # twin of the sync call-bound shape, its result word
-            # produced by this body's own drive loop) or from a
-            # capturing nested def's name (`f = inner`, whose value
-            # materializes as that unit's closure word in this body)
-            # holds a callable word by the same construction. The
-            # dyn-value helper refuses a non-callable word loudly at
-            # run time, exactly as for call-bound names.
-            _bval = (isinstance(_bv, N.CallExpr)
-                     or (isinstance(_bv, N.AwaitExpr)
-                         and isinstance(getattr(_bv, 'value', None),
-                                        N.CallExpr))
-                     or (isinstance(_bv, N.IdentExpr)
-                         and _cm_as_str(_bv.name) in capturing_nested))
             if isinstance(_bn, N.VarDecl):
                 shadow_names.add(_cm_as_str(_bn.name))
-                if _bval:
+                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
                     call_bound_names.add(_cm_as_str(_bn.name))
             elif isinstance(_bn, N.AssignStmt) \
                     and isinstance(_bn.target, N.IdentExpr):
                 shadow_names.add(_cm_as_str(_bn.target.name))
-                if _bval:
+                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
                     call_bound_names.add(_cm_as_str(_bn.target.name))
     # Names this body statically knows are doubles (see `_dyn_arg_ok`).
     _env = _static_env(fn)
@@ -5288,17 +5187,6 @@ def _async_awaits_ok(fn: N.FunctionDef, nested: bool = False) -> bool:
     # (`__aenter__`/`__aexit__` claimed as methods); its per-struct
     # registry (_ASYNC_CM_STRUCTS) is computed from the same fixpoint
     # and still gates at lowering time.
-    #
-    # One shape must NOT defer: a constructor call of a struct THIS module
-    # defines that carries no async `__aenter__`/`__aexit__` pair at all
-    # (`_struct_without_async_cm_pair`). The C++ backend's `_cpw_async_with`
-    # lookup needs both units exactly as this backend does, so no backend
-    # can claim the function -- deferring only trades the by-name refusal
-    # _async_with_check_struct_manager raises at lowering time for the
-    # generic module refusal carrying the C++ suffix. Admit it here and
-    # let that check refuse it by name. A struct that DOES define the
-    # async pair but that this backend's fixpoint left unclaimed (the
-    # contextlib shim shapes the arm above exists for) still defers.
     for s in _walk(fn):
         if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
             for _item in (s.items or []):
@@ -5311,8 +5199,7 @@ def _async_awaits_ok(fn: N.FunctionDef, nested: bool = False) -> bool:
                         return False
                 elif ('__aenter__' not in _ASYNC_METHOD_NAMES
                         or '__aexit__' not in _ASYNC_METHOD_NAMES):
-                    if not (_nm and _struct_without_async_cm_pair(_nm)):
-                        return False
+                    return False
     task_vars = _scan_task_vars(fn)
     # Scoped walk (nested defs pruned): an await inside a nested def is
     # judged by THAT def's own lowering (`_hoist_nested_async` re-runs
@@ -5327,7 +5214,7 @@ def _async_awaits_ok(fn: N.FunctionDef, nested: bool = False) -> bool:
                 and isinstance(getattr(s, 'value', None), N.AwaitExpr) \
                 and _await_stmt_ok(s, task_vars, nested_names, shadow_names,
                                    call_bound_names, double_names,
-                                   callable_words, capturing_nested):
+                                   callable_words):
             ok += 1
     return ok == total
 
@@ -5379,27 +5266,6 @@ def _is_async_gen_manager(expr) -> bool:
     """`async with gen(args) as v` where `gen` is a compiled async generator."""
     return (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
             and expr.func.name in _ASYNC_GEN_FN_NAMES)
-
-
-def _struct_without_async_cm_pair(name) -> bool:
-    """True iff `name` is a struct DEFINED in the module being lowered
-    (`_MODULE_STMTS`) whose own methods carry no async `__aenter__`/
-    `__aexit__` pair -- the same own-methods test `_ASYNC_CM_STRUCTS` is
-    built from in `lower()`. A struct this module does not define (an
-    imported manager) answers False: its protocol units may still be
-    registered by the C++ backend's import passes, so an unknown manager
-    must not be refused stack-switch on this module's evidence alone."""
-    for _s in _MODULE_STMTS:
-        if not (isinstance(_s, N.StructDef)
-                and _cm_as_str(_s.name) == _cm_as_str(name)):
-            continue
-        _have = set()
-        for _m in (_s.methods or []):
-            if (isinstance(_m, N.FunctionDef)
-                    and getattr(_m, 'is_async', False)):
-                _have.add(_cm_as_str(_m.name))
-        return not ('__aenter__' in _have and '__aexit__' in _have)
-    return False
 
 
 def _async_with_check_struct_manager(expr) -> None:
@@ -5615,7 +5481,7 @@ def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
     # gets the same normalization rather than re-implementing or missing
     # it.
     hoist_awaits_from_call_args(fn)
-    if not _async_awaits_ok(fn, nested=nested):
+    if not _async_awaits_ok(fn):
         return False, 'await in an unhandled shape (v0)'
     if not _async_for_ok(fn):
         return False, 'async for in an unhandled shape (v0)'
@@ -6018,30 +5884,24 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                            value=_call('__mojo_async_await_event_wait', [_c_ident(cvar), obj]))]
         return stmts, _c_ident(rv)
     # Awaitable protocol: `await <expr>.<field>` -- a Future/Event handle
-    # held in a struct field; park on its waiter list. Dispatched at
-    # run time (`__mojo_async_await_held`): a field can hold a task
-    # handle just as well, and the static future/task choice cannot
-    # tell (a20n490).
+    # held in a struct field; park on its waiter list.
     _mem = _unwrap_transfer(inner)
     if isinstance(_mem, N.MemberExpr):
         obj = _rewrite_async_expr(_mem, cvar)
         _AW_COUNTER[0] += 1
         rv = f'__ar{_AW_COUNTER[0]}'
         stmts = [N.VarDecl(name=rv, type_ann=None,
-                           value=_call('__mojo_async_await_held', [_c_ident(cvar), obj]))]
+                           value=_call('__mojo_async_await_future', [_c_ident(cvar), obj]))]
         return stmts, _c_ident(rv)
-    # Awaitable protocol: `await <held handle>` -- a bare local/param name
-    # that is NOT a create_task handle: a Future, or a task handle bound
-    # any other way (returned from a closure factory, rebound). The
-    # runtime dispatch decides by positive proof (future magic, then
-    # SS handle proof) instead of misreading a task word as a future.
+    # Awaitable protocol: `await <future handle>` -- a bare local/param name
+    # that is NOT a create_task handle is a Future; park on its waiter list.
     _hh = _await_held_handle(inner)
     if (_hh is not None and _await_target_name(inner) is None
             and _hh.name not in _TASK_VARS):
         _AW_COUNTER[0] += 1
         rv = f'__ar{_AW_COUNTER[0]}'
         stmts = [N.VarDecl(name=rv, type_ann=None,
-                           value=_call('__mojo_async_await_held',
+                           value=_call('__mojo_async_await_future',
                                        [_c_ident(cvar), _c_ident(_hh.name)]))]
         return stmts, _c_ident(rv)
     # Awaitable protocol: `await <task>` / `await task^` where `task` came
@@ -6061,18 +5921,12 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                                      [_c_ident(cvar), _c_ident(_hh.name)])))]
         return stmts, _c_ident(rv)
     # Await-through-value: `await name(args)` where `name` is this
-    # body's own value-bound local (eligibility already gated the
-    # shape via `_dyn_value_call_ok`), or -- when `_lower_one_async`
-    # threaded the capturing nested defs' names into `value_names`
-    # -- a direct await of a capturing nested def, whose word this
-    # body materializes as the C++ closure (never a `__mgco_`
-    # `_start`). Checked before the bare-name arm: value_names
-    # membership IS the eligibility/drive agreement (see
-    # `_value_bound_names`), so a nested name present here takes
-    # this arm and an SS-hoisted nested name (absent) keeps the
-    # defined-callee arm below.
+    # body's own call-bound local (eligibility already gated the shape
+    # via `_dyn_value_call_ok`). Checked before the bare-name arm: the
+    # name here is a VALUE, not a def, so no `_start` symbol of that
+    # spelling exists on either backend.
     _vn = _await_target_name(inner)
-    if _vn is not None and _vn in value_names:
+    if _vn is not None and _vn in value_names and _vn not in nested:
         return _dyn_value_drive_stmts(cvar, inner, _vn)
     name = _await_target_name(inner)
     if name is not None and name in _CALLABLE_WORD_VARS:
@@ -6164,56 +6018,23 @@ def _nested_async_names(stmts: list) -> set:
     return out
 
 
-def _value_bound_names(stmts: list, capturing_nested=frozenset()) -> set:
-    """Names `stmts` binds to a callable VALUE this body constructed,
-    walked one scope deep. The provenance set the await-through-value
-    drive arm keys on (see `_dyn_value_call_ok`); eligibility admits
-    exactly this set (`_async_awaits_ok`'s widened call-bound set), so
-    drive and eligibility cannot drift apart. Three constructions,
-    each producing a callable word by construction in this body:
-
-      * a CALL value (`f = make()`, `inner = Deco()(work)`);
-      * an AWAIT of a call (`f = await factory(...)` -- the result
-        word this body's own drive loop produced);
-      * a CAPTURING nested def's name (`f = inner` where `inner`
-        closes over this body's names -- the read materializes that
-        unit's closure word here; `capturing_nested` is the caller's
-        `_capturing_nested_names(fn)` set, empty on paths that do
-        not thread it)."""
+def _call_bound_names(stmts: list) -> set:
+    """Names `stmts` binds from a CALL value (VarDecl/AssignStmt whose
+    value is a CallExpr), walked one scope deep. The provenance set
+    the await-through-value drive arm keys on (see
+    `_dyn_value_call_ok`): a name the body itself produced by calling
+    something is a callable word at run time by construction."""
     out = set()
     for _bs in (stmts or []):
         for _bn in _walk(_bs, True):
-            _bv = getattr(_bn, 'value', None)
-            if not (isinstance(_bv, N.CallExpr)
-                    or (isinstance(_bv, N.AwaitExpr)
-                        and isinstance(getattr(_bv, 'value', None),
-                                       N.CallExpr))
-                    or (isinstance(_bv, N.IdentExpr)
-                        and _cm_as_str(_bv.name) in capturing_nested)):
-                continue
-            if isinstance(_bn, N.VarDecl):
+            if isinstance(_bn, N.VarDecl) \
+                    and isinstance(getattr(_bn, 'value', None), N.CallExpr):
                 out.add(_cm_as_str(_bn.name))
             elif isinstance(_bn, N.AssignStmt) \
-                    and isinstance(_bn.target, N.IdentExpr):
+                    and isinstance(_bn.target, N.IdentExpr) \
+                    and isinstance(getattr(_bn, 'value', None), N.CallExpr):
                 out.add(_cm_as_str(_bn.target.name))
     return out
-
-
-def _async_value_names_for(fn: N.FunctionDef, hoisted_nested: bool) -> set:
-    """The dyn-value provenance set for one async body's lowering
-    (`_lower_one_async`/`_lower_one_async_gen`): `_value_bound_names`
-    over the body, threaded with the body's capturing nested defs.
-    A hoisted nested fn (`base` passed in by `_hoist_nested_async`)
-    keeps the empty capturing set -- its own nested defs hoist in
-    turn. Any other async fn (top-level or method) adds its
-    CAPTURING nested defs' own names too, so a direct
-    `await inner(...)` takes the dyn-value arm with the closure
-    word this body materializes (see `_nested_def_captures`)."""
-    _cap = set() if hoisted_nested else _capturing_nested_names(fn)
-    _out = _value_bound_names(fn.body, _cap)
-    for _nn in _cap:
-        _out.add(_nn)
-    return _out
 
 
 def _rewrite_async_stmts(stmts: list, cvar: str,
@@ -6222,7 +6043,7 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
     if nested is None:
         nested = _nested_async_names(stmts)
     if value_names is None:
-        value_names = _value_bound_names(stmts)
+        value_names = _call_bound_names(stmts)
     out = []
     for s in stmts:
         if isinstance(s, N.ReturnStmt) and isinstance(s.value, N.AwaitExpr):
@@ -6295,7 +6116,7 @@ def _rewrite_async_gen_stmts(stmts: list, cvar: str,
     if nested is None:
         nested = _nested_async_names(stmts)
     if value_names is None:
-        value_names = _value_bound_names(stmts)
+        value_names = _call_bound_names(stmts)
     """Like _rewrite_async_stmts, but for an ASYNC GENERATOR body: real
     `yield e` goes out on the TAGGED channel with is_wd=0, and every
     await-forward on the SAME channel with is_wd=1 -- see mojo_coro.h."""
@@ -6675,7 +6496,6 @@ def _mark_coro_param_elem_kinds(body_fd, real_params, env, extra_containers=None
 def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
                          struct_name: str | None = None, struct_def=None) -> N.FunctionDef:
     global _ASYNC_CUR_FUNC
-    _hoisted_nested = base is not None
     base, is_method, real_params, prologue, body_params, c_params = \
         _async_method_setup(fn, base, struct_name)
     body_name = f'{base}_body'
@@ -6683,12 +6503,11 @@ def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
     _TASK_VARS.update(_scan_task_vars(fn))
     _CALLABLE_WORD_VARS.clear()
     _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
-    _vnames = _async_value_names_for(fn, _hoisted_nested)
     old_cur = _ASYNC_CUR_FUNC
     try:
         _ASYNC_CUR_FUNC = _cm_as_str(fn.name)
         new_body = prologue + _rewrite_async_gen_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR,
-                                             scope=body_name, value_names=_vnames)
+                                             scope=body_name)
     finally:
         _ASYNC_CUR_FUNC = old_cur
     body_fd = N.FunctionDef(name=body_name, params=body_params, return_type=None, body=new_body)
@@ -6729,7 +6548,6 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
     if _refusal is not None:
         raise RuntimeError(f'cannot compile module: {_refusal}')
     kind = _async_result_kind(fn)
-    _hoisted_nested = base is not None
     base, is_method, real_params, prologue, body_params, c_params = \
         _async_method_setup(fn, base, struct_name)
     body_name = f'{base}_body'
@@ -6737,13 +6555,12 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
     _TASK_VARS.update(_scan_task_vars(fn))
     _CALLABLE_WORD_VARS.clear()
     _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
-    _vnames = _async_value_names_for(fn, _hoisted_nested)
     _ASYNC_RET_KIND[0] = kind
     old_cur = _ASYNC_CUR_FUNC
     try:
         _ASYNC_CUR_FUNC = _cm_as_str(fn.name)
         new_body = prologue + _rewrite_async_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR,
-                                            scope=body_name, value_names=_vnames)
+                                            scope=body_name)
     finally:
         _ASYNC_CUR_FUNC = old_cur
     body_fd = N.FunctionDef(name=body_name, params=body_params, return_type=None, body=new_body)
@@ -12537,8 +12354,6 @@ def register(gen, meta: list) -> None:
     gen.func_return_types.setdefault('__mojo_future_remove_done_callback', 'int64_t')
     gen.func_param_types.setdefault('__mojo_async_await_future', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('__mojo_async_await_future', 'int64_t')
-    gen.func_param_types.setdefault('__mojo_async_await_held', ['int64_t', 'int64_t'])
-    gen.func_return_types.setdefault('__mojo_async_await_held', 'int64_t')
     gen.func_param_types.setdefault('__mojo_event_new', [])
     gen.func_return_types.setdefault('__mojo_event_new', 'int64_t')
     gen.func_param_types.setdefault('__mojo_event_set', ['int64_t'])

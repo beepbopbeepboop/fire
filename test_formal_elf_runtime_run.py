@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_formal_elf_runtime_run.py -- execution half of the ELF runtime.
 
-Part 1 of the replan of FORMAL_elf_runtime_not_built-part4-part2-part2.md (DELETED)
+Part 1 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md
 created this harness and its literal case. Part 2 adds a case in which the value
 the image exits with is COMPUTED, not a literal: the runtime helper's result
 flows through an ordinary (non-`mojo_*`) formal function and through arithmetic
@@ -58,12 +58,10 @@ execution proof has to run on a Linux runner.
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 import traceback
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines  # noqa: E402
 
 import formal.build as B
 from formal import elf
@@ -82,6 +80,7 @@ RUNTIME_LIB = 'libmojostdlib'
 LOADER_FAILURE_STATUS = 127
 LOADER_ERRORS = ('error while loading shared libraries',
                  'cannot open shared object file')
+RUN_TIMEOUT_S = 60
 
 # Part 2's case: the helper's result flows through an ordinary formal function
 # and through `* 2 + 1` before it reaches the return register, so a defect in
@@ -102,8 +101,6 @@ SCALE_ORACLE = (
     "\n"
     "def main():\n"
     "    print(scale(\"hello\"))\n"
-    "\n"
-    "main()\n"
 )
 LITERAL_ORACLE = "print(len(\"hello\"))\n"
 
@@ -134,7 +131,8 @@ def expected_exit(work, name, oracle_src):
     path = os.path.join(work, f'oracle_{name}.py')
     with open(path, 'w') as f:
         f.write(oracle_src)
-    p = run_captured([sys.executable, path], text=True)
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     if p.returncode != 0:
         check(False, f'{name}: the case oracle runs', p.stderr.strip())
         return None
@@ -338,10 +336,11 @@ def test_elf_word_call_runs_and_exits_with_value(work):
                   f'runpaths {runpaths!r}')
 
         try:
-            p = run_captured([r["path"]], text=False)
-        except BudgetExceeded as e:
+            p = subprocess.run([r["path"]], capture_output=True,
+                               timeout=RUN_TIMEOUT_S)
+        except subprocess.TimeoutExpired as e:
             check(False, f'{name}: the image runs to completion within the '
-                  'budget', f'{e}')
+                  'timeout', f'timed out after {RUN_TIMEOUT_S}s: {e}')
             continue
         except OSError as e:
             check(False, f'{name}: the image can be executed', str(e))
@@ -364,28 +363,8 @@ def test_elf_word_call_runs_and_exits_with_value(work):
               f'({want})', f'exit {rc!r}, stderr {stderr!r}')
 
 
-def test_every_run_is_cpu_bounded():
-    """Every run in this file is CPU-bounded, not wall-bounded.
-
-    Both runs -- the CPython twin oracle in `expected_exit` and the built
-    ELF image -- go through `exec_budget.run_captured`, bounded by CPU time
-    with a wall backstop; a wall `timeout=` would read a loaded machine as
-    a defect in the image. The walk is `exec_budget.wall_run_lines`, the
-    one shared walk every per-file pin uses.
-    """
-    wall = wall_run_lines(__file__)
-    check(not wall, 'every run is CPU-bounded',
-          f'wall timeout= at line(s) {wall}; route the run through '
-          'run_captured')
-
-
 def main():
     work = tempfile.mkdtemp(prefix='formal_elfrun_')
-    try:
-        test_every_run_is_cpu_bounded()
-    except Exception:
-        check(False, 'test_every_run_is_cpu_bounded raised',
-              traceback.format_exc())
     try:
         test_elf_image_carries_runpath_for_linked_library(work)
     except Exception:

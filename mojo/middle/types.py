@@ -63,14 +63,6 @@ def _elem_stored(gen, name: str):
         return v
     if v is None:
         return None
-    if isinstance(v, list):
-        # A pair-spec LIST (`[first, second, ...]`), carried here when a
-        # nested-element entry was copied into `_elem_types` (e.g. the
-        # assigned `z = list(zip(...))` result): no single element C type
-        # exists to answer, and handing the list to `_ptr_slot_in_range`
-        # crashed codegen comparing it with ints. `_nested_elem_text`
-        # answers '' for the same shape in the nested table.
-        return None
     if not _ptr_slot_in_range(v):
         return None
     return _as_str(v)
@@ -219,49 +211,6 @@ def _elem_name(elem) -> str:
     if _sp:
         return _sp
     return _as_str(elem)
-
-
-def _struct_import_alias(gen, name: str) -> str:
-    """`name` resolved through `gen._struct_import_aliases` (`from m import C as D`
-    makes `D` denote `C`), or `name` itself when it is no alias.
-
-    A membership test and an index on the DECLARED table, not
-    `(getattr(gen, '_struct_import_aliases', None) or {}).get(name, name)`: the
-    compiled compiler lowers that expression to untyped boxed-dict calls whose
-    miss answer is the box sentinel (`"\\x01"`), so a constructor call's name was
-    replaced by it and the lookup crashed inside the dict (every program that
-    builds a class instance)."""
-    aliases: dict = gen._struct_import_aliases
-    if name in aliases:
-        return _as_str(aliases[name])
-    return name
-
-
-def _struct_c_rename(gen, name: str) -> str:
-    """`name` through `gen._c_kw_struct_renames` (a class whose name is a C
-    keyword was renamed), or itself. Same typed-read reasoning as
-    `_struct_import_alias`."""
-    renames: dict = gen._c_kw_struct_renames
-    if name in renames:
-        return _as_str(renames[name])
-    return name
-
-
-def _var_spelling(gen, name: str, default: str) -> str:
-    """The C spelling of `gen.var_types[name]`, or `default` when `name` has no
-    entry.
-
-    Written as a membership test and an index, never as
-    `_elem_name(gen.var_types.get(name, default))`: `var_types` holds `Type`
-    objects and `default` is a `str`, so the compiled compiler gives the `.get`
-    expression a tagged-word type, a recorded `Type` comes back inside a box,
-    `_elem_name`'s `Type` test fails on the box, and the spelling is the box's
-    bytes (an empty cast `()x` on `for i in range(-2, 4): d[i] = i * i`,
-    containers/15). The index of a name known to be present keeps the table's
-    own value type."""
-    if name in gen.var_types:
-        return _elem_name(gen.var_types[name])
-    return default
 
 
 def _declared_as_other(gen, name: str, ctype) -> bool:
@@ -446,15 +395,6 @@ class TypeLattice:
         if not t:
             return False
         return _as_type(t).is_ranked_int()
-
-    @classmethod
-    def is_int64(cls, t) -> bool:
-        """Ranked 64-bit integer (signed or unsigned): the width-8 arm of
-        the cross-unit module-global registry spelling test."""
-        if not t:
-            return False
-        ty = _as_type(t)
-        return ty.is_ranked_int() and ty.bits == 64
 
     @classmethod
     def is_numeric(cls, t: str) -> bool:
@@ -3891,17 +3831,8 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     # lists so no reader has to know insertion order. The b27 rewrite to
     # _exc_desc_add dropped this step; `sorted(<list>)` on a descendant list
     # lowers to mojo_sorted_kind over a MojoList, never mojo_set_sorted.
-    # Typed `str` keys and a typed list read: the untyped `for key in
-    # descendants: descendants[key]` lowered the subscript to
-    # mojo_dict_subscript_int in the compiled compiler and raised
-    # `KeyError: None` on every program that defines a class.
-    _dkeys: list[str] = []
-    for _dk in descendants:
-        _dkeys.append(_as_str(_dk))
-    for _ki in range(len(_dkeys)):
-        _dkey: str = _dkeys[_ki]
-        _dlist: list[str] = descendants[_dkey]
-        descendants[_dkey] = sorted(_dlist)
+    for key in descendants:
+        descendants[key] = sorted(descendants[key])
     return descendants
 
 
@@ -3911,55 +3842,23 @@ def _exc_name_listed(names: list[str], name: str) -> bool:
             return True
     return False
 
-# child -> parent for the builtin exceptions: CPython's full builtin
-# hierarchy (`BaseException` is the root; `object` above it is not an
-# exception and stays out). Two consumers: `_compute_exc_descendants`
-# above (compiled `except` matching) and, mirrored row for row, the
-# runtime class-table registration in runtime/fire_runtime.c
-# (`_builtin_exc_rows`, which also files `BaseException` under `object`
-# and the `IOError` alias under `OSError`) — builtin exception classes
-# read as VALUES carry their `_struct_type_id` tag, and the runtime
-# table is what answers `isinstance(c, type)` / `issubclass(c, Warning)`
-# for such a word, so the two tables must not drift.
+# child -> parent for the builtin exceptions whose parent a compiled `except`
+# is likely to name.
 _BUILTIN_EXC_PARENT = {
-    'Exception': 'BaseException',
-    'SystemExit': 'BaseException', 'KeyboardInterrupt': 'BaseException',
-    'GeneratorExit': 'BaseException',
-    'StopIteration': 'Exception', 'StopAsyncIteration': 'Exception',
-    'ArithmeticError': 'Exception', 'AssertionError': 'Exception',
-    'AttributeError': 'Exception', 'BufferError': 'Exception',
-    'EOFError': 'Exception', 'ImportError': 'Exception',
-    'LookupError': 'Exception', 'MemoryError': 'Exception',
-    'NameError': 'Exception', 'OSError': 'Exception',
-    'ReferenceError': 'Exception', 'RuntimeError': 'Exception',
-    'SyntaxError': 'Exception', 'TypeError': 'Exception',
-    'ValueError': 'Exception', 'Warning': 'Exception',
     'FileNotFoundError': 'OSError', 'PermissionError': 'OSError',
     'FileExistsError': 'OSError', 'NotADirectoryError': 'OSError',
     'IsADirectoryError': 'OSError', 'TimeoutError': 'OSError',
     'BlockingIOError': 'OSError', 'InterruptedError': 'OSError',
     'ChildProcessError': 'OSError', 'ProcessLookupError': 'OSError',
-    'ConnectionError': 'OSError', 'IOError': 'OSError',
-    'BrokenPipeError': 'ConnectionError',
+    'ConnectionError': 'OSError', 'BrokenPipeError': 'ConnectionError',
     'ConnectionAbortedError': 'ConnectionError',
     'ConnectionRefusedError': 'ConnectionError',
     'ConnectionResetError': 'ConnectionError',
     'KeyError': 'LookupError', 'IndexError': 'LookupError',
-    'ModuleNotFoundError': 'ImportError',
-    'UnboundLocalError': 'NameError',
-    'NotImplementedError': 'RuntimeError', 'RecursionError': 'RuntimeError',
-    'IndentationError': 'SyntaxError', 'TabError': 'IndentationError',
     'UnicodeError': 'ValueError', 'UnicodeEncodeError': 'UnicodeError',
     'UnicodeDecodeError': 'UnicodeError',
-    'UnicodeTranslateError': 'UnicodeError',
     'ZeroDivisionError': 'ArithmeticError', 'OverflowError': 'ArithmeticError',
     'FloatingPointError': 'ArithmeticError',
-    'DeprecationWarning': 'Warning',
-    'PendingDeprecationWarning': 'Warning', 'SyntaxWarning': 'Warning',
-    'RuntimeWarning': 'Warning', 'UserWarning': 'Warning',
-    'FutureWarning': 'Warning', 'ImportWarning': 'Warning',
-    'UnicodeWarning': 'Warning', 'BytesWarning': 'Warning',
-    'ResourceWarning': 'Warning',
 }
 # A dict keyed by name (membership by hash of the text), not a set of strings.
 _BUILTIN_EXC_PARENT_OR_ROOT = {'OSError': 1, 'LookupError': 1, 'ArithmeticError': 1}
@@ -4283,47 +4182,3 @@ _STRING_ONLY_METHODS = frozenset({
 
 def is_string_only_method(name: str) -> bool:
     return name in _STRING_ONLY_METHODS
-
-
-# Builtin-container method names that a word receiver may dispatch to at run
-# time (`_WORD_CONTAINER_GUESS_METHODS`'s container arms plus the string and
-# sequence methods). A compiled struct is free to define a method with one of
-# these names (a field predicate `get`/`count`/`find` returning bool), so a
-# static method-return lookup for an ERASED-word receiver must not claim the
-# struct's answer while the word might be a builtin container: the two call
-# shapes would otherwise disagree about the result's rendering. The search
-# family (`find`/`rfind`/`rindex`/`index`) is included because those have a
-# real `_lower_str_method` lowering and a boxed receiver used to fall to the
-# scalar echo stub (SIGBUS in the self-hosted compiler).
-_WORD_CONTAINER_GUESS_METHODS = frozenset((
-    'keys', 'values', 'items', 'get', 'pop', 'copy', 'setdefault',
-    'append', 'extend', 'sort', 'reverse',
-    'add', 'discard',
-    'startswith', 'endswith', 'strip', 'lstrip', 'rstrip',
-    'split', 'join', 'replace', 'find', 'lower', 'upper',
-    'format', 'encode', 'count',
-    'index', 'rfind', 'rindex',
-))
-
-_BUILTIN_METHOD_NAMES = (
-    _WORD_CONTAINER_GUESS_METHODS
-    | _STRING_ONLY_METHODS
-    | frozenset(_STR_RETURNING_METHODS)
-    | frozenset(_LIST_RETURNING_METHODS)
-    | frozenset((
-        'insert', 'remove', 'clear', 'popitem', 'fromkeys', 'update',
-        'union', 'intersection', 'difference', 'symmetric_difference',
-        'issubset', 'issuperset', 'isdisjoint', 'difference_update',
-        'intersection_update', 'symmetric_difference_update', 'decode',
-        'center', 'ljust', 'rjust', 'center', 'translate', 'maketrans',
-        'removeprefix', 'removesuffix', 'splitlines', 'rsplit',
-        'partition', 'rpartition', 'isidentifier', 'isnumeric',
-        'isdecimal', 'isalpha', 'isdigit', 'isalnum', 'isspace',
-        'isupper', 'islower', 'title', 'capitalize', 'swapcase', 'zfill',
-        'expandtabs', 'casefold', 'bit_length', 'to_bytes',
-    ))
-)
-
-
-def is_builtin_method_name(name: str) -> bool:
-    return name in _BUILTIN_METHOD_NAMES

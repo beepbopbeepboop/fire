@@ -30,7 +30,7 @@ from fire_compiler import (
     for_target_names, _ann_absent,
 )
 from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
-from mojo.middle.types import _elem_name, _var_spelling
+from mojo.middle.types import _elem_name
 from mojo.middle.types import captures_dict
 from mojo.middle.types import _var_put, _var_update
 from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
@@ -357,7 +357,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                             and isinstance(bstmt.value.obj, IdentExpr)
                             and is_bound_method_value(
                                 ctx, bstmt.value,
-                                _var_spelling(ctx, bstmt.value.obj.name, ''))):
+                                _elem_name(ctx.var_types.get(bstmt.value.obj.name, '')))):
                         t = 'MojoBoundMethod *'
                     if TypeLattice.is_void(t):
                         t = 'int64_t'
@@ -967,7 +967,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             _saved_vt = dict(ctx.var_types)
             _var_update(ctx, outer_scope)
             for stmt in s.body:
-                if isinstance(stmt, VarDecl) and not _ann_absent(stmt.type_ann):
+                if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                     t = _mojo_type(stmt.type_ann)
                     outer_scope[stmt.name] = t
                     _var_put(ctx, stmt.name, t)
@@ -1000,7 +1000,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 _saved_vt = dict(ctx.var_types)
                 _var_update(ctx, outer_scope)
                 for stmt in method.body:
-                    if isinstance(stmt, VarDecl) and not _ann_absent(stmt.type_ann):
+                    if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                         t = _mojo_type(stmt.type_ann)
                         outer_scope[stmt.name] = t
                         _var_put(ctx, stmt.name, t)

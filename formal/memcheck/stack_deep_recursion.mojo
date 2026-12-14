@@ -1,12 +1,12 @@
 # Recursion on the path whose stack floor guard is supposed to stop it
-# (`formal/model/module.py`'s STACK_TRAP_STATUS, exit 2).  The memcheck question is not
+# (`formal/model.py`'s STACK_TRAP_STATUS, exit 2).  The memcheck question is not
 # "does it trap" -- that is the differential corpus's -- but whether every frame
 # it does push is one the poison painted: the guard compares sp against a floor
 # computed from the entry sp, so a guard off by a frame either traps early (this
 # row) or not at all.
 #
 # 40, and the number is not arbitrary.  EVERY arm64 function reserves 128 KB of
-# frame scratch (`formal/model/values.py::ARM64_CONTAINER_BUDGET`, so that a list blob
+# frame scratch (`formal/model.py::ARM64_CONTAINER_BUDGET`, so that a list blob
 # can live in the frame), and the main thread's stack is 8 MB, so the whole
 # recursion budget on that backend is about 60 frames before the guard fires --
 # measured: `depth(3000)` traps with exit 2 on both architectures and prints

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Pin the `.links` sidecar cache paths of `monomorphize._instance_module_object`.
 
-F9 (commit b3de56e83, under the gate-gimple filing deleted with its fix
-`513acde30`) made a standalone
+F9 (commit b3de56e83, parent `bugs/hard/gate-gimple.md`) made a standalone
 module-object compile publish a `.links` sidecar under its CAS key, made a
 cache hit return the memoised dependency list, and made a hit whose object
 predates the sidecar rebuild once to learn it. Probes only exercised the

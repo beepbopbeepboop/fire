@@ -16,7 +16,7 @@ pins the disposition remains recorded in the parent triage.
 import pathlib
 import unittest
 
-PARENT = pathlib.Path(__file__).resolve().parent / "bugs/x86/GPU_offload_validation_modular.md"
+PARENT = pathlib.Path(__file__).resolve().parent / "bugs/hard/GPU_offload_validation_modular.md"
 
 
 class TestGPUOffloadValidationPart3(unittest.TestCase):

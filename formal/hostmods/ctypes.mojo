@@ -48,10 +48,9 @@ WHAT IS NOT HERE, AND WHY
     `_pack_`, `_anonymous_`.  A `ctypes.Structure` subclass is a Python CLASS with
     a compiler-generated descriptor table; the formal front end's
     `dataclass_transform` is the only thing that turns a class declaration into
-    fields, and it refuses a base class it does not know (the Lib/contextlib
-    compile-fail is the same refusal seen from the other side -- a member
-    request against something that is not a structure or union; bug fixed, doc
-    deleted, closed a20n490).  What IS here is the SIZE and
+    fields, and it refuses a base class it does not know
+    (`bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md`
+    is the same refusal seen from the other side).  What IS here is the SIZE and
     ALIGNMENT arithmetic such a struct needs, as functions over its field list,
     because that half is pure and the half that is not is the subclass.
   * `py_object`, `py_function`, `c_wchar_p` beyond the size: they need the

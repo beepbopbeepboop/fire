@@ -10,14 +10,10 @@ chosen, the producer's construction and the consumer's read are measured from th
 reference compiler emits for the file that contains them:
 
   producer  the pair is built with `mojo_list_new()`, its two slots are written, and it is
-            appended to `out` with `mojo_list_append_kinded(out, <pair>, 'l', <prior>)`
-            (`lower_call_arg_pairs` at emit_calls.py:15597, pair arm
-            `out.append((_st, _sv))` at 15679 at the 2026-12-14 measurement).
+            appended to `out` with `mojo_list_append_kinded(out, <pair>, 'l', <prior>)`.
             The append checked is the pair arm's OWN append (the first `out` append
             after the `(_st, _sv)` build), not any other arm's.
   consumer  element `i` of `arg_pairs` is read with the fused untyped load
-            (`_expand_sole_spread_into_fixed_slots` at emit_calls.py:15906, pair
-            reads `arg_pairs[_ai][0]` / `[1]` at 16093-16094 there)
             `mojo_word_untyped_from_keep(mojo_list_get_untyped_keep_none(arg_pairs, i))`
             (the codegen's current spelling of the old `mojo_list_get_untyped` read:
             keep-None load, then None box -> 0 / bool box -> bits / anything else
@@ -27,8 +23,7 @@ reference compiler emits for the file that contains them:
             index 0 (the `_at` ctype-string slot) and `mojo_list_get_int_fast`
             at index 1 (the `_av` slot). (At the 2026-12-12 measurement both
             indices went through `mojo_word_subscript` on the derived word;
-            the typed-accessor spelling above is the 2026-12-13 HEAD shape and
-            still the 2026-12-14 HEAD shape measured for this re-pin.)
+            the typed-accessor spelling above is the 2026-12-13 HEAD shape.)
 
 The producer's slot kind in the append is `'l'` (the pair IS a list, stored as one);
 the prior byte is `'l'` as emitted at HEAD (2026-12-12; it was `'i'` at the
@@ -43,12 +38,8 @@ the integer -1, never a None initialiser, because a compiled local erases None t
 word 0 and `is None` then answers false for a box-only test, so `_i != _var_slot` read slot 0
 as the pack and dropped slot 0's missing-required check (`add3(**kwargs)` in funcs/28, measured
 on mojoc73 by the branch this pin was adapted from). Master landed that fix in evolved form
-(the layout-led `_star_slot_b` derivation feeding `_var_slot = -1` at emit_calls.py:657), so
-this test pins the sentinel on today's code rather than changing it. At the 2026-12-14 HEAD
-measurement the emitted form is the boxed chain `_t = -1; _t' = (int64_t)_t;
-_t'' = mojo_box_int(_t'); _var_slot = _t'';` (`_var_slot` is word-typed in the emitted C, so
-the -1 stores through `mojo_box_int`); the pin asserts that exact chain and still forbids
-any `mojo_word_is_none(_var_slot)` test.
+(the layout-led `_star_slot_b` derivation feeding `_var_slot = -1`), so this test pins the
+sentinel on today's code rather than changing it.
 
 Reference-side only: no self-hosted binary. The runtime half (the kind of the word
 `mojo_word_subscript` rejects on the binary) is the integrator's, recorded in the doc.
@@ -88,8 +79,7 @@ PAIR_APPEND = re.compile(
 _APPEND_WINDOW = 2000
 
 # The consumer's pair reads in `_expand_sole_spread_into_fixed_slots`
-# (defined at emit_calls.py:15906 at the 2026-12-14 HEAD measurement;
-# `arg_pairs[_ai][0]` / `[1]` at 16093-16094 there): the fused
+# (`arg_pairs[_ai][0]` / `[1]` at emit_calls.py:15511-15512 at HEAD): the fused
 # keep-None untyped load, the word derived from it, the `mojo_box_word` re-box,
 # the `(int64_t)` -> `(MojoList *)` casts, the literal index, and the typed
 # accessor for that slot applied to the cast list pointer. The two slots
@@ -120,19 +110,10 @@ CONSUMER_DEF = re.compile(
     r'\nMojoList \* _expand_sole_spread_into_fixed_slots_\w+ \(int64_t gen,')
 NEXT_DEF = re.compile(r'\n(?:MojoList|char|int64_t|void|MojoDict|double|_Bool) \*?\s*_\w+ \(')
 
-# The `**dict` binder's `*args` slot (`_var_slot`) initialised to the integer -1
-# (source at emit_calls.py:657). A None initialiser is the bare word 0 in the
-# compiled compiler, where `mojo_word_is_none` (box-only) answers false, so
-# slot 0 was read as the pack. At the 2026-12-14 HEAD measurement the -1
-# stores through the word cast and `mojo_box_int` (`_var_slot` is word-typed
-# in the emitted C): `_t = -1; _t' = (int64_t)_t; _t'' = mojo_box_int(_t');
-# _var_slot = _t'';` -- the earlier direct `_var_slot = (int64_t)_t;` spelling
-# is gone, so the pin follows the measured chain instead of loosening.
-VAR_SLOT_INIT = re.compile(
-    r'(_t\d+) = -1;' + _LINE
-    + r'(_t\d+) = \(int64_t\)\1;' + _LINE
-    + r'(_t\d+) = mojo_box_int \(\2\);' + _LINE
-    + r'_var_slot = \3;')
+# The `**dict` binder's `*args` slot (`_var_slot`) initialised to the integer -1.
+# A None initialiser is the bare word 0 in the compiled compiler, where
+# `mojo_word_is_none` (box-only) answers false, so slot 0 was read as the pack.
+VAR_SLOT_INIT = re.compile(r'(_t\d+) = -1;' + _LINE + r'_var_slot = \(int64_t\)\1;')
 VAR_SLOT_IS_NONE = re.compile(r'mojo_word_is_none \(_var_slot\)')
 # Master's `_i == _var_slot` / `_i != _var_slot` tests lower to `mojo_box_eq`
 # (the loop variable `_i` is word-typed in the emitted C), but only under the

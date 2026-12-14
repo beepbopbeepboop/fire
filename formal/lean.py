@@ -391,7 +391,7 @@ LEAN_HEARTBEATS = 200000
 #: record backs no entry: `list_literal_index`'s 6656 -- derived from a
 #: refused record's peak -- was removed with that rule, and its fresh
 #: record is refused too (heartbeat timeout at step 89 of 98,
-#: `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`).
+#: `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`).
 #: `wide_recv`'s 8192 predates the rule (its record is refused too); it is
 #: left as-is -- re-deriving it is a behavior change for that stem, owned
 #: by its own measurement line, and flagged in the heartbeat doc's Status.

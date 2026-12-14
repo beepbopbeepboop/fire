@@ -9,10 +9,9 @@ struct/bracket-parameter annotation utilities. Bodies, comments, and
 module-level constants are byte-identical to their originals.
 """
 from __future__ import annotations
-from fire_compiler import _ann_absent, _sms_key
+from fire_compiler import _ann_absent
 import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
-from mojo.middle.types import is_builtin_method_name
 from mojo.middle.types import _base_ctype
 import dataclasses
 from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, NoneLiteral, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
@@ -1106,28 +1105,6 @@ def is_python_bool_expr(gen, node) -> bool:
             in getattr(gen, '_imported_alias_global_bool', ())
             and _as_str(node.obj.name) not in getattr(gen, 'var_types', {})):
         return True
-    # An own-module global whose module-level defining value is a Python bool
-    # (`g = False` read inside a function): the field is a C `int` (same
-    # `_TYPE_MAP` reason as the imported arms above), so the bool-ness rides
-    # in `_own_global_bool` -- seeded by the module-level binding scan
-    # (`module_gen._gmp_seed_own_global_bools`) BEFORE any function body is
-    # lowered, because function bodies emit before `_toplevel` lowers the
-    # toplevel store that would otherwise record the name in `_bool_valued`
-    # (the defect: a bare `print(g)` in a function printed 0/1 while the
-    # toplevel print said True/False).
-    # The shadow gate is the one `bare_global_read_plan` decides a bare read
-    # by: a same-named LOCAL (in `var_types`, not `global`-declared) shadows
-    # the global exactly as `_lower_IdentExpr` decides, so the local wins
-    # here too -- but a `global`-declared name does NOT: `_gen_stmt_GlobalStmt`
-    # seeds `var_types` for type inference while the read path checks
-    # `_func_declared_globals` FIRST, so `def f(): global g; print(g)` is a
-    # global read and must see the record.
-    if (isinstance(node, IdentExpr)
-            and _name_set_has(getattr(gen, '_own_global_bool', None), node.name)
-            and (_name_set_has(getattr(gen, '_func_declared_globals', None),
-                               node.name)
-                 or _as_str(node.name) not in getattr(gen, 'var_types', {}))):
-        return True
     if isinstance(node, MemberExpr):
         return _is_python_bool_field(gen, node)
     if isinstance(node, CallExpr):
@@ -1252,111 +1229,7 @@ def _is_python_bool_method(gen, node) -> bool:
     GIMPLE operand-type error, which is the reason the real fix (this
     document's option A, `_TYPE_MAP['bool'] = '_Bool'`) needs the full gate
     and its own session.
-
-    Also covers a method whose REGISTERED return type is `_Bool` (a body
-    returning a comparison), for both a typed receiver and an erased word
-    receiver: `_method_registered_return` resolves the owner's registered
-    return, unanimous across all compiled owners for an erased receiver, so
-    `print`, dict/list repr and f-strings agree with the typed path.
     """
-    if _method_bool_field_verdict(gen, node):
-        return True
-    _res = _method_registered_return(gen, node)
-    return bool(_res and TypeLattice.is_bool(_res))
-
-
-def _registered_method_return_ctype(gen, owner: str, method: str) -> str:
-    """The registered C return type of `owner.method` as a string, or ''."""
-    frt = getattr(gen, 'func_return_types', None) or {}
-    bare = f'{owner}_{method}'
-    if bare in frt:
-        return _as_str(frt[bare])
-    sms = getattr(gen, '_struct_method_signatures', None) or {}
-    key = _sms_key(owner, method)
-    if key in sms and sms[key]:
-        _ret = ''
-        for _cand in sms[key]:
-            _rt = _as_str(_cand.get('ret_type', '') or '')
-            if not _rt:
-                continue
-            if not _ret:
-                _ret = _rt
-            elif _ret != _rt:
-                return ''
-        if _ret:
-            return _ret
-    try:
-        _mangled = _as_str(gen._struct_method_csym(owner, method, ''))
-    except Exception:
-        _mangled = ''
-    if _mangled and _mangled in frt:
-        return _as_str(frt[_mangled])
-    return ''
-
-
-def _method_registered_return(gen, node) -> str:
-    """The registered return C type of the method call `node`, or ''.
-
-    Checks a typed receiver's own struct owner first, then — for an ERASED
-    word receiver, where the static type names no struct — every compiled
-    struct that defines the method, requiring unanimous agreement. Builtin
-    container/string method names are excluded from the erased-receiver
-    lookup because the same word may be a builtin whose method of that name
-    returns something else.
-    """
-    _f = getattr(node, 'func', None)
-    if not isinstance(_f, MemberExpr):
-        return ''
-    _method = _as_str_node(_f.member)
-    _typed_owners = []
-    for _rt in _receiver_ctypes(gen, _f.obj):
-        if not _rt or not TypeLattice.ends_in_star(_rt):
-            continue
-        _sn = _struct_name_of(_rt)
-        _names = (getattr(gen, '_struct_method_names', None) or {}).get(_sn)
-        if _names is not None and _method in _as_set(_names):
-            if _sn not in _typed_owners:
-                _typed_owners.append(_sn)
-    if _typed_owners:
-        _ret = ''
-        for _sn in _typed_owners:
-            _rt = _registered_method_return_ctype(gen, _sn, _method)
-            if not _rt:
-                return ''
-            if not _ret:
-                _ret = _rt
-            elif _ret != _rt:
-                return ''
-        return _ret
-    if is_builtin_method_name(_method):
-        return ''
-    if isinstance(_f.obj, IdentExpr):
-        _nm = _as_str_node(_f.obj.name)
-        _imp = getattr(gen, 'imported_symbols', None) or {}
-        _cmods = getattr(gen, '_compiled_modules', None) or {}
-        _malias = getattr(gen, '_module_alias_names', None) or ()
-        if _nm in _imp or _nm in _cmods or _nm in _malias:
-            return ''
-    _owners = []
-    for _sn in (getattr(gen, '_struct_method_names', None) or {}):
-        if _method in _as_set(gen._struct_method_names[_sn]):
-            _owners.append(_as_str_node(_sn))
-    if not _owners:
-        return ''
-    _ret = ''
-    for _sn in _owners:
-        _rt = _registered_method_return_ctype(gen, _sn, _method)
-        if not _rt:
-            return ''
-        if not _ret:
-            _ret = _rt
-        elif _ret != _rt:
-            return ''
-    return _ret
-
-
-def _method_bool_field_verdict(gen, node) -> bool:
-    """True for a method of a struct that returns a `bool` field."""
     _f = getattr(node, 'func', None)
     if not isinstance(_f, MemberExpr):
         return False
@@ -1642,17 +1515,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             # typed the call as an int and printed `-3` for `-3.0`.
             if e.func.member == 'fsum' or TypeLattice.is_double(_LIBM_FN_RETVALS.get(_as_str(e.func.member))):
                 return 'double'
-        # `asyncio.create_task(<coro>)` / `ensure_future(<coro>)` on
-        # the real asyncio module: the cpp emitter lowers it to the
-        # dyn task scheduler, which returns the handle word -- so a
-        # `return asyncio.create_task(...)` carries int64_t (a20n490
-        # cross-task shape). A local named `asyncio` shadows the
-        # module, exactly as the emission arm gates it.
-        if (isinstance(e.func.obj, IdentExpr) and e.func.obj.name == 'asyncio'
-                and not (known is not None and 'asyncio' in known)
-                and e.func.member in ('create_task', 'ensure_future')
-                and len(e.args) == 1 and not getattr(e, 'kwargs', None)):
-            return 'int64_t'
         if e.func.member == 'format':
             return 'char *'
         if e.func.member == 'replace' and len(e.args) == 2:
@@ -2797,45 +2659,6 @@ def _kind_text_eq(x: str, y: str) -> bool:
     return False
 
 
-def dict_store_kind_join(prev, kind):
-    """The dict VALUE kind after one store of `kind` into a dict whose recorded
-    kind is `prev`; `prev` unchanged when the store says nothing (`kind` None).
-
-    THE definition of the store-side join, beside `dict_kind_join` which it
-    builds on, because BOTH writers of a dict's value kind have to reach the
-    same answer for the same store:
-
-    * the emission-time store (`emit_stmts._join_dict_store`), which owns the
-      per-function `None` bookkeeping and derives 'mixedbox' from it;
-    * Phase 1.7's global pre-scan (`module_gen`'s `_phase17_store_hits` loop),
-      which has no per-store ordering but must not answer LESS than the store
-      path does — a module-level `d = {'a': 's'}` followed by `d['b'] = 2` is
-      'mixed' there too, not the literal's `char *`, or a global bind read from
-      that dict is declared `char *` and its arithmetic becomes string
-      concatenation (the `toplevel_str_then_int_arith` cases in
-      `test_dict_mixed_join.py`).
-
-    The `int64_t`-beside-a-struct-pointer rule is the emission path's, moved
-    here rather than copied: a recorded `int64_t` is the STORAGE default (an
-    empty-literal default or an untyped first store), not evidence of an
-    integer value, so joining it with a real struct pointer would turn the
-    dict 'mixed' and `players["ann"].win()` could no longer resolve to the
-    class method. A struct pointer strictly says more than the default, so it
-    REPLACES it. Deliberately narrow: only a non-`char *` pointer kind, so a
-    genuine `{'a': 1}` beside `d['b'] = 's'` still joins to 'mixed' (and must:
-    the read is boxed for both slots).
-    """
-    if kind is None:
-        return prev
-    if (TypeLattice.is_int_word(prev) and TypeLattice.ends_in_star(kind)
-            and not TypeLattice.is_cstr(kind)):
-        prev = None
-    joined = dict_kind_join(prev, kind)
-    if TypeLattice.is_bool(joined):
-        joined = 'int64_t'
-    return joined
-
-
 def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     """The first-sample rule a literal used before the join (kept for literals with no known value kind)."""
     """The dict VALUE ctype a `{k: v, ...}` LITERAL stores under, by the
@@ -3345,22 +3168,6 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
                     _gmi_nested_struct_defs(
                         _ncm.body, _cname + '_' + _as_str(_ncm.name), out,
                         False, _ncm.params, _ncm)
-            # Classes declared in THIS struct's own body (`class _Section`
-            # inside `class HelpFormatter`, retained by the parser on
-            # `nested_structs`): collected like function-nested classes
-            # (the hoist lifts them to module scope), with slot 4 naming
-            # the enclosing struct so the hoist can record the parent for
-            # `self.<Nested>(...)` resolution. No enclosing function, so
-            # params/frame are None (no capture pass applies).
-            for _nns in (getattr(_nc, 'nested_structs', None) or []):
-                if isinstance(_nns, StructDef):
-                    out.append([_nns, _cname, None, None, _cname])
-                    _nns_name = _as_str(_nns.name)
-                    for _nnm in (_nns.methods or []):
-                        if isinstance(_nnm, FunctionDef):
-                            _gmi_nested_struct_defs(
-                                _nnm.body, _nns_name + '_' + _as_str(_nnm.name),
-                                out, False, _nnm.params, _nnm)
             continue
         if isinstance(_nc, FunctionDef):
             # A nested `def` is LIFTED as `<outer>_<name>`, and `current_func_name`

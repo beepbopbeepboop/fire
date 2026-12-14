@@ -35,7 +35,7 @@ from mojo.middle.types import (  # underscore names: `import *` won't carry thes
     _body_builds_struct_tuple, _BUILTIN_SCALAR_RET_CTYPES,
 )
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name, _var_spelling
+from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -261,7 +261,7 @@ def _module_attr_call_return_type(gen, node):
     (`q = a.Queue()`) was DECLARED `int64_t`: every later `q.add(...)` read a
     word receiver and the int-word method dispatch coerced it to `MojoSet *`
     by the method NAME, freeing a word that was never a set (exit 134; see
-    the S3-methods Status entry in bugs/focus/GIR_type_solver.md). The class test is
+    the S3-methods Status entry in bugs/hard/GIR_type_solver.md). The class test is
     the same one the lowering's constructor arm uses, so the two agree by
     construction; the C name is the lowering's own spelling, so a class that
     collided with a same-named one in another module still matches.
@@ -441,9 +441,9 @@ def _quick_type_raw(gen, node) -> str:
         # (`def make_adder(...): return add`) and call-site var typing
         # (`var add5 = make_adder(5)`) see the real value shape instead
         # of the int64_t default (which made `return add` return NULL).
-        _vc = gen._closure_value_ctype_for_ident(node.name)
-        if _vc:
-            return _vc
+        _ci = gen._closure_info_for_ident(node.name)
+        if _ci is not None:
+            return _ci.value_ctype()
         # A MODULE-LEVEL global, read by bare name. `var_types` holds only
         # locals and parameters, so a name that is not one fell to the
         # int64_t default even though the global's own SEMANTIC type is
@@ -521,17 +521,6 @@ def _quick_type_raw(gen, node) -> str:
         if isinstance(node.obj, gimple_ctypes.IdentExpr):
             _name = node.obj.name
             _dvt = (getattr(gen, '_dict_val_types', None) or {}).get(_name)
-            # A module-level dict whose value type the Phase 1.7 global scan
-            # recorded (a dict literal, or an empty dict filled by subscript
-            # stores) lives in `_global_dict_val_types`. There is no
-            # per-function seeding yet when that scan asks the type of a
-            # toplevel `x = d["k"]` RHS, so without this fallback the read
-            # fell through to the int64_t word and a double/str-valued global
-            # was frozen to `int64_t` (the double's bits truncated on store).
-            # Skip the fallback when the name is a live local: a shadowing
-            # local dict must not inherit the global's value type.
-            if not _dvt and _name not in (getattr(gen, 'var_types', None) or {}):
-                _dvt = (getattr(gen, '_global_dict_val_types', None) or {}).get(_name)
             # 'mixed' is the store-side join of a dict whose values disagree:
             # it names no C type, so it answers nothing and falls through to
             # the boxed word (the chokepoint `_dict_val_of` maps it the same way).
@@ -541,8 +530,6 @@ def _quick_type_raw(gen, node) -> str:
             # Nested: d["k"][i] — `node.obj.obj.name` is the dict name.
             _name = node.obj.obj.name
             _dvt = (getattr(gen, '_dict_val_types', None) or {}).get(_name)
-            if not _dvt and _name not in (getattr(gen, 'var_types', None) or {}):
-                _dvt = (getattr(gen, '_global_dict_val_types', None) or {}).get(_name)
             if _dvt and _dvt not in ('mixed', 'mixedbox'):
                 # If the dict value is a container, answer its element type.
                 # For char* (string subscript) the element is char*; for
@@ -602,17 +589,6 @@ def _quick_type_raw(gen, node) -> str:
         _nc = gen._generator_value_ctype_for_next(node.args[0])
         if _nc:
             return _nc
-        # The LIST-iterator cursor twin (`it = iter(<list>)`, or the direct
-        # `next(iter(<list>))` form): the lowering declares the result
-        # `itcursor.slot_ctype` of the list's element type, so without this
-        # row `def g(): it = iter([False, True]); return next(it)` inferred
-        # `int64_t g(void)` and the `_Bool` element was widened to 0/1
-        # through the return slot (the caller printed `0` for `False`).
-        # `''` -- a parameter's list, a call result, disagreeing rebindings
-        # -- keeps the box answer, same direction as the generator row.
-        _lc = gen._list_iter_next_value_ctype(node.args[0])
-        if _lc:
-            return _lc
     if isinstance(node, gimple_ctypes.BinaryOp):
         # 'in'/'not in' are missing from _CMP_OPS (generated_dispatch.py) —
         # real, pre-existing gap: falling through to
@@ -1006,7 +982,7 @@ def _quick_type_raw(gen, node) -> str:
         # answered, not only plain identifiers already in var_types.
         _sot = ''
         if isinstance(node.func.obj, gimple_ctypes.IdentExpr):
-            _sot = _var_spelling(gen, node.func.obj.name, '')
+            _sot = _elem_name(gen.var_types.get(node.func.obj.name, ''))
         if not (_sot and gimple_ctypes.TypeLattice.ends_in_star(_sot)):
             _sot = gen._quick_type(node.func.obj)
         if (not (isinstance(_sot, str) and gimple_ctypes.TypeLattice.ends_in_star(_sot))
@@ -1311,9 +1287,6 @@ def _quick_type_raw(gen, node) -> str:
                     'decode', 'join')
                 and gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(node.func.obj))):
             return 'char *'
-        _mrc = gimple_exprtypes._method_registered_return(gen, node)
-        if _mrc and gimple_ctypes.TypeLattice.is_bool(_mrc):
-            return '_Bool'
     # Frame/code attributes that are strings (a module using `sys._getframe`; see
     # emit_exprs._lower_MemberExpr): without this a function returning `f.f_code.co_name`
     # was inferred int64_t and the name printed as a pointer.
@@ -1392,13 +1365,6 @@ def _quick_type_raw(gen, node) -> str:
         # results (see _lower_MemberExpr's matching char*-receiver case).
         if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent'):
             return 'char *'
-        # `.parents` on the same path-shaped receiver is the ancestor
-        # LIST (mojo_path_parents), whose elements are char* — the
-        # subscript arm below reads that element type for `[i]` reads
-        # (a20n467: `Path(__file__).parents[2]` bound a module global
-        # as int64_t, so `SOURCE_DIR / name` divided numerically).
-        if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member == 'parents':
-            return 'MojoList *'
         # Receiver's struct type unresolved (sn not in struct_field_types —
         # e.g. a free function's `self` param typed int64_t, so ot is
         # int64_t and _fields is empty). Fall back to the same
@@ -1520,20 +1486,6 @@ def _quick_type_raw(gen, node) -> str:
         # print() showing a raw address instead of the string).
         if (isinstance(obj, gimple_ctypes.MemberExpr) and isinstance(obj.obj, gimple_ctypes.IdentExpr)
                 and obj.obj.name == 'sys' and obj.member == 'argv'):
-            return 'char *'
-        # `<path>.parents[i]`: the ancestor list's elements are char*
-        # (mojo_path_parents, see the MemberExpr arm's `parents` case
-        # above). The receiver check mirrors that arm's char* gate,
-        # plus the opaque `Path(...)` constructor spelling whose
-        # quick type is the int64_t default even though its lowered
-        # type is char* (a20n467: `Path(__file__).parents[2]` bound
-        # the module global int64_t, so `SOURCE_DIR / name` divided
-        # the pointer bits numerically).
-        if (isinstance(obj, gimple_ctypes.MemberExpr) and obj.member == 'parents'
-                and (gimple_ctypes.TypeLattice.is_cstr(_quick_type(gen, obj.obj))
-                     or (isinstance(obj.obj, gimple_ctypes.CallExpr)
-                         and isinstance(obj.obj.func, gimple_ctypes.IdentExpr)
-                         and obj.obj.func.name == 'Path'))):
             return 'char *'
         # os.path.splitext(...)[0]: the CallExpr case above returns
         # 'MojoList *' for splitext's own type, but this needs the
@@ -2155,18 +2107,7 @@ def _local_value_type(gen, value) -> str:
     # real scalar (`q = 5`) still has no single C type and is boxed below.
     if _is_none_literal(value):
         return _NONE_TYPE_MARKER
-    _qt = gen._quick_type(value)
-    # A call to a known VOID callee is Python's `None` too (`n = nothing()`,
-    # `x = c.bump()`): the estimator answers the callee's C `void`, and a
-    # local declared from that spelling is invalid C (`void n;` -- "variable
-    # or field 'n' declared void", measured on `a = nothing(3)`). The value
-    # the lowering hands back for such a call is the None word/box, so the
-    # binding takes the same marker a literal `None` takes: it does not
-    # narrow a pointer slot joined beside it, and a name bound ONLY this way
-    # joins to the int64_t box at the declaration.
-    if gimple_ctypes.TypeLattice.is_void(_qt):
-        return _NONE_TYPE_MARKER
-    return _qt
+    return gen._quick_type(value)
 
 
 # Marker `_local_value_type` uses for a `None` assignment (see its
@@ -2698,122 +2639,6 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                     collect_assigned_types(node.finally_body)
             elif isinstance(node, gimple_ctypes.WithStmt):
                 collect_assigned_types(node.body)
-            elif isinstance(node, gimple_ctypes.MatchStmt):
-                # A match CAPTURE binds its name exactly like an assignment
-                # of the subject (`case v:` binds `v = subject`), and the
-                # case bodies hold ordinary rebinds of that name. Neither
-                # was scanned, so a capture was declared at emission with
-                # the subject's lowered type alone and a later rebind to a
-                # wider/different kind truncated into it
-                # (`match 7: case v: v = 3000000000` printed the 32-bit
-                # truncation; a bool-local subject declared the capture
-                # `_Bool`). Join the capture binding on the same terms as
-                # any assignment (bool seeding / confident scalars / alias
-                # edges included) and walk the bodies so the rebinds join.
-                _bound_names = set()
-                for _bk in (getattr(gen, '_global_var_types', None) or {}):
-                    _bound_names.add(_as_str(_bk))
-                for _bk in (getattr(gen, '_own_global_var_types', None) or {}):
-                    _bound_names.add(_as_str(_bk))
-                for _bk in ('Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16',
-                            'Int32', 'UInt32', 'Int64', 'UInt64', 'Float16',
-                            'Float32', 'Float64', 'Bool', 'String',
-                            'NoneType', 'type'):
-                    _bound_names.add(_bk)
-                _subj_type = _local_value_type(gen, node.subject)
-                for _mc in (node.cases or []):
-                    _pats: list = []
-                    _pstack = list(getattr(_mc, 'patterns', None) or [])
-                    while _pstack:
-                        _p0 = _pstack.pop(0)
-                        if (isinstance(_p0, gimple_ctypes.BinaryOp)
-                                and _as_str(getattr(_p0, 'op', '')) == '|'):
-                            _pstack.insert(0, _p0.right)
-                            _pstack.insert(0, _p0.left)
-                        else:
-                            _pats.append(_p0)
-                    for _pat in _pats:
-                        _cap_name = ''
-                        _cap_type = ''
-                        if isinstance(_pat, gimple_ctypes.IdentExpr):
-                            _pn = _as_str(_pat.name)
-                            # A bare name already bound (a local/parameter
-                            # seeded in the scratch table, a global, an
-                            # earlier assignment or capture in this scan, a
-                            # builtin type spelling) is a VALUE pattern,
-                            # not a capture -- the same classification the
-                            # emitter's `_match_bound_names` makes.
-                            if (_pn == '_' or _pn in _bound_names
-                                    or _pn in inferred
-                                    or _pn in gen.var_types):
-                                continue
-                            _cap_name = _pn
-                            _cap_type = _subj_type
-                        elif isinstance(_pat, gimple_ctypes.CallExpr):
-                            # Class pattern: each positional sub-pattern is
-                            # a capture of the matched attribute. The
-                            # attribute's type is read from the class's
-                            # field table when the capture name IS a field
-                            # (the common `case Op(n)` over field `n`);
-                            # otherwise only the body's rebinds speak, and
-                            # the emission arm's own lowered attribute type
-                            # covers the un-rebound case.
-                            _cls = ''
-                            if isinstance(_pat.func, gimple_ctypes.IdentExpr):
-                                _cls = _as_str(_pat.func.name)
-                            elif isinstance(_pat.func, gimple_ctypes.MemberExpr):
-                                _cls = _as_str(getattr(_pat.func, 'member', '') or '')
-                            _fields = {}
-                            _sft = getattr(gen, 'struct_field_types', None) or {}
-                            if _cls and _cls in _sft:
-                                _fields = _sft[_cls] or {}
-                            for _sub in (getattr(_pat, 'args', None) or []):
-                                _sn = _as_str(getattr(_sub, 'name', '') or '')
-                                if not _sn or _sn == '_':
-                                    continue
-                                if not isinstance(_sub, gimple_ctypes.IdentExpr):
-                                    continue
-                                _cap_name = _sn
-                                _cap_type = _as_str(_fields.get(_sn, '') or '')
-                                if _cap_type:
-                                    if _cap_name not in inferred:
-                                        inferred[_cap_name] = []
-                                    inferred[_cap_name].append(_cap_type)
-                                    if gimple_ctypes.TypeLattice.is_bool(_cap_type):
-                                        if (_cap_name not in gen.var_types
-                                                and _cap_name not in _nonbool_bindings):
-                                            _var_put(gen, _cap_name, '_Bool')
-                                            _seeded_bools.add(_cap_name)
-                                    elif _cap_name in _seeded_bools:
-                                        _seeded_bools.discard(_cap_name)
-                                        _nonbool_bindings.add(_cap_name)
-                                        gen.var_types.pop(_cap_name, None)
-                                _cap_name = ''
-                            continue
-                        else:
-                            continue
-                        if not _cap_name:
-                            continue
-                        if _cap_name not in inferred:
-                            inferred[_cap_name] = []
-                        inferred[_cap_name].append(_cap_type)
-                        if gimple_ctypes.TypeLattice.is_bool(_cap_type):
-                            if (_cap_name not in gen.var_types
-                                    and _cap_name not in _nonbool_bindings):
-                                _var_put(gen, _cap_name, '_Bool')
-                                _seeded_bools.add(_cap_name)
-                        elif _cap_name in _seeded_bools:
-                            _seeded_bools.discard(_cap_name)
-                            _nonbool_bindings.add(_cap_name)
-                            gen.var_types.pop(_cap_name, None)
-                        if _is_confident_scalar(gen, node.subject):
-                            confident_scalars.add(_cap_name)
-                        if isinstance(node.subject, gimple_ctypes.IdentExpr):
-                            _alias_src.setdefault(_cap_name, set()).add(
-                                _as_str(node.subject.name))
-                        elif _is_confident_scalar(gen, node.subject):
-                            _direct_scalar.add(_cap_name)
-                    collect_assigned_types(getattr(_mc, 'body', None) or [])
             elif isinstance(node, gimple_ctypes.ExprStmt):
                 if isinstance(node.value, gimple_ctypes.WalrusExpr):
                     # `name := expr` used as a bare statement (e.g. `r :=
@@ -3932,9 +3757,9 @@ def _record_closure_alias(gen, result: dict, tgt: str, val):
     a pointer instead of the `int` a `None`-initialized local would get."""
     if tgt in result or not isinstance(val, gimple_ctypes.IdentExpr):
         return
-    _vc = gen._closure_value_ctype_for_ident(val.name)
-    if _vc:
-        result[tgt] = _vc
+    _ci = gen._closure_info_for_ident(val.name)
+    if _ci is not None:
+        result[tgt] = _ci.value_ctype()
 
 # --- dependency KNOWN_LEAF_RETS (from gimple_gen_resolve.py) ---
 KNOWN_LEAF_RETS = {'_mojo_type': 'char *'}

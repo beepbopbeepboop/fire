@@ -738,8 +738,7 @@ def x86_shift_post (s : X86State) (i digit : Nat) (a : UInt64) (k : Nat) :
     -- `formal/examples` program caught it (nothing there shifts a negative
     -- value by one) and why the fuzzer did: `formal/x86_64_model_fuzz.py -n 48
     -- --seed 11` minimises to `movsx R10, R15 ; << RCX, 1` with OF differing on
-    -- its own.  See the model-fuzz hardware-anomalies bug (fixed,
-    -- 5365be36b, doc deleted).
+    -- its own.  See `bugs/FORMAL_x86_64_model_fuzz_hardware_anomalies.md`.
     let ofBit :=
       if k != 1 then false
       else if digit = 4 then (x86_msb a != x86_msb res)
@@ -911,9 +910,8 @@ def x86_fits_nat64 (q : Nat) : Bool :=
     The overflow half was added 2026-10-05 (`work/formal40-7`) after
     `formal/x86_64_model_fuzz.py` minimised a random program's `WRONG` row to a
     `div r64` whose quotient needs more than 64 bits: the model wrote the
-    quotient's low 64 bits where the CPU raises `#DE`.  See the
-    udivmod-disagrees-with-hardware bug (fixed, 9eeae5ae3, doc
-    deleted). -/
+    quotient's low 64 bits where the CPU raises `#DE`.  See
+    `bugs/CODEGEN_x86_model_udivmod_disagrees_with_hardware.md`. -/
 def x86_div128 (hi lo d : Nat) : Option (Nat × Nat) :=
   if d = 0 then none
   else
@@ -1066,8 +1064,7 @@ def x86_step_rex (s : X86State) (code : Nat → UInt8) (rex op : UInt8) : Option
     -- pointee -- was a step the model could not take.  A run that stops early is
     -- the failure `formal/x86_64_model_coverage_test.py` exists to catch, and
     -- that file's sample list did not include this encoder, which is why it was
-    -- not already failing: see the coverage-test-misses-eight-encoders
-    -- bug (fixed, 19f6562d5, doc deleted).
+    -- not already failing: see `bugs/FORMAL_x86_64_coverage_test_misses_eight_encoders.md`.
     let modrm := code modrmPos
     let extra := match x86_mem_addr s code rex modrm modrmPos (rip + 4) with
       | some (_, n) => n | none => 0
@@ -1401,10 +1398,9 @@ their own, rather than inline in the plain one. The reason to keep it separate
 is instruction LENGTH: a `0x66`-prefixed opcode sits one byte further along than
 the same opcode without it, so a decoder that shared the plain path's byte
 positions would compute a successor that lands inside the next instruction.
-That is B6 in the x86-64 end-to-end proof (the since-deleted doc),
-where the `0x0F` escape being dispatched in two places is recorded as
-the costliest single bug in that file precisely because the two
-disagreed about the length. -/
+That is B6 in `bugs/FORMAL_x86_64_end_to_end_proof.md`, where the `0x0F` escape
+being dispatched in two places is recorded as the costliest single bug in that
+file precisely because the two disagreed about the length. -/
 
 /-- `0x66`-prefixed forms. `rex` is the byte at `rip + 1`, i.e. the REX that
     follows the operand-size prefix; every OTHER byte position is read HERE,
@@ -1432,9 +1428,9 @@ def x86_step_op66 (s : X86State) (code : Nat → UInt8) (rex : UInt8) :
     -- its own decoder: `0x66` at `rip`, the REX at `rip + 1` (which
     -- `encode_mov_rm16_r16` always emits, `_rex` being 0x40 at a minimum), the
     -- opcode at `rip + 2` and the ModRM at `rip + 3` -- ONE byte further along
-    -- than the same opcode without the prefix, which is B6 in the
-    -- since-deleted x86-64 end-to-end proof and the reason this is not
-    -- a fourth arm of `x86_step_plain`.
+    -- than the same opcode without the prefix, which is B6 in
+    -- `bugs/FORMAL_x86_64_end_to_end_proof.md` and the reason this is not a
+    -- fourth arm of `x86_step_plain`.
     let modrm := code (rip + 3)
     let extra := match x86_mem_addr s code rex modrm (rip + 3) (rip + 4) with
       | some (_, n) => n | none => 0
@@ -1765,11 +1761,10 @@ def x86_step_plain (s : X86State) (code : Nat → UInt8) (b0 : UInt8) : Option X
     -- `0x66` reaches HERE rather than a prefix dispatcher of its own because it
     -- is not a REX byte: `x86_step` routes on `x86_is_rex b0`, which is false for
     -- `0x66`, so the plain decoder is what sees it. Adding a third dispatcher
-    -- for one instruction would have been a second place that has to agree
-    -- with this one about instruction LENGTH, which is B6 in the
-    -- since-deleted x86-64 end-to-end proof — the `0x0F` escape is
-    -- already dispatched twice and the two dispatches disagreed about
-    -- it once.
+    -- for one instruction would have been a second place that has to agree with
+    -- this one about instruction LENGTH, which is B6 in
+    -- `bugs/FORMAL_x86_64_end_to_end_proof.md` — the `0x0F` escape is already
+    -- dispatched twice and the two dispatches disagreed about it once.
     --
     -- So the two prefixes are read here, in the order they are encoded: `0x66`,
     -- then optionally a REX byte, then `0F 6E`. `w` is REQUIRED, because
@@ -2477,9 +2472,8 @@ theorem x86_step_imul_r64 (s : X86State) (code : Nat → UInt8) (m : Nat)
     had no row for, so the six corpus examples that use `not` or `neg` had no
     path tree at all and reported `no step lemma wired for` — a REFUSAL, which is
     this file's way of being honest, and also a statement that the form is not
-    wired when the arithmetic is already here.  The instruction-coverage
-    backlog (doc deleted, b1ad993bf) named "three shapes" and did not
-    include this one, which is the reason it survived:
+    wired when the arithmetic is already here.  `bugs/FORMAL_x86_64_instruction_coverage_backlog.md`'s
+    "three shapes" does not include this one, which is the reason it survived:
     the decoder named the form and the ISA census counted it covered, so the
     only thing that could see the gap was asking `_FORMS`.
 
@@ -3383,8 +3377,7 @@ theorem x86_step_mov_mem_sib_disp32 (s : X86State) (code : Nat → UInt8)
 -- above, but the SIB carries a real index register, so the effective address is
 -- `base + index * 2^scale` rather than `base + disp`.  They are the digit
 -- store/load of the float-repr helper, and the decoder used to refuse them
--- outright (the decoder-refuses-SIB-indexed-forms bug, fixed f6553f5af,
--- doc deleted); the
+-- outright (`bugs/FORMAL_x86_64_decoder_refuses_sib_indexed_forms.md`); the
 -- model reads the index through `x86_mem_addr`, which the `indexContribution`
 -- term above makes it compute.  Pinned to the helper's SIB `0x0b` (scale 0,
 -- index `rcx`, base `r11` — `h_rb`/`h_rx` say which REX bits put the base in
@@ -3854,7 +3847,6 @@ def x86CallView : CallView X86State where
   arg s i := match i with
     | 0 => s.rdi | 1 => s.rsi | 2 => s.rdx | 3 => s.rcx | _ => 0
   ret s := s.rax
-  sp s := s.rsp.toNat
 
 /-- What returning from an ALLOCATING constructor means for the caller's state on
     x86-64.  `s` is the state the callee is entered in (the return address is at
@@ -3894,73 +3886,6 @@ theorem template_new_returns_x86 (s s' : X86State)
     (strs : List String) (interps : List Interpolation)
     (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps) :
     TemplateAt s'.mem s'.rax.toNat (mojo_template_new strs interps) := h.res
-
-/-- The heap-range field's consequence on x86-64 (round 30, the shared
-Body field over `x86CallView`): the returned record's pinned bytes lie
-in one heap interval below the call's stack pointer. -/
-theorem interpolation_new_heap_range_x86 (s s' : X86State) (value : UInt64)
-    (expr_addr spec_addr : Nat) (i : Interpolation)
-    (h : InterpolationNewReturnsX86 s s' value expr_addr spec_addr i) :
-    ∃ lo hi, InterpolationHeapRange s'.mem s'.rax.toNat i lo hi ∧
-      hi ≤ s.rsp.toNat :=
-  h.heap_range
-
-/-- The heap-range field's consequence on x86-64 (round 30): the
-returned Template's pinned bytes lie in one heap interval below the
-call's stack pointer. -/
-theorem template_new_heap_range_x86 (s s' : X86State)
-    (strs_addr interps_addr : Nat)
-    (strs : List String) (interps : List Interpolation)
-    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps) :
-    ∃ lo hi, TemplateHeapRange s'.mem s'.rax.toNat
-      (mojo_template_new strs interps) lo hi ∧ hi ≤ s.rsp.toNat :=
-  h.heap_range
-
-/-- THE DISCHARGE on x86-64 (round 30): freshness from the contract
-field, the arm64 `template_new_heapFresh` twin — a frame interval at
-or above the call's `rsp` misses the heap interval below it. -/
-theorem template_new_heapFresh_x86 (s s' : X86State)
-    (strs_addr interps_addr : Nat)
-    (strs : List String) (interps : List Interpolation)
-    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
-    {lo hi : Nat} (hlo : s.rsp.toNat ≤ lo) :
-    TemplateHeapFresh s'.mem s'.rax.toNat
-      (mojo_template_new strs interps) lo hi := by
-  obtain ⟨loH, hiH, hR, hbelow⟩ := h.heap_range
-  have hbelow' : hiH ≤ s.rsp.toNat := hbelow
-  exact templateHeapFresh_of_heapRange_disjoint hR (Or.inl (by omega))
-
-/-- The chain discharge on x86-64 (round 31):
-`templateNewBody_templateAt_entry` (lib/Extern.lean) at `x86CallView`,
-taking the chain hypothesis itself (`TemplateNewReturnsX86`) — no
-`hHeap` premise; segment identity (`hEntry`/`hFrame`) remains named. -/
-theorem template_new_templateAt_entry_x86 (s s' : X86State)
-    (strs_addr interps_addr : Nat)
-    (strs : List String) (interps : List Interpolation)
-    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
-    {memEntry : Nat → UInt8} {lo hi : Nat} {ws : List (Nat × UInt64)}
-    (hEntry : memEntry = mem_write_u64_list s'.mem ws)
-    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi)
-    (hsp : s.rsp.toNat ≤ lo) :
-    TemplateAt memEntry s'.rax.toNat (mojo_template_new strs interps) :=
-  templateNewBody_templateAt_entry x86CallView s s' strs_addr interps_addr
-    strs interps h.toTemplateNewBody hEntry hFrame hsp
-
-/-- The walked-segment discharge on x86-64 (round 32):
-`templateNewBody_templateAt_walked` (lib/Extern.lean) at `x86CallView`,
-taking the chain hypothesis itself (`TemplateNewReturnsX86`) —
-segment identity supplied by construction; the per-store
-rsp-relative shape is the walk's remaining premise. -/
-theorem template_new_templateAt_walked_x86 (s s' : X86State)
-    (strs_addr interps_addr : Nat)
-    (strs : List String) (interps : List Interpolation)
-    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
-    {ws : List (Nat × UInt64)} {frameSize : Nat}
-    (hStores : ∀ p ∈ ws, ∃ k, p.1 = s.rsp.toNat + k ∧ k + 8 ≤ frameSize) :
-    TemplateAt (mem_write_u64_list s'.mem ws) s'.rax.toNat
-      (mojo_template_new strs interps) :=
-  templateNewBody_templateAt_walked x86CallView s s' strs_addr
-    interps_addr strs interps h.toTemplateNewBody hStores
 
 /-- The `mojo_interpolation_conversion_str` contract on x86-64:
     `ConversionStrBody` over the System V view (`rdi` carries the record

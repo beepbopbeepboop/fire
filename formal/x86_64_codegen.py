@@ -310,14 +310,10 @@ def _collect_var_names(f: F.FunctionDef) -> list:
         let a range() loop share its parent's depth built the temp list for
         the wrong function and failed at emit time with "no home for _fb1"."""
         for s in stmts or []:
-            # A ComptimeForStmt that does not fold is emitted as the
-            # ordinary runtime loop (both backends convert it), consuming
-            # the same depth temps — the arm64 half of this fix is beside
-            # its `_fb0 has no home` refusal (step-22-c round 6, locus 4).
-            if isinstance(s, (F.ForStmt, F.ComptimeForStmt)):
+            if isinstance(s, F.ForStmt):
                 acc[0] = max(acc[0], depth)
                 walk(s.body, depth + 1, acc)
-                walk(getattr(s, "else_body", None), depth + 1, acc)
+                walk(s.else_body, depth + 1, acc)
             elif isinstance(s, F.IfStmt):
                 walk(s.then_body, depth, acc)
                 for _c, body in (s.elifs or []):
@@ -3270,24 +3266,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                           body=stmt.body,
                                           line=stmt.line, col=stmt.col))
                 return
-            _saved_vals = self._comptime_vals.get(stmt.target, None)
-            _saved_lists = self._comptime_list_asts.get(stmt.target, None)
-            _had_val = stmt.target in self._comptime_vals
-            _had_list = stmt.target in self._comptime_list_asts
-            try:
-                for v in vals:
-                    self._emit_comptime_target(stmt.target, v)
-                    for s in stmt.body:
-                        self._emit_stmt(s)
-            finally:
-                if _had_val:
-                    self._comptime_vals[stmt.target] = _saved_vals
-                else:
-                    self._comptime_vals.pop(stmt.target, None)
-                if _had_list:
-                    self._comptime_list_asts[stmt.target] = _saved_lists
-                else:
-                    self._comptime_list_asts.pop(stmt.target, None)
+            for v in vals:
+                self._emit_comptime_target(stmt.target, v)
+                for s in stmt.body:
+                    self._emit_stmt(s)
             return
 
         raise CodegenError(
@@ -3403,21 +3385,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         """Bind a `comptime for` target for one iteration, as an ordinary local
         assignment (the counter is a real runtime local — only the trip count
         was compile-time here), so a folded and an unfolded `comptime for`
-        produce the same shape of code. The target ALSO enters the comptime
-        tables for this iteration (step-22-c round 8, tile overload 3),
-        mirroring arm64: the value is a compile-time-known literal, and a
-        nested `comptime sec = sec_list[i]` folds only if the fold bindings
-        carry it. The unroll loop saves and restores both tables."""
-        self._comptime_vals.pop(target, None)
-        self._comptime_list_asts.pop(target, None)
+        produce the same shape of code."""
         self._emit_stmt(F.AssignStmt(target=F.IdentExpr(name=target),
                                      value=value, line=0, col=0))
-        if isinstance(value, (F.ListExpr, F.TupleExpr)):
-            self._comptime_list_asts[target] = value
-            return
-        _v = comptime_eval.eval_const(value, self._comptime_vals)
-        if _v is not None and not isinstance(_v, (list, dict)):
-            self._comptime_vals[target] = _v
 
     def _intern_string(self, s) -> str:
         """Return a stable data label for `s`, emitting the bytes on first use.
@@ -5212,21 +5182,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 if M.one_word_local_template_base(
                         cur, expr.name, self._structs, _kind_of):
                     return True
-                if M.one_word_local_template_store_base(
-                        cur, expr.name, expr, self._structs, _kind_of):
-                    # arm64's twin arm: the store-established door for a
-                    # rewritten bare one-field base.
-                    return True
-                if M.call_bound_template_base(
-                        cur, expr.name, self._structs,
-                        self._functions, _kind_of):
-                    # arm64's twin arm: bound once from a call whose
-                    # callee unanimously returns a Template.
-                    return True
-                if M.param_template_base(cur, expr.name, self._structs):
-                    # arm64's twin arm (round 27, locus 5):
-                    # param-arrived one-field holder.
-                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -5238,22 +5193,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                             list((self._functions or {}).values()),
                             owner.name, sole, _kind_of)
                 return False
-            if isinstance(expr, F.CallExpr):
-                # arm64's twin arm: a direct call base.
-                return M.call_expr_template_base(
-                    expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # arm64's twin arm: a call-arrived list element base.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
-                    return True
-                if M.param_field_template_base(
-                        cur, expr.obj.name, expr.member, self._structs):
-                    # arm64's twin arm (round 27, locus 5):
-                    # param-arrived holder field, incl. param-as-entry.
                     return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
@@ -5900,16 +5842,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
-        if isinstance(expr, F.CallExpr) \
-                and isinstance(expr.func, F.IdentExpr) \
-                and expr.func.name in ("str", "repr", "String") \
-                and len(expr.args) == 1 and not expr.kwargs \
-                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
-            # arm64's twin arm: `String(t)` over a Template yields the repr
-            # helper's `char *`, so its flow kind is text; without it the
-            # operand's TEMPLATE_KIND reaches printf's `%s` scrutiny and
-            # the call is refused before the intercept can lower it.
-            return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
         # it classifies as a string (so `%s`, `print` and a string `==`
         # take it), and `_is_template_conversion_value` is what still
@@ -6237,8 +6169,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
         reason = M.call_argument_kind_refusal(
             name, list(e.args or ()), [p[1] for p in params],
-            self._printf_arg_conversion_class, TYPE_NAMES,
-            float_names=FLOAT_TYPE_NAMES)
+            self._printf_arg_conversion_class, TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -6282,8 +6213,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if not ann:
             return
         reason = M.return_annotation_kind_refusal(
-            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES,
-            float_names=FLOAT_TYPE_NAMES)
+            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -7043,15 +6973,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
-        if self._template_field_kind(obj) is not None:
-            # arm64's twin arm: a Template field read is a `char *` value
-            # the emitter loads, so a method on it is a value method as on
-            # the name bound from the same read. Without it the direct
-            # spelling `t.interpolations[0].conversion.upper()` fell to the
-            # extern path and the bind audit refused a phantom
-            # `conversion.upper` symbol, while the via-name spelling
-            # built and ran on both architectures.
-            return True
         if isinstance(obj, F.MemberExpr):
             key = _member_slot_key(obj)
             if key is None:
@@ -7110,8 +7031,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),
-            receiver_shape=M.receiver_shape(obj),
-            receiver_trait=M.receiver_trait_bound(self._cur_fn, obj))
+            receiver_shape=M.receiver_shape(obj))
         if reason is not None:
             raise CodegenError(reason)
         if e.kwargs:
@@ -7134,8 +7054,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_file_write(e)
         elif how == "file_close":
             self._emit_file_close(e)
-        elif how == "file_read":
-            self._emit_file_read(e)
         elif how == "str_lstrip":
             self._emit_str_lstrip(e, accept=accept)
         elif how == "str_strip":
@@ -7665,32 +7583,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._pop_slot(Reg.R11)
         self._pop_slot(Reg.R11)
         self.asm.label(end)
-
-    def _emit_str_concat(self, e) -> None:
-        """`a + b` on two strings via strdup + strcat — the runtime buffer.
-
-        `_emit_binop` asks the lowered shape's admission
-        (`is_non_pointer_string` on both operands; `model.
-        string_concat_refusal` answers None for exactly it) before this
-        is reached, so a `char *` here is a string's bytes and never a C
-        pointer. The buffer is a `strdup` of the LEFT operand — a literal
-        is interned read+execute and cannot be appended to in place —
-        extended by `strcat`, and lives for the program
-        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
-        live under. Byte-wise by construction, so it is correct on
-        non-ASCII text in a way a cased method is not: UTF-8 concatenation
-        is byte concatenation. One slot holds the buffer while the right
-        operand evaluates; `strcat`'s return (its dest) is left in RAX.
-        """
-        self._emit_expr(e.left)
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self._emit_extern_call("strdup")
-        self._push_slot(Reg.RAX)                        # buffer
-        self._emit_expr(e.right)
-        self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))   # src
-        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # dest
-        self._emit_extern_call("strcat")
-        self._pop_slot(Reg.R11)                         # release the slot
 
     def _emit_str_case(self, e, libc_fn: str) -> None:
         """`s.upper()` / `s.lower()` via strdup + toupper/tolower."""
@@ -8376,104 +8268,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_mov_imm(Reg.RAX, 0)
         self._emit_extern_call("close")
 
-    def _emit_file_read(self, e) -> None:
-        """`f.read()` — the whole remaining contents, as text.
-
-        The arm64 twin's shape, in this backend's idiom: `read(2)` in a loop
-        into a doubling buffer (`malloc`/`realloc`), NUL-terminated and
-        handed back as the `char *` a string is here. A short read is not
-        end-of-file (a pipe may deliver less than asked), so the loop runs
-        until `read` answers 0 or a negative — an unreadable descriptor
-        therefore answers what has accumulated (the empty string when
-        nothing has), never a raise this path cannot make, exactly as
-        `_emit_open` answers -1 for a failed open. A `malloc` failure
-        answers the interned empty string; a `realloc` failure keeps the
-        old buffer and stops. The descriptor guard is
-        `VALUE_METHOD_RECEIVERS`'s, asked before this arm is reached.
-
-        Four slots are pushed once and addressed from RSP throughout —
-        [rsp] capacity, [rsp+16] total, [rsp+32] buffer, [rsp+48] descriptor
-        (16-byte slots, `_SLOT` — `_push_slot` reserves sixteen bytes a
-        push, as `_emit_file_write`'s three slots already rely on; deepest
-        first as pushed) — so the loop's state survives every call
-        in caller-saved registers. The invariant the buffer rests on:
-        allocation is always at least `capacity + 1`, so the terminating
-        NUL at `buf[total]` with `total == capacity` is in bounds.
-        """
-        if e.args or e.kwargs:
-            raise CodegenError(
-                f"file.read() takes no arguments on this path — the whole "
-                f"remaining contents or nothing (got {len(e.args)} "
-                f"argument(s)); ask for a byte count by reading the "
-                f"descriptor with the C library's read(2) through an "
-                f"external call instead")
-        self._if_counter += 1
-        rid = self._if_counter
-        loop_label = f"{self.func_name}_fileread{rid}_loop"
-        chunk_label = f"{self.func_name}_fileread{rid}_chunk"
-        done_label = f"{self.func_name}_fileread{rid}_done"
-        empty_label = f"{self.func_name}_fileread{rid}_empty"
-        self._emit_expr(e.func.obj)                # RAX = fd
-        self._push_slot(Reg.RAX)                   # deepest: descriptor
-        self._emit_mov_imm(Reg.RAX, 0)
-        self._push_slot(Reg.RAX)                   # buffer (placeholder)
-        self._push_slot(Reg.RAX)                   # total = 0
-        self._emit_mov_imm(Reg.RAX, 256)
-        self._push_slot(Reg.RAX)                   # capacity
-        # [rsp] cap, [rsp+16] total, [rsp+32] buf, [rsp+48] fd.
-        self._emit_mov_imm(Reg.RDI, 257)
-        self._emit_mov_imm(Reg.RAX, 0)
-        self._emit_extern_call("malloc")           # RAX = buf
-        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
-        self._emit_jcc(COND_E, empty_label)
-        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))
-        self.asm.label(loop_label)
-        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))   # total
-        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 0))    # cap
-        self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.R11))
-        self._emit_jcc(COND_NE, chunk_label)
-        # Grow: realloc(buf, 2*cap + 1).
-        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 32))   # buf
-        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))    # cap
-        self.asm.emit(encode_add_r64_r64(Reg.RSI, Reg.RSI))        # 2*cap
-        self.asm.emit(encode_add_r64_imm32(Reg.RSI, 1))            # +1
-        self._emit_mov_imm(Reg.RAX, 0)
-        self._emit_extern_call("realloc")
-        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
-        self._emit_jcc(COND_E, done_label)
-        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))   # buf
-        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))    # cap
-        self.asm.emit(encode_add_r64_r64(Reg.R10, Reg.R10))        # cap *= 2
-        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 0, Reg.R10))
-        self.asm.label(chunk_label)
-        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 48))   # fd
-        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 32))   # buf
-        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))   # total
-        self.asm.emit(encode_add_r64_r64(Reg.RSI, Reg.R10))        # buf+total
-        self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RSP, 0))    # cap
-        self.asm.emit(encode_sub_r64_r64(Reg.RDX, Reg.R10))        # cap-total
-        self._emit_mov_imm(Reg.RAX, 0)
-        self._emit_extern_call("read")                             # RAX = n
-        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
-        self._emit_jcc(COND_LE, done_label)
-        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))   # total
-        self.asm.emit(encode_add_r64_r64(Reg.R10, Reg.RAX))
-        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 16, Reg.R10))
-        self._emit_jmp(loop_label)
-        self.asm.label(empty_label)
-        self._emit_expr(F.StringLiteral(value=""))
-        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))   # buf = ""
-        self.asm.label(done_label)
-        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))   # buf
-        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 16))   # total
-        self._emit_mov_imm(Reg.R11, 0)
-        self.asm.emit(encode_mov_rm8_r8_idx(Reg.RAX, Reg.RCX, Reg.R11))
-        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))   # result
-        self._pop_slot(Reg.R11)
-        self._pop_slot(Reg.R11)
-        self._pop_slot(Reg.R11)
-        self._pop_slot(Reg.R11)
-
     def _emit_open(self, e) -> None:
         """`open(path, mode)` — the C library's `open(2)`.
 
@@ -8835,18 +8629,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # arm64's twin, in the same address computation both forms
             # (read/store/augmented) go through.
             raise CodegenError(M.template_subscript_refusal(e))
-        if self._is_template_conversion_value(e.obj):
-            # arm64's twin of the conversion-subscript guard: a subscript
-            # of the conversion text (direct or via a marked name) is a
-            # None-or-character question — CPython's `None` has no
-            # subscript and `'r'[0]` is a string, while the text here
-            # would answer the byte of `"None"`. Measured before the
-            # guard: `printf("%s", c[0])` built and segfaulted in
-            # `strlen` on both architectures, and `c[0] = 65` overwrote
-            # the helper's buffer. Read, store and augmented all pass
-            # here; a slice keeps the generic string-slice refusal.
-            raise CodegenError(M.template_conversion_refusal(
-                e.obj, "subscripted"))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -9924,23 +9706,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # is asked here as well as there so the two architectures cannot keep
         # disagreeing about `in`.  A SCALAR needle is a linear scan and is
         # answered below, which is why the question is about the needle alone.
-        # ONE shape is admitted around the refusal: a dict haystack whose
-        # every key is established a container (`model.
-        # container_dict_membership_admitted` — the same census the dict
-        # lookup scan asks), compared element-wise by the dyn loop below.
-        # The dict question is asked here for the same reason the `for`-in
-        # walk asks it and for the same reason `model.walk_stride` exists:
-        # a dict is a PAIR blob, so at the element stride this scan compares
-        # half the VALUES against the needle and can only see half the
-        # keys. arm64 asks the same predicate (`_is_dict_subscript`) at the
-        # same point.
-        is_dict = self._is_dict_subscript(right)
-        dict_needle = (is_dict and M.container_dict_membership_admitted(
-            self._vkinds, left, right))
-        reason = None if dict_needle else M.container_membership_refusal(
+        reason = M.container_membership_refusal(
             M.spelled(left), M.spelled(right), self._expr_str_kind(left))
         if reason is not None:
             raise CodegenError(reason)
+        # The dict question, asked here for the same reason the `for`-in walk
+        # asks it and for the same reason `model.walk_stride` exists: a dict is
+        # a PAIR blob, so at the element stride this scan compares half the
+        # VALUES against the needle and can only see half the keys. arm64 asks
+        # the same predicate (`_is_dict_subscript`) at the same point.
+        is_dict = self._is_dict_subscript(right)
         self._emit_expr(left)
         self._push_slot(Reg.RAX)                   # needle
         self._emit_expr(right)
@@ -9984,44 +9759,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # every iteration rather than held in registers, because the body
         # clobbers every register there is") applied to the one register the
         # body must not clobber.
-        if dict_needle:
-            # Element-wise at run time against the materialised needle
-            # in its stack slot — the dict lookup scan's dyn form.
-            # RAX/RSI are the candidate/needle cursors, R11 the
-            # remaining count (its setcc-bool use at the loop head is
-            # spent by the time the candidate loads), RCX/RDX the
-            # element temps (dead in this scan: live state is the
-            # haystack in R9, the count in R10, the index in R8, the
-            # candidate in RDI and the needle in its slot).
-            dyn_loop = f"{fn}_in{mid}_dyn"
-            next_label = f"{fn}_in{mid}_next"
-            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RDI, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSI, 0))
-            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R11))
-            self._emit_jcc(COND_NE, next_label)
-            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.RDI))
-            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
-            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
-            self.asm.label(dyn_loop)
-            self.asm.emit(encode_cmp_r64_imm8(Reg.R11, 0))
-            self._emit_jcc(COND_E, found_label)
-            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RAX, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RSI, 0))
-            self.asm.emit(encode_cmp_r64_r64(Reg.RCX, Reg.RDX))
-            self._emit_jcc(COND_NE, next_label)
-            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
-            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
-            self.asm.emit(encode_sub_r64_imm8(Reg.R11, 1))
-            self._emit_jmp(dyn_loop)
-            self.asm.label(next_label)
-        else:
-            self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
-            self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
-            self._emit_setcc_bool(Reg.R11, "sete")
-            # Equal -> found. (Jumping to `found` on NOT-equal is the same
-            # inverted-polarity trap as the loop exit above.)
-            self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
+        self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
+        self._emit_setcc_bool(Reg.R11, "sete")
+        # Equal -> found. (Jumping to `found` on NOT-equal is the same
+        # inverted-polarity trap as the loop exit above.)
+        self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
         self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
         self._emit_jmp(loop_label)
         self.asm.label(found_label)
@@ -10337,53 +10080,26 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
         cap = None
         why_no_room = None
-        # A CONTAINER-literal key is MATERIALISED below (its blob pointer is
-        # the key in RDI, and the word an insert writes) and compared
-        # ELEMENT-WISE at run time against each candidate blob — arm64's
-        # `_emit_key_blob_eq` rule. This scan used to compare canonical keys
-        # against compile-time constants and never materialise, so a STORE
-        # miss had no key word to write on either machine; materialising
-        # makes the insert work and lets a computed element (a name, an
-        # arithmetic expression, a call) hit a key an equal literal inserted,
-        # by the same word model scalar keys use
-        # (`M.container_key_is_admissible` is the one admission rule, asked
-        # here as placement asks it — defence in depth, refusing an
-        # inadmissible spelling rather than falling through to raw compare).
-        key_elems = M.container_key_elements(e.index)
-        if key_elems is not None and not M.container_key_is_admissible(e.index):
-            raise CodegenError(M.container_key_element_refusal(e.index))
-        # Candidate safety, the same census placement asks — defence in
-        # depth for the bases placement's loop skips (a call-result root is
-        # not a name at all, so it never asks): the element-wise scan below
-        # dereferences every candidate key as a blob, and a table with a
-        # scalar key in it faulted (signal 11) on both architectures
-        # rather than answering. `model.dict_scan_keys_are_containers` is
-        # the one evidence both backends ask.
-        if key_elems is not None and not M.dict_scan_keys_are_containers(
-                self._vkinds, e.obj):
-            raise CodegenError(M.container_key_candidate_refusal(
-                M.spelled(e.obj), M.spelled(e.index)))
-        # A NAME-bound blob needle (`d[t]`, `t = (1, 2)`) compares
-        # element-wise at RUN time when both halves of the dereference
-        # are established blobs — the needle's kind and this table's
-        # writer census — and keeps the raw-pointer compare otherwise
-        # (the `t_hash_r` same-name model: a miss where CPython answers
-        # is a stop, never a fault). The dyn arm below is the run-time-
-        # count form of the static compare beside it.
-        dyn_needle = (key_elems is None
-                      and M.dict_scan_keys_are_containers(self._vkinds, e.obj)
-                      and M.container_name_needle_is_blob(self._vkinds,
-                                                          e.index))
         if store:
-            cap = self._dict_caps_by_name.get(base_name)
-            if cap is None:
-                why_no_room = M.dict_store_other_blob_message(
+            # A statically-known CONTAINER key is compared element-wise on arm64
+            # and never materialised, so an insert there has no key WORD to
+            # write. x86-64's scan compares raw words and COULD store the blob
+            # pointer — and must not, because then the two architectures would
+            # answer this case differently (`M.static_key_elements` is the one
+            # rule for what a container key is).
+            if M.static_key_elements(e.index) is not None:
+                why_no_room = M.dict_store_no_room_message(
                     base_name or "<expr>", M.spelled(e.index))
+            else:
+                cap = self._dict_caps_by_name.get(base_name)
+                if cap is None:
+                    why_no_room = M.dict_store_other_blob_message(
+                        base_name or "<expr>", M.spelled(e.index))
         self._emit_expr(e.obj)
         self._push_slot(Reg.RAX)                   # dict blob
         self._emit_expr(e.index)
         self._push_slot(Reg.RAX)                   # key
-        self._pop_slot(Reg.RDI)                    # key / needle blob
+        self._pop_slot(Reg.RDI)                    # key
         self._pop_slot(Reg.RSI)                    # dict blob
         self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))   # npairs
         self._emit_mov_imm(Reg.R11, 0)             # i
@@ -10394,7 +10110,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         miss_label = f"{fn}_dl{wid}_miss"
         hit_label = f"{fn}_dl{wid}_hit"
         end_label = f"{fn}_dl{wid}_end"
-        next_label = f"{fn}_dl{wid}_next"
         self.asm.label(loop_label)
         self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
         self._emit_setcc_bool(Reg.R8, "setae")
@@ -10402,88 +10117,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # key at dict + 8 + 16*i
         self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
-        if key_elems is None and not dyn_needle:
-            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
-            self._emit_setcc_bool(Reg.R8, "sete")
-            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
-        elif dyn_needle:
-            # A name-bound blob needle: the run-time-count form of the
-            # static compare below (arm64 `_emit_key_blob_eq_dyn`'s
-            # shape). Counts first — a mismatch is the next candidate —
-            # then element words until the needle's count is spent.
-            # Registers: RAX/RCX are the candidate/needle cursors and
-            # R8 the remaining count (RCX/RDX are dead in this scan:
-            # the live words are RSI/R10/R11/RDI/R9, and
-            # `_emit_elem_addr` writes only its dst); R9/RDX are the
-            # element temps once the cursors hold the pointers (RDI is
-            # NOT a temp — it is the word the insert arm writes).
-            dyn_loop = f"{fn}_dkd{wid}_loop"
-            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RDI, 0))
-            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
-            self._emit_jcc(COND_NE, next_label)
-            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R9))
-            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
-            self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.RDI))
-            self.asm.emit(encode_add_r64_imm8(Reg.RCX, 8))
-            self.asm.label(dyn_loop)
-            self.asm.emit(encode_cmp_r64_imm8(Reg.R8, 0))
-            self._emit_jcc(COND_E, hit_label)
-            self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.RAX, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RCX, 0))
-            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDX))
-            self._emit_jcc(COND_NE, next_label)
-            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
-            self.asm.emit(encode_add_r64_imm8(Reg.RCX, 8))
-            self.asm.emit(encode_sub_r64_imm8(Reg.R8, 1))
-            self._emit_jmp(dyn_loop)
-            self.asm.label(next_label)
-        else:
-            # Element-wise at run time, arm64 `_emit_key_blob_eq`'s shape:
-            # the candidate blob's count first (a length mismatch is the
-            # cheapest rejection), then each element word against the
-            # MATERIALISED needle blob's element word. RDI holds the needle
-            # pointer throughout (and is the word the insert writes); R9
-            # keeps the candidate pointer; RAX/R8 are the two scratch words.
-            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
-            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, len(key_elems)))
-            self._emit_jcc(COND_NE, next_label)
-            for j in range(len(key_elems)):
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.RAX, Reg.R9, M.element_offset(j)))
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.R8, Reg.RDI, M.element_offset(j)))
-                if M.is_non_pointer_string(
-                        self._expr_str_kind(key_elems[j])) \
-                        and M.dict_key_element_string_compare_safe(
-                            self._vkinds, e.obj, j):
-                    # CONTENT compare at this position (arm64
-                    # `_emit_key_blob_eq`'s string arm): a computed
-                    # string element is not interned, so its word
-                    # differs from an equal literal's while its bytes
-                    # do not. RCX/RDX are the cursors (dead in this
-                    # scan — see the dyn arm above); RDI keeps the
-                    # needle pointer the insert arm writes.
-                    sloop = f"{fn}_dks{wid}_{j}_loop"
-                    sdone = f"{fn}_dks{wid}_{j}_done"
-                    self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.RAX))
-                    self.asm.emit(encode_mov_r64_r64(Reg.RDX, Reg.R8))
-                    self.asm.label(sloop)
-                    self.asm.emit(encode_movzx_r64_rm8(Reg.RAX, Reg.RCX, 0))
-                    self.asm.emit(encode_movzx_r64_rm8(Reg.R8, Reg.RDX, 0))
-                    self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
-                    self._emit_jcc(COND_NE, next_label)
-                    self.asm.emit(encode_cmp_r64_imm8(Reg.RAX, 0))
-                    self._emit_jcc(COND_E, sdone)
-                    self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
-                    self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
-                    self._emit_jmp(sloop)
-                    self.asm.label(sdone)
-                    continue
-                self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
-                self._emit_jcc(COND_NE, next_label)
-            self._emit_jmp(hit_label)
-            self.asm.label(next_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+        self._emit_setcc_bool(Reg.R8, "sete")
+        self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
         self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
         self._emit_jmp(loop_label)
         self.asm.label(hit_label)
@@ -11183,18 +10819,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
-        # `+` on two strings is LOWERED onto the runtime string buffer —
-        # the gate above answers None for exactly this shape
-        # (`model.string_concat_refusal`), and asking it here, after the
-        # gate, keeps one admission rule in the model rather than two in
-        # the backends. A pointer operand never reaches this arm (the
-        # gate still refuses it); the augmented form keeps its own
-        # refusal in its own emitter.
-        if op == "+" and M.is_non_pointer_string(
-                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
-                self._expr_str_kind(e.right)):
-            self._emit_str_concat(e)
-            return
         # `|` on a container is a SET UNION only between two SETS, and it has
         # to be asked HERE rather than at the concat branch below: that branch
         # recognises a container by `_is_container_expr`, which on this backend
@@ -11308,11 +10932,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             blob, count_expr = ((e.left, e.right) if left_is
                                 else (e.right, e.left))
             n = self._static_int(count_expr)
-            if n is None:
-                # The shared fold-locals reader (arm64's repetition arm
-                # asks the same one): a count over names bound exactly
-                # once at top level to literal values is readable here.
-                n = M.folded_repetition_count(count_expr, self._cur_fn)
             if n is None:
                 raise CodegenError(M.list_repeat_count_refusal(
                     M.spelled(e), M.spelled(count_expr)))
@@ -11560,15 +11179,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))   # l
         self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))    # r
         self._emit_extern_call(M.STRING_COMPARE_SYMBOL)
-        # The flags must come from the RESULT, not the callee's residue:
-        # `_emit_setcc_bool` reads whatever flags are live, and the extern
-        # call just made left its own. Measured (lldb, on a 104-char
-        # Template repr text): `strncmp` returned 0 in RAX with ZF CLEAR
-        # (its vectorized equal path), so `sete` answered 0 and
-        # `a == a` printed 0 on this backend — short strings survived by
-        # luck, the scalar loop ending with ZF set. `test rax,rax` here
-        # makes the setcc read the result on every path.
-        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
         self._emit_setcc_bool(Reg.RAX, "sete" if op == "==" else "setne")
         # Into R11, never RAX: `_pop_slot` WRITES its target, and popping into
         # RAX would throw away the 0/1 the setcc just produced. Same trap, same
@@ -12754,34 +12364,13 @@ preference.
             if isinstance(target, F.SubscriptExpr) and (
                     M.is_multi_index(target.index)
                     or M.is_mlir_template(target)):
-                # The dict-known container key falls through to
-                # `_emit_del_dict_key`, which compares element-wise at run
-                # time — the same admission placement and the dict scan ask,
-                # so `del` cannot disagree with a read of the same key.
-                if (M.is_multi_index(target.index)
-                        and not M.is_mlir_template(target)
-                        and self._is_dict_subscript(target.obj)
-                        and M.container_key_is_admissible(target.index)
-                        and M.dict_scan_keys_are_containers(
-                            self._vkinds, target.obj)):
-                    pass
-                elif (M.is_multi_index(target.index)
-                        and not M.is_mlir_template(target)
-                        and self._is_dict_subscript(target.obj)
-                        and M.container_key_is_admissible(target.index)):
-                    # Dict-known and admissible, but the del scan would
-                    # dereference a candidate this function cannot
-                    # establish is a blob (see `_emit_dict_lookup_addr`).
-                    raise CodegenError(M.container_key_candidate_refusal(
-                        M.spelled(target.obj), M.spelled(target.index)))
-                else:
-                    why = M.multi_index_refusal_for(
-                        target, self._is_dict_subscript(target.obj),
-                        self._functions, self._structs)
-                    raise CodegenError(
-                        f"del {why}" if why is not None else
-                        "del on a subscript with a tuple index is not supported "
-                        "on the formal x86-64 path")
+                why = M.multi_index_refusal_for(
+                    target, self._is_dict_subscript(target.obj),
+                    self._functions, self._structs)
+                raise CodegenError(
+                    f"del {why}" if why is not None else
+                    "del on a subscript with a tuple index is not supported "
+                    "on the formal x86-64 path")
             # A `del` from a DICT inside a walk over it changes the size
             # unconditionally, so whether CPython would accept the program is
             # decidable while emitting — unlike the store's INSERT arm, which
@@ -12930,89 +12519,19 @@ preference.
         self._emit_jcc(COND_AE, miss_label)           # i >= count → not found
         self._emit_elem_addr(Reg.R11, Reg.RDX, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))       # key_i
-        _del_elems = M.container_key_elements(target.index)
-        if _del_elems is not None:
-            # Container key: element-wise at run time against the
-            # materialised needle in R10, the dict scan's own compare. R9
-            # keeps the candidate pointer; RAX/RSI are scratch (RSI is this
-            # lowering's own scratch in the shift loop below, dead here);
-            # a mismatch goes to `next_label`, a full match to `found`.
-            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
-            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, len(_del_elems)))
-            self._emit_jcc(COND_NE, next_label)
-            for j in range(len(_del_elems)):
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.RAX, Reg.R9, M.element_offset(j)))
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.RSI, Reg.R10, M.element_offset(j)))
-                if M.is_non_pointer_string(
-                        self._expr_str_kind(_del_elems[j])) \
-                        and M.dict_key_element_string_compare_safe(
-                            self._vkinds, target.obj, j):
-                    # CONTENT compare at this position (see the lookup
-                    # scan's string arm): RAX/RSI become the cursors,
-                    # R9/R8 the byte temps (R9 is reloaded per
-                    # candidate; R10 keeps the needle).
-                    sloop = f"{fn}_ddks{iid}_{j}_loop"
-                    sdone = f"{fn}_ddks{iid}_{j}_done"
-                    self.asm.label(sloop)
-                    self.asm.emit(encode_movzx_r64_rm8(Reg.R9, Reg.RAX, 0))
-                    self.asm.emit(encode_movzx_r64_rm8(Reg.R8, Reg.RSI, 0))
-                    self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R8))
-                    self._emit_jcc(COND_NE, next_label)
-                    self.asm.emit(encode_cmp_r64_imm8(Reg.R9, 0))
-                    self._emit_jcc(COND_E, sdone)
-                    self.asm.emit(encode_add_r64_imm8(Reg.RAX, 1))
-                    self.asm.emit(encode_add_r64_imm8(Reg.RSI, 1))
-                    self._emit_jmp(sloop)
-                    self.asm.label(sdone)
-                    continue
-                self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RSI))
-                self._emit_jcc(COND_NE, next_label)
-            self._emit_jmp(found_label)
-        elif (M.dict_scan_keys_are_containers(self._vkinds, target.obj)
-                and M.container_name_needle_is_blob(self._vkinds,
-                                                    target.index)):
-            # A name-bound blob needle: the run-time-count form of the
-            # static compare above (arm64 `_emit_key_blob_eq_dyn`'s
-            # shape). RAX/RSI are the candidate/needle cursors and R8
-            # the remaining count; R9/R10 are the element temps once
-            # the cursors hold the pointers (the shift loop below
-            # rewrites R10 as a pair half either way).
-            dyn_loop = f"{fn}_ddkd{iid}_loop"
-            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.R10, 0))
-            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
-            self._emit_jcc(COND_NE, next_label)
-            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R9))
-            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
-            self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.R10))
-            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
-            self.asm.label(dyn_loop)
-            self.asm.emit(encode_cmp_r64_imm8(Reg.R8, 0))
-            self._emit_jcc(COND_E, found_label)
-            self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.RAX, 0))
-            self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
-            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
-            self._emit_jcc(COND_NE, next_label)
-            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
-            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
-            self.asm.emit(encode_sub_r64_imm8(Reg.R8, 1))
-            self._emit_jmp(dyn_loop)
-        else:
-            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
-            # SETcc then a TEST before the Jcc: a bare Jcc after a SETcc reads
-            # the flags the CMP left, which is a second run of the comparison
-            # rather than its result — `_emit_jcc_bool`'s whole reason.
-            self._emit_setcc_bool(Reg.R8, "sete")
-            # COND_E, and not the COND_NE `_emit_dict_lookup_addr` uses on the same
-            # `sete`: there the branch IS the hit, here the fall-through is. With
-            # COND_NE the scan skipped the pair it had just matched and removed
-            # the NEXT one — `del d["a"]` took "a" out of the count and left "a"
-            # in the blob, so `d["b"]` then missed and the program exited 1 with
-            # its output still in the stdio buffer.
-            self._emit_jcc_bool(Reg.R8, COND_E, next_label)
-            self._emit_jmp(found_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
+        # SETcc then a TEST before the Jcc: a bare Jcc after a SETcc reads
+        # the flags the CMP left, which is a second run of the comparison
+        # rather than its result — `_emit_jcc_bool`'s whole reason.
+        self._emit_setcc_bool(Reg.R8, "sete")
+        # COND_E, and not the COND_NE `_emit_dict_lookup_addr` uses on the same
+        # `sete`: there the branch IS the hit, here the fall-through is. With
+        # COND_NE the scan skipped the pair it had just matched and removed
+        # the NEXT one — `del d["a"]` took "a" out of the count and left "a"
+        # in the blob, so `d["b"]` then missed and the program exited 1 with
+        # its output still in the stdio buffer.
+        self._emit_jcc_bool(Reg.R8, COND_E, next_label)
+        self._emit_jmp(found_label)
         self.asm.label(next_label)
         self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
         self._emit_jmp(loop_label)
@@ -14644,15 +14163,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             # treated the pointer as a number. `"  hi".lstrip() == "hi"`
             # compared a pointer against an integer and said False.
             self._string_vars.add(name)
-        elif isinstance(value, F.CallExpr) \
-                and isinstance(value.func, F.IdentExpr) \
-                and value.func.name in ("str", "repr", "String") \
-                and len(value.args) == 1 and not value.kwargs \
-                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
-            # arm64's twin arm: `s = str(t)` binds the repr helper's fresh
-            # `char *` as a string name, mirroring the `_emit_call`
-            # intercept that lowers the call.
-            self._string_vars.add(name)
         else:
             self._string_vars.discard(name)
             self._dict_vars.discard(name)
@@ -14868,12 +14378,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # about. One shared predicate, two arms.
         if not is_extern_call and M.debug_assert_is_call(e):
             self._emit_debug_assert(e)
-            return
-        if not is_extern_call and M.unsafe_dangling_is_call(e):
-            # The x86-64 twin of arm64's: `Pointer.unsafe_dangling()` is
-            # the well-aligned dangling word 0 by contract
-            # (`model.unsafe_dangling_is_call`), not a call.
-            self.asm.emit(encode_mov_r64_imm32(Reg.RAX, 0))
             return
         if is_extern_call:
             symbol, ext_return, why = M.external_call_spec(e.func)
@@ -15280,18 +14784,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_struct_constructor(e, name, self._structs[name])
             return
         if not is_extern_call and name not in self._functions:
-            # arm64's twin: `str(t)` / `repr(t)` / `String(t)` over a
-            # TEMPLATE take the runtime repr helper (the `print(t)` arm's
-            # call) instead of the identity conversion arm, which refuses
-            # a Template word as non-text, or of `repr`'s extern fall-through,
-            # which the bind audit refused. Asked on the operand kind, so
-            # every other operand keeps its existing arm on both backends.
-            if name in ("str", "repr", "String") and len(e.args) == 1 \
-                    and not e.kwargs \
-                    and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
-                self._emit_template_print_operand(
-                    M.TemplatePrintOperand(e.args[0]))
-                return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(
                     name, self._structs, nargs):
@@ -16122,16 +15614,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         # no required parameter had its body dropped at the site and `C()` was a
         # fresh zero word — wrong on this machine and on arm64, identically,
         # which is what kept it invisible.
-        effects, value, refusal = M.one_word_construction(
+        value, refusal = M.one_word_construction(
             st, e, self._structs, self._frame_candidates, self._return_types,
             self._spread_mappings)
         if refusal is not None:
             raise CodegenError(refusal)
-        # The x86-64 twin of arm64's: an effectful `__init__`'s statements
-        # before its final store run here, in body order, ahead of the
-        # value they precede (`model.one_word_construction` decides).
-        for effect in effects:
-            self._emit_expr(effect)
         if value is None:
             self._emit_fresh_one_word(name, st, e)
             return
@@ -16269,18 +15756,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         # …and then the constructor's own stores, for the one shape that has
         # them.  Empty for `S()`, which is why this is the same code as the
         # default constructor's rather than a fourth copy of it.
-        if shape == M.CONSTRUCTION_INIT_STEPS:
-            # The steps shape (arm64's twin): stores and effectful
-            # statements interleaved in the constructor body's own order.
-            for step in plan[1]:
-                if step[0] == "effect":
-                    self._emit_expr(step[1])
-                else:
-                    self._emit_block_store(base, step[2], step[3])
-        else:
-            for _field, slot, value in (plan[1] if shape ==
-                                        M.CONSTRUCTION_INIT else ()):
-                self._emit_block_store(base, slot, value)
+        for _field, slot, value in (plan[1] if shape ==
+                                    M.CONSTRUCTION_INIT else ()):
+            self._emit_block_store(base, slot, value)
         # Each nested field's slot then gets the ADDRESS of the frame just
         # brought up.  Same order as the loop above, so the address stored and
         # the frame initialized are the same one by construction.

@@ -4,7 +4,7 @@
 # CPython's `UnboundLocalError`.  Before 2026-10-05 this program built, ran,
 # exited 0, and printed an UNDEFINED value -- 1709223448 on arm64, 306062552 on
 # x86-64 -- because both readers of "does this statement define its name" in
-# `formal/model/cfg.py` (`_cfg_block_defs` and `_definitely_stored`) counted a
+# `formal/model.py` (`_cfg_block_defs` and `_definitely_stored`) counted a
 # `VarDecl` as a definition whatever its initialiser, so the
 # `read_before_store` fixpoint believed `a` was stored before this read.  The
 # instruments found it, not the corpus: `tools/formal_memcheck.py`'s stack and

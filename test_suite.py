@@ -1830,45 +1830,6 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
-def test_dylib_generic_instances_is_registered_to_run():
-    """`dylib-generic-instances` passes (32/0 on test_dylib_generic_instances.py),
-    so it must not carry `disabled=`.
-
-    The job went red twice for one cause — the dylib's dedup passes counting
-    weak definitions as clashes, so every monomorphization object after the
-    first was rewritten into a `global_*.local.o` copy and the caller's
-    generic-instance object left the x86_64 link line (case 2d). The first
-    re-enable (`b08331bf9`) landed against a master that had solved the
-    underlying compile another way; the gate ledger re-filed the doc WITH the
-    marker on 2026-12-15 (`849225986`, while `2f5b172ec1`'s regression was
-    still open), and the lane that fixed that regression at its root
-    (`4af495bae`, strong-only clash sets plus the `_localize_symbols` keep
-    list) deleted its own doc and left this one behind. So the job was green
-    and the gate still spent no time on it — the same shape
-    `test_formal_sys_is_registered_to_run` pins. This one asserts the row the
-    gate reads: registered, in `check`, running its own test, with neither
-    marker.
-    """
-    name = 'dylib-generic-instances'
-    spec = suite.REGISTRY.get(name)
-    check('dylib-generic-instances: the job is registered', spec is not None,
-          f'{name} is not in tools/suite.py, so no gate job runs '
-          f'test_dylib_generic_instances.py')
-    if spec is None:
-        return
-    cmd = [str(c) for c in (getattr(spec, 'cmd', None) or [])]
-    check('dylib-generic-instances: it runs its own test file',
-          'test_dylib_generic_instances.py' in cmd, f'cmd={cmd}')
-    check('dylib-generic-instances: it is in the check bucket',
-          name in suite.expand_bucket('check'),
-          f'buckets holding it: '
-          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
-    check('dylib-generic-instances: no expect=/disabled= marker on a green job',
-          not getattr(spec, 'expect', '') and not suite.is_disabled(spec),
-          f"expect={getattr(spec, 'expect', '')!r} "
-          f"disabled={getattr(spec, 'disabled', '')!r}")
-
-
 def test_the_seq2_nested_merge_witness_is_registered():
     """`TestTheNestedMergeWalkTypechecks` is the kernel witness that the seq2
     nested-merge walk typechecks, dead stack-floor guard included. It was
@@ -3076,14 +3037,10 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # and myinterpreter.py items still fail in the compiled binary; the
     # a20bv eligibility-refusal/companion mechanism composes with the
     # dyn-call construction -- see part5-part2 Status).
-    # `gimple` leaves it the same way on 2026-12-14 (a20n385): the suite
-    # job and a direct test_gimple.py run are both green (501 passed,
-    # 0 failed), its gate doc deleted with the re-enable, so the census
-    # is ten.
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
+        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled: the real registry has no job that is not run',
@@ -3303,12 +3260,10 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # `bootstrap-stage1-transitive` leaves it the same way on 2026-12-13
     # (eleven names): the stage1 closure is stub-free and its gate doc is
     # deleted with the re-enable (see the `disabled:` census above).
-    # `gimple` leaves it the same way on 2026-12-14 (a20n385, ten names):
-    # test_gimple.py green 501/0, gate doc deleted with the re-enable.
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
+        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled markers: the state the section is written for is stated, '
@@ -4661,10 +4616,9 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`).')
 
 _GIR_TUPLE_SPREAD_PART_REASON = (
-    'The per-part Done-when probe of one open part of the tuple-slot '
-    'spread split of GIR self-host worklist part 2 part 3 (split into '
-    'easy parts on 2026-12-11): the shapes it names are RED until that '
-    'part lands, so it is '
+    'The per-part Done-when probe of one open part of '
+    'GIR_selfhost_worklist-part2-part3 (hard; split into easy parts on '
+    '2026-12-11): the shapes it names are RED until that part lands, so it is '
     'not a registered job. Each is run by its own part doc\'s command '
     '(`python3 <file>`, ~4 s: tools/pydiff.py compiles and runs one tiny '
     'program per case, no self-hosted binary). Delete the entry with the part '
@@ -4824,7 +4778,6 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
-    'test_match_comptime_fastpath.py': _STANDALONE_TEST_REASON,
     'test_match_mapping_pattern.py': _STANDALONE_TEST_REASON,
     'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
@@ -5628,10 +5581,10 @@ UNREGISTERED = {
     # register a job, and a cheap one wants a bucket beside
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
-    # The four per-part Done-when probes of the 2026-12-11 split of the
-    # tuple-slot spread arm of lower_call_args (part 3): None/bool slot
-    # kinds, a dict slot through an untyped parameter, the bare-statement
-    # twin's expansion, and module-scope tuple
+    # The four per-part Done-when probes of the 2026-12-11 split of
+    # bugs/xhard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
+    # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
+    # parameter, the bare-statement twin's expansion, and module-scope tuple
     # facts. Each is red on exactly its part's shapes today, so none can be a
     # registered job; each runs in ~4 s through tools/pydiff.py (gcc on a tiny
     # program, no self-hosted binary).
@@ -5687,19 +5640,11 @@ UNREGISTERED = {
     'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
-    'test_dict_read_source_propagation.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_explicit_kw_beside_spread.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_duplicate_binding.py': (
-        'A compiled-path pin of the `**`-spread binder\'s collision rule: '
-        'a spread key colliding with a positional or an explicit keyword '
-        'raises CPython\'s multiple-values TypeError on CPython, '
-        '`fire.py run` and `fire.py --jit`. Run by hand '
-        '(`python3 test_dict_spread_duplicate_binding.py`); no gate bucket.'),
     'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_nonstring_keys.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_multi_missing_required.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_nested_closure.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
     'test_elaborate_arch_plumb.py': _STANDALONE_TEST_REASON,
     'test_elf_arches.py': _STANDALONE_TEST_REASON,
@@ -5718,6 +5663,7 @@ UNREGISTERED = {
     'test_gimple_string_char_at_nul.py': _STANDALONE_TEST_REASON,
     'test_gimple_string_escape_utf8.py': _STANDALONE_TEST_REASON,
     'test_gimple_string_nul_literal.py': _STANDALONE_TEST_REASON,
+    'test_gimple_symbol_decl_agreement.py': _STANDALONE_TEST_REASON,
     'test_gir_spread_dict_midcall_listliteral.py': _STANDALONE_TEST_REASON,
     'test_gir_spread_fixed_default_star_extra.py': _STANDALONE_TEST_REASON,
     'test_gpu_offload_validation_nvidia_part1.py': _STANDALONE_TEST_REASON,
@@ -5790,7 +5736,6 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part1_part2_part4.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2_part2.py': _GIR_WORKLIST_PART_REASON,
@@ -5816,9 +5761,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part7_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_stmt_dstar.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7_hasvararg.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8_part2.py': _GIR_WORKLIST_PART_REASON,
@@ -5895,38 +5838,6 @@ UNREGISTERED = {
     # built binary. Same disposition as its part2_part4 siblings above.
     'test_gir_selfhost_worklist_part2_part4_part1.py':
         _GIR_WORKLIST_PART_REASON,
-    # The unit pin for the `linked-list-copycounter-element` gate fix
-    # (9fb72bcf4, the `_is_c_shape_type_spelling` guard in
-    # `elaborate.infer_struct_type_args`): compiled-path C spellings
-    # translate (`int64_t` -> `Int64`, the `CopyCounter(10)` gate shape)
-    # and refuse when untranslatable, while declared Mojo annotations bind
-    # verbatim. Adapted from the superseded branch
-    # `work/fix-proof-fix-gate-linked-list-copycounter-element`, whose
-    # `arg_mojo_names` caller flag master's spelling guard replaced.
-    # Measured 2026-12-15 under `tools/memslot.py --gb 8`: 12 passed,
-    # 0 failed, sub-second, 0.0 GB reported peak; against the pre-fix
-    # `elaborate.py` (bd285f70b) the 5 compiled-path C-spelling cases
-    # fail (they bind the raw C string). Not registered in
-    # `tools/suite.py` (the session task that landed it forbids
-    # registering new tests there); the end-to-end gate job it complements,
-    # `linked-list-copycounter-element`
-    # (`test_linked_list_copycounter_element.py`), is registered and runs
-    # in `check`. Run directly (`python3
-    # test_elaborate_struct_type_args_ctype_binding.py`).
-    'test_elaborate_struct_type_args_ctype_binding.py': (
-        'A unit pin for the C-type/Mojo-name split in '
-        '`elaborate.infer_struct_type_args`: compiled-path C spellings '
-        'translate (`int64_t` -> `Int64`, the `CopyCounter(10)` gate '
-        'shape) and refuse when untranslatable, while declared Mojo '
-        'annotations bind verbatim (the 7e8293237 bare-construction '
-        'shape). Measured 2026-12-15: 12 passed, sub-second, 0.0 GB '
-        'reported peak under memslot gb8; 5 of the 12 fail against the '
-        'pre-fix `elaborate.py`. Not registered because the session task '
-        'that landed it forbids registering new tests in `tools/suite.py`; '
-        'the end-to-end gate job it complements '
-        '(`linked-list-copycounter-element`) is registered and runs in '
-        '`check`. Run directly (`python3 '
-        'test_elaborate_struct_type_args_ctype_binding.py`).'),
 }
 
 
@@ -6151,57 +6062,6 @@ def test_cached_spec_names_its_own_test():
         missing = [s for s in scripts if s not in named]
         check(f'cache key: cached spec {name} hashes its own test',
               not missing, f'{missing} not in extra={sorted(named)}')
-
-
-def test_runtime_jobs_hash_textual_includes():
-    """Every job keying runtime/fire_runtime.c names its local #includes.
-
-    Regression pin for bug:SUITE_repr_printable_inc_cache_key. `checked_run`
-    replays a recorded PASS when none of a job's `extra` files changed, so a
-    job that compiles the runtime but does not name a textually included
-    sibling (fire_gc.inc, fire_re_engine.inc, fire_repr_printable.inc, ...)
-    serves a stale PASS when that sibling is regenerated. Parse the local
-    quoted includes directly from the runtime sources rather than trusting
-    suite.py's own helper, then require every registration whose `extra` or
-    artifact `inputs` names the runtime .c to name the whole closure.
-    """
-    local = set()
-    stack = ['runtime/fire_runtime.c']
-    while stack:
-        rel = stack.pop()
-        with open(os.path.join(suite.REPO, rel), encoding='utf-8') as fh:
-            text = fh.read()
-        for inc in re.findall(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"',
-                              text, re.M):
-            target = os.path.normpath(
-                os.path.join(os.path.dirname(rel), inc)).replace(os.sep, '/')
-            if target in local or target == '..' or target.startswith('../'):
-                continue
-            if os.path.isfile(os.path.join(suite.REPO, target)):
-                local.add(target)
-                stack.append(target)
-    check('runtime includes: the generated printable table is a local include',
-          'runtime/fire_repr_printable.inc' in local,
-          f'local includes seen: {sorted(local)}')
-    required = local | {'runtime/fire_runtime.c', 'runtime/fire_runtime.h'}
-    runtime_jobs = 0
-    missing = []
-    for name in sorted(suite.REGISTRY):
-        spec = suite.REGISTRY[name]
-        if isinstance(spec, suite.Fanout):
-            continue
-        for field in ('extra', 'inputs'):
-            entries = [str(e).replace(os.sep, '/')
-                       for e in (getattr(spec, field, ()) or ())]
-            if 'runtime/fire_runtime.c' not in entries:
-                continue
-            runtime_jobs += 1
-            absent = sorted(required - set(entries))
-            if absent:
-                missing.append(f'{name}.{field}: {absent}')
-    check('runtime includes: every job keying the runtime names its includes',
-          runtime_jobs > 0 and not missing,
-          f'{runtime_jobs} jobs checked; missing: ' + '; '.join(missing))
 
 
 def test_every_test_file_is_registered():
@@ -8172,7 +8032,6 @@ def main():
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,
-               test_runtime_jobs_hash_textual_includes,
                test_every_test_file_is_registered,
                test_the_trait_conformance_diagnostic_suites_are_gated,
                test_the_suite_self_test_registrations_are_gated,
@@ -8236,7 +8095,6 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
-               test_dylib_generic_instances_is_registered_to_run,
                test_the_seq2_nested_merge_witness_is_registered):
         fn()
     print()

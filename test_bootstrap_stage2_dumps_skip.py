@@ -116,22 +116,6 @@ DROPPED_LAND_DOCS = [
     # pin to the enabled producer / disabled fanout, and the test passes 5/5.
     # The per-item expressions doc is already in DELETED_DOCS above.
     'bugs/LAND-fix-rescue-bootstrap-stage2-dumps-bootstrap-test-expressions.md',  # deleted
-    # 2026-12-16, the decorator rescue branch
-    # work/fix-rescue-compile-fail-decorator-application-dropped (archive tip
-    # 85f6bd8ed, from dead attempt work/bug-mid-compile-fail-decorator-
-    # applicati): DROPped, all three of its commits already on master — the
-    # decorator fix d07f95614 superseded by master's own (ae0e27176 CastExpr
-    # rebinding; 9bc7f1043 then extended coverage to @mod.deco / factory /
-    # stacked / dotted-package, with the superset test
-    # test_decorator_from_an_imported_module_is_applied_at_runtime whose
-    # 'from-import' case IS the branch's scenario — it passes on master,
-    # verified 2026-12-16), and the parser EOF fix a60e22d79 / phys_footprint
-    # measurement 85f6bd8ed are patch-equivalent on master (git cherry).
-    # This doc was re-filed 2026-12-11 and 2026-12-16 because both earlier
-    # deletions' subjects lacked the DROP control.dropped_branches() keys on,
-    # so the tip was never recorded terminal; the DROP commit's subject
-    # carries it, and this pin is the test-side backstop.
-    'bugs/LAND-fix-rescue-compile-fail-decorator-application-dropped.md',  # dropped
 ]
 
 

@@ -149,216 +149,6 @@ def key_compare_is_structural(needle) -> bool:
     return static_key_elements(needle) is not None
 
 
-def container_key_elements(needle):
-    """The element expressions of a container-LITERAL key, or None.
-
-    The form question only — `needle` is a `TupleExpr`/`ListExpr` spelling —
-    with no opinion about the elements. `static_key_elements` above is the
-    narrower, canonical-literal version the membership scan still compares
-    against compile-time constants; a dict lookup/store materialises the key
-    blob and compares element-wise at RUN time (`container_key_is_admissible`
-    decides which spellings may), so it asks this one instead."""
-    if not isinstance(needle, (F.TupleExpr, F.ListExpr)):
-        return None
-    return list(needle.elements)
-
-
-# Node types that BUILD a container value (a blob pointer, never a word
-# whose equality is the value's equality) wherever they appear in a key
-# element's subtree — including under a `+` or a subscript index, where the
-# element's own top node would otherwise look like a plain word.
-_CONTAINER_KEY_FORMING = (F.TupleExpr, F.ListExpr, F.SetExpr, F.DictExpr,
-                          F.Comprehension, F.SliceExpr)
-
-
-def _container_key_bad_element(el):
-    """`(node, is_float)` for the first node in `el` that keeps it from being
-    a word-comparable key element, or None when there is none."""
-    for node in iter_nodes(el):
-        if isinstance(node, F.FloatLiteral):
-            return node, True
-        if isinstance(node, _CONTAINER_KEY_FORMING):
-            return node, False
-    return None
-
-
-def container_key_is_admissible(needle) -> bool:
-    """True when a container-literal key may be materialised and compared
-    element-wise at run time: its form is a container literal and every
-    element evaluates to one 64-bit WORD whose equality is the element's
-    equality — the same word model scalar dict keys already use (`d[s]` with
-    a name or a call). An element that itself builds a container anywhere in
-    its subtree is a blob POINTER, and two equal nested tuples are two
-    addresses, so the word compare would miss a key that is there; a float
-    element's bits are not its equality either (`-0.0 == 0.0`, `nan != nan`).
-    Both stay refused at placement rather than built into a program that
-    stops where CPython answers."""
-    elems = container_key_elements(needle)
-    return (elems is not None
-            and all(_container_key_bad_element(el) is None for el in elems))
-
-
-def container_key_element_refusal(needle) -> str:
-    """Why a container-literal key is refused although its base is a known
-    dict — the sentence for the emitter-side guard, asked only where
-    placement has already refused the same spelling (defence in depth, so a
-    path placement did not walk cannot fall through to a raw compare)."""
-    elems = container_key_elements(needle) or []
-    # `_spell` has no container-literal case (it would name the node type),
-    # so the needle is spelled from its elements here.
-    needle_spelling = "(" + ", ".join(_spell(el) for el in elems) + ")"
-    for el in elems:
-        bad = _container_key_bad_element(el)
-        if bad is not None:
-            _node, is_float = bad
-            if is_float:
-                why = ("a float, whose bit pattern is not its equality "
-                       "(`-0.0 == 0.0` but their words differ, and `nan` is "
-                       "unequal to itself)")
-            else:
-                why = ("a container of its own, whose word is a blob "
-                       "address — two equal values built twice are two "
-                       "addresses, so the element-wise word compare would "
-                       "miss a key that is there")
-            return (f"{needle_spelling} is a tuple key one of whose "
-                    f"elements, `{_spell(el)}`, is {why}. Refused rather "
-                    f"than comparing it as a raw word and missing a key "
-                    f"CPython finds.")
-    return (f"{needle_spelling} is a tuple key this path cannot compare "
-            f"element-wise.")
-
-
-def container_key_candidate_refusal(spelled_base: str,
-                                    spelled_index: str) -> str:
-    """Why a container-key scan on `spelled_base` must not be emitted.
-
-    The element-wise compare dereferences EVERY candidate key word as a
-    blob — `[count][elem]…` — so it is sound only while every pair in the
-    table holds a blob. Measured on this tree, both architectures,
-    signal 11: `d = {1: "x"}` read with `(1, 2)` faults dereferencing the
-    integer key `1` as an address, and so does the legitimate mixed dict
-    `{1: "x"}` that stores `(1, 2)` and reads it back — CPython answers
-    the second program with the stored value and raises `KeyError` for
-    the first, and neither answer is a crash. The writers of `spelled_base`
-    do not establish that every key is a container (a scalar literal pair,
-    a scalar store, an escape this function cannot follow, or a base this
-    function did not build from a literal it can see), so this is refused
-    rather than emitted as a scan that faults on a program CPython
-    answers. See `ValueKinds.dict_keys_are_all_containers`, the one
-    evidence both backends and placement ask.
-    """
-    return (
-        f"{spelled_index} on `{spelled_base}` is refused: the element-wise "
-        f"container-key scan dereferences every candidate key as a blob "
-        f"(`[count][elem]…`), which is sound only while every key in the "
-        f"table is a container — measured, `{{1: \"x\"}}` read with a tuple "
-        f"needle faulted (signal 11) on both architectures, dereferencing "
-        f"the integer key `1` as an address, where CPython raises "
-        f"`KeyError`. Nothing in this function establishes that every key "
-        f"`{spelled_base}` can hold is a container — a scalar pair or store "
-        f"wrote one, the dict escapes this scan, or the base was not built "
-        f"from a literal here — so the scan is refused rather than emitted "
-        f"over candidates it cannot safely dereference. Keep the dict's "
-        f"keys all containers (or all scalars) in this function, and do "
-        f"not hand the dict anywhere else")
-
-
-def dict_scan_keys_are_containers(vk, obj) -> bool:
-    """True when every candidate an element-wise scan of `obj`'s dict could
-    dereference is established to be a container blob.
-
-    The ONE evidence placement (`formal/build.py`) and both emitters' dict
-    scans ask, so the architectures cannot admit different tables. A NAME
-    answers from its whole-function writer census
-    (`ValueKinds.dict_keys_are_all_containers`); a dict LITERAL base from
-    its own pairs; every other base — a member, a call result — states no
-    writers this function can see and answers False. Defence in depth
-    beside placement: placement skips a subscript whose root is not a name
-    at all (a call-result base), which is exactly the spelling this gate
-    exists to refuse in the emitter.
-    """
-    if vk is None:
-        return False
-    if isinstance(obj, F.IdentExpr):
-        return vk.dict_keys_are_all_containers(obj.name)
-    if isinstance(obj, F.DictExpr):
-        return vk.dict_literal_keys_are_all_containers(obj)
-    return False
-
-
-def container_name_needle_is_blob(vk, index) -> bool:
-    """True when `index` is a NAME this function established holds a blob.
-
-    The needle half of the name-bound tuple key (`t = (1, 2)` then
-    `d[t]`): the static element-wise compare needs a container LITERAL
-    needle to unroll against, and a name's arity is a run-time fact, so
-    the emitters compare it with a run-time-count loop
-    (`_emit_key_blob_eq_dyn` and its x86-64 twin) — sound only while the
-    needle word really is a blob pointer, which is what the name's
-    established kind states. Anything else (a literal, a call, a name of
-    scalar or unstated kind) declines and keeps the raw word compare.
-    Asked beside `dict_scan_keys_are_containers`, never instead of it:
-    both halves of "every word this compare dereferences is a blob" have
-    to hold, the needle's and every candidate's.
-    """
-    if vk is None or not isinstance(index, F.IdentExpr):
-        return False
-    try:
-        kind = vk.kind_of(index)
-    except Exception:
-        return False
-    return kind is not None and is_list_kind(kind)
-
-
-def dict_key_element_string_compare_safe(vk, obj, pos) -> bool:
-    """True when position `pos` of every candidate key in `obj`'s dict is
-    established to be a string — so the element-wise scan may compare that
-    position by CONTENT instead of by word.
-
-    The per-position twin of `dict_scan_keys_are_containers`, asked beside
-    the needle-side half (the needle element's own kind is a string) at
-    the three scan sites (lookup, del, both backends): a computed string
-    element — a concatenation buffer, a call result — is not interned, so
-    the word compare misses an equal key, and the content compare is
-    sound only while no candidate can hold a non-string word at `pos`
-    for it to dereference. A NAME answers from the whole-function writer
-    census (`ValueKinds.dict_key_element_kind_is_string`); a dict LITERAL
-    base from its own pairs; every other base declines.
-    """
-    if vk is None:
-        return False
-    if isinstance(obj, F.IdentExpr):
-        return vk.dict_key_element_kind_is_string(obj.name, pos)
-    if isinstance(obj, F.DictExpr):
-        return vk.dict_literal_key_element_is_string(obj, pos)
-    return False
-
-
-def container_dict_membership_admitted(vk, needle, haystack) -> bool:
-    """True when `needle in haystack` may compare a container needle
-    element-wise: the haystack is a dict every key of which is
-    established to be a container blob, and the needle is a shape with a
-    run-time element compare.
-
-    The ONE admission beside `container_membership_refusal` (which owns
-    every other haystack): membership over a LIST keeps its refusal,
-    because a list's elements may be scalars the compare would
-    dereference as blobs — the census that makes a dict's candidates
-    safe (`dict_scan_keys_are_containers`) is a statement about KEYS
-    WRITTEN, which a list's elements do not have in the same form. For a
-    dict, both needle shapes share the lookup scan's run-time-count
-    compare (`_emit_key_blob_eq_dyn` and its twin): a container-literal
-    needle materialises like a lookup key, a name-bound blob needle is
-    already a blob. Element words compare as words in this form (the
-    dyn compare's rule), so a computed string element that is not
-    interned still misses — the content half is the static scan's
-    `str_positions`, not asked here.
-    """
-    return (dict_scan_keys_are_containers(vk, haystack)
-            and (container_key_is_admissible(needle)
-                 or container_name_needle_is_blob(vk, needle)))
-
-
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.
@@ -2452,31 +2242,6 @@ def target_query_refusal(e, tgt: Target = None):
     return None
 
 
-#: The builtin CONCRETE MLIR comptime bindings admitted as OPAQUE
-#: compile-time tokens (step-22 rows 34/37/40, round 10): name to the
-#: template kind its initializer carries (`type` for a `__mlir_type`
-#: template -- the node's own kind word, measured at the refusal below --
-#: `attribute` for one nested under `__mlir_attr[...]`). The closed
-#: table is every concrete MLIR binding the two builtin modules carry,
-#: measured: `Never`/`EllipsisType` (`std/builtin/type_aliases.mojo:18,22`,
-#: the file's whole content) and `ImmStaticOrigin`/`OriginSet`
-#: (`std/origin/__init__.mojo:123,132`, the concrete bindings behind the
-#: parametric templates round 7 exempted). An opaque token binds NO word:
-#: `collect_module_symbols` records it as a `comptime` site with no
-#: literal, so a bare read still refuses for not folding and a value
-#: read gets no fabricated register -- admitting the DECLARATION cannot
-#: fabricate a value, exactly the parametric exemption's argument, and
-#: the token is usable where the source uses it as a token: a type
-#: spelling, a bracket's comptime argument. Any other concrete MLIR
-#: binding, builtin name or not, still refuses at the binding.
-OPAQUE_MLIR_TOKEN_BINDINGS = {
-    "Never": "type",
-    "EllipsisType": "type",
-    "OriginSet": "type",
-    "ImmStaticOrigin": "attribute",
-}
-
-
 def refuse_module_level_mlir_templates(stmts) -> None:
     """Raise `CodegenError` if a module-level `comptime` binding's initializer
     contains an MLIR template. Called first by BOTH backends' `compile()`.
@@ -2512,29 +2277,6 @@ def refuse_module_level_mlir_templates(stmts) -> None:
     architectures cannot name different limits for one construct — the failure
     `limit_comptime_over_a_runtime_parameter` is pinned against.
 
-    **A PARAMETRIC binding is exempt, and `AnyOrigin` is why.** `comptime
-    AnyOrigin[*, mut: Bool] = Origin[_mlir_origin=__mlir_attr[…]]()` (step-22
-    rows 37/40) is a TEMPLATE, not a value a use site reads: the walk above
-    refused it at the binding as if it were a concrete `comptime` constant,
-    which made a parametric spelling the first construct of
-    `std/origin/__init__.mojo` even though the concrete MLIR bindings behind
-    it (`ImmStaticOrigin`, `OriginSet`) are the blockers. A parametric
-    `ComptimeVarStmt` (`comptime_params` non-empty) is never folded by
-    `collect_module_symbols` — its initializer does not fold, so its site is
-    `comptime` with no value and no read can substitute a word for it — and
-    every USE of it passes through the function-body walk, where it is
-    refused at the use (a bare read does not fold to a compile-time constant;
-    a bracketed instantiation calls a name this unit does not compile, so
-    the brackets cannot be bound — both measured, both architectures, for
-    the shape above). Exempting the declaration therefore cannot fabricate
-    a value; it stops naming a template as the binding that has no word.
-    Concrete bindings are refused exactly as before, EXCEPT the closed
-    `OPAQUE_MLIR_TOKEN_BINDINGS` table (step-22 rows 34/37/40): the four
-    builtin concrete bindings are admitted as opaque compile-time
-    tokens under the same no-word argument — recorded as `comptime`
-    sites with no literal, refused at every read that needs a word,
-    usable in the type/bracket positions the source spells them in.
-
     It refuses only what is still unanswerable. `mlir_template_refusal` is the
     one reader both the backends and this function ask, and it now returns None
     for a `#kgen.param.expr<…>` target query this build can answer — so
@@ -2558,10 +2300,6 @@ def refuse_module_level_mlir_templates(stmts) -> None:
         value = getattr(st, "value", None)
         if value is None or not isinstance(st, F.ComptimeVarStmt):
             continue
-        if getattr(st, "comptime_params", None):
-            # A parametric binding (`AnyOrigin[*, mut: Bool]`, step-22 row 37):
-            # a template, exempted for the reasons in the docstring above.
-            continue
         for node in iter_templates_preorder(value):
             why = mlir_template_refusal(node)
             if why is not None:
@@ -2571,12 +2309,6 @@ def refuse_module_level_mlir_templates(stmts) -> None:
                 # calling it an attribute in a message about that file is a
                 # claim about the file that is false.
                 kind = "type" if is_mlir_type_template(node) else "attribute"
-                if (OPAQUE_MLIR_TOKEN_BINDINGS.get(
-                        getattr(st, 'target', None)) == kind):
-                    # An opaque builtin token (the table above): exempt
-                    # the declaration; its reads refuse below for want
-                    # of a folded word, never a fabricated one.
-                    continue
                 raise CodegenError(
                     f"the module-level comptime binding "
                     f"{getattr(st, 'target', '?')!r} is initialized from an MLIR "
@@ -2641,21 +2373,6 @@ def subscript_index_is_a_comptime_parameter_list(e, structs_by_name=None,
         file that declares `Tagged` was answered with the tuple-index sentence —
         about a container lookup the source never wrote.
 
-    * a bare name whose bracket carries a LIST DISPLAY element
-      (`tile3[[4, 2], 1](…)`, step-22-c round 8): a display element in a
-      DATA index would have to be a word — a container blob's address —
-      and no data index this path lowers admits one (a dict tuple key
-      refuses container elements, a 2-D index element is a stride word).
-      The only bracket lists in the language whose elements include a
-      display are comptime parameter lists (a `List[Int]`-typed value
-      parameter), so the display classifies the bracket whatever the
-      base is — in particular an IMPORTED generic callee, which this
-      image's `callee_defs` does not hold and which therefore fell
-      through to the tuple-index sentence about a parameter list it
-      never asked about. Bare-name bases only: a dotted base keeps the
-      value reading below, since a display there can sit in a genuine
-      container store this image must refuse as data.
-
     Everything else answers **no**, and the caller keeps today's behaviour.
     A single-element index answers no as well, and that is not a gap: a
     one-element bracket is never a container literal, so there is nothing for
@@ -2665,10 +2382,6 @@ def subscript_index_is_a_comptime_parameter_list(e, structs_by_name=None,
         return False
     name = _base_name(e.obj)
     if name is not None:
-        if (isinstance(e.index, F.TupleExpr)
-                and any(isinstance(el, F.ListExpr)
-                        for el in e.index.elements)):
-            return True
         if (type_constructor_kind(name) is not None or name in POINTER_TYPE_CTORS
                 or ((callee_defs or {}).get(name) is not None
                     and is_generic(callee_defs[name]))
@@ -2851,96 +2564,27 @@ def _spell(node) -> str:
     return type(node).__name__
 
 
-def _is_function_type_spelling(ann) -> bool:
-    """True when a comptime-parameter annotation spells a FUNCTION type.
-
-    `def[T : Writable]( elem : T ) capturing[_]-> None` is the measured
-    spelling (`std/utils/_serialize.mojo`'s `serialize_fn`, step-22 row 41);
-    `def (T) -> None` and `def(T) -> None` are the same shape without the
-    generic bracket. Conservative on purpose: anything else is not claimed,
-    because the classification that consumes this (in
-    `_comptime_param_element_kind`) is a positive claim about the element.
-    """
-    if not isinstance(ann, str):
-        return False
-    s = ann.strip()
-    return s.startswith("def[") or s.startswith("def(") or s.startswith("def (")
-
-
-def _function_valued_comptime_params(fn) -> frozenset:
-    """The comptime-parameter names of `fn` declared with a function type.
-
-    Read from `comptime_param_annotations`, the declaration table the parser
-    builds for exactly this (`serialize_fn: def[…](…) -> None` in
-    `std/utils/_serialize.mojo`). Empty when `fn` is not a declaration this
-    build holds -- the classification then simply never fires, which is the
-    pre-existing behaviour for an imported generic.
-    """
-    anns = getattr(fn, "comptime_param_annotations", None) or {}
-    return frozenset(name for name, ann in anns.items()
-                     if _is_function_type_spelling(ann))
-
-
-#: The builtin origin aliases, as a CLOSED table -- every `comptime` origin
-#: alias `std/origin/__init__.mojo` binds (measured on that file: lines 31-130),
-#: name to the initializer it binds. This is the backing for the
-#: `'origin-alias'` kind below and for nothing else: it routes no type and
-#: binds no word, it only lets a refusal NAME what `ImmStaticOrigin` is.
-#: A name outside the table is not claimed to be anything. The MLIR-backed
-#: entries (`AnyOrigin`, `UnsafeAnyOrigin`, `UntrackedOrigin`,
-#: `ImmStaticOrigin`, and the aliases defined through them) are the ones
-#: whose concrete module-level `ImmStaticOrigin`/`OriginSet` bindings
-#: are admitted as opaque tokens since round 10 (step-22 row 37;
-#: `OPAQUE_MLIR_TOKEN_BINDINGS` above) -- which is the
-#: builtin-origin gap row 40's refusal now names, narrowed to the
-#: bracketed parameter list itself, instead of calling the name an
-#: undecidable bare name.
-BUILTIN_ORIGIN_ALIASES = {
-    "ImmOrigin": "Origin[mut=False]",
-    "MutOrigin": "Origin[mut=True]",
-    "AnyOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
-    "ImmutAnyOrigin": "AnyOrigin[mut=False]",
-    "MutAnyOrigin": "AnyOrigin[mut=True]",
-    "UnsafeAnyOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
-    "ImmUnsafeAnyOrigin": "UnsafeAnyOrigin[mut=False]",
-    "MutUnsafeAnyOrigin": "UnsafeAnyOrigin[mut=True]",
-    "UntrackedOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
-    "ImmUntrackedOrigin": "UntrackedOrigin[mut=False]",
-    "MutUntrackedOrigin": "UntrackedOrigin[mut=True]",
-    "ImmStaticOrigin": "Origin[_mlir_origin=__mlir_attr[...]]()",
-}
-
-
-def _comptime_param_element_kind(node, structs_by_name=None,
-                                 function_params=()) -> str:
-    """`'type'` / `'literal'` / `'function-param'` / `'origin-alias'` / `'name'` — what one bracket element IS here.
+def _comptime_param_element_kind(node, structs_by_name=None) -> str:
+    """`'type'` / `'literal'` / `'name'` — what one bracket element IS here.
 
     **Only claims this call can actually keep.** `'type'` is a positive claim
     backed by a table in this file (`type_constructor_kind`,
     `POINTER_TYPE_CTORS`, the `structs_by_name` this unit compiled, or a
     subscript that is itself a type application), and `'literal'` is one backed
     by the node being an `IntLiteral` / `BoolLiteral` / `StringLiteral` or
-    arithmetic over those, and `'function-param'` is one backed by the
-    generic's own declaration table -- the name is a comptime parameter of
-    the generic the bracket belongs to, declared with a function-type
-    annotation (`_function_valued_comptime_params`), which is step-22
-    row 41's `serialize_fn`, and `'origin-alias'` is one backed by the closed
-    `BUILTIN_ORIGIN_ALIASES` table above -- the name is a builtin origin
-    alias `std/origin/__init__.mojo` binds, which is step-22 row 40's
-    `ImmStaticOrigin` in `Span[StaticString, ImmStaticOrigin]`
-    (`std/sys/arg.mojo:51`). Everything else is `'name'`, which is deliberately
+    arithmetic over those. Everything else is `'name'`, which is deliberately
     the WEAKEST answer and deliberately means "a bare name this image cannot
     resolve to a declaration" — **not** "not a type".
 
     That direction is the whole point, and it is the opposite of the reader's
-    first guess: a message that said an unresolvable element "is not a type"
-    would be a claim this call cannot make from a table it merely does not
-    hold the name in. So `'name'` says what is knowable and
-    `_UNRESOLVABLE_NAME_SHAPES` says which of the two shapes a name can be —
-    a type this image could not resolve, or a `comptime` alias whose
-    initializer does not fold. An origin alias is no longer left to that
-    clause: the table above decides it positively, the way the generic's own
-    parameter table decides row 41.
+    first guess. `Span[StaticString, ImmStaticOrigin]` — the bracket
+    `std/sys/arg.mojo:51` spells — has a first element this call resolves as a
+    bare name too, and a message that said "the second is not a type" would be a
+    claim this call cannot make: it only knows the name is not in a table it
+    holds. So `'name'` says what is knowable, `_UNRESOLVABLE_NAME_SHAPES` says
+    which of the two shapes a name can be — a type this image could not resolve,
+    or a `comptime` alias whose initializer does not fold — and the second of
+    those is measured on the second element of exactly this bracket list.
     """
     if isinstance(node, F.SubscriptExpr):
         # `subscript_is_a_type_application` is the right QUESTION and the wrong
@@ -2958,12 +2602,6 @@ def _comptime_param_element_kind(node, structs_by_name=None,
                      or _bn in POINTER_TYPE_CTORS
                      or (structs_by_name and _bn in structs_by_name))):
             return "type"
-        # A subscripted builtin origin template (`UntrackedOrigin[mut=False]`,
-        # `AnyOrigin[mut=True]` -- step-22 row 40's family): the base name is
-        # the alias the table binds, so the element is an origin alias
-        # whatever parameters the subscript carries.
-        if _bn is not None and _bn in BUILTIN_ORIGIN_ALIASES:
-            return "origin-alias"
     if isinstance(node, (F.IntLiteral, F.BoolLiteral, F.StringLiteral)):
         return "literal"
     if isinstance(node, F.BinaryOp):
@@ -2985,71 +2623,38 @@ def _comptime_param_element_kind(node, structs_by_name=None,
     # left to be reported as a name this image cannot resolve.
     if isinstance(node, F.MemberExpr) and _base_name(node.obj) == "Self":
         return "type"
-    # A name the generic itself declares as a FUNCTION-valued comptime
-    # parameter (`serialize_fn: def[T: Writable](elem: T) -> None` in
-    # `std/utils/_serialize.mojo`, step-22 row 41): it denotes a callable
-    # supplied at compile time, so it is neither a type this image failed
-    # to resolve nor an alias that failed to fold -- the two shapes
-    # `_UNRESOLVABLE_NAME_SHAPES` enumerates for a bare name. Claiming
-    # either shape for it sent the reader after a missing declaration in
-    # a file whose parameter list declares the name outright.
-    if name is not None and name in function_params:
-        return "function-param"
-    # A builtin origin alias (`ImmStaticOrigin`, `ImmOrigin` -- step-22
-    # row 40): a `comptime` alias `std/origin/__init__.mojo` binds to an
-    # `Origin[...]` value, most of them through an MLIR attribute template
-    # in a module that does not build here (row 37). Claiming either of
-    # `_UNRESOLVABLE_NAME_SHAPES`' two shapes for it -- "cannot tell them
-    # apart" -- was false in the direction row 41 measured for
-    # `serialize_fn`: the table above decides the name outright, and the
-    # missing word is the builtin-origin binding, not a declaration this
-    # unit failed to hold. Asked AFTER the type and function-param arms, so
-    # a name this unit actually declares as a type, or a generic's own
-    # function-valued parameter of the same spelling, still wins.
-    if name is not None and name in BUILTIN_ORIGIN_ALIASES:
-        return "origin-alias"
     return "name"
 
 
-def _comptime_param_element_sentence(e, structs_by_name=None,
-                                     function_params=(), generic_name=None) -> str:
+def _comptime_param_element_sentence(e, structs_by_name=None) -> str:
     """Which bracket element has no word, as one sentence — or `''`.
 
     **The sentence is emitted only when it can name a culprit**, which is the
     condition that keeps it from being a guess. It fires when at least one
-    element is a `'name'`, `'function-param'` or `'origin-alias'` -- the kinds
-    that name a culprit -- because only then is the contrast informative: a
-    list of two types says the refusal
+    element is a `'name'` AND at least one is positively classified, because
+    only then is the contrast informative: a list of two types says the refusal
     is about the LIST and not about an element (which is the `size_of[type,
     target]` case the old sentence already served correctly, and it is still
     served). **When NO element resolves there is no culprit to name, and the
     sentence says the reader has two to resolve instead** — which is the honest
-    answer when every element is a true `'name'`, because it is followed by
-    the same `_UNRESOLVABLE_NAME_SHAPES` clause either way: a bare name has
-    exactly two shapes here, and naming them is the whole of what can be said
-    about a name no table decides.
+    answer and not a weaker one, because it is followed by the same
+    `_UNRESOLVABLE_NAME_SHAPES` clause either way: a bare name has exactly two
+    shapes here, and naming them is what tells the reader of
+    `Span[StaticString, ImmStaticOrigin]` that the second one may be a `comptime`
+    alias whose initializer is an MLIR attribute template in a module this build
+    cannot fold — which is the whole of what can be said about it.
 
-    **A `'function-param'` or `'origin-alias'` element is positively
-    classified, so it neither needs nor gets the two-shapes clause.**
-    Step-22 row 41 measured the third shape a bare name can have in a bracket
-    list: `serialize_fn` in `_serialize_elements[serialize_fn, True]` is the
-    generic's own comptime parameter, declared with a function type, so
-    calling it an unresolvable name with two possible shapes was false in
-    both directions -- it is declared, and it is neither a type nor a folding
-    alias. Row 40 (round 4) measured the fourth: `ImmStaticOrigin` in
-    `Span[StaticString, ImmStaticOrigin]` (`std/sys/arg.mojo:51`) is a builtin
-    origin alias in the closed `BUILTIN_ORIGIN_ALIASES` table, so "cannot
-    tell them apart" was false there too -- the table decides it, and the
-    clause that is true of it is `_BUILTIN_ORIGIN_GAP`. Both clauses are
-    therefore appended only when an element of their kind remains; with no
-    true `'name'` left, the sentence ends at the missing word and that word's
-    own cause.
+    **The clause is ONE string in both branches, not one per branch.** It used to
+    live only in the mixed case, so the all-names case — which is what
+    `std/sys/arg.mojo` gets, measured, because `StaticString` is in neither
+    `type_constructor_kind` nor `POINTER_TYPE_CTORS` nor the struct table this
+    unit compiled nor the 220 structs `formal/imports.py::imported_struct_defs`
+    reaches from that file — named the two unresolved elements and stopped there.
+    The reader was left to guess which of them was the interesting one.
     """
     els = list(getattr(getattr(e, "index", None), "elements", ()) or ())
-    kinds = [_comptime_param_element_kind(x, structs_by_name, function_params)
-             for x in els]
-    if not kinds or not any(k in ("name", "function-param", "origin-alias")
-                            for k in kinds):
+    kinds = [_comptime_param_element_kind(x, structs_by_name) for x in els]
+    if not kinds or "name" not in kinds:
         return ""
     if all(k == "name" for k in kinds):
         return (f" None of its {len(kinds)} element(s) names something this "
@@ -3062,80 +2667,38 @@ def _comptime_param_element_sentence(e, structs_by_name=None,
             cls.append(f"element {i} `{_spell(x)}` is a type this image knows")
         elif k == "literal":
             cls.append(f"element {i} `{_spell(x)}` is a literal that folds")
-        elif k == "function-param":
-            who = f" of `{generic_name}`" if generic_name else ""
-            cls.append(f"element {i} `{_spell(x)}` is a function-valued "
-                       f"comptime parameter{who}, a callable supplied at "
-                       f"compile time, not a type and not a runtime word")
-        elif k == "origin-alias":
-            _bn = (_base_name(x)
-                   or (_base_name(x.obj) if isinstance(x, F.SubscriptExpr)
-                       else None))
-            cls.append(f"element {i} `{_spell(x)}` is a builtin origin alias "
-                       f"(`std/origin/__init__.mojo` binds `{_bn}` to "
-                       f"`{BUILTIN_ORIGIN_ALIASES.get(_bn, '')}`), an opaque "
-                       f"compile-time origin token (admitted as a token; it "
-                       f"binds no word)")
     named = [f"element {i} `{_spell(x)}`" for i, (x, k)
              in enumerate(zip(els, kinds), 1) if k == "name"]
-    head = f" Of its {len(kinds)} element(s): {'; '.join(cls)}"
-    if named:
-        head += (f"; and {' and '.join(named)} "
-                 f"{'is a bare name' if len(named) == 1 else 'are bare names'}"
-                 f" this image cannot resolve to a declaration")
-    head += ". That is where the missing word is."
-    return (head
-            + (_UNRESOLVABLE_NAME_SHAPES if "name" in kinds else "")
-            + (_BUILTIN_ORIGIN_GAP if "origin-alias" in kinds else ""))
+    return (f" Of its {len(kinds)} element(s): {'; '.join(cls)}; and "
+            f"{' and '.join(named)} {'is a bare name' if len(named) == 1 else 'are bare names'}"
+            f" this image cannot resolve to a declaration. That is where the "
+            f"missing word is.{_UNRESOLVABLE_NAME_SHAPES}")
 
 
 #: What a bare name in a comptime parameter list can BE, for a reader who has to
-#: decide what to do about it. **One string, appended in both branches of
-#: `_comptime_param_element_sentence` whenever a true `'name'` element remains**
-#: (a `'function-param'` element is positively classified and needs no such
-#: clause -- step-22 row 41; an `'origin-alias'` element is positively
-#: classified by `BUILTIN_ORIGIN_ALIASES` and gets `_BUILTIN_ORIGIN_GAP`
-#: instead -- step-22 row 40, round 4), because a reader who is told
-#: "element 2 is unresolvable" and a reader who is told "both elements are
-#: unresolvable" are in the same position: neither this call nor this backend
-#: can say which of the two shapes the name has, and saying so is what stops
-#: the search.
+#: decide what to do about it. **One string, in both branches of
+#: `_comptime_param_element_sentence`,** because a reader who is told "element 2
+#: is unresolvable" and a reader who is told "both elements are unresolvable" are
+#: in the same position: neither this call nor this backend can say which of the
+#: two shapes the name has, and saying so is what stops the search.
 #:
-#: The clause used to carry one measured example -- `std/sys/arg.mojo`'s
-#: `Span[StaticString, ImmStaticOrigin]`, whose second element is an origin
-#: alias -- appended to EVERY bare-name refusal in the corpus, where it
-#: asserted that example about names it was never measured on. Row 40's
-#: round-4 classification gives that example its own clause
-#: (`_BUILTIN_ORIGIN_GAP`, appended only when an origin alias is present),
-#: so this one is generic again: two shapes, and no declaration here binds it.
+#: The second shape is the measured one and it is a fact about a module this
+#: repository does not own: `std/sys/arg.mojo:51` spells
+#: `Span[StaticString, ImmStaticOrigin]()`, where `ImmStaticOrigin` is a
+#: `comptime` ALIAS in `std/origin/__init__.mojo` whose initializer is
+#: `Origin[_mlir_attr[...]]()` — an MLIR attribute template, and that module does
+#: not build here. So the word is missing because ANOTHER module's comptime
+#: binding cannot be folded, not because this backend lacks a capability, and a
+#: reader sent to look for a compiler limit would be looking in the wrong place.
 _UNRESOLVABLE_NAME_SHAPES = (
     " A bare name has two shapes here, and this path cannot tell them apart: a "
     "TYPE this unit does not declare, or a `comptime` ALIAS whose initializer "
-    "does not fold. The word is missing because no declaration this unit "
-    "holds binds the name, not because of a capability here."
-)
-
-#: Why a builtin origin alias has no word here, appended when an
-#: `'origin-alias'` element remains (step-22 row 40). NARROWED in round 10
-#: (step-22 rows 37/40): the concrete MLIR bindings are now admitted as
-#: opaque tokens (`OPAQUE_MLIR_TOKEN_BINDINGS` above) and
-#: `std/origin/__init__.mojo` BUILDS on both architectures, so the alias
-#: itself folds as a token in type and bracket positions. What still has
-#: no word in the refusals this clause rides on is the BRACKETED
-#: PARAMETER LIST itself -- a comptime-parameter list is not a runtime
-#: value on this path either way -- which is the instantiation
-#: machinery's business, not a declaration to add where the name is
-#: spelled.
-_BUILTIN_ORIGIN_GAP = (
-    " That is the builtin-origin gap (step-22 rows 37/40), narrowed in "
-    "round 10: `std/origin/__init__.mojo`'s concrete MLIR bindings "
-    "(`ImmStaticOrigin`, `OriginSet`) are admitted as opaque tokens and "
-    "that module builds on this path, so the alias itself folds as a "
-    "token in type and bracket positions -- what has no word here is "
-    "this bracketed parameter list, which is not a runtime value on "
-    "this path either way. Making such a file build needs the parameter "
-    "list bound by the instantiation machinery, not a declaration in "
-    "the importing file."
+    "does not fold — measured on `std/sys/arg.mojo`'s "
+    "`Span[StaticString, ImmStaticOrigin]`, whose second element is exactly the "
+    "second shape, because `std/origin/__init__.mojo` binds it to "
+    "`Origin[_mlir_attr[…]]()` and that module does not build. The word is "
+    "missing because of a binding in another module, not because of a capability "
+    "here."
 )
 
 
@@ -3258,11 +2821,7 @@ def multi_index_refusal_for(e, base_is_dict: bool, callee_defs: dict = None,
     # bracket element has no word is a question about a compile-time parameter
     # list, and for the MLIR-template and tuple-index kinds every element's role
     # is already stated by the sentence they share.
-    note = (_comptime_param_element_sentence(
-                e, structs_by_name,
-                _function_valued_comptime_params(
-                    (callee_defs or {}).get(_base_name(e.obj))),
-                _base_name(e.obj))
+    note = (_comptime_param_element_sentence(e, structs_by_name)
             if kind == MULTI_INDEX_COMPTIME_PARAMS else "")
     return multi_index_refusal(kind, multi_index_spelling(e), note)
 
