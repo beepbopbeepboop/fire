@@ -87,3 +87,39 @@ or any new row the deletion created, is not done.
   baseline 0) and no row citing this doc.
 - Exact next step: land parts 1-2, then run the before-capture, the
   `git rm` commit, and the after-diff above.
+- 2026-12-14 (lane a20n254, branch
+  `work/a20n254-land-mid-formal-x86-endtoend-m`, base `851aa53c4`;
+  master at check `22fc848d3`): `CONTROL-STATUS: PARTIAL` — blocked,
+  parts 1 and 2 both unlanded, so neither doc may be deleted yet.
+  Ancestor check holds: `e9c9f0b47`, `09a274305`, `4054a59d8` (and
+  `0106cfa79`, `f49a10e6b`) are ancestors of both this branch's HEAD
+  and master; the master delta since HEAD is three GPU files only
+  (`e98038077` / `22fc848d3`), no overlap with this family. Both
+  preconditions are red on HEAD and on master's tree: part 1 —
+  `_step_simp` still defined (line 4339, with `simp_macros` /
+  `macros_at` and the splice) and `_path_simp_defs` still defined
+  twice (lines 2583 and 2596); part 2 — the stale 423108 / 308161
+  comment still stands above the `formal-x86-cost-baseline`
+  registration in `tools/suite.py` and its peak row still reads
+  0.10 GB. Quick tests under memslot gb8: the cost-baseline driver
+  passed (2 tests in 1.722 s, peak 0.2 GB — pins current, only the
+  registry text stale); the predecessor macro test in the
+  split-chain suite failed 1 test (peak 0.1 GB), exactly the red
+  part 1 replaces. Ratchet before-capture (`.tmp/ratchet-ceili6-before.txt`,
+  memslot gb8, peak 0.1 GB): exit 1, 39 files over baseline (41 at
+  filing), the original doc's own row present (2 over baseline 0),
+  no row naming this stem and no file citing this doc; tree-wide
+  stem grep finds only the four LAND docs of this family and no
+  `bugs/OPEN_WORK.md` row. Parts 1-2 are separate claimed docs and
+  not this lane's scope: branch
+  `work/a20n252-land-mid-formal-x86-endtoend-m` already carries the
+  part-2 suite edit in flight (its comment records a fresh 0.2 GB
+  measurement), so duplicating it here would only collide.
+  Exact next step: once the part 1 and part 2 commits are on
+  master and their docs deleted with them, re-verify both greps
+  print nothing, rerun the before-capture, then the single
+  `git rm` commit for the original doc and this doc naming
+  `09a274305`, `e9c9f0b47`, `4054a59d8` and the part 1/2 commits,
+  and the after-diff (only the original doc's row gone, no new
+  row); the `wide_expr` measurement and `suite-self-test` stay
+  with their owning docs named in Goal above.
