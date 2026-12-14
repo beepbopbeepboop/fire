@@ -246,6 +246,50 @@ def _filter_selfcheck(src: str) -> str | None:
     return None
 
 
+def _slot_covered(request_gb: float, inherited_gb: float) -> str | None:
+    """`None` when a `request_gb` build reservation is served out of the
+    admission this job already holds, else the failure.
+
+    `tools/memslot.py`'s `covering` serves a request at or below the inherited
+    admission (`MEMSLOT_HELD`) with no second reservation; a LARGER one takes a
+    machine-wide reservation of its own and queues behind every other job. This
+    file builds seven programs inside ONE job, so every oversized request is
+    another queue wait: the gate at `48d0d3e7ed` sat `33 ahead in line` at
+    `90.0 of 96.0 in use` and killed the job at its 60-minute timeout with
+    `exit 124` and no verdict -- on a commit whose tree passed the same job in
+    949 s when the machine was free (`35a4d535c`). An unadmitted standalone run
+    (`inherited_gb` 0) has nothing to exceed, so it is not a mismatch.
+    """
+    if inherited_gb and request_gb > inherited_gb + 1e-9:
+        return (f'each build asks tools/memslot.py for {request_gb:g} GB, above '
+                f'the {inherited_gb:g} GB this job was admitted for: the '
+                f'request takes a second machine-wide reservation and queues '
+                f'behind every other job, once per build. Size it from '
+                f'memslot.inherited_gb(), not a literal.')
+    return None
+
+
+def _slot_selfcheck() -> str | None:
+    """The build reservation is the JOB's -- pinned both ways.
+
+    One half is this file's live numbers: under the suite,
+    `memslot.inherited_gb()` IS the admission, so a `SLOT_GB` above it fails
+    here in milliseconds instead of queueing five times and dying at the job
+    timeout. The other half replays the historical mismatch (8 GB against a
+    `tiny` job's 4 GB, the gate at `48d0d3e7ed`) through the same predicate,
+    so the guard cannot rot into a no-op that passes because nothing ever
+    hands it a bad number.
+    """
+    if _slot_covered(8.0, 4.0) is None:
+        return ('the reservation guard accepts 8 GB against a 4 GB admission; '
+                'it no longer detects the timeout bug it exists for')
+    if _slot_covered(4.0, 4.0) is not None:
+        return 'the reservation guard rejects a request EQUAL to the admission'
+    if _slot_covered(4.0, 0.0) is not None:
+        return 'the reservation guard rejects a standalone run (nothing inherited)'
+    return _slot_covered(SLOT_GB, memslot.inherited_gb())
+
+
 # How many gigabytes each build reserves. It must NOT exceed the reservation
 # the suite has already made for this job: the runner admits the job for its
 # memclass (`tiny`, 4 GB) and publishes that in `MEMSLOT_HELD`, and
@@ -405,6 +449,14 @@ def _case_literal_del_bound_name_build_refused(tmp: str) -> str | None:
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
+        # Before the first build, not after five: a reservation above the
+        # job's own admission waits in the machine-wide queue, which is the
+        # failure mode this whole file's cost section is about.
+        bad = _slot_selfcheck()
+        if bad:
+            print(f'FAIL  test_module_globals_compiled  {bad}')
+            return 1
+
         bad = _case_text_into_int_refused_at_run_time(tmp)
         if bad:
             print(f'FAIL  test_module_globals_compiled  {bad}')
