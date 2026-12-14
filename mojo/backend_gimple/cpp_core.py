@@ -17140,6 +17140,29 @@ def _cpy_unsupported_shape(gen, indent: str, call) -> list[Instr]:
             _cpp_ir_line(indent, 'end')]
 
 
+def _cpy_range_call(gen, indent: str, call) -> list[Instr]:
+    """`yield from range(...)` in `_cpp_yield_from`: a native indexed counted
+    loop mirroring `_cpp_for_stmt`'s range case, instead of the generic
+    plain-collection fallback (whose char* elements would mismatch the
+    int64_t promise type `_yield_from_delegate_ctype` infers for range).
+    Handles range(stop), range(start, stop) and range(start, stop, step).
+
+    One arm of `_cpp_yield_from`, which tests the condition and calls this."""
+    rargs = [gen._cpp_expr(a) for a in call.args]
+    if len(rargs) == 1:
+        start_e, stop_e, step_e = '0', rargs[0], '1'
+    elif len(rargs) == 2:
+        start_e, stop_e, step_e = rargs[0], rargs[1], '1'
+    else:
+        start_e, stop_e, step_e = rargs[0], rargs[1], rargs[2]
+    ctr = gen._cpp_fresh_name("_yf_range_i")
+    return [
+        _cpp_ir_line(indent, 'for', f"int64_t {ctr} = {start_e}; ({ctr} < {stop_e}) == ({step_e} > 0); {ctr} += {step_e}"),
+        _cpp_ir_line(indent + '    ', 'coyield', ctr),
+        _cpp_ir_line(indent, 'end'),
+    ]
+
+
 def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
     """`yield from <call>` — delegates to ANOTHER generator this same
     compile has already itself translated via the C++20-coroutine path
@@ -17303,19 +17326,7 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
     if (isinstance(call, gimple_ctypes.CallExpr) and isinstance(call.func, gimple_ctypes.IdentExpr)
             and call.func.name == 'range' and len(call.kwargs or []) == 0
             and len(call.args) in (1, 2, 3)):
-        rargs = [gen._cpp_expr(a) for a in call.args]
-        if len(rargs) == 1:
-            start_e, stop_e, step_e = '0', rargs[0], '1'
-        elif len(rargs) == 2:
-            start_e, stop_e, step_e = rargs[0], rargs[1], '1'
-        else:
-            start_e, stop_e, step_e = rargs[0], rargs[1], rargs[2]
-        ctr = gen._cpp_fresh_name("_yf_range_i")
-        return [
-            _cpp_ir_line(indent, 'for', f"int64_t {ctr} = {start_e}; ({ctr} < {stop_e}) == ({step_e} > 0); {ctr} += {step_e}"),
-            _cpp_ir_line(indent + '    ', 'coyield', ctr),
-            _cpp_ir_line(indent, 'end'),
-        ]
+        return _cpy_range_call(gen, indent, call)
     # `yield from sorted(<inner>, key=..., reverse=...)`: `_cpp_expr`'s
     # CallExpr/'sorted' case already lowers the WHOLE `sorted(...)`
     # expression to a self-invoking C++ lambda returning a real
