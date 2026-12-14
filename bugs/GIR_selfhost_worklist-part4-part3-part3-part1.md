@@ -12,7 +12,7 @@ kinds path (`416ccecbb`):
 
 | site | what it decides |
 |---|---|
-| `module_gen.py:1112`, in `_list_literal_slot_kinds` (def at `:1079`) | the long-form (`'none'`/`'int'`/`'double'`/`'str'`) spelling of a returned list/tuple literal's slots, fed to `gen._struct_slot_kinds` |
+| `module_gen.py:1112`, in `_list_literal_slot_kinds` (def at `:1079`) | the long-form (`'none'`/`'int'`/`'double'`/`'str'`) spelling of a returned list/tuple literal's slots, which `_infer_return_maybe_kinds` registers as the function's `_return_value_slot_kinds` row (`module_gen.py:23026`) for a statically indexed read at the call site |
 | `module_gen.py:1218`, in `_returns_kinds_valued` (def at `:1151`) | whether a returned literal counts as HETEROGENEOUS, i.e. whether the call result is marked `gen._return_maybe_kinds` and read per slot through the runtime kinds row instead of one static accessor |
 | `module_gen.py:9593`, in the generator-API return scan | whether a `return rv` arm holds a literal `None` |
 
