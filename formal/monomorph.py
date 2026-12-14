@@ -929,25 +929,27 @@ def instantiate(src: str, name: str, args) -> tuple:
             and _arg_is_bare_value(a)]
     if bare:
         if kind == KIND_FN:
-            # Known SIMD comptime specializations (sqrt, count_leading_zeros on
-            # SIMD[dtype,width]) are handled by the local machinery
-            # (`mojo/middle/comptime.specialization_args`) and must NOT be
-            # monomorphized as boundary symbols.  The demand system catches
-            # MonomorphError and treats them as "not a demand", but we avoid
-            # raising in the first place for these specific known cases.
-            if name in ("sqrt", "count_leading_zeros") and args and args[0].startswith("SIMD_"):
-                # This is a comptime specialization of a SIMD function.
-                # Return a signal that this is handled locally (not a demand).
-                raise MonomorphError(
-                    f"{name}[{', '.join(args)}] is a comptime specialization of a "
-                    f"FUNCTION template, and a value specialization of a function "
-                    f"is a call site binding, not a boundary symbol: both backends "
-                    f"already lower it through "
-                    f"`mojo/middle/comptime.specialization_args`, so demanding an "
-                    f"instantiation here would publish a second copy of a body the "
-                    f"build already emits under its own name.  This is not a "
-                    f"refusal of the program — the call keeps its brackets and the "
-                    f"local machinery answers them")
+            # NO per-name exception here -- decided 2026-12-14 (step-22
+            # verdicts-c round 4).  A `sqrt`/`count_leading_zeros` special
+            # case stood here (commit efe3d942d): it raised byte-identical
+            # text to the generic raise below, and its `SIMD_` guard matched
+            # only a mangled bracket spelling, never the bare-inferred tuple
+            # (`DType.float32`, `1`) this admission test is also asked with.
+            # Measured: `sqrt`, `count_leading_zeros`, `isnan` and a renamed
+            # `probe_nan` of the same `[dtype: DType, width: …, //]` SIMD
+            # template shape all refuse identically, and no caller separates
+            # them (`_bare_call_demand` and `value_demands_for` both treat any
+            # `MonomorphError` here as "not a demand").  Those names are
+            # ordinary templates with bodies, not intrinsically handled
+            # spellings.  So when provenance threading admits bare-INFERRED
+            # value-function instantiations (this doc's remaining step 1),
+            # admission must turn on provenance alone, uniformly for every
+            # name; a name list here would silently exempt `sqrt`/
+            # `count_leading_zeros` while admitting the identical `probe_nan`
+            # shape.  A body-specific gap in one of them (e.g. an intrinsic
+            # its body uses) must be refused by name of that construct, not
+            # by the function's.  Pinned by
+            # `test_no_sqrt_or_count_leading_zeros_name_exception`.
             raise MonomorphError(
                 f"{name}[{', '.join(args)}] is a comptime specialization of a "
                 f"FUNCTION template, and a value specialization of a function "
@@ -1738,9 +1740,11 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
     inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src)
     if not inferred:
         return None
-    # The admission test can raise MonomorphError for comptime specializations
-    # of function templates (e.g. sqrt[SIMD[dtype,width], 1]) which are handled
-    # by the local machinery, not by monomorphization.  Treat as "not a demand".
+    # The admission test can raise MonomorphError for a comptime specialization
+    # of a function template (any name -- there is no `sqrt`/
+    # `count_leading_zeros` exception; see the decision at the bare-value
+    # refusal in `instantiate`).  The local machinery owns the BRACKETED call,
+    # not this bare one, so treat any such refusal as "not a demand" here.
     try:
         instantiate(module_src, base, tuple(inferred))
     except MonomorphError:
