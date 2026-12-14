@@ -1491,7 +1491,7 @@ class TestSeveralUnresolvableImports(unittest.TestCase):
 
 
 class TestTheThirdImportWording(unittest.TestCase):
-    """`unresolvable_import_error` has THREE wordings and this tool knew two.
+    """`unresolvable_import_error` gained a third wording and this tool knew two.
 
     The third is for a CPython stdlib name that `formal/imports.py` does not
     put in any tier — `tokenize`, `plistlib`, `sqlite3` — and it says so
@@ -1540,6 +1540,71 @@ class TestTheThirdImportWording(unittest.TestCase):
         refused, and then it leaves here on its own.
         """
         self.assertNotIn("tokenize", S.IN_REACH_HOST_MODULES)
+
+
+class TestTheFourthImportWording(unittest.TestCase):
+    """`unresolvable_import_error` gained a fourth wording: found, and skipped.
+
+    A module whose file this tree HAS (`mojo/middle/__init__.py`,
+    `mojo/backend_gimple/__init__.py`, `exec_budget.py`) but whose directory
+    or file is in `tools/formal_sweep.py`'s SKIP_DIRS/SKIP_FILES used to be
+    refused as "not a stdlib or sibling module, and no such file exists" —
+    false of a file sitting in the tree, and measured on the step-22 rows in
+    `bugs/sweeps/step-22-verdicts-b.md`. The new arm names the exclusion.
+    Before the marker existed the sweep read those rows as `unknown`: a
+    class in NO rate, for a backend answer that was right to refuse and
+    merely wrong about why. Classified CLASS_UNRESOLVED, the bucket the
+    plain wording landed them in — not host-import, because the module is
+    this tree's own source, not CPython's.
+    """
+
+    WORDING = ("build: test_regress_callable_ctype_param.py imports "
+               "'mojo.middle', which is a module whose file "
+               "(`mojo/middle/__init__.py`) this backend deliberately does "
+               "not compile on this path: `middle` is in SKIP_DIRS in "
+               "`tools/formal_sweep.py`, its list of directories that are "
+               "not source to compile, so the resolver declines the "
+               "compiler's own sources instead of compiling them")
+
+    def test_it_is_unresolved_import_and_not_unknown(self):
+        cls, reason = S.classify(False, self.WORDING,
+                                 source="from mojo.middle import types\n",
+                                 path="test_regress_callable_ctype_param.py")
+        self.assertEqual(cls, S.CLASS_UNRESOLVED)
+        self.assertEqual(reason, "mojo.middle")
+        self.assertNotIn(cls, S.ANSWERABLE)
+        self.assertNotIn(cls, S.DIRTY)
+
+    def test_the_backend_still_produces_this_wording(self):
+        """The anti-rot, as for the third wording: read it out of the backend."""
+        import formal.imports as I
+        got = I.unresolvable_import_error(
+            "test_regress_callable_ctype_param.py", "mojo.middle")
+        self.assertIn(S._SKIPPED_MARK, got,
+                      "the wording the classifier matches is not the one the "
+                      "backend emits; re-read it rather than adding a second "
+                      "spelling")
+        self.assertIn("mojo/middle/__init__.py", got)
+        self.assertIn("SKIP_DIRS", got)
+        self.assertNotIn("no such file exists", got,
+                         "a file sitting in the tree is still called missing")
+        self.assertEqual(I.resolve_module_path(
+            "mojo.middle", relative_to="test_regress_callable_ctype_param.py"),
+            None, "the fixture names a module the resolver resolves; this "
+                  "row is about the declined-file arm, not about a miss")
+
+    def test_the_skip_file_spelling_is_the_same_class(self):
+        """SKIP_FILES (`exec_budget`) is the same fact in the other listing."""
+        import formal.imports as I
+        got = I.unresolvable_import_error("test_formal_str_methods.py",
+                                          "exec_budget")
+        self.assertIn(S._SKIPPED_MARK, got)
+        self.assertIn("SKIP_FILES", got)
+        cls, reason = S.classify(False, "build: " + got,
+                                 source="from exec_budget import run_captured\n",
+                                 path="test_formal_str_methods.py")
+        self.assertEqual(cls, S.CLASS_UNRESOLVED)
+        self.assertEqual(reason, "exec_budget")
 
 
 # ── 4. an interpreter that cannot import the backend ─────────────────────────
