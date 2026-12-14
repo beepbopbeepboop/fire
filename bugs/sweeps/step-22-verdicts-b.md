@@ -10,7 +10,7 @@
 | 17 | test_llm/dumb_gemm.mojo | T | build: [FloatLiteral] * m * k is a REPETITION, and this path can only lower one whose count it can r | Runtime repetition count `[0.0]*(m*k)` (lines 49-51) is not a build-time literal; formal frame-only path cannot reserve dynamic slots. Still true 2026-12-13 (see Status round 2). | 3484a6f6e |
 | 18 | test_pin_FORMAL_declared_parameter.py | T | build: test_pin_declared_param_fix_present: 'os' has no home: the reading function binds that spelli | Still refused 2026-12-13 round 3, now honestly: `os` is bound only by the function-local `import ast, sys, os`, and the refusal names that local import instead of claiming no local `os` exists (see Status round 3). | 2201eacd9 |
 | 19 | test_regress_callable_ctype_param.py | T | build: test_regress_callable_ctype_param.py imports 'mojo.middle', which is a module whose file (`mo | `middle` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/middle/__init__.py` (round 2, see Status). | 96ab5174c |
-| 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is a | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); refusal the same in substance (re-measured round 2). | 5851f1e29 |
+| 20 | test_regress_gencodec_pinned.py | T | build: sys.path.insert(): `sys.path` is not a module with a library on this link line — `path` is a | Formal path refuses a call through a value a module hands back (`sys.path.insert()`); refusal now honest (round 4): `sys` publishes `path_get` and no `path_insert`, so no published `path_*` function spells `insert` (see Status round 4). | 4c8bc9e7f |
 | 21 | test_regress_split_coro.py | T | build: test_regress_split_coro.py imports 'mojo.backend_gimple', which is a module whose file (`mojo | `backend_gimple` is in SKIP_DIRS in `tools/formal_sweep.py`, so the resolver deliberately does not resolve compiler-internal packages — and the refusal now says so, naming `mojo/backend_gimple/__init__.py` (round 2, see Status). | 96ab5174c |
 | 22 | test_regress_stale_budget_literal_fix.py | T | build: `isinstance(...)` is not lowered on this path, and the reason is a property of the NAME r | Formal path refuses `isinstance` (a run-time type question) in the Python test body; message changed since 2026-11-07. | 2c0f32aaf |
 
@@ -134,4 +134,57 @@ Python-test-body constructs). Rows 12–16, 18, 19 and 21 are honestly
 classified refusals but still T, and only re-enter any census if root
 test drivers are re-scoped into the sweep, which `e66a345f1`
 deliberately ended.
+
+## 2026-12-14 round 4: row 20's repair no longer names `path_get` as the `insert` (partial)
+
+Branch `work/a20n249-step-22-verdicts-b`, code commit `4c8bc9e7f` (this
+doc's update rides its own commit on the same branch). Rows 17, 20 and
+22 were rebuilt with `fire.py build --formal --no-prove` on 2026-12-14
+under `tools/memslot.py --gb 8`; row 20 on both backends, rows 17/22 on
+arm64 before and after the change (byte-identical refusal text in both
+re-measurements). None builds; T=11 is unchanged.
+
+Row 20's file still refuses, but its repair was false: `sys.path.insert`
+was told to call `path_get`, "passing whatever the `path`-returning
+function hands back". `sys` publishes exactly one `path_*` function,
+`path_get` — a zero-argument reader returning the admitted empty list
+(the formal target has no module search path) — and no `path_insert`,
+so no published function spells `insert`, and `path_get` cannot perform
+one. `_value_operations_repair` in `formal/model/calls.py` now asks the
+sharper question when the member is known: is `attr_leaf` itself
+published? When it is (`os.environ.get`/`environ_get`,
+`mylib.thing.get`/`thing_get`) the previous "call one of those" wording
+is verbatim; when a non-empty `attr_*` list does not include it, the
+message lists what is published and says none of them spells the member
+and there is no spelling of it for this path. The imported spelling
+(`from os import environ; environ.…`) does not know the member at that
+chokepoint, so it passes `leaf=None` and keeps the generic list. The
+dead duplicate repair computation in `dylib_value_member_refusal`
+(computed, then unconditionally overwritten by the shared helper) is
+removed. Tests: new pin
+`test_a_value_whose_published_operations_do_not_spell_the_member_says_so`
+in `test_formal_module_attr.py` (both architectures; asserts no
+`thing_insert`, no spelling of `insert`, no "call one of those, passing
+whatever", while still listing `thing_get`/`thing_len`); the full file
+under memslot gb8 reports PASS=35 FAIL=2 against a baseline temp
+worktree at the branch point reporting PASS=34 FAIL=2 — the same two
+mutable-global (`mylib.G` / global container) failures, identical fail
+set, pre-existing and untouched by this change (the new pin is the +1
+PASS). `test_formal_run.py`'s named row-18 neighbours under memslot
+gb8: PASS=123 FAIL=0. `test_regress_gencodec_pinned.py` re-built on
+arm64 and x86_64 refuses identically with the new wording.
+
+What remains, unchanged in substance: row 17 (runtime repetition
+counts need dynamic frame slots on the formal path — programme-sized,
+see round 2; not half-built here) and row 22 (standing refusal on
+`isinstance`, a run-time type question against a type object; the
+measured message is true and no bounded honest-classification slice
+was found — lowering it needs type identity carried in values, which
+the one-word model does not have). Row 20 remains T beyond honesty:
+building it would need a mutable search path with storage across the
+dylib boundary (the module-state programme), which the admitted empty
+`sys.path` explicitly does not have. Rows 12–16, 18, 19 and 21 are
+honestly classified refusals but still T, and only re-enter any census
+if root test drivers are re-scoped into the sweep, which
+`e66a345f1` deliberately ended.
 
