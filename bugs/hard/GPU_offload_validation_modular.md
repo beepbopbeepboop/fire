@@ -72,6 +72,67 @@ What is NOT a part, and why:
   too; the host half (interpreter and compiled codegen) is fixed and pinned
   by `test_regress_gpu_offload_validation_modular_part8.py`.
 
+## Status (2026-12-14, branch `work/a20n357-gpu-offload-validation-modular`): device-emitter `VarDecl` locals landed
+
+Partial fix landed (this doc stays open for the items under the
+2026-12-13 Status below):
+
+- **Ancestor check first:** the prior modular pins (`bf69d78d0`), the
+  NVIDIA round-11 `--emit asm` routing fix (`00ce21406`) and the round-10
+  exported-function fix (`a22bd4be0`) are all ancestors of master at this
+  HEAD (verified 2026-12-14), so nothing from those rounds needed
+  re-landing; the modular triage rows below still describe the
+  2026-12-13 reconciliation and predate rounds 10-11.
+- **Fix (commit `752dca0d4`):** both device emitters now lower a declared
+  local (`VarDecl`) instead of refusing it. Measured before, in-process:
+  a kernel body with `var x = a[0]` / `var acc: Float32 = x + b[0]`
+  refused with "statement VarDecl has no PTX lowering yet" (PTX) / "no
+  MSL lowering yet" (MSL), while the identical body spelled with plain
+  first assignments lowered -- this is the "a `VarDecl` there" item in
+  `GPU_offload_validation_nvidia.md`'s round-10/11 Remains, and that item
+  is closed by this commit. A declared local now lowers as a first
+  assignment (`mojo/backend_gimple/emit_nvidia.py`,
+  `mojo/backend_gimple/emit_metal.py`): inferred type from the
+  initializer, or the annotation resolved through the parameter scalar
+  rules (PTX `Int` narrows to `.b32`, `Bool` to `.b8`; the initializer is
+  widened to the annotated type, MSL converts the assignment), and an
+  annotated-but-uninitialized local binds and takes its later assignment.
+  Refused with their own messages on both emitters: tuple unpacking, a
+  local shadowing a kernel parameter, a pointer-annotated local, and an
+  annotation-less uninitialized local. Float8 goes through the shared
+  mixin (`mojo/backend_gimple/device_float8.py` `_f8_check_local`): an
+  annotated `Float32` local from a float8 parameter refuses with
+  Modular's conversion message, a float8-annotated local refuses as a
+  local with no storage type, and an unannotated float8 local refuses as
+  a conversion exactly as a plain first assignment to a fresh local does.
+- **Pins:** `TestDeviceEmitterVarDecl` (bind/move and bind/assign text,
+  declaration-once counts, the guarded shapes, the three float8 shapes,
+  both emitters) and `TestNvidiaEmitAsmVarDecl` (a `@gpu` VarDecl kernel
+  under `--emit asm --target-accelerator nvidia:sm_90a` emits its
+  `.visible .entry shared_kernel_<hash>` with the local registers) in
+  `test_gpu_offload_validation_nvidia_part4.py` (27 tests) -- the
+  emitter-direct pins live with the round-10/11 classes there.
+- **Measured green under memslot gb8:** modular part 1 (7 OK, pre- and
+  post-change), parts 4/5/6/7/8 (4/3/3/3/12 OK), part 3 (1 OK), 3b (4 OK),
+  3c (15 OK); NVIDIA parts 1-7 (5 OK, 6 OK, 6 OK, 27 OK, 12 OK, 13 passed,
+  inlined-frame report OK) and `ptx_endtoend` (4 tests, CUDA-run half
+  skipped by design); neighbours `test_nvidia_ptx_emitter` (16 OK),
+  `test_metal_codegen` (119 OK), `test_nvidia_ptx_kernel_arg_contract`
+  (15 OK). `MEMLIMIT_GB=8 python3 tools/suite.py stdlib-syntax` exit 0
+  (1 passed, peak 4.4 GB).
+
+Remains (unchanged in kind from the 2026-12-13 entry, with rounds 10-11
+now ancestors): items 1-3's exact-file halves are tracked in
+`GPU_offload_validation_nvidia.md`; its live remainders are now
+`compile_info`-named kernels and `@export`ed functions on the
+`--gpu-target nvidia` BUILD path, a return-valued exported function
+refusing in the device emitter, and CUDA-device execution (no
+toolkit/device here; not attempted). The bundle-order and thunk triage
+rows' NVPTX-half wording predates rounds 10-11 (`--emit asm` routing and
+the one-preamble join landed there) and should be re-reconciled next
+round; this doc and the NVIDIA doc still close together with
+`test_gpu_offload_validation_part3.py` when those remainders finish.
+
 ## Status (2026-12-13, branch `work/a20n40-gpu-offload-validation-modular`): triage reconciled; exact-file remainders scoped as a programme
 
 Planning-grade reconciliation (this doc stays open; the two doc-pinning
