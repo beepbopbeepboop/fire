@@ -452,3 +452,33 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   handle, and the `conflict_handler=''` locus on its own doc.
   Done-when unchanged: full run-side p13, then delete this doc and
   the LAND doc together with the ratchet.
+- 2026-12-14 (lane a20n397-land-codegen-stdlib-dylib-typi, round 11, branch
+  `work/a20n397-land-codegen-stdlib-dylib-typi`): PARTIAL — the dyn-call
+  default-padding locus landed; the doc stays open. Commit
+  `37dbbde04`. Re-measured in a linked binary: direct calls pad, but
+  every dynamic surface (module-handle slot, `sys.modules` handle,
+  stored function value) that omitted trailing defaults either raised
+  `AttributeError` (the module accessor never answered the module's
+  own functions) or passed the written arity to a bare fnptr so the
+  omitted slots read ABI garbage (`w.simplefilter('ignore')` raised
+  the definer's TypeError). Landed: a runtime defaults registry
+  (`mojo_fnptr_defaults_register` / `mojo_fnptr_call_padded`) consulted
+  by the plain-fnptr arm of the `mojo_fnptr_call_N`/`_kw_N` helpers,
+  populated at load by each defining module for its plain functions'
+  trailing literal defaults (kind-boxed int / None / bool boxes and
+  builtin-exception tags spelled as direct-call pads; variadic,
+  generator/async, float-typed and non-literal defaults decline);
+  own-function accessor arms through the `_funcptr_` globals; and the
+  slot bind extended to no-keyword calls omitting trailing defaults
+  of a same-TU definer. Pin `test_p20_dyn_call_pads_definer_defaults_
+  through_handle` (compile shape, linked run over slot/handle/fnptr
+  surfaces plus the warnings handle, CPython-identical output).
+  Verification (memslot gb8): `stdlib-syntax` exit 0 with
+  `FAILED: 0 (0 expected, 0 unexpected)`; `test_gimple.py` direct
+  504/0; header scan 102/0 after the sanctioned census `--fix`
+  (1110 -> 1112) with `doc/ABI.md` line citations re-pointed; doc
+  truth 463/0; dylib rebuild 0 skips (2483/2485); probes
+  p10–p20 (excl. pre-existing p9) pass. Remaining: the
+  `conflict_handler=''` locus on its own doc. Done-when unchanged:
+  full run-side p13, then delete this doc and the LAND doc together
+  with the ratchet.
