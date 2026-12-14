@@ -26697,6 +26697,27 @@ def gen_module_impl(self, stmts: list):
                     'captures': _extra2,
                     'comptime_params': list(_inner.comptime_params),
                 }
+                # A CAPTURE-FREE variadic nested def handed out AS A VALUE
+                # (`return inner` in the enclosing sync factory): its
+                # `_start` takes the packed `(MojoList *, MojoDict *)`
+                # pair, so the bare address cannot be called through
+                # generic dispatch -- `mojo_dyn_call` would feed it loose
+                # scalars positionally and the callee's `len(args)` would
+                # read the first scalar as a list (measured: AttributeError
+                # from the len dispatch, no output, on a program whose
+                # CPython answer is the sum). Register the shape under the
+                # `_start` target so `_callable_value_symbol`'s variadic
+                # arm wraps the value in a `MojoVarargFn` -- the same
+                # registration `coro.register` makes for stack-switch
+                # nested defs, and for the same reason. Capture-free only
+                # (here: no comptime bracket params either, which ride in
+                # `_extra2`): a capturing variadic's value word already
+                # comes from `{base}_make_closure`, which wraps itself.
+                if not _extra2:
+                    _vnf2, _vkind2 = _variadic_param_shape(
+                        [_pn3 for _pn3, _pt3 in (_inner.params or [])])
+                    if _vkind2 >= 0 and _vnf2 <= 4:
+                        self._variadic_func_shape[f"{base}_start"] = (_vnf2, _vkind2)
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
@@ -26777,6 +26798,21 @@ def gen_module_impl(self, stmts: list):
                     'params': param_ctypes, 'param_names': _apnames3,
                     'captures': _captures,
                 }
+                # The capture-free variadic registration of the
+                # nested-in-top-level-function pass above, repeated at
+                # this nested-in-method site for the identical reason:
+                # a variadic nested def read AS A VALUE from the
+                # enclosing (sync) method body must reach the caller as
+                # a `MojoVarargFn` wrap of its packed `_start`, never the
+                # bare address. Capture-free only -- a capturing one's
+                # value word is `{base}_make_closure`, which wraps itself
+                # (contextlib's `inner`, which captures `self`, is that
+                # shape and is unaffected).
+                if not _captures:
+                    _vnf3, _vkind3 = _variadic_param_shape(
+                        [_pn4 for _pn4, _pt4 in (_inner.params or [])])
+                    if _vkind3 >= 0 and _vnf3 <= 4:
+                        self._variadic_func_shape[f"{base}_start"] = (_vnf3, _vkind3)
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
