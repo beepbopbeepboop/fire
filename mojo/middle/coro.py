@@ -4556,13 +4556,22 @@ def _is_async_method_call(node) -> bool:
 
 def _await_stmt_ok(s, task_vars: set, nested_names=frozenset(),
                    shadow_names=frozenset(), call_bound_names=frozenset(),
-                   double_names=frozenset()) -> bool:
+                   double_names=frozenset(), callable_words=frozenset()) -> bool:
     inner = s.value.value
     if _is_asyncio_sleep_call(inner) or _is_asyncio_sock_recv_call(inner):
         return True
     _tn = _await_target_name(inner)
     if _tn is not None:
         if _bare_async_callable_ok(_tn, nested_names, shadow_names):
+            return True
+        # A callable WORD -- a parameter/alias proven by
+        # `_scan_callable_word_vars` to hold a callable value. The
+        # stack-switch lowering (`_await_drive_stmts`) leaves this call as
+        # an ordinary dyn call through the word, so it is eligible here,
+        # exactly as `_bare_await_callee_refused` exempts it. Without this
+        # the whitelist refuses `await w()` (a param callee), the C++ twin
+        # refuses it too, and the module falls back to source.
+        if _cm_as_str(_tn) in callable_words:
             return True
         return _dyn_value_call_ok(inner, _tn, shadow_names,
                                   call_bound_names, double_names)
@@ -5169,12 +5178,14 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     # into `outer`'s body here refused `main` for outer's `async for`
     # over outer's own nested generator, which outer's judgement passes.
     total = sum(1 for n in _walk(fn, True) if isinstance(n, N.AwaitExpr))
+    callable_words = _scan_callable_word_vars(fn)
     ok = 0
     for s in _walk(fn, True):
         if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
                 and isinstance(getattr(s, 'value', None), N.AwaitExpr) \
                 and _await_stmt_ok(s, task_vars, nested_names, shadow_names,
-                                   call_bound_names, double_names):
+                                   call_bound_names, double_names,
+                                   callable_words):
             ok += 1
     return ok == total
 
