@@ -253,3 +253,44 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   expecting `43_kwargs_statement_default_view identical`, and on green delete
   this doc and the test's `UNREGISTERED` entry in the same commit and run the
   dangling-refs ratchet. No code change in this round; doc retained.
+- 2026-12-14 (quick-close ROUND 6, branch
+  `work/a20n391-gir-selfhost-worklist-part7-pa`, base `9e171dcf1`):
+  regression check first. This base contains the fleet-green close
+  `3169f082c` (a20n320 full close) and the later re-confirmation
+  `f78847ec6` (a20n381) as ancestors, so a fresh gb30 build from this tree
+  was owed and run. Reference half re-run fresh at this base. The landed
+  fix is still present (round-1 `ed65308ad`, landed `f8d065fa4`):
+  defaults-dict build and lookup both key by `ggc._ggc_as_str`
+  (`emit_stmts.py:7991` build, `:8033` lookup).
+  `python3 test_gir_selfhost_worklist_part7_part1_part2.py` with no
+  `SELFHOST_OUT`: structural/reference half PASS (1 defaults-dict build keyed
+  by `ggc._ggc_as_str`, 1 lookup using it, funcs/43 registered and matching
+  CPython); probe half FAILs only for unset `SELFHOST_OUT`, by design, exit 1.
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  -> `1 programs: OK 1`, exit 0, with CPython output unchanged
+  (`1 bee cee-default` / `2 bee-default cee-default` /
+  `3 mid tail-default` / `4 mid-default tail-default`).
+  One fresh self-hosted build attempt (the single attempt this round;
+  `python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): memcap TIMEOUT -- killed at the 60.0 min wall-clock
+  limit, peak 7.4 GB under the 30 GB ceiling, exit 124, no `mojo_selfhost`
+  produced (out dir empty), so no probe was run (no sibling/CAS binary
+  used). This is a TIME failure, not a verdict on the probe: generation was
+  still working through imported-module compilations when killed, under
+  heavy machine load (load averages ~9-11, with another lane's gb30 build
+  running concurrently throughout). First gcc `: error:` diagnostics in
+  the log, verbatim modulo the temp-dir prefix (stdlib fallback-module
+  linkmod units, not this part's `.ci`):
+  `link_inline_module.cpp:200:87: error: request for member 'get' in 'mojo_class_getattr(2192268, ((char*)((const char*)"_value2member_map_")))', which is of non-class type 'int64_t' {aka 'long long int'}`,
+  `link_inline_module.cpp:237:26: error: cast from 'Popen*' to 'int' loses precision [-fpermissive]`,
+  `link_inline_module.cpp:340:45: error: invalid conversion from 'int64_t' {aka 'long long int'} to 'char*' [-fpermissive]`
+  (`new_path = mojo_list_get_int(...)`).
+  `python3 tools/dangling_doc_refs.py --ratchet` exits 0 at this base (no
+  file gained a citation of a deleted doc).
+  Remaining unchanged in substance: retry the gb30 fleet-form build from a
+  tree containing `ed65308ad`/`f8d065fa4` when the machine is less loaded
+  (fleet-green master per `3169f082c`, re-confirmed `f78847ec6`); then
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  expecting `43_kwargs_statement_default_view identical`, and on green delete
+  this doc and the test's `UNREGISTERED` entry in the same commit and run the
+  dangling-refs ratchet. No code change in this round; doc retained.
