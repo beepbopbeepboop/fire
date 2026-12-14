@@ -146,3 +146,62 @@ requiring `42_print_file_stderr identical`. Only on that observed verdict: delet
 the same commit, fix the hard-README table row and the part-3 doc's prose citation to name
 the bug (keyword-name erasure on the self-hosted compiled path), and re-run
 `python3 tools/dangling_doc_refs.py --ratchet` to 0.
+
+## Status 2026-12-14 (a20n265 lane, round 3 — reference half fresh-green; gb30 build attempt still gcc-red at HEAD; probe NOT run)
+
+Branch `work/a20n265-gir-selfhost-worklist-part7-pa` at base `84e1c2656`.
+No code change this round; the only edit is this Status. The `_gen_print`
+normalisation (`kw_name = ggc._ggc_as_str(kw_name)` at
+`mojo/backend_gimple/emit_infra.py:13846`), corpus program
+`tools/pydiff_corpus/funcs/42_print_file_stderr.py` (registered in
+`tools/pydiff_ok.txt:296`) and probe test named above are unchanged and
+present on this tree — what still fails is the integrator-owned self-host
+build the probe needs (upstream blocker
+`bugs/CODEGEN_selfhost_build_gcc_failures.md`).
+
+Reference half re-measured fresh on this tree today, unchanged:
+
+- `python3 test_gir_selfhost_worklist_part7_part2.py` with `SELFHOST_OUT`
+  unset: structural half PASS (1 `kw_name` normalisation via
+  `ggc._ggc_as_str` before the `'file'` comparison; funcs/42 registered),
+  probe half FAIL naming `SELFHOST_OUT`, exit 1 by design.
+- `python3 tools/pydiff.py tools/pydiff_corpus/funcs/42_print_file_stderr.py`
+  under an 8 GB memslot: `1 programs: OK 1`, peak 0.3 GB, child exit 0.
+
+Build attempt today (the one gb30 attempt for this doc): `python3
+tools/memslot.py --gb 30 --minutes 60 --label a20n265-part7pa-build --
+python3 tools/selfhost_probe.py build <abs-out>` (direct to the probe, no
+nested `memcap.py` wrapper), peak 19.5 GB, child exit 1, `build failed`,
+`BUILD_EXIT:1`. The out_dir is empty — no `mojo_selfhost` binary was
+produced, so the probe was not run and **no probe verdict is claimed**.
+
+First gcc errors verbatim (worktree prefix stripped; 136 gcc `error:` lines
+in total in the whole-closure `.ci` compile):
+
+```
+mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]
+mojo/backend_gimple/emit_resolve.py:4418:8: error: assignment to 'MojoSet *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+mojo/backend_gimple/emit_resolve.py:4893:10: error: implicit declaration of function 'mojo_middle_resolve_shared__is_none_literal_9f63a2'; did you mean 'mojo_middle_module_shared__gmi_as_str_9f63a2'? [-Wimplicit-function-declaration]
+mojo/backend_gimple/emit_stmts.py:937:12: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__const_int_fold_text_ba2192'; did you mean 'mojo_backend_gimple_emit_stmts__gen_stmt_ForStmt_ba2192'? [-Wimplicit-function-declaration]
+mojo/middle/funcs_shared.py:4050:1: error: non-trivial conversion in 'var_decl'
+mojo/middle/funcs_shared.py:4066:1: error: non-trivial conversion in 'component_ref'
+```
+
+The dominant family is now implicit declarations of cross-module helpers
+in the single-TU closure (the `emit_funcs`/`emit_exprs`/`emit_methods`
+helpers called from `cpp_core.py`, `emit_resolve.py`, `emit_stmts.py`),
+with the blocker doc's `ClosureLoader.gen` locus still present at the
+tail (`funcs_shared.py:4050`/`:4066`). Bisecting the upstream build is not
+bounded inside this doc's scope.
+
+Next step, unchanged and still exactly one build + probe once the upstream
+self-host build is green again (fix owned outside this doc): rebuild with
+the corrected command above (gb30 form), then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py`
+under an 8 GB memslot requiring `42_print_file_stderr identical`. Only on
+that observed verdict: delete this doc in the same commit, fix the
+hard-README table row and the part-3 doc's prose citation to name the bug
+(keyword-name erasure on the self-hosted compiled path), and re-run
+`python3 tools/dangling_doc_refs.py --ratchet` to 0.
