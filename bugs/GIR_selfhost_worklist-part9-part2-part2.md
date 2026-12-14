@@ -40,7 +40,7 @@ itself is seconds once the binary exists.
 
 - 2026-12-13 (a20n199; branch `work/a20n199-gir-selfhost-worklist-part9-pa`; base
   `773783934`): reference half fresh green; binary half unrun — blocked by
-  `bugs/CODEGEN_selfhost_build_gcc_failures.md`, whose fix a20n196 owns. No compiler
+  `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`, whose fix a20n196 owns. No compiler
   code changed this round (docs-only), so no stdlib/test_gimple verdict is owed.
   - Ancestor state: master split the old part9-part2 into part1/part2 at `d6de6f11e`;
     this doc is part2. The part1 ladder test named in the part1 doc
@@ -81,7 +81,7 @@ itself is seconds once the binary exists.
   - Not run, by lane scope: gate / bootstrap / native / full check.
 - 2026-12-13 (a20n219 round 3; branch `work/a20n219-gir-selfhost-worklist-part9-pa`;
   base `89021f3c4`): reference half re-run fresh and green; binary half still
-  blocked by `bugs/CODEGEN_selfhost_build_gcc_failures.md` (no landing Status
+  blocked by `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (no landing Status
   in that doc at base; sibling part1's ladder test from a20n202 is present).
   No compiler code changed.
   - Reference: `test_gir_selfhost_worklist_part9_part2_ladder...test_reference_ladder`
@@ -121,7 +121,7 @@ itself is seconds once the binary exists.
   - Not run, by lane scope: gate / bootstrap / native / full check.
 - 2026-12-14 (a20n241 round 4; branch `work/a20n241-gir-selfhost-worklist-part9-pa`;
   base `cb29f79e2`): reference half re-run fresh and green; binary half still
-  blocked by `bugs/CODEGEN_selfhost_build_gcc_failures.md`. At this base that
+  blocked by `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`. At this base that
   doc's latest Status is a20n221's (emit_nvidia `_f8_*` base-class resolution,
   then the `(void *)` double conversion in `_declared_conversion`'s callers);
   no a20n237 landing is present in this tree. No compiler code changed this

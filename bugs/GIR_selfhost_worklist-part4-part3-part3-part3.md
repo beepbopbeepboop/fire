@@ -101,14 +101,14 @@ fast tier.
 
 - **Do not weaken the assertions to pass**, and do not treat a `RESOURCE`/timeout verdict as a pass.
 - If the binary fails in a way that is not this bug (a gcc conflict in the self-host build, a crash
-  outside the literal lowering), that is a different doc — check `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+  outside the literal lowering), that is a different doc — check `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`
   first, and file only if it is not already covered.
 
 ## Status — 2026-12-13 (lane a20n234-gir-selfhost-worklist-part4-pa, branch `work/a20n234-gir-selfhost-worklist-part4-pa`, base `70f644689`)
 
 PARTIAL / BLOCKED: the reference half is green fresh on this tree; the
 binary half is blocked by the fleet-wide self-host build failure
-(`bugs/CODEGEN_selfhost_build_gcc_failures.md`, `link_inline` locus open).
+(`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`, `link_inline` locus open).
 No `identical` probe verdict was observed, so this doc and its parts are
 retained, not deleted. No code was changed this round.
 
@@ -149,7 +149,7 @@ inline-module cpp unit: g++-mp-15 failed on
 literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
 the five shapes from, and no sibling/CAS binary was substituted.
 
-Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+Next step unchanged: when `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`
 lands a tree-built `mojo_selfhost`, run the Done-when command above,
 record the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
