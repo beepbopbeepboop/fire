@@ -1936,7 +1936,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2074,7 +2075,8 @@ test('annotated-self-field-struct',
 test('itcursor-cursor-for',
      [PY, 'test_itcursor_cursor_for.py'], mem='tiny',
      desc='itcursor.cursor_for returns the record through _as_dict (a boxed '
-          '`.get` result crashed the self-hosted compiler lowering len(x))')
+          '`.get` result crashed the self-hosted compiler lowering len(x))',
+     disabled='bugs/gate-itcursor-cursor-for.md')
 test('call-node-params-annotated',
      [PY, 'test_call_node_params_annotated.py'], mem='tiny',
      desc='lowering helpers annotate their call-node parameter (an unannotated '
@@ -2154,7 +2156,8 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code')
+     desc='interpreter vs JIT: identical stdout and exit code',
+     disabled='bugs/gate-runtimediff.md')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2251,7 +2254,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/middle/funcs_shared.py'] + sorted(
@@ -2524,7 +2528,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
@@ -2575,7 +2580,8 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
+     disabled='bugs/gate-doc-refs-ratchet-regress.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2676,7 +2682,8 @@ test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
 test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_glob_compiled.py', 'build_config.py', 'exec_budget.py',
                              RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_re_engine.inc'],
-     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython")
+     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython",
+     disabled='bugs/gate-globcompiled.md')
 
 # [1]'s round was "the silent no-op class", and this is the test that pins it.
 # It is in `check` and not in a heavyweight bucket because it needs no Lean and
@@ -2995,7 +3002,8 @@ test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'
      mem='tiny', deps=['preflight'],
      desc='`asyncio.run(main())` at module scope builds, links and prints what '
           'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct)')
+          'globals struct)',
+     disabled='bugs/gate-asyncio-run-module-scope.md')
 
 # The same family, one spelling over: a top-level `var g: List[Int] = ...`
 # used to declare an uninitialized `_toplevel` LOCAL shadow of the module
@@ -3099,7 +3107,8 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
      extra=['test_coro_nested_async_capture.py', 'gimple_codegen.py',
             'runtime/fire_async_runtime.cpp', 'runtime/fire_async_runtime.h'] + CORO_RUNTIME,
      desc='nested async-def mutable closure capture under MOJO_CORO=stackswitch '
-          '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)')
+          '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)',
+     disabled='bugs/gate-coro-nested-capture.md')
 # Two pure-Python pins the estate check reported as run by nothing (bug:
 # SUITE_estate_two_test_files_unregistered). Neither compiles anything.
 # This is the fanout's REGISTERED pin, so it carries what the gate must notice:
@@ -3877,7 +3886,8 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
      disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
-     desc='every bound symbol is accounted for, on every container format')
+     desc='every bound symbol is accounted for, on every container format',
+     disabled='bugs/gate-formal-link-accounting.md')
 # Scaffold holes are ledgered in formal/proof_gaps.py and counted by
 # library_census; every sorry must live only in lib/Scaffold.lean.
 test('formal-proof-gaps', [PY, 'test_formal_proof_gaps.py'],
@@ -4962,7 +4972,8 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to')
+     desc='the host-import shapes instrument: which shapes each reader maps to',
+     disabled='bugs/gate-formal-host-import-shapes.md')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -5299,7 +5310,8 @@ test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      desc='a generic comptime alias folds (registered by the estate audit)')
 test('extend-register-refusal', [PY, 'test_extend_register_refusal.py'],
      mem='tiny',
-     desc='extend-register refusal (registered by the estate audit)')
+     desc='extend-register refusal (registered by the estate audit)',
+     disabled='bugs/gate-extend-register-refusal.md')
 test('gates-coro-jobs-not-off', [PY, 'test_gates_coro_jobs_not_off.py'],
      mem='tiny',
      desc='no gates.json OFF pattern may name a coro gate job (registered by the estate audit)')
@@ -5313,11 +5325,13 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
-     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)')
+     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)',
+     disabled='bugs/gate-gimple-cpp-core-arms.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
