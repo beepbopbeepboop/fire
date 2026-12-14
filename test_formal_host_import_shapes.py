@@ -425,6 +425,12 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
         compile site still running through `subprocess` the way
         `test_async_runtime_scaffold.py` does), which is the same fix the
         two files above took, thirty-four times over.
+
+        The next was `test_gir_part8_vararg_slot_empty_pack.py` (landed
+        2026-12-13 in b58785057/8cb45b5f2, filed at the b11f1eed69 gate):
+        born with `import subprocess` while its only run site already went
+        through `exec_budget.run_captured` -- the same shape as the two
+        files above. Deleting the line is the fix.
         """
         found = dict(S.dead_host_imports(HERE))
         self.assertEqual(

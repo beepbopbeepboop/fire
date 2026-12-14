@@ -5582,7 +5582,7 @@ UNREGISTERED = {
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
     # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/xhard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
+    # bugs/hard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
     # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
     # parameter, the bare-statement twin's expansion, and module-scope tuple
     # facts. Each is red on exactly its part's shapes today, so none can be a
@@ -5641,10 +5641,17 @@ UNREGISTERED = {
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_explicit_kw_beside_spread.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_duplicate_binding.py': (
+        'A compiled-path pin of the `**`-spread binder\'s collision rule: '
+        'a spread key colliding with a positional or an explicit keyword '
+        'raises CPython\'s multiple-values TypeError on CPython, '
+        '`fire.py run` and `fire.py --jit`. Run by hand '
+        '(`python3 test_dict_spread_duplicate_binding.py`); no gate bucket.'),
     'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_nonstring_keys.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_multi_missing_required.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_nested_closure.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
     'test_elaborate_arch_plumb.py': _STANDALONE_TEST_REASON,
     'test_elf_arches.py': _STANDALONE_TEST_REASON,

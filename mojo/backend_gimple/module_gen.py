@@ -18814,6 +18814,28 @@ def _gmp_emit_entry_point(self, stmts: list, func_parts: list[str], has_toplevel
         has_main = False
         for _hs in stmts:
             if isinstance(_hs, FunctionDef) and _hs.name == 'main':
+                # A `main` gen_module's body loop SKIPS gets no C `main`
+                # wrapper from gen_func either (emit_funcs appends that
+                # wrapper only on the gen_func path): the loop `continue`s
+                # for a name registered in _supported_generators /
+                # _supported_async / _supported_async_gen (lowered to a
+                # coroutine/generator unit elsewhere) or in
+                # _unsupported_generator_names, so counting such a main
+                # here suppressed this synthesized entry point and left
+                # the unit with NO `main` at all -- undefined `_main` at
+                # link. Measured: an `async def main()` awaiting a
+                # variadic async method takes the _supported_async C++
+                # lowering, and its FunctionDef STAYS in `stmts`, while a
+                # stack-switch-lowered async main is rewritten out of
+                # `stmts` entirely -- which is why only the former lost
+                # its entry point. No wrapper call is owed to a skipped
+                # main: an async/generator main runs only when top-level
+                # code drives it (e.g. `asyncio.run(main())` in _toplevel).
+                if (_hs.name in self._supported_generators
+                        or _hs.name in self._supported_async
+                        or _hs.name in self._supported_async_gen
+                        or _hs.name in self._unsupported_generator_names):
+                    continue
                 has_main = True
                 break
         if not has_main:

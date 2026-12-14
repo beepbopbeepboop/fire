@@ -299,6 +299,82 @@ class ParkedXhardIsNotACiter(unittest.TestCase):
                          'parked docs as existing')
 
 
+class StaleParkedPathCitations(unittest.TestCase):
+    """A hand resume must not leave citers pointing at the parked path.
+
+    The unpark filing's step 3: a doc resumes by a hand move out of the
+    parked directory, and nothing rewrites its citers on the way back, so
+    every citation at the parked path dangles. For `.md`/`.py` citers
+    `--ratchet` catches that as a gain; for `.mojo`/`.lean` citers the
+    dangling walk never scans the file (measured 2026-12-14: the one live
+    stale citation in the tracked tree sat in a formal hostmod `.mojo`), so
+    this guard is the only check that sees it. It lives beside the parked-
+    citer pin above because the two are the two halves of the parked prefix:
+    parked records do not CITE, and live files must not cite a RESUMED doc
+    at the parked path. The live-tree half fails naming the citer and the
+    doc's live path, so the fix at a resume is the retarget this guard asks
+    for.
+
+    The planted corpus is built stem-and-suffix at runtime, as in
+    `ParkedXhardIsNotACiter` above, because this file is scanned by the same
+    walk. Its controls pin the classification, or the guard proves nothing:
+
+    - a `.mojo` citer of a resumed doc at its parked path MUST be flagged
+      (the negative control, and the suffix reach `find()` does not have);
+    - a `.py` citer of a STILL-parked doc at the parked path must not be
+      (it resolves; live files cite parked docs legitimately);
+    - a citation of a doc that is NOWHERE must not be flagged HERE (that is
+      `find()`'s gone-doc case and the ratchet's ledger);
+    - a frozen parked record citing the resumed doc at its parked path
+      must not be (the parked prefix prune, `ParkedXhardIsNotACiter`).
+    """
+
+    def _plant(self, root, rel, lines):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def _at(self, directory, stem):
+        return 'bugs/' + directory + '/' + stem + '.md'
+
+    def test_planted_corpus_flags_only_the_resumed_doc_at_its_parked_path(self):
+        resumed, parked, gone = 'RESUMED_fixture', 'PARKED_fixture', 'GONE_fixture'
+        with tempfile.TemporaryDirectory() as td:
+            self._plant(td, self._at('hard', resumed), ['# resumed doc'])
+            self._plant(td, self._at('xhard', parked), ['# parked doc'])
+            self._plant(td, self._at('xhard', 'frozen_citer'),
+                        ['see ' + self._at('xhard', resumed)])
+            self._plant(td, 'planted.mojo',
+                        ['see ' + self._at('xhard', resumed)])
+            self._plant(td, 'planted.py',
+                        ['see ' + self._at('xhard', parked),
+                         'see ' + self._at('xhard', gone)])
+            self._plant(td, 'planted.md',
+                        ['see ' + self._at('hard', resumed)])
+            # Filesystem fallback, as the planted-corpus tests above: the
+            # temp root is not the tracked tree, so `git ls-files` there
+            # must not decide what gets scanned.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                                128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                rows = d.stale_parked_citations(root=td)
+        self.assertEqual(
+            rows,
+            [('planted.mojo', 1, resumed + '.md',
+              self._at('hard', resumed))],
+            'the planted corpus was not classified as pinned: only the '
+            '.mojo citation of the resumed doc at its parked path is stale')
+
+    def test_live_tree_has_no_stale_parked_path_citation(self):
+        rows = d.stale_parked_citations()
+        self.assertEqual(
+            rows, [],
+            'a resumed doc is still cited at its parked path; retarget '
+            'each citation to the live path in its tuple: %r' % (rows,))
+
+
 class FanoutColonCitationIsSeen(unittest.TestCase):
     """The fanout-item spelling `bugs/<fanout>:<file>.md` must be extracted.
 

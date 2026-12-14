@@ -4,10 +4,11 @@ command and the host-target flag policy, pinned with the host seam injected.
 
 Stage A of the formal ELF bind builds `runtime/` with the HOST toolchain. On a
 non-Darwin host that build is `build_stdlib_dylib._dylink`'s else arm: a
-`gcc -shared -fPIC` link with no install name, no `-arch`, no `-lSystem`, and
-`-Wl,--allow-shlib-undefined` only when unresolved symbols are allowed --
-while `target_arch.arch_flags` is empty, because a non-Darwin artifact has only
-the host's architecture.
+`gcc -shared -fPIC` link with no install name, no `-arch`, no `-lSystem`,
+`-Wl,--allow-shlib-undefined` only when unresolved symbols are allowed, and
+`-Wl,--undefined=<sym>` (never ld64's `-U`, which GNU ld rejects as an unknown
+option) for a forced-undefined symbol -- while `target_arch.arch_flags` is
+empty, because a non-Darwin artifact has only the host's architecture.
 
 Nothing on the pool pinned any of that: every dylib test builds and reads a
 Mach-O artifact on a Darwin host, so a change to the Linux arm of `_dylink` or
@@ -81,6 +82,35 @@ def test_linux_command_shape():
                   ALLOW_UNDEFINED):
         check(token not in cmd,
               f'Linux: the argv carries no {token}', str(cmd))
+
+
+def test_force_undefined_follows_the_linker():
+    """`force_undefined` speaks each arm's linker: ld64 `-U` on Darwin, GNU
+    `--undefined=` elsewhere -- the spelling `runtime_dylib` always passes
+    (`force_undefined=['malloc']`), and the one every case above left at its
+    `None` default, which is how `-Wl,-U,malloc` reached GNU ld unnoticed.
+    GNU ld has no `-U` (an unknown option is fatal there), and neither does
+    lld's ELF driver, so on the Linux arm the Darwin token is a Stage A link
+    failure that reads as "the runtime dylib did not build"."""
+    with _on('Linux'):
+        cmd = bsd._dylink(DRIVER, OUT, OBJS, force_undefined=['malloc'])
+    check(cmd == BASE + OBJS + ['-Wl,--undefined=malloc'],
+          'Linux/force_undefined: exactly one -Wl,--undefined=malloc, after '
+          'every object and nothing else added', str(cmd))
+    check(not any(tok.startswith('-Wl,-U,') or tok == '-U' for tok in cmd),
+          'Linux/force_undefined: no -U-shaped token reaches GNU ld', str(cmd))
+
+    with _on('Darwin'):
+        cmd = bsd._dylink(DRIVER, OUT, OBJS, force_undefined=['malloc'])
+    check(cmd.count('-Wl,-U,malloc') == 1,
+          'Darwin/force_undefined: -Wl,-U,malloc appears exactly once', str(cmd))
+    check(not any(tok.startswith('-Wl,--undefined=') for tok in cmd),
+          'Darwin/force_undefined: the GNU spelling is not on the Mach-O '
+          'link line', str(cmd))
+    check(max(cmd.index(o) for o in OBJS) < cmd.index('-Wl,-U,malloc')
+          < cmd.index('-lSystem'),
+          'Darwin/force_undefined: the flag follows every object and '
+          'precedes -lSystem', str(cmd))
 
 
 def test_linux_undefined_allows_shlib_undefined_only():
@@ -195,6 +225,7 @@ def test_linux_runtime_units_end_with_the_portable_context_switch():
 
 def main():
     test_linux_command_shape()
+    test_force_undefined_follows_the_linker()
     test_linux_undefined_allows_shlib_undefined_only()
     test_linux_rpath_and_extra_libs()
     test_linux_link_driver_override()
