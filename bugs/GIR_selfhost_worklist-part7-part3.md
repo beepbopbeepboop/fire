@@ -769,10 +769,11 @@ deleted.
 
 ### Filed (not fixed here — measured in this round, separate mechanism)
 
-- `bugs/CODEGEN_match_bool_literal_subject_prints_int.md` — a captured bool-LITERAL subject
+- The bool-literal-subject repr bug — a captured bool-LITERAL subject
   prints `1`, not `True` (the capture is declared with the subject's lowered `int` type
   evidence; parameter/local bool subjects print correctly). Pre-existing (the lone-capture
   spelling printed `1` before this round too); the fast path merely masked literal subjects.
+  FIXED in the tenth round below (its doc deleted with the fix).
 
 ### Still open
 
@@ -782,7 +783,104 @@ deleted.
 2. The binary's OWN compiled resolution of the rebind, match-capture, redirect and
    comptime-match shapes — same probe.
 3. Binding shapes: none remain unmeasured, and the last capture-shape dispatch defect (the
-   comptime-subject bug) is fixed above. The bool-literal-subject repr is the filed doc
-   above.
+   comptime-subject bug) is fixed above. The bool-literal-subject repr is fixed in the
+   tenth round below.
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
    `identical`.
+
+## Status (2026-12-14, tenth round): the bool-literal-subject repr FIXED — captures take the bool-evidence record; the `_Bool` declaration tried first and backed out on the rebind measurement
+
+Round output: a real fix — the ninth round's filed bool-literal-subject bug
+(its doc deleted with this fix) fixed at its root, measured across every
+subject shape. The closure precondition is unchanged — no `identical`
+verdict exists for funcs/26, funcs/41 or funcs/42 — so the three docs stay
+and nothing else is deleted.
+
+### Measured (reference-compiled vs the interpreter, this worktree, 2026-12-14)
+
+- **Broken pre-fix**: `match True:` / `match False:` captures printed
+  `cap 1` / `cap 0`; `match bool(1):` printed `cap 1`; a rebound-bool
+  subject (`b = 5; b = True; match b:`) printed `cap 1` where the direct
+  `print(b)` said `True`. Guards on the capture and the list/dict/str
+  reprs of it were wrong the same way.
+- **Already correct pre-fix** (measured, now pinned as guards): int-literal
+  and `int(True)` captures, bool local / annotated-parameter /
+  unannotated-parameter subjects (`True` and `False`), compare / `not` /
+  `any` / ternary / `and` subjects, bool-field member subjects, a
+  `_Bool`-returning call subject, dict-subscript subjects (plain and
+  annotated dicts, both values), and class-pattern captures of a bool
+  field. An instrumented subject-site probe showed why: the broken shapes
+  are exactly the bool-valued subjects whose LOWERED type is a plain int
+  word (`int` for the literal and the `bool(x)` call, `int64_t` for the
+  rebound local) -- the capture declared that type and no bool evidence
+  survived on the name.
+- **Tried first, backed out**: re-typing the subject to `_Bool` (the filed
+  doc's suggested step) fixed the prints but truncated a later rebind --
+  `match True: case v: v = 5; print(v)` printed `True`, where a plain
+  `b = True; b = 5` prints `5` because the local-type pre-pass joins all
+  of a plain local's bindings and declares it wide. A capture bypasses
+  that pre-pass, so a narrow `_Bool` declaration is final. Reverted in
+  favour of the record mechanism below, which is the one the assignment
+  stores already use for exactly this evidence.
+
+### Landed (this branch)
+
+- **Capture stores record bool evidence** (`mojo/backend_gimple/emit_stmts.py`):
+  the bare capture and the class-pattern positional capture both call
+  `_record_bool_valued(gen, name, <subject/attribute node>)` after their
+  store, next to the dict read-source propagation -- the same record the
+  assignment, VarDecl and augassign stores take. The declaration keeps
+  the lowered wide type, so a later int rebind of the capture clears the
+  mark and keeps its value (test 13 below).
+- **`_record_bool_valued` consults the shared predicate**: the helper's
+  quick-type test cannot see a bool value in a plain int slot (the
+  rebound local above: `_quick_type` answers `int64_t` while the name is
+  in `_bool_valued`), so a binding from such a name lost the mark. The
+  helper now also records when `is_python_bool_expr` -- the one predicate
+  every repr consumer shares -- answers True for the value. One
+  implementation, serving the capture stores and every assignment store.
+- Pins: tests 9-14 in `test_match_comptime_fastpath.py` (bool-literal
+  True/False captures, guards on the capture, `bool(x)` subject, the
+  rebound-bool subject with its direct/copy guards, capture-then-rebind-
+  to-int, and the already-correct controls). Measured by reverse-applying
+  the source patch: tests 9-13 FAIL pre-fix with the answers above
+  (test 12 on the capture line only), test 14 passes before and after;
+  all 14 pass after.
+- Reference identity (the behavior-preserving standard, `cmp`):
+  `compile_to_gimple_with_cpp` output is BYTE-IDENTICAL before vs after
+  for the fast-path controls, an int capture, a bool-local capture, a
+  compare-subject capture, plain bool/int assignment prints, and corpus
+  funcs/26, funcs/41, funcs/42; the bool-literal and `bool(x)` capture
+  programs differ intentionally (the repr now formats the mark).
+- Verified: `test_match_comptime_fastpath.py` 14/14;
+  `test_dict_read_source_propagation.py` 18/18;
+  `test_dict_slot_read_regression.py` 7/7;
+  `test_gir_selfhost_worklist_part7_part3.py` all PASS;
+  `test_match_class_pattern_positional.py` 4/4;
+  `test_gimple_match_regression.py` compiled through the gimple runner
+  still prints `cap 7` / `low 5`.
+
+### Filed (not fixed here — measured in this round, separate mechanisms)
+
+- `bugs/CODEGEN_global_bool_value_prints_int_in_function.md` — an
+  own-module global bool prints as int when read inside a function
+  (direct print, assignment copy and match capture alike; correct at
+  module scope). The match-capture spelling is one more consumer of the
+  same missing evidence.
+- `bugs/CODEGEN_match_capture_rebind_truncates.md` — a capture variable
+  is declared with the subject type only (captures bypass the local-type
+  pre-pass join), so a rebind to a wider type truncates: int capture to
+  a bigint wraps negative, to a string prints the truncated pointer,
+  `_Bool` capture (bool-local subject) to an int prints `True`.
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry:
+   build, then both probe tests; funcs/26, funcs/41 and funcs/42 each
+   `identical`). This round's fixes ride along in the same binary.
+2. The binary's OWN compiled resolution of the rebind, match-capture,
+   redirect, comptime-match and bool-capture shapes — same probe.
+3. The two filed docs above (global bool evidence; capture declaration
+   join). Neither is part of part 7's closure.
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three
+   verdicts are `identical`.
