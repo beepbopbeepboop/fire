@@ -153,3 +153,47 @@ Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
 lands a tree-built `mojo_selfhost`, run the Done-when command above,
 record the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
+
+## Status — 2026-12-14 (lane a20n280-gir-selfhost-worklist-part4-pa, branch `work/a20n280-gir-selfhost-worklist-part4-pa`, base `72a82f290`): reference half re-run fresh green; single gb30 build attempt pending at this commit
+
+PARTIAL / BLOCKED (pending the one build attempt below): no code was
+changed this round and no `identical` probe verdict has been observed,
+so this doc and its parts are retained, not deleted. The blocker doc's
+latest Status (a20n237, 2026-12-14) records the emit_nvidia `_f8_*`
+family fixed in `c07ef39f6`, with the funcs_shared `ClosureLoader`
+typing locus (1b), the `myinterpreter` `(void *)` double-conversion
+locus, and the link_inline cpp `__mgco_contextlib__run_word_Awaiter`
+locus (`link_inline_module.cpp:376`) still open; two `ClosureLoader`
+fix commits on unlanded branches (`b9d69f86b`, `c81bac610`) are not
+ancestors of this base. No sibling/CAS binary is proof.
+
+Reference half (fresh runs on this base, all exit 0):
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (one predicate,
+  consumers agree).
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS 4/4 (`ipnb`, `n`,
+  `bb`, `ii`).
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS (`_bool_valued`
+  keys by name text).
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: PASS 7/7 +
+  corpus (`n`, `b`, `b`, `ipnb`, `n`, control `o`, `ii`; corpus row
+  sequence `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`).
+- `test_rowless_list_repr.py`: PASS.
+- `test_ptr_registry.py --group kinds_table`: PASS (4 passed, 0 failed).
+- Pydiff vs CPython: `tools/pydiff.py
+  tools/pydiff_corpus/strings/19_repr_containers.py` → `1 programs: OK 1`,
+  exit 0.
+- Done-when test without `SELFHOST_OUT` fails as designed, not skipped:
+  `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round: the
+  machine was not quiet (memslot budget fully reserved at check time),
+  and the Acceptance above makes that guard conditional on quiet for
+  exactly this reason.
+
+Next step unchanged: record this lane's single gb30 build attempt
+(`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
+build <dir>`, no nested memcap) in a follow-up Status entry here; when
+the blocker doc lands a tree-built `mojo_selfhost`, run the Done-when
+command, record the five binary readings per shape, and only then
+delete this doc plus its parts in the passing commit.
