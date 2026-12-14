@@ -201,7 +201,7 @@ implicit-declaration / int-conversion / conflicting-types family for cross-modul
 family than the a20n237 eight lines. The `funcs_shared.py:4050/4066` ClosureLoader
 non-trivial-conversion sites are still present; no `myinterpreter.py` gcc error lines and no
 link-inline Awaiter error appear among this build's distinct gcc errors. This remains the
-tracked fleet-wide blocker owned by `bugs/CODEGEN_selfhost_build_gcc_failures.md`; do not
+tracked fleet-wide blocker owned by (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b); do not
 re-bisect it here and never substitute a sibling/CAS binary.
 
 Next step, unchanged: once that blocker lands its fix, build once under a gb30 memslot (no

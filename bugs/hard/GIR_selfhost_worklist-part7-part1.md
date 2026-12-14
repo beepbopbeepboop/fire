@@ -188,7 +188,7 @@ changed in this lane:
   Invocation disclosure: the nested memcap's default 20-minute wall was the limiter.
   The fleet blocker's own prescribed repro avoids the nesting:
   `python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <dir>`
-  (`bugs/CODEGEN_selfhost_build_gcc_failures.md`, whose remaining families are the
+  ((the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b), whose remaining families are the
   implicit-declaration, `(void *)` conversion and link-inline loci).
 
 Still open, in order:

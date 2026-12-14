@@ -157,7 +157,7 @@ normalisation (`kw_name = ggc._ggc_as_str(kw_name)` at
 `tools/pydiff_ok.txt:296`) and probe test named above are unchanged and
 present on this tree — what still fails is the integrator-owned self-host
 build the probe needs (upstream blocker
-`bugs/CODEGEN_selfhost_build_gcc_failures.md`).
+(the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)).
 
 Reference half re-measured fresh on this tree today, unchanged:
 
