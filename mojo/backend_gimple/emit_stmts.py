@@ -5453,13 +5453,24 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._cast_into(zero, 'int64_t', '0')
         gen._binop_into(b, ip, '!=', zero)
         return b
-    # A dict entry read (`if d[k]:`): the untagged read hands a str or a mixed value back as
-    # its bare pointer or word, so truthiness asks the tagged twin (the same entry, every kind
-    # boxed) with mojo_truthy_word. The twin is re-read at once, so the dict is unchanged.
+    # A dict entry read (`if d[k]:`, or `if x:` over an `x = d[k]` binding):
+    # the read's word IS the value — the boxed subscript accessor answers a
+    # kind-1/3/4 slot (double, bool, None) with its own box and an int/str
+    # slot with its bare word — so truthiness asks `mojo_truthy_word` of THAT
+    # word, which dispatches by kind (a box recurses into its payload, a
+    # char* by emptiness, a container by length, any other word by nonzero).
+    # This used to RE-READ the entry through the tagged twin: the re-read
+    # answers the entry's CURRENT value, so a mutation between the read and
+    # the test changed the answer — measured 2026-12-14 (reference-compiled
+    # vs CPython): `x = d["f"]; d["f"] = True; if x:` printed truthy for the
+    # stored False, and the `not` arm (which delegates here) answered false
+    # too. The re-read was left from the layout where the subscript handed
+    # back the raw slot; the word carries the kind itself (the same principle
+    # as `_box_escaping_dict_slot_read`'s fix). The record is still the gate:
+    # it says this word came from a `d[k]` read whose kind is a runtime fact.
     _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
     if _dsrc is not None and gimple_ctypes.TypeLattice.is_word(ctype):
-        _dtw = ggc._tagged_dict_reread(gen, _dsrc)
-        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', _dtw)])
+        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', val)])
         _dtb = gen._new_temp('_Bool')
         gen._binop_into(_dtb, _dtn, '!=', '0')
         return _dtb

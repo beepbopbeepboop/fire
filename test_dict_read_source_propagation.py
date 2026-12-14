@@ -64,6 +64,16 @@ and the box escaped unmarked into `-> bool`/`-> float`/`bool` conversions
 the part7-part3 chain's funcs/26 divergence (`_callee_has_vararg`'s exact
 `out = _tbl[_a]` / `elif ... _tbl[_b]` / `return out` shape) reproduced at the
 reference level.
+
+Test 20 (2026-12-14) is the MUTATION half at the record's four remaining
+CONSUMER sites: the truthiness arm (`_ensure_bool_cond`, and the `not` arm that
+delegates to it), the None-identity arm (`_lbt_boxed_none_compare`), the
+`==`-double arm, and the repr / stringification arms all RE-READ the entry
+through the recorded (dict, key) instead of using the word the read produced,
+so a mutation between the read and the consumption changed the answer
+(`x = d["f"]; d["f"] = True; if x:` printed truthy for the stored False). The
+fix makes every consumer ask the runtime about the read's own word and deletes
+the now-dead `_tagged_dict_reread` helper.
 """
 
 import subprocess
@@ -1038,6 +1048,159 @@ EXPECT_ESCAPE = (
     "True\n"
 )
 
+# Test 20 (2026-12-14) is the MUTATION half of the same record family: the
+# consumers of `_dict_read_src` / `_dict_slot_reads` -- the truthiness arm
+# (`_ensure_bool_cond`, and the `not` arm that delegates to it), the None-identity
+# arm (`_lbt_boxed_none_compare`), the `==`-double arm, and the repr /
+# stringification arms -- all RE-READ the dict entry through the recorded
+# (dict, key) pair instead of using the word the read already produced. The
+# re-read answers the entry's CURRENT value, so a mutation between the read and
+# the consumption changed the answer. This is the same unsoundness
+# `_box_escaping_dict_slot_read`'s fix (test 19) removed for the escape half,
+# at the four remaining consumer sites; the fix makes every one of them ask the
+# runtime about the read's own word (`mojo_truthy_word` / `mojo_word_is_none` /
+# `mojo_box_eq` / `mojo_repr_word` / `mojo_repr_boxed`), which carries the
+# value's kind, and deletes the now-dead `_tagged_dict_reread` helper.
+#
+# Measured 2026-12-14 (reference-compiled vs CPython), PRE-fix wrong answers:
+# `x = d["f"]; d["f"] = True; if x:` printed truthy (stored False); `not x`
+# printed false; `str(x)` / `f"{x}"` printed True; `n = d["n"]; d["n"] = 5;
+# if n is None:` printed no and `repr(n)` printed 5 (stored None);
+# `s = d["s"]; d["s"] = "zz"; f"{s}"` / `str(s)` printed zz (stored "ab");
+# `xb = d4["x"]; d4["x"] = 9.0; xb == 1.5` printed false and `xb == 9.0`
+# printed true (stored 1.5); `i = d5["i"]; d5["i"] = 99; repr(i)` / `str(i)`
+# printed 99 (stored 3 -- an int-domain read is not dyn-marked, so the repr
+# kind arm did not fire and the slot re-read fallback did). The no-mutation and
+# direct-shape guards passed before and after.
+SRC_MUTATION = '''
+def probes():
+    # bool slot: read, mutate, every consumer answers off the read's value
+    d = {}
+    d["f"] = False
+    x = d["f"]
+    d["f"] = True
+    if x:
+        print("bool-truthy: truthy")
+    else:
+        print("bool-truthy: falsy")
+    if not x:
+        print("bool-not: true")
+    else:
+        print("bool-not: false")
+    print("bool-str:", str(x))
+    print("bool-fstring:", f"{x}")
+
+    # None slot: read, mutate, `is None`
+    d2 = {}
+    d2["n"] = None
+    n = d2["n"]
+    d2["n"] = 5
+    if n is None:
+        print("none-is: yes")
+    else:
+        print("none-is: no")
+    print("none-repr:", repr(n))
+
+    # str slot: read, mutate, f-string / str
+    d3 = {}
+    d3["s"] = "ab"
+    s = d3["s"]
+    d3["s"] = "zz"
+    print("str-fstring:", f"{s}")
+    print("str-str:", str(s))
+
+    # double slot in a MIXED dict (read recorded): read, mutate, `==` double
+    d4 = {}
+    d4["x"] = 1.5
+    d4["g"] = False
+    xb = d4["x"]
+    d4["x"] = 9.0
+    if xb == 1.5:
+        print("eq-dbl: true")
+    else:
+        print("eq-dbl: false")
+    if xb == 9.0:
+        print("eq-dbl2: true")
+    else:
+        print("eq-dbl2: false")
+
+    # int-domain dict (read NOT dyn-marked): read, mutate, repr / str
+    d5 = {}
+    d5["i"] = 3
+    i = d5["i"]
+    d5["i"] = 99
+    print("int-repr:", repr(i))
+    print("int-str:", str(i))
+
+probes()
+
+def guards():
+    # no mutation: every consumer already answered correctly -- must stay so
+    d = {}
+    d["f"] = False
+    d["n"] = None
+    d["s"] = "ab"
+    d["x"] = 1.5
+    x = d["f"]
+    n = d["n"]
+    s = d["s"]
+    xb = d["x"]
+    if x:
+        print("g-bool: truthy")
+    else:
+        print("g-bool: falsy")
+    if not x:
+        print("g-not: true")
+    else:
+        print("g-not: false")
+    if n is None:
+        print("g-none: yes")
+    else:
+        print("g-none: no")
+    print("g-str:", f"{s}")
+    print("g-repr:", repr(x))
+    if xb == 1.5:
+        print("g-eq-dbl: true")
+    else:
+        print("g-eq-dbl: false")
+    # direct shapes (the operand IS the subscript temp)
+    if d["f"]:
+        print("g-direct-bool: truthy")
+    else:
+        print("g-direct-bool: falsy")
+    if d["n"] is None:
+        print("g-direct-none: yes")
+    else:
+        print("g-direct-none: no")
+    print("g-direct-str:", f"{d['s']}")
+
+guards()
+'''
+
+EXPECT_MUTATION = (
+    "bool-truthy: falsy\n"
+    "bool-not: true\n"
+    "bool-str: False\n"
+    "bool-fstring: False\n"
+    "none-is: yes\n"
+    "none-repr: None\n"
+    "str-fstring: ab\n"
+    "str-str: ab\n"
+    "eq-dbl: true\n"
+    "eq-dbl2: false\n"
+    "int-repr: 3\n"
+    "int-str: 3\n"
+    "g-bool: falsy\n"
+    "g-not: true\n"
+    "g-none: yes\n"
+    "g-str: ab\n"
+    "g-repr: False\n"
+    "g-eq-dbl: true\n"
+    "g-direct-bool: falsy\n"
+    "g-direct-none: yes\n"
+    "g-direct-str: ab\n"
+)
+
 
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
@@ -1120,6 +1283,11 @@ def main() -> int:
                   "typed call argument, post-mutation) answers the value the "
                   "read produced",
                   SRC_ESCAPE, EXPECT_ESCAPE) and ok
+    ok = run_case("Test 20: a recorded read's CONSUMERS (truthiness, `not`, "
+                  "`is None`, `==`-double, repr, str) after the entry is "
+                  "mutated answer the value the read produced, not the "
+                  "entry's current one",
+                  SRC_MUTATION, EXPECT_MUTATION) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

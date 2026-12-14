@@ -21179,33 +21179,26 @@ def _mark_unknown_list_elem(gen, list_val: str, t: str) -> None:
 
 
 def _record_dict_read_src(gen, t: str, dict_val: str, key_val: str, key_ctype: str) -> None:
-    """Remember where a dict read's value came from, so an identity test against None
-    can re-read the entry with every kind boxed (`mojo_dict_subscript_tagged`). The
-    re-read is only ever emitted for a `None` literal comparison, which has no side
-    effects, so the dict is unchanged between the read and the test."""
+    """Remember that a dict read's value came from a `d[k]` subscript, so the
+    word's kind is a runtime fact and the consumers that dispatch on kind (the
+    None-identity / `==`-double / `not` / truthiness arms, and the repr and
+    stringification) treat it as a recorded read rather than a plain int word.
+
+    The record is a GATE: the consumers ask the runtime about the word the read
+    already produced (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
+    `mojo_repr_word` / `mojo_repr_boxed`), which carries the value's kind — the
+    boxed subscript accessor answers a kind-1/3/4 slot with its own box and an
+    int/str slot with its bare word. They do NOT re-read the entry: a re-read
+    would answer the entry's CURRENT value, so a mutation between the read and
+    the consumption changed the answer (measured 2026-12-14, the
+    `_callee_has_vararg` / funcs/26 class). The (dict, key, key ctype) payload
+    is kept because the record travels with the binding (`_note_dict_read_src`)
+    and the word-keyed `_dict_slot_reads` sibling is recorded at a slightly
+    different subscript site; membership, not the payload, is what the consumers
+    test."""
     if getattr(gen, '_dict_read_src', None) is None:
         gen._dict_read_src = {}
     gen._dict_read_src[_as_str(t)] = (_as_str(dict_val), _as_str(key_val), _as_str(key_ctype))
-
-
-def _tagged_dict_reread(gen, dsrc) -> str:
-    """Re-read a `_record_dict_read_src` entry with every kind boxed — the ONE
-    spelling of that re-read, shared by the None-identity, double-equality and
-    truthiness consumers (four call sites across two files had each grown their
-    own copy).
-
-    The recorded key is the entry's `char *` key, or — for a WORD key (the raw
-    source word of a `_char_to_cstr(word_ok=True)` placeholder, recorded with
-    ctype 'int64_t') — the word itself, in which case the `_kw` twin dispatches
-    on the word's kind. Spelling a word key through the char* reader cast the
-    word to a C string pointer and dereferenced it: the `is None` / `==` /
-    truthiness crash class of BUG-2026-032."""
-    _dd, _dk, _dkt = dsrc
-    if gimple_ctypes.TypeLattice.is_int_word(_dkt):
-        return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged_kw',
-                              [('MojoDict *', _dd), ('int64_t', _dk)])
-    return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
-                          [('MojoDict *', _dd), (_dkt, _dk)])
 
 
 def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, key_kind: str = None) -> None:

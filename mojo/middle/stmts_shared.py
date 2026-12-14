@@ -383,14 +383,19 @@ def _note_dict_read_src(gen, name, val):
 
     The two records are the subscript reads' pair of facts about the same
     read. `_dict_read_src` (`_record_dict_read_src`'s (dict, key, key
-    ctype) pair) is what the consumers -- the None-identity and
+    ctype) pair) is the GATE the consumers -- the None-identity and
     double-equality arms (`_lbt_boxed_none_compare`, the `==` twin), the
-    `not` arm and `_ensure_bool_cond`'s truthiness arm -- re-read through
-    the tagged companion (`mojo_dict_subscript_tagged`) and ask the runtime
-    (`mojo_word_is_none` / `mojo_box_eq` / `mojo_truthy_word`).
+    `not` arm and `_ensure_bool_cond`'s truthiness arm -- test to know the
+    word is a `d[k]` read of runtime kind; they then ask the runtime about
+    the word the read ALREADY produced (`mojo_word_is_none` / `mojo_box_eq` /
+    `mojo_truthy_word`), which carries the value's kind, rather than re-reading
+    the entry (a re-read answers the entry's CURRENT value, so a mutation
+    between the read and the consumption changed the answer -- measured
+    2026-12-14).
     `_dict_slot_reads` (`_mark_unknown_dict_value`'s (dict, key, key kind))
-    is what repr/stringify asks for a slot whose kind is only known at run
-    time. Unpropagated, the read-source record stayed on the subscript's own
+    is the same gate for repr/stringify, which likewise render the word by its
+    own kind (`mojo_repr_word` / `mojo_repr_boxed`) instead of re-reading the
+    slot. Unpropagated, the read-source record stayed on the subscript's own
     temp -- correct for the direct shape (`if d[k]:`, the containers/18
     family) and wrong for every name the read was bound to: the boxed
     accessor answers a kind-1/3/4 slot (double, bool, None) with a BOX,
@@ -418,8 +423,8 @@ def _note_dict_read_src(gen, name, val):
     word, so `n = d["n"]; n = 0; if n is None:` (likewise a call-result
     rebind, an augassign to `0`, and a `with ... as n` binding `0`)
     answered yes where CPython says no -- measured 2026-12-12. A binding
-    that PROPAGATES a fresh read needs no mark (the read-source arm
-    answers those consumers by re-reading the entry)."""
+    that PROPAGATES a fresh read needs no mark (the read-source arm answers
+    those consumers off the word the read produced, which carries its kind)."""
     _keys = _dict_record_keys(gen, name)
     _drsrc = getattr(gen, '_dict_read_src', None)
     _carried = _dict_record_carried(gen, _keys)

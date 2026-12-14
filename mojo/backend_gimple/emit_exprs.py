@@ -9028,14 +9028,23 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _other_t = rt if _is_none_literal(left_node) else lt
     _other_node = right_node if _is_none_literal(left_node) else left_node
     _ident = op in ('is', 'is not')
-    # `d[k] is None` / `d[k] == None` where the read is a recorded dict entry: re-read
-    # it with every kind boxed, so the None test is the box's kind and an int 0 is
-    # not None (the untagged read answers an int as its bare word). The None literal
-    # has no side effects, so the entry is the same one the read saw.
+    # `d[k] is None` / `d[k] == None` where the read is a recorded dict entry:
+    # the read's word IS the value — a kind-4 (None) slot answers with the
+    # shared None box, every other kind with its own word — so the None test
+    # asks the word's kind (`mojo_word_is_none`) instead of comparing the word
+    # with 0 (an int 0 is not None; the None box's address is non-zero). This
+    # used to RE-READ the entry through the tagged twin first: the re-read
+    # answers the entry's CURRENT value, so a mutation between the read and
+    # the test changed the answer — measured 2026-12-14 (reference-compiled
+    # vs CPython): `n = d["n"]; d["n"] = 5; if n is None:` printed no for the
+    # stored None. The boxed word and the tagged twin answer `mojo_word_is_none`
+    # identically for every dict slot kind (a str slot is a bare char* vs a
+    # kind-'p' box, and neither is None; a dict's None slot is kind 4, never a
+    # NULL str), so the kind read is unchanged and only the re-read is gone
+    # (the same principle as `_box_escaping_dict_slot_read`'s fix).
     _dict_src = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(_other))
     if _dict_src is not None and gimple_ctypes.TypeLattice.is_int_word(_other_t):
-        _dtw = ggc._tagged_dict_reread(gen, _dict_src)
-        _dis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _dtw)])
+        _dis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _dres = gen._new_temp('_Bool')
         build.assign(gen, f'{_dres}', f'{_dis_none} {"!= 0" if op in ("==", "is") else "== 0"}')
         return '_Bool', _dres
@@ -9416,23 +9425,29 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # int 0 or 1 is not a bool (`0 is False` is False in CPython).
     # `d[k] == 1.5` / `d[k] != 1.5` on a dict entry: the entry is compared as a box with the
     # double (its kinds decide, so an int 0 and a 1.5 double are not the same bits). The
-    # untagged read answers a double box as an address, which is why the twin is used.
+    # read's word IS the entry — a kind-1 (double) slot answers with its double box, so the
+    # comparison is exact — and it is compared WITHOUT re-reading the entry: the re-read
+    # answers the entry's CURRENT value, so a mutation between the read and the comparison
+    # changed the answer — measured 2026-12-14 (reference-compiled vs CPython):
+    # `x = d["f"]; d["f"] = 9.0; if x == 1.5:` answered false for the stored 1.5. The
+    # tagged twin the re-read went through answers a double slot identically (its own double
+    # box); a str slot differs (bare char* vs a kind-'p' box), and `mojo_box_eq` answers a
+    # char* beside a double box False by numeric cast — the CPython answer (`"ab" == 1.5`
+    # is False) — so the word is safe for every recorded slot kind.
     if op in ('==', '!=') and (getattr(gen, '_dict_read_src', None) or {}):
         _dsrc_l = (gen._dict_read_src or {}).get(_as_str(lv))
         _dsrc_r = (gen._dict_read_src or {}).get(_as_str(rv))
         if (_dsrc_l is not None and gimple_ctypes.TypeLattice.is_int_word(lt)
                 and gimple_ctypes.TypeLattice.is_double(rt)):
-            _tw = ggc._tagged_dict_reread(gen, _dsrc_l)
             _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
-            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _tw), ('int64_t', _bx)])
+            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', lv), ('int64_t', _bx)])
             _eqr = gen._new_temp('_Bool')
             build.assign(gen, f'{_eqr}', f'{_eqn} {"!= 0" if op == "==" else "== 0"}')
             return '_Bool', _eqr
         if (_dsrc_r is not None and gimple_ctypes.TypeLattice.is_int_word(rt)
                 and gimple_ctypes.TypeLattice.is_double(lt)):
-            _tw = ggc._tagged_dict_reread(gen, _dsrc_r)
             _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
-            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _bx), ('int64_t', _tw)])
+            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _bx), ('int64_t', rv)])
             _eqr = gen._new_temp('_Bool')
             build.assign(gen, f'{_eqr}', f'{_eqn} {"!= 0" if op == "==" else "== 0"}')
             return '_Bool', _eqr
