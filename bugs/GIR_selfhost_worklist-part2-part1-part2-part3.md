@@ -24,10 +24,13 @@ to the scoped, per-slot reads sibling part 2 measures, so the agreement
 test fails if the consumer stops reading the pair the producer stores —
 instead of passing on an unrelated subscript elsewhere in `emit_calls.py`.
 
-Depends on sibling part 1
-(`GIR_selfhost_worklist-part2-part1-part2-part1`): at HEAD the whole-file
-compile errors in `setUpClass` on the `full_arg_pairs` mixed-kind refusal
-(measured 2026-12-14, same refusal as sibling part 2). Coordinate the
+Depends on sibling part 1's `full_arg_pairs` mixed-kind refusal fix,
+landed in `b4c7e0669` (`tagged_mixed_name` counting a copy of a
+tagged-mixed name, pinned by `copy_of_list_or_none_beside_list_concat`
+in `test_codegen_mixed_kind_local.py`): at filing the whole-file
+compile errored in `setUpClass` on that refusal (measured 2026-12-14,
+same refusal as sibling part 2); that compile now gets past
+`setUpClass`. Coordinate the
 emitted-C patterns with sibling part 2
 (`GIR_selfhost_worklist-part2-part1-part2-part2`): reuse its
 `consumer_slice` / per-index accessor patterns (import from the sibling test

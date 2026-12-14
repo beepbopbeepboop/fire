@@ -2,11 +2,14 @@
 
 Split from `GIR_selfhost_worklist-part2-part1-part2` (hard). This part is the
 parent doc's static half (its Done-when test), re-pinned to the emitted C at
-HEAD. It depends on sibling part 1
-(`GIR_selfhost_worklist-part2-part1-part2-part1`): until the `full_arg_pairs`
-mixed-kind refusal is fixed, the whole-file compile errors in `setUpClass`
-(measured 2026-12-14: 0 tests run, refusal at
-`mojo/backend_gimple/emit_calls.py:13455`).
+HEAD. It depended on sibling part 1's `full_arg_pairs` mixed-kind
+refusal, fixed in `b4c7e0669` (`tagged_mixed_name` counting a copy of a
+tagged-mixed name, pinned by `copy_of_list_or_none_beside_list_concat`
+in `test_codegen_mixed_kind_local.py`): at filing the whole-file compile
+errored in `setUpClass` (measured 2026-12-14: 0 tests run, refusal at
+`mojo/backend_gimple/emit_calls.py:13455`); it now gets past
+`setUpClass` (2026-12-14, a20n353: 3 tests run, 2 pass, the remaining
+`_var_slot` assertion is this part's re-pin job).
 
 ## Goal
 
