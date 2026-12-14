@@ -6,6 +6,75 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n411 round 3 — PARTIAL: inherited-getattr locus (1) fixed + pinned; factory pin advances to the `basename` locus)
+
+Branch `work/a20n411-compile-fail-tools-scripts-sum`, commit
+`36937d0cb` on base `20818320a` (which carries `da62971c9`).
+
+- **Root cause measured:** `_merge_struct_inheritance` never grafts
+  argparse's hierarchy. `_ActionsContainer(object)` and
+  `_AttributeHolder(object)` have base `object`, which has no
+  StructDef and is not in the merge's terminal-builtin list, so the
+  merge marks itself incomplete and aborts; the incompleteness then
+  propagates to `_ArgumentGroup(_ActionsContainer)` and
+  `ArgumentParser(_AttributeHolder, _ActionsContainer)` (probe over
+  the parsed host argparse: all four structs `merged=False` after
+  the merge, `ArgumentParser` keeping only its 33 own methods).
+  Field layout still prefixes the bases' fields (`struct_field_types`
+  walks bases separately), so only the method graft -- and with it
+  the `_mojo_getattr_ArgumentParser` arms -- was missing.
+- **Fix** (`mojo/backend_gimple/module_gen.py`,
+  `_emit_reflection_dispatch`): after a struct's own method arms,
+  walk `_struct_bases` nearest-first and borrow each defining
+  struct's arm symbol with the receiver cast to that struct, under
+  the own arms' two guards (prototype-only skip, declared-in-TU
+  check). Names the subclass already answers -- fields, its own
+  method/property/decorated arms, and every name in its own
+  `.methods` (a generator method has no arm and must not be
+  shadowed by a same-named base method) -- win first; a borrowed
+  `@classmethod` still binds the receiver class's tag. A fieldless
+  struct kept alive only by inherited arms now joins the tag tables
+  (`_getattr_inh_only`). Merged hierarchies are unchanged: their
+  grafted `Sub___m` arms seed the seen set.
+- **Pin:** `test_inherited_handler_methods_dispatch_through_subclass_getattr`
+  (explicit-`(object)` hierarchy, dynamic `_handle_*` getattr inside
+  the base plus an erased-receiver getattr, CPython-differential).
+  Red pre-fix: `AttributeError: _handle_error` falling through
+  `_mojo_getattr_Child`. Green post-fix.
+- **Generated C measured** (argparse TU): `_mojo_getattr_ArgumentParser`
+  bound arms 33 -> 45; `_get_handler`, `_handle_conflict_error` and
+  `_handle_conflict_resolve` now answer with the
+  `argparse__ActionsContainer_*` symbols and an
+  `(_ActionsContainer *)obj` receiver cast.
+- **Factory pin advanced.** `test_argparse_argumentparser_cross_unit_runs`
+  no longer fails with `invalid conflict_resolution value: 'error'`.
+  First failure is now verbatim `AttributeError: basename`, frames
+  `argparse__prog_name` <- `argparse_ArgumentParser___init__` <-
+  `mojo_bound_method_call_kw` <- client `main`: `_prog_name` reads
+  `_os.path.basename(arg0)` (host argparse line 1970), so the next
+  locus is the `os.path` module-object getattr from inside the home
+  TU. Not chased this round (scope was locus (1)).
+
+Verification (memslot gb8 named jobs; cached builds only, no
+`--no-cache`): new pin PASS; `test_gimple.py` direct **506 passed,
+0 failed**; `tools/suite.py stdlib-syntax` exit 0; dylib driver
+rc 0, 253 modules, 0 `skip` lines, export table 1350/1351 (sole
+undefined is the pre-existing `HelpFormatter._iter_indented_subactions`
+generator); header scan 102/0 (no headers changed, so no census or
+`rt_sigs` regeneration); probes file p21 ok with the sole
+pre-existing p9 failure. The driver's six generic-instance
+"not emitted" notes are identical at the parent commit (measured
+in a temp worktree, removed). No gate/bootstrap/native/full-check
+run (owner's call).
+
+Remaining, in order: (1) the `basename` locus above; (2) the
+warnings signature-hash determinism locus (latent, order-dependent --
+not reproduced in this round's builds); (3) factory pin prints
+`hello`, recording following loci (`add_argument` dispatch,
+`parse_args`, Namespace reads) verbatim; (4) this doc's Done-when
+(real `summarize_stats.py` output == CPython on the fixture, incl.
+Counter).
+
 ## Status (2026-12-14, lane a20n407 round 2 — PARTIAL: the a20n399 regression in `test_gimple.py` is fixed; factory pin advances to an inherited-getattr locus)
 
 Branch `work/a20n407-compile-fail-tools-scripts-sum` (base `e8cc867c2`,

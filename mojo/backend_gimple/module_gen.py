@@ -3006,6 +3006,11 @@ def _emit_reflection_dispatch(self, parts):
     _emitted_txt = ''
     for _et_part in parts:
         _emitted_txt = _emitted_txt + _as_str(_et_part)
+    # Structs whose `_mojo_getattr_<S>` helper below is kept alive only by
+    # INHERITED method arms (no fields, no own arms): recorded at emission
+    # so the tag tables further down can name their helper exactly when
+    # this loop emitted it (see `_getattr_emitted`).
+    _getattr_inh_only: list = []
     for sn in reflect_structs:
         fields = self.struct_field_types.get(sn, {})
         _mm_arms_sn = self._getattr_method_arms.get(_as_str(sn))
@@ -3016,9 +3021,80 @@ def _emit_reflection_dispatch(self, parts):
         # set, so a struct this predicate skips must never be appended
         # there either, or the table dangles on an unemitted helper.
         _dc_arms_sn = (self._getattr_decorated_arms or {}).get(_as_str(sn))
+        # INHERITED method arms: a method defined on a BASE struct must
+        # also answer through the SUBCLASS's `_mojo_getattr_<Sub>`, because
+        # the runtime dispatch lands here on the receiver's own tag. The
+        # merged case needs nothing (the inheritance merge grafted copies
+        # into the subclass's `.methods`, so the prototype walk already
+        # recorded Sub___m arms under this struct's name), but the merge
+        # is INCOMPLETE for a hierarchy rooted at an explicit `(object)`
+        # base -- `object` has no StructDef and is not in the merge's
+        # terminal-builtin list, so `_merge_struct_inheritance` aborts
+        # the graft for the whole chain (measured on Lib/argparse.py:
+        # `_ActionsContainer(object)` never flagged merged, and neither
+        # did `ArgumentParser(_AttributeHolder, _ActionsContainer)` --
+        # `_mojo_getattr_ArgumentParser` carried no `_get_handler` /
+        # `_handle_conflict_*` arms, so `_ActionsContainer._get_handler`'s
+        # `getattr(self, '_handle_conflict_' + ...)` on an ArgumentParser
+        # instance fell through). Walk the bases (nearest first) and
+        # borrow the DEFINING struct's arm symbol, casting the receiver
+        # to that struct -- the subclass layout prefixes the base fields,
+        # so the defining method reads its fields at the same offsets.
+        # Names this struct already answers (fields, own method/property/
+        # decorated arms, and every name in its own `.methods` -- a
+        # generator method has no arm but must not be shadowed by the
+        # base's same-named plain method) keep the subclass's answer.
+        _inh_arms_sn: dict = {}
+        _inh_base_sn: dict = {}
+        _seen_attr_sn: set = set()
+        for _sf0 in fields:
+            _seen_attr_sn.add(_as_str(_sf0))
+        if _mm_arms_sn:
+            for _sm0 in _mm_arms_sn:
+                _seen_attr_sn.add(_as_str(_sm0))
+        if _pp_arms_sn:
+            for _sp0 in _pp_arms_sn:
+                _seen_attr_sn.add(_as_str(_sp0))
+        if _dc_arms_sn:
+            for _sd0 in _dc_arms_sn:
+                _seen_attr_sn.add(_as_str(_sd0))
+        _own_sd_sn = self._struct_name_owner.get(_as_str(sn))
+        if _own_sd_sn is not None:
+            for _om_sn in (_own_sd_sn.methods or []):
+                _seen_attr_sn.add(_as_str(_om_sn.name))
+        _bases_map_sn = getattr(self, '_struct_bases', None) or {}
+        _base_queue_sn: list = []
+        for _db_sn in (_bases_map_sn.get(_as_str(sn)) or []):
+            _base_queue_sn.append(_as_str(_db_sn))
+        _seen_base_sn: set = set()
+        _seen_base_sn.add(_as_str(sn))
+        _bq_i_sn = 0
+        while _bq_i_sn < len(_base_queue_sn):
+            _cur_base_sn = _as_str(_base_queue_sn[_bq_i_sn])
+            _bq_i_sn += 1
+            if _cur_base_sn in _seen_base_sn:
+                continue
+            _seen_base_sn.add(_cur_base_sn)
+            for _nb_sn in (_bases_map_sn.get(_cur_base_sn) or []):
+                _base_queue_sn.append(_as_str(_nb_sn))
+            if _cur_base_sn not in self.struct_field_types:
+                continue
+            _base_arms_sn = self._getattr_method_arms.get(_cur_base_sn)
+            if not _base_arms_sn:
+                continue
+            for _ia0_sn in _base_arms_sn:
+                _ia_sn = _as_str(_ia0_sn)
+                if _ia_sn in _seen_attr_sn:
+                    continue
+                _seen_attr_sn.add(_ia_sn)
+                _inh_arms_sn[_ia_sn] = _as_str(_base_arms_sn[_ia0_sn])
+                _inh_base_sn[_ia_sn] = _cur_base_sn
         if (len(fields) == 0 and not _mm_arms_sn and not _pp_arms_sn
-                and not _dc_arms_sn and not gimple_exprtypes.struct_has_user_repr(self, sn)):
+                and not _dc_arms_sn and not _inh_arms_sn
+                and not gimple_exprtypes.struct_has_user_repr(self, sn)):
             continue
+        if _inh_arms_sn:
+            _getattr_inh_only.append(_as_str(sn))
         get_lines = []
         set_lines = []
         name_lits = []
@@ -3167,6 +3243,31 @@ def _emit_reflection_dispatch(self, parts):
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
                     f'(void *){_mm_sym}, {_mm_recv});')
+        # INHERITED arms (computed above): the DEFINING struct's symbol
+        # with the receiver cast to that struct, under the same two
+        # guards the own arms carry (a prototype-only symbol is an
+        # undefined-address reference; a symbol this TU never declared
+        # is an undeclared-function error). A real @classmethod borrowed
+        # from a base still binds `cls` to the RECEIVER's class tag
+        # (CPython binds `cls` to `type(obj)`), which is this struct.
+        if _inh_arms_sn:
+            for _ia_attr0 in _inh_arms_sn:
+                _ia_attr = _as_str(_ia_attr0)
+                _ia_sym = _as_str(_inh_arms_sn[_ia_attr0])
+                if _ia_sym in self._prototype_only_syms:
+                    continue
+                if _ia_sym not in _emitted_txt:
+                    continue
+                _ia_recv = f'(void *)({_as_str(_inh_base_sn[_ia_attr0])} *)obj'
+                _cm_names_i = getattr(self, '_classmethod_names', None) or ()
+                if (_as_str(sn) + '_' + _ia_attr in _cm_names_i
+                        or _ia_sym in _cm_names_i):
+                    _ia_recv = (f'(void *)(intptr_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL')
+                get_lines.append(
+                    f'  if (strcmp(attr, "{_ia_attr}") == 0) '
+                    f'return (int64_t)(intptr_t)mojo_bound_method_new ('
+                    f'(void *){_ia_sym}, {_ia_recv});')
         # A `@property` read on an erased receiver must answer the getter's
         # RESULT — the same value a typed receiver's read produces (the
         # getter's own compiled body, called with `obj` as its implicit
@@ -3628,7 +3729,8 @@ def _emit_reflection_dispatch(self, parts):
             _sn2_s = _as_str(_sn2)
             if (_sn2_s in (self._getattr_method_arms or {})
                     or _sn2_s in (self._getattr_property_arms or {})
-                    or _sn2_s in (self._getattr_decorated_arms or {})):
+                    or _sn2_s in (self._getattr_decorated_arms or {})
+                    or _sn2_s in _getattr_inh_only):
                 _getattr_emitted.append(_sn2)
         tag_cases_get = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_getattr_{sn}(({sn} *)obj, attr);'

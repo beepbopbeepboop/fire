@@ -1106,6 +1106,62 @@ def test_argparse_argumentparser_cross_unit_runs():
     assert out.stdout == 'hello\n', out.stdout + out.stderr
 
 
+# Inherited handler methods through the SUBCLASS's getattr (the argparse
+# locus: `_ActionsContainer._get_handler` does
+# `getattr(self, '_handle_conflict_' + self.conflict_handler)` on an
+# ArgumentParser instance, and `_mojo_getattr_ArgumentParser` carried no
+# arms for the inherited `_get_handler`/`_handle_conflict_*` methods, so
+# the dynamic-tag dispatch fell through). The explicit `(object)` base is
+# load-bearing: it is the shape that left the inheritance merge
+# incomplete for argparse's `_ActionsContainer`, so no grafted method
+# copies exist for the subclass and the arms must come from the defining
+# struct. `call_handler`'s erased receiver forces the same tag dispatch
+# from outside the hierarchy.
+INHERITED_HANDLER_SRC = (
+    'class Base(object):\n'
+    '    def __init__(self, kind):\n'
+    '        self.kind = kind\n'
+    '\n'
+    '    def _get_handler(self):\n'
+    "        return getattr(self, '_handle_' + self.kind)\n"
+    '\n'
+    '    def _handle_error(self):\n'
+    "        return 'error:' + self.kind\n"
+    '\n'
+    '    def _handle_resolve(self):\n'
+    "        return 'resolve:' + self.kind\n"
+    '\n'
+    'class Child(Base):\n'
+    '    pass\n'
+    '\n'
+    'class GrandChild(Child):\n'
+    '    pass\n'
+    '\n'
+    'def call_handler(obj, name):\n'
+    '    handler = getattr(obj, name)\n'
+    '    return handler()\n'
+    '\n'
+    'def main():\n'
+    "    c = Child('error')\n"
+    '    print(c._get_handler()())\n'
+    "    print(call_handler(c, '_handle_error'))\n"
+    "    g = GrandChild('resolve')\n"
+    '    print(g._get_handler()())\n'
+    "    b = Base('resolve')\n"
+    '    print(b._get_handler()())\n'
+    '\n'
+    'main()\n')
+
+
+def test_inherited_handler_methods_dispatch_through_subclass_getattr():
+    out = _run_via_fire(INHERITED_HANDLER_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    cp = subprocess.run([sys.executable, '-c', INHERITED_HANDLER_SRC],
+                        capture_output=True, text=True, timeout=60)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
+
+
 def test_gettext_percent_format_identity_runs():
     out = _run_via_fire(
         'from gettext import gettext as _\n'
