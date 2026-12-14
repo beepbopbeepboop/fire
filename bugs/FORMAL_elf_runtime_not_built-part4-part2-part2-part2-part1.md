@@ -226,3 +226,8 @@ an arm64 Linux host (the arm64 exit-stub half is a separate open problem, per th
   add no execution checks and are not claimed as a pass. Exact remaining
   step and the deletion-cascade position are unchanged from the entries
   above.
+- 2026-12-14 (branch `work/a20n332-formal-elf-runtime-not-built-p`; wrap-up):
+  owner reorg `1863d6031` moves this doc family to the x86 lanes at parent
+  landing. No new probes this wrap-up; the in-flight round-7 slice is
+  `d9c37a448` with its green tests recorded above. Sole remainder is still
+  Linux execution.
