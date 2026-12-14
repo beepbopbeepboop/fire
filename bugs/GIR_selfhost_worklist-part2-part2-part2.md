@@ -140,3 +140,94 @@ No production code changed this round. What landed, and what was measured:
 
 - `python3 test_gir_selfhost_worklist_part2_part2_part2.py` — PASS this round (both halves).
 - Step 3's probe verdicts (trivial control + both shapes) — the missing measurement.
+
+## Status (2026-12-13, round 2 on branch `work/a20n194-gir-selfhost-worklist-part2-pa`, HEAD `d8f203b66`): gb30 build admitted and ran — still dies at gcc, same break family; no binary, no probe verdict claimed
+
+No production code changed this round. Measured on this HEAD:
+
+- **Reference half PASS again:** `python3 test_gir_selfhost_worklist_part2_part2_part2.py`
+  exit 0 — both dumps call `add3` with 3 arguments and `fire.py run` prints
+  `321` / `654`, identical to CPython.
+- **The a20n91 load fix is present but does not unblock this build:** land
+  commit `1c1b478ff` (`__dataclass_fields__` registration) is an ancestor of
+  HEAD (`git merge-base --is-ancestor`, measured), so compiled binaries load
+  now — but the self-host build still never produces a binary (below).
+- **Build admitted after a queue wait, then gcc-failed (fresh measurement):**
+  `tools/memslot.py --gb 30 --minutes 120` ticket #3333 enqueued at
+  90.0/96.0 GB reserved, 3 ahead, system used 72.6 GB (the 120 GB system cap
+  was not the binding gate; the 96 GB budget was). It was admitted when an
+  earlier gb30 holder finished, ran the whole reference dump, and died at
+  the gcc stage: `build failed`, child exit 1, peak 18.7 GB under the 30 GB
+  ceiling, no `mojo_selfhost` produced — so still nothing to probe, and no
+  sibling lane's binary/build verdict is claimed here (CAS fingerprint
+  includes the worktree path). 36 `: error:` diagnostics in the build log;
+  27 distinct real gcc sites (+1 echoed example line from generated source
+  text). First error in log order, and the full distinct site list:
+  - `fire_compiler.py`: 10841, 10843, 10967, 11104 `expected expression before
+    '(' token` (the `self._advance(); return self._parse_funcdef([])`
+    semicolon / one-line-suite return shapes at 10841-10843 today); 11241
+    `invalid argument to gimple call`.
+  - `gimple_codegen.py`: 5696 `expected expression before '-' token` (the
+    `ggc._expand_sole_spread_into_fixed_slots(...)` delegation call);
+    5697 `non-trivial conversion in 'integer_cst'`.
+  - `myinterpreter.py`: 9019, 9028, 9407, 9417, 9418, 9420, 11984
+    `expected expression before '(' token`; 9021, 9030, 9344, 11985, 5266
+    `invalid argument to gimple call` (5266 also `non-trivial conversion in
+    'integer_cst'`); missing `_clscell_*` members at 1504-1507
+    (`_MojoFloatLiteralType` `_clscell_infinity`/_nan/_negative_infinity/
+    _negative_zero), 2608 (`frozendict` `_clscell___slots__`), 2634
+    (`sentinel` `_clscell___slots__`).
+  This is the same family round 1 measured (34 error lines at `269636925`)
+  and that a20n87 measured via the `mojoc` suite step (`087ea9afe`, ancestor
+  of HEAD: `expected expression before '('` at `fire_compiler.py:10841`,
+  `gimple_codegen.py:5696`, missing `_clscell_*` at `myinterpreter.py:1504`)
+  — sites shifted slightly (11241, 11984), family unchanged. Not bisected
+  this round, deliberately: the first site is not a bounded single-site bug
+  but a shared lowering shape across three files plus the distinct
+  `_clscell_*` member mechanism, and that break is owned by the xhard
+  stage1 / `mojoc`-build programme docs, not by this doc's spread arm.
+
+### Current loci (supersede the round-1 loci)
+
+- List-literal spread arm: `lower_call_arg_pairs`,
+  `mojo/backend_gimple/emit_calls.py:15207`; literal arm at 15267-15285
+  (each element lowered once at 15279-15284, `_note_literal_arg_node` +
+  `_box_escaping_dict_slot_read`, kind `'elem'`).
+- Expander: `_expand_sole_spread_into_fixed_slots` at `emit_calls.py:15474`;
+  alignment guard 15532 (`len(arg_kinds) != len(arg_pairs)` → unchanged);
+  an all-`'elem'` call (both shapes here) returns pairs unchanged at
+  15566-15569 — ordinary positional binding in `_lower_named_call` consumes
+  them. (`gimple_codegen.py:5695-5696` is the delegation wrapper — itself
+  one of the gcc error sites above.)
+
+### Exact next steps (next round executes without re-investigating)
+
+1. Fix the HEAD self-host/`mojoc` gcc break (sites above; xhard stage1
+   programme, not this doc's arm). Only then can any binary verdict exist.
+2. Rebuild gb30 with an ABSOLUTE out_dir (round-2 measured peak 18.7 GB):
+   `python3 tools/memslot.py --gb 30 --minutes 120 --label <label> --
+   python3 tools/selfhost_probe.py build <abs-dir>`. Expect a queue wait
+   while other gb30 holders run (budget 96 GB binds before the 120 GB
+   system cap); the ticket is admitted FIFO when a holder finishes.
+3. Probe a trivial control program first, then both shapes (texts are the
+   `SHAPES` entries in the test above): `python3 tools/selfhost_probe.py
+   probe <abs-dir> trivial.mojo s1.mojo s2.mojo`. Trivial control not
+   `identical` → universal crash still present; stop, fix that, not this arm.
+4. Decision rule, remapped to current loci: both `identical` → not the crash
+   site for these shapes: delete this doc in that commit, fix the citations
+   in `bugs/hard/GIR_selfhost_worklist.md` (line 95) and the SPLIT line of
+   `bugs/hard/GIR_selfhost_worklist-part2-part2.md` (line 1), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW citations.
+   `s1` DIFFERENT only → multi-spread `'elem'` handling / ordinary positional
+   binding (expander bypass at 15566-15569). `s2` DIFFERENT only → per-element
+   lowering in the literal arm (15279-15284) for non-literal elements.
+5. If code changes in `emit_calls.py`: `python3 tools/suite.py stdlib` per
+   CLAUDE.md, plus the named test above must still pass both halves.
+
+### Proving tests
+
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py` — PASS this
+  round, exit 0 (both halves, HEAD `d8f203b66`).
+- Step 3's probe verdicts (trivial control + both shapes) — still the
+  missing measurement; the gcc break above is the blocker, measured fresh
+  this round on this HEAD.
