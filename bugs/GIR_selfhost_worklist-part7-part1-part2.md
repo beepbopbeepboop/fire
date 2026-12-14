@@ -137,3 +137,39 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   expecting `43_kwargs_statement_default_view identical`, and on green delete
   this doc and the test's `UNREGISTERED` entry in the same commit and run the
   dangling-refs ratchet. No code change in this round; doc retained.
+- 2026-12-14 (quick-close ROUND 3, branch
+  `work/a20n257-gir-selfhost-worklist-part7-pa`, base `bc0cf6c9b`): reference
+  half re-run fresh at this base. The landed fix is still present
+  (round-1 `ed65308ad`, landed `f8d065fa4`): defaults-dict build and lookup
+  both key by `ggc._ggc_as_str` (`emit_stmts.py:7955` build, `:7997` lookup).
+  `python3 test_gir_selfhost_worklist_part7_part1_part2.py` with no
+  `SELFHOST_OUT`: structural/reference half PASS (1 defaults-dict build keyed
+  by `ggc._ggc_as_str`, 1 lookup using it, funcs/43 registered and matching
+  CPython); probe half FAILs only for unset `SELFHOST_OUT`, by design, exit 1.
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  -> `1 programs: OK 1`, exit 0, with CPython output unchanged
+  (`1 bee cee-default` / `2 bee-default cee-default` /
+  `3 mid tail-default` / `4 mid-default tail-default`).
+  One fresh self-hosted build attempt (the single attempt this round;
+  `python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): exit 1, `build failed`, memcap peak 17.5 GB under the
+  30 GB ceiling, no `mojo_selfhost` produced (out dir empty), so no probe was
+  run (no sibling/CAS binary used). The only gcc `: error:` diagnostics in
+  the whole build log, verbatim (paths made relative), are the blocker doc's
+  locus (1b), now the sole remaining `.ci` family at this base (the
+  `emit_nvidia` `_f8_*` family is gone, landed `443d52136`; no
+  `myinterpreter.py:9237/9288/11983` or `link_inline` lines appear in this
+  attempt's output, but the build stopped at the `.ci` stage so later stages
+  are not thereby claimed green):
+  `mojo/middle/funcs_shared.py:4050:1: error: non-trivial conversion in 'var_decl'`
+  (`self->gen = _t1`, `int64_t` param/field vs usage-inferred
+  `struct GimpleGen *`), and
+  `mojo/middle/funcs_shared.py:4066:1: error: non-trivial conversion in 'component_ref'`
+  (`_t2 = self->gen`).
+  Remaining unchanged in substance: a gcc-green self-hosted build at a base
+  containing `ed65308ad`/`f8d065fa4` is still owed fleet-wide
+  (`bugs/CODEGEN_selfhost_build_gcc_failures.md`, locus (1b) first); then
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  expecting `43_kwargs_statement_default_view identical`, and on green delete
+  this doc and the test's `UNREGISTERED` entry in the same commit and run the
+  dangling-refs ratchet. No code change in this round; doc retained.
