@@ -3671,7 +3671,6 @@ def _emit_reflection_dispatch(self, parts):
                    "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
                    "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                    "}\n")
-            )
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
                + _unbox_line
                + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
@@ -3696,7 +3695,7 @@ def _emit_reflection_dispatch(self, parts):
                "  int64_t _tag = mojo_read_type_tag_safe(_w);\n")
             + f"{tag_cases_copy}\n"
             + ("  return _w;\n"
-               "}\n")
+               "}\n"))
         tag_cases_repr = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)obj);'
             for sn in reflect_emitted)
