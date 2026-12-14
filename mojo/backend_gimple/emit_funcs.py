@@ -2877,10 +2877,13 @@ def method_measured_ret(gen, node) -> str:
     resolves `.body` by bare name across every class of the closure, and it read a
     different class's slot (an empty list), so every unannotated method measured
     `void` (mojoc162: `int64_t Rectangle_area` emitted `void`)."""
-    node = _as_funcdef_node(node)
+    # A NEW name: `node` is declared `MojoFunction *` in the compiled compiler, so
+    # rebinding it to the `FunctionDef` view kept the `MojoFunction` layout and
+    # `node->body` read NULL (every unannotated method measured `void`).
+    _mmr_fd: FunctionDef = _as_funcdef_node(node)
     _saved_lv = dict(gen.var_types)
     try:
-        for _lvn, _lvt in gen._infer_local_var_types(node).items():
+        for _lvn, _lvt in gen._infer_local_var_types(_mmr_fd).items():
             if gimple_ctypes._seedable_local_ctype(_lvt):
                 _var_setdefault(gen, _lvn, _lvt)
         # Seed an unannotated parameter from the cross-call refinement
@@ -2896,14 +2899,14 @@ def method_measured_ret(gen, node) -> str:
         _msn = _as_str(getattr(gen, '_current_struct_name', '') or '')
         if _msn:
             _mref = (getattr(gen, '_inferred_param_types', None)
-                     or {}).get(f"{_msn}_{_as_str(node.name)}") or {}
-            for _mpn, _mpt in (node.params or []):
+                     or {}).get(f"{_msn}_{_as_str(_mmr_fd.name)}") or {}
+            for _mpn, _mpt in (_mmr_fd.params or []):
                 _mpns = _as_str(_mpn)
                 if _ann_absent(_mpt) and _mpns in _mref:
                     _var_put(gen, _mpns, _as_str(_mref[_mpns]))
     except Exception:
         pass
-    ret_type = gen._infer_return_type(node.body, node)
+    ret_type = gen._infer_return_type(_mmr_fd.body, _mmr_fd)
     gen.var_types = _saved_lv
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         ret_type = 'void'
