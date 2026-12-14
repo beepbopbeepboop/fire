@@ -46,6 +46,9 @@ from fire_compiler import (
 
 import mojo.middle.device_encoding as _device_encoding
 from mojo.middle.compile_info_target import nvidia_compile_info_refusals
+from mojo.middle.compile_info_target import (
+    nvidia_compile_info_kernels as _nvidia_compile_info_kernels,
+)
 
 #: HOST — emit as C. The default for everything.
 HOST = 'host'
@@ -277,6 +280,20 @@ def exported_functions(stmts: list) -> set:
                 if isinstance(m, FunctionDef) and _decorator_names(m) & EXPORT_DECORATORS:
                     out.add(f'{_as_str(s.name)}_{_as_str(m.name)}')
     return out
+
+
+def nvidia_compile_info_kernels(stmts: list) -> set:
+    """The kernels a `compile_info[..., target=<NVIDIA descriptor>]` names
+    (the shared computation in `mojo.middle.compile_info_target`).
+
+    Deliberately NOT folded into `classify_functions`: classification is
+    target-agnostic (HOST/DEVICE), while a `compile_info` target names a
+    VENDOR -- routing its kernels to DEVICE would emit them for whatever
+    `--gpu-target` a build happens to select, Metal included, which is a
+    silently wrong-target compilation. The one consumer that knows the
+    target is NVIDIA -- `fire.py`'s `--emit asm` cross-compile -- routes
+    these names to PTX itself."""
+    return _nvidia_compile_info_kernels(stmts)
 
 
 def device_functions(stmts: list) -> list[str]:

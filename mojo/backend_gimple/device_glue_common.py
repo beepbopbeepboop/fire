@@ -437,6 +437,25 @@ def list_marshalling_definitions(elem_ctypes) -> str:
     return '\n'.join(lines)
 
 
+def _leading_block(text: str) -> str:
+    """A part's leading block: everything through its first blank line.
+
+    Both device emitters render the same frame -- preamble lines, one
+    blank line, then the definition (`emit_nvidia._render_frame`,
+    `emit_metal.emit_function`) -- so the block through that blank line is
+    exactly the preamble each part carries (PTX `.version`/`.target`/
+    `.address_size`, MSL `#include <metal_stdlib>`/`using namespace
+    metal`), and the definition itself never shares it with another part.
+    `''` when the part has no such block (no blank line early, or a blank
+    first line): no deduplication is guessed for a shape neither emitter
+    produces.
+    """
+    idx = text.find('\n\n')
+    if idx <= 0:
+        return ''
+    return text[:idx + 2]
+
+
 def join_module(parts: list[str]) -> str:
     """The accumulated device source as one compilable translation unit.
 
@@ -444,8 +463,27 @@ def join_module(parts: list[str]) -> str:
     complete definitions. They are concatenated and the runtime compiles them
     as ONE unit: compiling it is the expensive part, and every kernel carries
     the same preamble.
+
+    The preamble is therefore emitted ONCE. A repeated PTX `.version` /
+    `.target` directive mid-module is not a compilable PTX unit (measured:
+    two kernels joined `--emit asm` output with two of each), and a
+    repeated MSL include is the same shape of accident. A later part whose
+    leading block (through its first blank line, see `_leading_block`) is
+    identical to the first part's is joined without it; a part whose block
+    differs -- a per-kernel target, say -- keeps its own, exactly as
+    before, because stripping a preamble that is not the same one would
+    silently retarget the kernel. One part, and parts with no leading
+    block, join byte-identically to the plain concatenation.
     """
-    return '\n\n'.join(parts)
+    if not parts:
+        return ''
+    block = _leading_block(parts[0])
+    joined = [parts[0]]
+    for part in parts[1:]:
+        if block and part.startswith(block):
+            part = part[len(block):]
+        joined.append(part)
+    return '\n\n'.join(joined)
 
 
 def launch_prototypes(kernels: dict) -> str:

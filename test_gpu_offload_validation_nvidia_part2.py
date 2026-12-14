@@ -153,6 +153,21 @@ class TestNvidiaCompileInfoPart2(unittest.TestCase):
         host = Parser(py_tokenize(HOST_PROBE)).with_filename('host.mojo').parse_module()
         device_select.validate_nvidia_compile_info(host)
 
+    def test_nvidia_compile_info_kernels_names_the_targets_kernels(self):
+        # Round 11: the same set the refusals evaluate, good kernels
+        # included -- the `--emit asm` cross-compile routes exactly these
+        # to PTX (`test_gpu_offload_validation_nvidia_part4.py`). A
+        # `compile_info` with no `target=` names none of them.
+        from mojo.middle.compile_info_target import nvidia_compile_info_kernels
+        probe = Parser(py_tokenize(PROBE)).with_filename('probe.mojo').parse_module()
+        # `amd_only_kern` is named with the same A100 target (its assert
+        # is true for NVIDIA, so it draws no refusal above, but it is in
+        # the set an NVIDIA cross-compile would emit).
+        self.assertEqual(nvidia_compile_info_kernels(probe),
+                         {'alpha_kern', 'amd_only_kern', 'yy', 'zebra_kern'})
+        host = Parser(py_tokenize(HOST_PROBE)).with_filename('host.mojo').parse_module()
+        self.assertEqual(nvidia_compile_info_kernels(host), set())
+
     def test_interpreter_refuses_nvidia_target_in_mangled_order(self):
         r = _run(['run', self.probe], RUN_TIMEOUT)
         self._assert_refusals_in_order(r, 'interpreter')
