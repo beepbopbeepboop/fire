@@ -31,18 +31,50 @@ branch's never-measured 36 that `--apply-peaks` CANNOT record" — measure with
 also the per-row provenance comments ("Added by --apply-peaks from a 1-job
 run of this job alone") for the convention this row must follow.
 
-**Prerequisite — stop rule.** The job is `disabled=` behind
-`bugs/gate-formal-doc-truth.md` and red on direct run (PASS=448 FAIL=15,
-exit 1, measured 2026-12-13). Measuring a red job measures how far it got,
-not what it needs, so this part must NOT run until that doc is deleted and the
-job is enabled and green. If `bugs/gate-formal-doc-truth.md` still exists
-when this part is picked up, stop and report that — do not measure, do not
-edit the table.
+**The prerequisite fix landed during this replan's session (measured on
+master, 2026-12-13).** `b2e7e65a3` (landed as `562070486`, branch
+`work/a20n188-gate-formal-doc-truth`) repaired the job the parent was
+waiting on: the ABI census was re-synced from the live header scan and the
+dylib export table (total 1200 -> 1221, word 584 -> 599,
+`fire_runtime.c` 1283 -> 1309 KB, seven drifted `doc/ABI.md` citations
+re-pointed), the job went green (463 passed / 0 failed, was 448/15),
+`disabled=` was dropped, and `bugs/gate-formal-doc-truth.md` was deleted in
+the same commit. That commit also deliberately left
+`MEASURED_PEAK_GB['formal-doc-truth']` at `(0.08, 'measured')` — its
+message: "--apply-peaks trusts only PASS suite runs >= 2 s, and no such
+measurement can exist until the integrator's gate runs the re-enabled job;
+peak drift is that run's notice, not a hand edit here." That bet is the one
+this part does not take: a gate run yields a trusted measurement only if the
+job happens to run at least 2 s (measured idle: 0.53 s), and the drift
+notice judges the same trusted set. If the integrator's gate run happens to
+record the row first, this part degenerates to verification and closure
+(Step 1's first branch); otherwise the manual path is the only reliable
+refresh.
 
-## Steps (once the prerequisite is gone)
+**Prerequisite — stop rule.** Satisfied on master as of 2026-12-13
+(`b2e7e65a3` deleted the filing and re-enabled the job green — above). The
+rule that survives the move: before measuring anything, confirm ON YOUR
+TREE that the job is enabled (no `disabled=` on its `tools/suite.py`
+registration) and green (Step 1's run). If it is red — later landings can
+re-drift the figures this job checks (`FORMAL.md` moved again after the
+repair: `a20n189` expanded the §6 paragraph's prose but kept the
+599/520/444 figures; the next runtime change may not be so careful) — stop
+and report: a job red again is a new gate-formal-doc-truth-style bug (the
+gate re-files it), and measuring a red job measures how far it got, not what
+it needs.
 
-1. Confirm the job is enabled and green: `python3 tools/suite.py
-   formal-doc-truth` (single job, `tiny`; the doc's own reproduce command).
+## Steps
+
+1. Check the row first:
+
+       python3 -c "import sys; sys.path.insert(0, 'tools'); import suite; print(suite.MEASURED_PEAK_GB['formal-doc-truth'])"
+
+   If it is no longer `(0.08, 'measured')`, the refresh already happened (a
+   trusted gate measurement taken by `--apply-peaks`, or a hand edit): run
+   the pin (Step 4) — it should be green — then go straight to Step 6
+   (closure), recording in Status which run moved the row. Otherwise confirm
+   the job is enabled and green: `python3 tools/suite.py formal-doc-truth`
+   (single job, `tiny`).
 2. Measure the green job the manual way the nine-row block documents:
    `procrun.tree_rss` polled at 20 ms, one job at a time under `python3
    tools/memslot.py --gb 8`, to two decimals. (`tools/memcap.py` shows the
@@ -138,3 +170,13 @@ over ceiling — pre-existing campaign drift with same-day baseline-sweep
 commits, not this replan's doing: the landing adds zero citations, verified
 against both walker patterns, and none of this replan's files appear in the
 drift list).
+
+Master moved again during the session, and the doc above was written against
+both states: `b2e7e65a3`/`562070486` (a20n188) deleted the gate filing,
+re-enabled the job green (463/0) and left the row at 0.08 on purpose;
+`44bc4f99a`/`8fdf5139e` (a20n189) expanded FORMAL.md §6's prose without
+moving the figures; `23bf69e86` (a20n96) declared its own pin in
+`test_suite.py`'s UNREGISTERED dict at line ~4781 — far from this replan's
+end-of-dict entry, so the two merge cleanly; `bugs/OPEN_WORK.md` and
+`tools/dangling_refs_baseline.py` are untouched since this replan's base, so
+both filed SUITE reds and the ratchet drift stand.

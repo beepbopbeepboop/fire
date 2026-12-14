@@ -16,11 +16,14 @@ memcap's 500 ms, which rounds to 0.1 GB), one job at a time under
 tools/memslot.py --gb 8, written to two decimals with a dated provenance
 comment.
 
-This pin is RED by design until that refresh lands: the subject job is
-disabled behind the gate-formal-doc-truth bug until then, and measuring a
-red job measures how far it got, not what it needs. It is not registered in
-any gate bucket; it is declared in test_suite.py's UNREGISTERED estate
-table.
+This pin is RED by design until that refresh lands. The subject job was
+red and disabled at replan time (2026-12-13, master b48c18f3b: 448
+passed / 15 failed); the census repair b2e7e65a3 re-enabled it green the
+same day and deliberately left MEASURED_PEAK_GB at the registration-era
+row — this refresh is the work that row is waiting for. Never measure a
+red job: it measures how far the run got, not what it needs. The pin is
+not registered in any gate bucket; it is declared in test_suite.py's
+UNREGISTERED estate table.
 
 Escape edge: if a fresh manual measurement truly confirms 0.08 GB, the row
 is already correct — record that in the part doc's Status and let the
@@ -59,8 +62,9 @@ def check() -> list[str]:
             '~0.5 s and peaks ~0.2 GB (memcap, 2026-12-13). Refresh it via '
             'the manual path documented above the nine sub-MIN_MEASURED_SECS '
             'rows in tools/suite.py (procrun.tree_rss at 20 ms under '
-            'tools/memslot.py --gb 8), once the gate-formal-doc-truth job '
-            'is green again.')
+            'tools/memslot.py --gb 8), on a tree where the job is green — '
+            'the census repair b2e7e65a3 re-enabled it 2026-12-13; verify '
+            'on your tree before measuring.')
     return failures
 
 

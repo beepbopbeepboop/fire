@@ -5769,9 +5769,10 @@ UNREGISTERED = {
     # The QA_formal_postcheckin lane's peak-row pin (2026-12-13 replan): the
     # `formal-doc-truth` row of MEASURED_PEAK_GB must carry a post-fix
     # measurement, not the 2026-10-07 registration-era (0.08, 'measured').
-    # RED by design until the part that refreshes the row lands (the job is
-    # disabled behind the gate-formal-doc-truth bug until then); it declares
-    # no doc paths, so it survives the part docs' own deletion.
+    # RED by design until the part that refreshes the row lands (the job was
+    # disabled and red at replan time; the 2026-12-13 census repair
+    # b2e7e65a3 re-enabled it green and left the row for this refresh); it
+    # declares no doc paths, so it survives the part docs' own deletion.
     'test_formal_doc_truth_peak_row.py': (
         'A standalone pin for one named table row (the formal-doc-truth '
         'peak), RED by design until its refresh part lands; the subject and '
