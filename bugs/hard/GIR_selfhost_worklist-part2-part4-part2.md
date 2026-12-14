@@ -217,3 +217,81 @@ if isinstance(_el, gimple_ctypes.UnaryOp) \
 6. Full-fix commit deletes this doc (from `bugs/xhard/`); a partial-fix
    commit updates this Status instead. Either way, do not touch the
    binder core below the expansion (part 1) in the same commit.
+
+## Status (2026-12-13, resume lane a20n77 — planning round, build admission blocked)
+
+Branch `work/a20n77-gir-selfhost-worklist-part2-pa`. Doc moved
+`bugs/xhard/` → `bugs/hard/` in `a921f4563`. **No compiler source changed;
+no self-hosted verdict was observed this round** (no binary admitted —
+see queue facts below). Nothing below claims `identical` or `DIFFERENT`
+for any shape.
+
+Established this round (measured, not inferred):
+
+- **Blocker 1 from the PARKED section is FIXED upstream.**
+  `git log -S gcc_extra_flags` shows `648986aea` ("GIR part2-part4-part3:
+  _SELFHOST_SIGS jit_compile_and_execute 7th slot"): the
+  `gimple_codegen.py` `_SELFHOST_SIGS['jit_compile_and_execute']` row now
+  lists 7 slots, matching `fire.py`'s definition. The single-unit
+  `selfhost_probe.py build` "conflicting types" failure should no longer
+  reproduce; a fresh build is the remaining step.
+- **Expansion code is unchanged on current master** and still carries
+  both hypothesised shapes, now at `emit_calls.py:516`
+  (`isinstance(_op, (ListExpr, TupleExpr))`) and `:519`
+  (`_as_str(_el.op) in ('*', '**')`), inside the block at `:511-525`.
+  The `emit_funcs.py:1693` NOTE and the `_call_has_star_spread` rewrite
+  (`emit_calls.py:175-198`) stand as cited in the PARKED section. The
+  hypothesis remains UNVERIFIED — the probe decides.
+- **Named test halves were NOT re-run to a verdict this round.** The
+  2026-12-12 evidence above (reference PASS, compiler PASS, then FAIL
+  only on unset `SELFHOST_OUT`, peak 0.9 GB) is on the older tree and is
+  cited as prior evidence, not re-measured here; both fresh attempts
+  below died in the memslot queue before the test process started.
+
+Queue facts (both tickets mine, both killed by exact pid after `ps`
+identification, both verified removed from the ledger):
+
+- gb8 named-test ticket: enqueued with 22 ahead, memslot line "system
+  used 111.8 GB (cap 120.0): waiting". Waited 25m41s; measured avail
+  stayed ~11 GB (sneak admission needs avail − 8 ≥ 16 GB, and
+  111.8 + 8 ≤ 120 fails the system cap), so it never admitted. Killed
+  pids 84311 (bash wrapper) + 84313 (memslot python); ledger verified
+  free of my label after.
+- gb30 self-host build ticket 2904 (`tools/selfhost_probe.py build
+  <abs-out-dir>` under `memslot --gb 30 --minutes 120`): enqueued with
+  16 ahead, "system used 115.1 GB (cap 120.0): waiting"; after ~6 min
+  still 13 ahead with used 106.3 GB — the queue head (ticket 2506, a
+  30 GB lane) itself remained system-cap-blocked (106.3 + 30 > 120), so
+  strict FIFO gave no path to admission in this slice. Killed pid
+  60707; `.tmp/selfhost-a20n77` was never created.
+
+Exact integrator steps remaining (unchanged in substance from the PARKED
+section; step numbers are that section's):
+
+1. Build at current master when the queue admits: `python3
+   tools/memslot.py --gb 30 --label <lane> --minutes 120 -- python3
+   tools/selfhost_probe.py build <absolute-out-dir>` (blocker 1 fixed
+   per `648986aea`; the link-mode 16 GB alternative in the PARKED
+   section remains valid if single-unit still fails for a new reason).
+2. Measure unpatched: `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part4_part2.py`. Per-shape
+   discriminator if the probe reports `DIFFERENT`: the binary's
+   `--dump-full` `.ci` — binder path fills via `mojo_dict_pop_*`,
+   decline-to-fallback via `mojo_dict_get_*` +
+   `mojo_args_extend_word` (the classification `record_binary_shapes.py`
+   from `648986aea` applies to the part3 shapes; same markers here).
+3. If `DIFFERENT`: apply the drafted expansion-only patch (split the
+   `:516` tuple-`isinstance` into a two-arm chain; rewrite `:519`
+   `in ('*', '**')` as `== '*' or == '**'`), rebuild, reprobe. If still
+   `DIFFERENT`, instrument the two decline returns with a temporary
+   stderr print in a scratch build — do not guess further.
+4. If `identical` unpatched: test-only fix; delete this doc (from
+   `bugs/hard/`) in the fix commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` zero-NEW (citers seen
+   2026-12-13: `bugs/xhard/GIR_selfhost_worklist-part2-part4.md:1`
+   SPLIT line, `bugs/hard/GIR_selfhost_worklist-part4-part2.md:134`).
+5. If `emit_calls.py` is touched: `python3 tools/suite.py stdlib` exit 0
+   in the worktree, the named test's compiler half, and byte-identical
+   `--dump-full` C for the three shapes reference-before vs
+   reference-after (patch is CPython-semantics-preserving; any C diff
+   is a finding).
