@@ -134,8 +134,9 @@ Cold-resume state. Read this section first; everything above it is intact histor
   `work/a20-gir-selfhost-worklist-part2-part1-`, claim
   `a20-gir-selfhost-worklist-part2-part1-` (registered by parent for 24h; NOT released by this worker).
   Base at branch creation: `cf4aa5a36` (master HEAD then). This doc was moved
-  `bugs/xhard/GIR_selfhost_worklist-part2-part1-part2.md` -> `bugs/xhard/GIR_selfhost_worklist-part2-part1-part2.md`
-  by the park commit (see below); no README/index/citations/registry were touched (landing stack regenerates).
+  from `bugs/hard/` to `bugs/xhard/` by the park commit (see below; resumed to
+  `bugs/hard/` by `de50a27ed`); no README/index/citations/registry were touched
+  (landing stack regenerates).
 - **Commits on this branch**:
   1. `11ddd47ed` — "GIR part2-part1-part2: pin current pair shapes (linked 'l','l' append, fused
      keep-none consumer read)". The only code/test change of this round (see next bullet).
