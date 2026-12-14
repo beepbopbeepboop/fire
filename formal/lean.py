@@ -392,6 +392,13 @@ LEAN_HEARTBEATS = 200000
 #: `wide_recv`'s 8192 predates the rule (its record is refused too); it is
 #: left as-is -- re-deriving it is a behavior change for that stem, owned
 #: by its own measurement line, and flagged in the heartbeat doc's Status.
+#: The entry is PINNED, not merely left: `test_wide_recv_ceiling_matches_policy`
+#: asserts it at exactly 8192 while the record is refused (and that it
+#: equals `proof_ceiling_mb` of the refused peak), and
+#: `test_wide_recv_record_is_fresh` pins the fingerprint the re-measurement
+#: must carry. A clean record switches the ceiling test to the generic
+#: policy above, where a derived value other than 8192 fails by design --
+#: the re-derivation must then land deliberately, with this comment.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
     # Derived from the harness record (tools/measure_proof_peaks.py

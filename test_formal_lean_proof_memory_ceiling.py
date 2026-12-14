@@ -426,6 +426,115 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                    L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
             self.assertEqual(L.proof_memory_mb("wide_expr.lean"), ceiling)
 
+    def test_wide_recv_record_is_fresh(self):
+        """Bug FORMAL_x86_endtoend_memory_ceiling.
+
+        `wide_recv` is the third stem of the root memory-ceiling bug and the
+        only one with no freshness pin: its committed record (peak 6349 MB,
+        rc 1, ran_at 2026-11-24) predates the harness's `text_sha256`
+        fingerprint AND its `error` field, so nothing checks its peak
+        against the current emission -- and the emitter has changed many
+        times since (the split-chain infra, the peel/hmem naming, the
+        hcnt{k} fix). Mirrors `test_wide_expr_record_is_fresh`: freshness is
+        the record's `text_sha256` equaling the sha256 of the text
+        regenerated here. RED until the integrator's alone re-measurement
+        (`python3 tools/measure_proof_peaks.py wide_recv`, ~47 minutes wall
+        at 8 GB on the recorded run) is committed; a light worker must not
+        start it. The record must come from the harness, never hand-edited:
+        a fingerprint written by hand would pass this check while measuring
+        nothing.
+        """
+        record = self._record()
+        self.assertIn("wide_recv", record,
+                      "formal/proof_memory_peaks.json has no wide_recv record")
+        self._check_record_fresh("wide_recv", record["wide_recv"])
+
+    def test_wide_recv_freshness_accepts_a_record_of_the_current_text(self):
+        """The check's other direction, mirroring the wide_expr one: a
+        synthetic record carrying the current text's fingerprint passes
+        `_check_record_fresh`. The real record is stale until the
+        re-measurement is committed (test_wide_recv_record_is_fresh says
+        so); this proves the red above is the missing fingerprint, not a
+        broken comparison."""
+        record = self._record()
+        rec = dict(record["wide_recv"])
+        rec["text_sha256"] = self._current_text_sha("wide_recv")
+        self._check_record_fresh("wide_recv", rec)
+
+    def test_wide_recv_ceiling_matches_policy(self):
+        """Bug FORMAL_x86_endtoend_memory_ceiling.
+
+        `wide_recv`'s 8192 entry PREDATES the 2026-12-11 policy (a refused
+        record backs no entry -- the rule that removed
+        `list_literal_index`'s 6656): its only record is refused (rc 1, no
+        `error`, no `text_sha256`), so `_pinning_records` exempts it and
+        until this test NOTHING pinned the entry -- it could drift, or be
+        deleted by a blind application of the refused-record rule, with
+        every test still green. `formal/lean.py`'s comment records the
+        decision to leave it as-is: re-deriving it is a behavior change
+        owned by this stem's own measurement line. This test pins exactly
+        that state, branch-complete:
+
+        - Refused record (today): the grandfathered entry stands at 8192,
+          which happens to equal `proof_ceiling_mb(peak)` for the refused
+          peak -- pinned as a coincidence of the recorded numbers, NOT as
+          a derivation (a refused peak is how far Lean got, not what the
+          proof costs). Both facts are asserted so a change to either the
+          entry or the policy arithmetic is loud.
+        - Clean record (`returncode` 0, after the re-measurement lands):
+          the generic policy takes over -- entry at
+          `proof_ceiling_mb(peak)`, or absence when that exceeds
+          `CEILING_MAX_MB` -- and if the derived value differs from 8192
+          this test fails BY DESIGN: re-derivation is the behavior change
+          the lean.py comment defers, and it must land with its pin
+          reworked, not silently.
+        """
+        record = self._record()
+        self.assertIn(
+            "wide_recv", record,
+            "formal/proof_memory_peaks.json has no wide_recv record; "
+            "measure it with `python3 tools/measure_proof_peaks.py "
+            "wide_recv` (alone, under memslot).")
+        rec = record["wide_recv"]
+        if rec.get("returncode") != 0:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_recv"), 8192,
+                "wide_recv's grandfathered 8192 entry changed: it predates "
+                "the refused-record policy and re-deriving it is a behavior "
+                "change owned by this stem's measurement line (see the "
+                "comment on PROOF_MEMORY_MB in formal/lean.py). Update "
+                "that comment and this pin together, on purpose.")
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_recv"),
+                L.proof_ceiling_mb(rec["peak_rss_mb"]),
+                "wide_recv's entry no longer equals proof_ceiling_mb of "
+                "its recorded peak (%d MB): the grandfathered value was "
+                "exactly the policy derivation from that peak. If the "
+                "record or the policy arithmetic changed, re-derive the "
+                "entry deliberately and rework this pin."
+                % (rec["peak_rss_mb"],))
+            self.assertEqual(L.proof_memory_mb("wide_recv.lean"), 8192)
+            return
+        peak = rec["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        if ceiling is None:
+            self.assertNotIn(
+                "wide_recv", L.PROOF_MEMORY_MB,
+                "wide_recv needs more than %d MB (peak %d MB); it must "
+                "stay out of the table" % (L.CEILING_MAX_MB, peak))
+            self.assertEqual(L.proof_memory_mb("wide_recv.lean"),
+                             L.LEAN_MEMORY_MB)
+        else:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_recv"), ceiling,
+                "PROOF_MEMORY_MB['wide_recv'] is %r, expected %d (peak %d "
+                "MB * %.2f, ceil_to_512, floor %d). The clean record "
+                "means the grandfathered entry must now be re-derived at "
+                "exactly this value."
+                % (L.PROOF_MEMORY_MB.get("wide_recv"), ceiling, peak,
+                   L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+            self.assertEqual(L.proof_memory_mb("wide_recv.lean"), ceiling)
+
     def test_bigbody_record_is_fresh(self):
         """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.
 
