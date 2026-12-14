@@ -3032,8 +3032,7 @@ test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'
      mem='tiny', deps=['preflight'],
      desc='`asyncio.run(main())` at module scope builds, links and prints what '
           'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct)',
-     disabled='bugs/gate-asyncio-run-module-scope.md')
+          'globals struct)')
 
 # The same family, one spelling over: a top-level `var g: List[Int] = ...`
 # used to declare an uninitialized `_toplevel` LOCAL shadow of the module
