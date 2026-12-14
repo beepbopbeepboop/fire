@@ -1066,3 +1066,124 @@ so the three docs stay and nothing is deleted.
    evidence; capture declaration join). None is part of part 7's closure.
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three
    verdicts are `identical`.
+
+## Status (2026-12-14, thirteenth round): a planning round — the closure is blocked on the fleet-blocked self-host build; the deferred name-key lookup sites are fully censused and the reason they cannot be converted without the binary is recorded
+
+Round output: a planning round. No code change landed and no regression test is
+pinned, for a concrete reason: the only reference-level work left is the
+deferred name-key `_as_str` sites, which this doc's second round explicitly
+deferred to the probe ("no measurement pins one, and the probe decides if one
+is needed"), and which cannot be measured without the integrator's binary. The
+closure precondition is unchanged — no `identical` verdict exists for funcs/26,
+funcs/41 or funcs/42 — so the three docs stay and nothing is deleted.
+
+### State established this round
+
+- **The tree is healthy.** `test_dict_read_source_propagation.py` 20/20 and
+  `test_gir_selfhost_worklist_part7_part3.py` all PASS (peak 0.3 GB each under
+  `tools/memslot.py --gb 8`). The 27 commits of rounds 1-12 are intact.
+- **The closure is blocked upstream of this doc.** The probe needs a
+  self-hosted binary built from the merged tree, and the current master's own
+  copy of this doc records the from-tree gb30 build as fleet-broken (124
+  distinct gcc error sites, dominated by the cross-module-helper
+  implicit-declaration / int-conversion family). That is the fleet-blocker's
+  lane, not this doc's. Until that build is green no verdict can be recorded,
+  and this doc's own blocking rule ("if either is still open, stop and report
+  instead of deleting a doc whose work is not finished") keeps the three docs
+  in place.
+
+### Census — the deferred name-key sites (all still on the imported `_as_str`
+### or a raw key; none measured)
+
+The one-view str invariant (rounds 1-2; 254d330b8; c7f6f7b64) requires
+name-keyed dict builds/probes in `emit_calls.py` to go through the same-module
+`_ggc_as_str`: its `-> str` resolves, so the key is stored and probed in the
+str domain (`mojo_dict_contains`). The imported `fire_compiler._as_str`'s
+`-> str` does NOT resolve at these call sites, so its key quick-types as
+int64_t and the probe falls to the runtime-discriminating
+`mojo_dict_contains_kw` twin. The unconverted sites:
+
+- `_pdefs_for` (emit_calls.py:14112-14113): probes `gen._func_param_defaults`
+  by `_as_str(k1)`/`_as_str(k2)` — the EXACT sibling of round 1's
+  measured-fixed `_callee_has_vararg` (same name-key probe shape, only the key
+  conversion differs), and the source of `_dflt_by_name` for all three
+  default-binding callers. The first candidate once a verdict can decide — but
+  see the hazard below: its table is keyed by the MANGLED C symbol, which the
+  current `_as_str`/`mojo_dict_contains_kw` path resolves and a str-view probe
+  keyed by the plain fname might not, so converting it blind could BREAK a
+  working lookup.
+- `_callee_slot_layout` (14772): builds the C-slot-aligned names by
+  `_as_str(_p[0])`; feeds `_names` to the two fillers below.
+- `_fill_named_slots_before_kwargs` (14803-14806 the `_pn_tbl` fallback probe;
+  14813 the `_dflt_by_name` build; 14818 the `_pn` lookup; 14836 the `_taken`
+  probe) — the site the second round named and deferred.
+- `_bind_spread_vararg_call` (14988 build; 14998, 15070 the `slot_names`
+  lookups; reads at 15013-15014, 15034, 15042, 15047-15048, 15074).
+- `_bind_closure_kwargs` (11592, raw `_dpn` build) with `_closure_param_names`.
+- Broader call-binding `_pn = _as_str(...)`, same key-conversion shape but
+  outside the default-binding machinery: `_bind_call_with_dict_splat` (1103),
+  `_lower_out_param_call` (5947), `_direct_call_binding_message` (16444).
+
+### Why these cannot be converted without the binary (the domain hazard)
+
+A parameter name reaching these sites can be a bare `char *`, a registry
+string, or a **boxed int64_t** — the self-hosted backend erases a bare
+list-of-tuples element to a boxed int64_t (`_closure_param_names`'s own
+docstring: "a boxed name would miss every dict lookup"). `_ggc_as_str`'s
+`-> str` treats the word as a `char *`; if the word is actually a box, that
+reads the box's ADDRESS, not the name. Which representation each site carries
+is a runtime fact only the compiled binary exhibits — the reference
+(CPython-identity `_as_str`/`_ggc_as_str` over real `str`) is blind to it.
+Round 1's fix transferred to `_callee_has_vararg` because a callee's name is a
+direct AST attribute; whether the same transfer holds for these PARAMETER-name
+sites, where the box erasure applies, is exactly the unmeasured part.
+Converting on a guess risks reading a box address as a name — a NEW divergence,
+not a fix — and no reference test can catch it, because the reference is blind
+to the domain. That is why round 2 deferred these to the probe, and why this
+round does not convert them either.
+
+One hypothesis to carry into the probe: if `_fill_named_slots_before_kwargs`'s
+`_names[_i]` is boxed while `kwarg_dict`'s keys are real names (built by
+`_lower_named_call`'s `_ggc_as_str`, line 17048), then `_pn in kwarg_dict`
+(14819) misses TODAY and the named-slot fill silently falls back to defaults —
+a divergence independent of the `_dflt_by_name` build. funcs/41's shape (fixed
+params with an omitted argument) is where to look.
+
+### The chain's own corpus may not exercise these sites
+
+funcs/26's `describe(**kwargs)` callee is kwargs-only — there is no named slot
+before `**kwargs` for `_fill_named_slots_before_kwargs` to bind — and funcs/26's
+measured divergence was the `_has_vararg` flag (fixed round 1) plus the escape
+re-read (fixed round 11); funcs/41's was the padding loop (fixed round 2). So
+the deferred sites may not be needed for the closure at all. The probe decides;
+this census is the starting point if a verdict still DIFFERs.
+
+### The closure path (unchanged; the integrator's)
+
+1. The fleet blocker first (master's doc: the 124-site implicit-declaration
+   build failure) — that lane, not this doc's.
+2. Once a from-tree gb30 build is green: build once (no nested memcap), then
+   require `identical` from
+   `SELFHOST_OUT=<dir> python3 tools/memcap.py --limit-gb 8 -- python3 test_gir_selfhost_worklist_part7.py`
+   (funcs/26 AND funcs/41) and
+   `SELFHOST_OUT=<dir> python3 tools/memcap.py --limit-gb 8 -- python3 test_gir_selfhost_worklist_part7_part2.py`
+   (funcs/42).
+3. If all three read `identical`, close in ONE commit: `git rm` the three docs,
+   remove `bugs/hard/README.md`'s two rows, rewrite every remaining citation
+   (`grep -rn "GIR_selfhost_worklist-part7" --include=*.py --include=*.md .`)
+   to name the bug (keyword-name erasure on the self-hosted compiled path) or
+   delete it, run `python3 tools/dangling_doc_refs.py --ratchet`, keep the four
+   test files and the two corpus programs, and name the three verdicts in the
+   commit message.
+4. If a verdict still DIFFERs, the census above is the next measurement (start
+   at `_pdefs_for` and the kwarg_dict hypothesis), and/or the value-side read.
+
+### Still open
+
+1. The compiled-path proof — the probe (integrator, after the fleet blocker).
+2. The deferred name-key sites — the probe decides; the census and hazard
+   analysis above are the starting point. Do not convert them on a guess.
+3. The filed docs (rounds 10-12: global dict-read truthiness, dict-read-None-arg
+   identity, global bool evidence, capture declaration join) — none is part of
+   part 7's closure.
+4. The one-commit closure once all three verdicts are `identical`.
