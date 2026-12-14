@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """test_formal_elf_runtime_run.py -- execution half of the ELF runtime.
 
-FORMAL ELF part 1 of the replan (bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md).
+Part 1 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md
+created this harness and its literal case. Part 2 adds a case in which the value
+the image exits with is COMPUTED, not a literal: the runtime helper's result
+flows through an ordinary (non-`mojo_*`) formal function and through arithmetic
+before it reaches the return register. Both cases are entries in ONE table
+(`CASES`); the checks below loop over it, so a third case is one more row.
+
 `test_formal_elf_runtime_bind.py` proves that a word-shaped `mojo_*` helper ELF
 image is BUILT and BOUND: its `DT_NEEDED` names the runtime library. This file
-consumes that image and EXECUTES it, and pins three things:
+consumes such an image and EXECUTES it, and pins these things per case:
 
 1. `DT_NEEDED`, read back from the produced file with
    `formal/elf.py::dt_needed_names`, names the runtime library.
@@ -16,8 +22,7 @@ consumes that image and EXECUTES it, and pins three things:
    fake ELF library, so it is checked on every host and not only on Linux).
 3. Running the image does not fail in the loader: stderr carries no
    shared-library load error, and the exit status is not the loader's 127.
-4. The image's exit code equals the value of `def main(): return
-   mojo_strlen("hello")`.
+4. The image's exit code equals the value the case's Python twin PRINTS.
 
 `PT_INTERP` (the loader path read back with `elf.elf_interp_name`) and the
 startup stub's exit (an `exit` extern call below `func_offset`) are the two
@@ -27,13 +32,17 @@ ld.so JUMPS to the entry (no return address), so the stub must leave via
 `exit(main's value)` rather than `ret`. Both are pinned host-independently in
 `test_elf_image_carries_runpath_for_linked_library`.
 
-The expected value is the length of the literal `"hello"` computed by Python,
-NOT by `python3 fire.py run`. Measured on this tree, `fire.py run` cannot serve
-as the oracle for this program: it rejects `mojo_strlen` with "use of unknown
+The expected value is PRINTED by the case's Python twin and read by the test,
+never hardcoded. The twin has the same shape as the Mojo program with Python's
+`len` in place of the runtime's `mojo_strlen`, so `mojo_strlen` and the
+arithmetic are checked against an independent implementation: the literal case
+prints `len("hello")`, and the computed case prints `scale("hello")` where
+`scale(s) = len(s) * 2 + 1`. `python3 fire.py run` cannot serve as the oracle:
+measured on this tree it rejects `mojo_strlen` with "use of unknown
 declaration" (exit 1), and it exits 0 for `def main(): return 5`, so its exit
-code never carries `main`'s return value. Python's `len` is the same
-definition the runtime's `mojo_strlen` implements (a byte count of a
-NUL-terminated string), so it is an independent oracle for the value.
+code never carries `main`'s return value. Python's `len` is the same definition
+the runtime's `mojo_strlen` implements (a byte count of a NUL-terminated
+string), so it is an independent oracle for the value.
 
 Why the EXECUTION half is Linux-only: the ELF runtime is built with the host
 toolchain, and `formal/build.py::default_format` gives a Mach-O host no ELF
@@ -55,7 +64,7 @@ import traceback
 import formal.build as B
 from formal import elf
 from target_arch import normalize_arch
-from test_formal_elf_runtime_bind import PROGRAM
+from test_formal_elf_runtime_bind import PROGRAM as LITERAL_PROGRAM
 
 RUNTIME_LIB = 'libmojostdlib'
 # The loader's exit status when it cannot map a DT_NEEDED library.
@@ -63,6 +72,35 @@ LOADER_FAILURE_STATUS = 127
 LOADER_ERRORS = ('error while loading shared libraries',
                  'cannot open shared object file')
 RUN_TIMEOUT_S = 60
+
+# Part 2's case: the helper's result flows through an ordinary formal function
+# and through `* 2 + 1` before it reaches the return register, so a defect in
+# argument passing, return-value handling or the runtime call ABI cannot hide
+# behind a value that happens to be right.
+SCALE_PROGRAM = (
+    "def scale(s):\n"
+    "    return mojo_strlen(s) * 2 + 1\n"
+    "\n"
+    "def main():\n"
+    "    return scale(\"hello\")\n"
+)
+# The same shape in Python: `len` stands in for `mojo_strlen`, and `print`
+# makes the value OBSERVED (the interpreter's exit code does not carry it).
+SCALE_ORACLE = (
+    "def scale(s):\n"
+    "    return len(s) * 2 + 1\n"
+    "\n"
+    "def main():\n"
+    "    print(scale(\"hello\"))\n"
+)
+LITERAL_ORACLE = "print(len(\"hello\"))\n"
+
+# (name, program, Python twin whose stdout is the expected exit value). One
+# table, one loop: the computed-value case is a row, not a copied test body.
+CASES = [
+    ("literal", LITERAL_PROGRAM, LITERAL_ORACLE),
+    ("computed", SCALE_PROGRAM, SCALE_ORACLE),
+]
 
 RESULTS = []
 
@@ -74,13 +112,27 @@ def check(ok, what, detail=''):
     return bool(ok)
 
 
-def expected_exit():
-    """The value `PROGRAM`'s `main` returns: the byte length of "hello".
+def expected_exit(work, name, oracle_src):
+    """The value `name`'s image must exit with: what its Python twin prints.
 
-    An independent oracle for `mojo_strlen("hello")`; see the module docstring
-    for why `fire.py run` is not used here.
+    Runs the twin with THIS interpreter on the same host the image would run
+    on, so the expected value is computed, never written down. Returns None
+    (after recording a failed check) when the twin does not print one integer.
     """
-    return len("hello".encode('utf-8'))
+    path = os.path.join(work, f'oracle_{name}.py')
+    with open(path, 'w') as f:
+        f.write(oracle_src)
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
+    if p.returncode != 0:
+        check(False, f'{name}: the case oracle runs', p.stderr.strip())
+        return None
+    try:
+        return int(p.stdout.strip())
+    except ValueError:
+        check(False, f'{name}: the case oracle prints one integer',
+              repr(p.stdout))
+        return None
 
 
 def needed_names(path):
@@ -101,6 +153,14 @@ def interp_name(path):
         return elf.elf_interp_name(f.read(), path)
 
 
+def write_case(work, name, program):
+    """Write `program` for case `name`; return its source and output paths."""
+    src = os.path.join(work, f'elfrun_{name}.mojo')
+    with open(src, 'w') as f:
+        f.write(program)
+    return src, os.path.join(work, f'elfrun_{name}.x86_64.elf')
+
+
 def test_elf_image_carries_runpath_for_linked_library(work):
     """Host-independent: an x86_64 ELF image carries DT_RUNPATH for its libs.
 
@@ -115,7 +175,7 @@ def test_elf_image_carries_runpath_for_linked_library(work):
     carried no directory for it; the Mach-O twin has written the equivalent
     `LC_RPATH` (`macho_linker.rpath_entries`) all along. On a Linux host the
     real runtime is on the line too, so the assertions are membership, not
-    equality.
+    equality. Every case in `CASES` is built and read back.
     """
     libdir = os.path.join(work, 'cas', 'rtdylib')
     os.makedirs(libdir)
@@ -134,122 +194,134 @@ def test_elf_image_carries_runpath_for_linked_library(work):
         "symbol": "mojo_strlen", "arity": None, "signature": "", "kind": 0,
     }])
 
-    src = os.path.join(work, 'elfrunpath.mojo')
-    with open(src, 'w') as f:
-        f.write(PROGRAM)
-    out = os.path.join(work, 'elfrunpath.x86_64.elf')
-    try:
-        r = B.compile_formal(src, output=out, arch='x86_64', fmt='elf',
-                             prove=False, check=False, link_dylibs=[fake])
-    except B.FormalBuildError as e:
-        check(False, 'compile_formal(arch="x86_64", fmt="elf") with a linked '
-              'ELF library does not raise FormalBuildError', str(e))
-        return
-    check(True, 'compile_formal(arch="x86_64", fmt="elf") with a linked ELF '
-          'library returns an image')
+    for name, program, _oracle in CASES:
+        src, out = write_case(work, name, program)
+        try:
+            r = B.compile_formal(src, output=out, arch='x86_64', fmt='elf',
+                                 prove=False, check=False, link_dylibs=[fake])
+        except B.FormalBuildError as e:
+            check(False, f'{name}: compile_formal(arch="x86_64", fmt="elf") '
+                  'with a linked ELF library does not raise FormalBuildError',
+                  str(e))
+            continue
+        check(True, f'{name}: compile_formal(arch="x86_64", fmt="elf") with a '
+              'linked ELF library returns an image')
 
-    names = needed_names(r["path"])
-    check(fake_name in names,
-          'DT_NEEDED in the produced ELF names the linked library',
-          repr(names))
+        names = needed_names(r["path"])
+        check(fake_name in names,
+              f'{name}: DT_NEEDED in the produced ELF names the linked library',
+              repr(names))
 
-    runpaths = runpath_names(r["path"])
-    check(os.path.abspath(libdir) in [os.path.abspath(p) for p in runpaths],
-          "DT_RUNPATH carries the linked library's own directory, so the "
-          "loader can find what DT_NEEDED names",
-          f'runpaths {runpaths!r}, library dir {libdir!r}')
+        runpaths = runpath_names(r["path"])
+        check(os.path.abspath(libdir) in [os.path.abspath(p) for p in runpaths],
+              f"{name}: DT_RUNPATH carries the linked library's own directory, "
+              "so the loader can find what DT_NEEDED names",
+              f'runpaths {runpaths!r}, library dir {libdir!r}')
 
-    # The loader must be INVOKED for any of that to matter: a dynamic ET_EXEC
-    # with no PT_INTERP is static to the kernel, which jumps straight to the
-    # startup stub with the GOT still zero. And the stub ld.so jumps to (it
-    # does not CALL it, so there is no return address to return to) must leave
-    # via exit(main's value), not `ret` — a `ret` there pops argc as the
-    # return address. Both are properties of the produced artifact/code, so
-    # both are pinned here on any host: PT_INTERP read back from the file,
-    # and an `exit` extern call site in the stub (below `func_offset`, where
-    # the stub's `getrlimit` call already lives and where
-    # `x86_64_proof_gen._program_externs` does not count it as a program call).
-    interp = interp_name(r["path"])
-    check(interp == elf.DEFAULT_INTERP,
-          'PT_INTERP names the dynamic loader, so executing the image runs '
-          'ld.so (DT_NEEDED, DT_RUNPATH and the GOT relocations are its '
-          'instructions, and without an interpreter the kernel ignores them)',
-          repr(interp))
+        # The loader must be INVOKED for any of that to matter: a dynamic
+        # ET_EXEC with no PT_INTERP is static to the kernel, which jumps
+        # straight to the startup stub with the GOT still zero. And the stub
+        # ld.so jumps to (it does not CALL it, so there is no return address to
+        # return to) must leave via exit(main's value), not `ret` — a `ret`
+        # there pops argc as the return address. Both are properties of the
+        # produced artifact/code, so both are pinned here on any host:
+        # PT_INTERP read back from the file, and an `exit` extern call site in
+        # the stub (below `func_offset`, where the stub's `getrlimit` call
+        # already lives and where `x86_64_proof_gen._program_externs` does not
+        # count it as a program call).
+        interp = interp_name(r["path"])
+        check(interp == elf.DEFAULT_INTERP,
+              f'{name}: PT_INTERP names the dynamic loader, so executing the '
+              'image runs ld.so (DT_NEEDED, DT_RUNPATH and the GOT '
+              'relocations are its instructions, and without an interpreter '
+              'the kernel ignores them)',
+              repr(interp))
 
-    info = r.get("info") or {}
-    func_offset = info.get("func_offset")
-    stub_exits = [e for e in (info.get("extern_calls") or [])
-                  if e.get("sym") == "exit" and func_offset is not None
-                  and e.get("addr") is not None and e["addr"] < func_offset]
-    check(bool(stub_exits),
-          "the ELF startup stub exits via exit(main's return value) rather "
-          "than ret, because ld.so jumps to the entry with argc on the stack "
-          "and no return address",
-          f'extern_calls {info.get("extern_calls")!r}, '
-          f'func_offset {func_offset!r}')
+        info = r.get("info") or {}
+        func_offset = info.get("func_offset")
+        stub_exits = [e for e in (info.get("extern_calls") or [])
+                      if e.get("sym") == "exit" and func_offset is not None
+                      and e.get("addr") is not None and e["addr"] < func_offset]
+        check(bool(stub_exits),
+              f"{name}: the ELF startup stub exits via exit(main's return "
+              "value) rather than ret, because ld.so jumps to the entry with "
+              "argc on the stack and no return address",
+              f'extern_calls {info.get("extern_calls")!r}, '
+              f'func_offset {func_offset!r}')
 
 
 def test_elf_word_call_runs_and_exits_with_value(work):
-    src = os.path.join(work, 'elfrun.mojo')
-    with open(src, 'w') as f:
-        f.write(PROGRAM)
+    """Execute every case's image and compare its status with its oracle.
+
+    Linux-only by construction: the runtime library is built with the host
+    toolchain into the host's container, and an ELF ask on a Mach-O host is
+    refused by design (`formal/build.py::_runtime_library_for`). On such a
+    host this prints SKIP and adds no checks, which does NOT count as the part
+    being done.
+    """
     host_arch = normalize_arch()
-    out = os.path.join(work, f'elfrun.{host_arch}.elf')
     host_fmt = B.default_format(host_arch)
     if host_fmt != 'elf':
         print(f"SKIP  host container is {host_fmt!r}, not ELF: the ELF runtime "
               "is built only on a Linux host, so this is NOT the part being "
               "done -- run it on a Linux runner", flush=True)
         return
-    try:
-        r = B.compile_formal(src, output=out, arch=host_arch, fmt='elf',
-                             prove=False, check=False)
-    except B.FormalBuildError as e:
-        check(False, 'compile_formal(fmt="elf") on a Linux host does not raise '
-              'FormalBuildError', str(e))
-        return
-    check(True, 'compile_formal(fmt="elf") on a Linux host returns an image')
-
-    names = needed_names(r["path"])
-    check(any(RUNTIME_LIB in n for n in names),
-          'DT_NEEDED in the produced ELF names the runtime library',
-          repr(names))
-
-    # The other half of the load instruction: a soname the loader is given no
-    # directory for is found only in system paths, and the runtime is in the
-    # CAS. Read back, each non-libc DT_NEEDED must sit in a DT_RUNPATH dir.
-    runpaths = runpath_names(r["path"])
-    for n in names:
-        if n == elf.DEFAULT_LIBC:
+    for name, program, oracle in CASES:
+        src, out = write_case(work, name, program)
+        try:
+            r = B.compile_formal(src, output=out, arch=host_arch, fmt='elf',
+                                 prove=False, check=False)
+        except B.FormalBuildError as e:
+            check(False, f'{name}: compile_formal(fmt="elf") on a Linux host '
+                  'does not raise FormalBuildError', str(e))
             continue
-        check(any(os.path.exists(os.path.join(rp, n)) for rp in runpaths),
-              f'DT_RUNPATH lets the loader find {n} (a runpath directory '
-              'holds the file)',
-              f'runpaths {runpaths!r}')
+        check(True, f'{name}: compile_formal(fmt="elf") on a Linux host '
+              'returns an image')
 
-    try:
-        p = subprocess.run([r["path"]], capture_output=True, timeout=RUN_TIMEOUT_S)
-    except subprocess.TimeoutExpired as e:
-        check(False, 'the image runs to completion within the timeout',
-              f'timed out after {RUN_TIMEOUT_S}s: {e}')
-        return
-    except OSError as e:
-        check(False, 'the image can be executed', str(e))
-        return
-    stderr = p.stderr.decode('utf-8', 'replace')
-    rc = p.returncode
+        names = needed_names(r["path"])
+        check(any(RUNTIME_LIB in n for n in names),
+              f'{name}: DT_NEEDED in the produced ELF names the runtime library',
+              repr(names))
 
-    check(not any(s in stderr for s in LOADER_ERRORS),
-          'the loader does not fail on a shared library (no load error on stderr)',
-          repr(stderr))
-    check(rc != LOADER_FAILURE_STATUS,
-          'the exit status is not the loader failure status',
-          f'exit {rc!r}')
+        # The other half of the load instruction: a soname the loader is given
+        # no directory for is found only in system paths, and the runtime is in
+        # the CAS. Read back, each non-libc DT_NEEDED must sit in a DT_RUNPATH
+        # dir.
+        runpaths = runpath_names(r["path"])
+        for n in names:
+            if n == elf.DEFAULT_LIBC:
+                continue
+            check(any(os.path.exists(os.path.join(rp, n)) for rp in runpaths),
+                  f'{name}: DT_RUNPATH lets the loader find {n} (a runpath '
+                  'directory holds the file)',
+                  f'runpaths {runpaths!r}')
 
-    want = expected_exit()
-    check(rc == want,
-          f'the image exits with the value of mojo_strlen("hello") ({want})',
-          f'exit {rc!r}, stderr {stderr!r}')
+        try:
+            p = subprocess.run([r["path"]], capture_output=True,
+                               timeout=RUN_TIMEOUT_S)
+        except subprocess.TimeoutExpired as e:
+            check(False, f'{name}: the image runs to completion within the '
+                  'timeout', f'timed out after {RUN_TIMEOUT_S}s: {e}')
+            continue
+        except OSError as e:
+            check(False, f'{name}: the image can be executed', str(e))
+            continue
+        stderr = p.stderr.decode('utf-8', 'replace')
+        rc = p.returncode
+
+        check(not any(s in stderr for s in LOADER_ERRORS),
+              f'{name}: the loader does not fail on a shared library (no load '
+              'error on stderr)', repr(stderr))
+        check(rc != LOADER_FAILURE_STATUS,
+              f'{name}: the exit status is not the loader failure status',
+              f'exit {rc!r}')
+
+        want = expected_exit(work, name, oracle)
+        if want is None:
+            continue
+        check(rc == (want & 0xFF),
+              f'{name}: the image exits with the value the Python twin printed '
+              f'({want})', f'exit {rc!r}, stderr {stderr!r}')
 
 
 def main():
