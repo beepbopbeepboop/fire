@@ -28400,12 +28400,23 @@ void mojo_class_setattr(int64_t tag, char *name, int64_t word)
 static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 {
     MojoClassRec *c = _class_find(tag);
-    if (!c || depth > 32) return 0;
-    if (mojo_dict_contains(c->attrs, (char *)name)) { *out = mojo_dict_get_int(c->attrs, (char *)name); return 1; }
+    if (depth > 32) return 0;
+    if (c && mojo_dict_contains(c->attrs, (char *)name)) { *out = mojo_dict_get_int(c->attrs, (char *)name); return 1; }
+    /* Readers BEFORE the missing-record bail: a module's aggregator
+     * (`_sub_I_65535_0`) calls its toplevel constructor BEFORE its
+     * register-classes / register-classattr-reader constructors
+     * (measured on _colorize.o: toplevel_ctor, then register_classes,
+     * then register_classattr_reader), so a dynamic class-attribute
+     * read at module top level -- Lib/_colorize.py iterating
+     * `ANSIColors.__dict__.items()` -- found no class record yet and
+     * raised AttributeError even though the module's own reader,
+     * once registered, answers it. The readers are keyed by tag and
+     * need no record; only the bases walk below does. */
     for (int i = 0; i < _n_classattr_readers; i++)
         if (_classattr_readers[i](tag, (char *)name, out)) {
             return 1;
         }
+    if (!c) return 0;
     for (int i = 0; i < c->nbases; i++) {
         if (_class_lookup(c->bases[i], name, out, depth + 1)) {
             return 1;
