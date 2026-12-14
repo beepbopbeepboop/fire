@@ -104,3 +104,50 @@ Exact closing sequence, once all verdicts are `identical` and named in that comm
    `tools/suite.py` as today, plus funcs/26/41/42/43 and their `tools/pydiff_ok.txt` lines.
 5. Prove it: `python3 tools/dangling_doc_refs.py --ratchet` exits 0; the structural pins and the
    four-program pydiff above still pass.
+
+## Status 2026-12-13 (a20n183 lane, respawn #2 — reference green, one gb30 build attempt red in the known fleet family, nothing deleted)
+
+Branch `work/a20n183-gir-selfhost-worklist-part7-pa`, base `416ccecbb`. This part's Done-when
+still binds: no probe has recorded `identical`, so the six-doc deletion above does NOT run.
+
+Measured fresh on this tree today (all under `tools/memslot.py`, no nested memcap):
+
+- Reference pydiff vs CPython, funcs/26, 41, 42, 43 under an 8 GB memslot: `4 programs: OK 4`,
+  peak 0.6 GB, exit 0.
+- Structural pins with `SELFHOST_OUT` unset: `test_gir_selfhost_worklist_part7_part1.py` PASS
+  (exit 0); `test_gir_selfhost_worklist_part7_part2_part1.py` PASS; 
+  `test_gir_selfhost_worklist_part7_stmt_dstar.py` PASS. The three probe-bearing pins
+  (`part7`, `part7_part2`, `part7_part1_part2`) pass their structural halves and FAIL only on
+  `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by design) — not evidence about the binary.
+- Current loci: `emit_stmts.py:7840/7846` (kwarg keys), `:7955` (defaults-dict build),
+  `:7986` (padding LOOKUP name), `:7997` (defaults lookup), all `ggc._ggc_as_str`;
+  `emit_infra.py:13846` (`kw_name` in `_gen_print`, before the `'file'` comparison at `:13847`).
+- `python3 tools/dangling_doc_refs.py --ratchet` at base `416ccecbb`: exit 1, 41 files over
+  baseline — pre-existing fleet drift since the a20n38 measurement above (which read exit 0),
+  with zero lines naming this part7 chain. This round adds zero new citations; the closing
+  commit must still re-prove the ratchet against its own base.
+
+One build attempt (the only one this round; reference was green first):
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <out_dir>` —
+`build failed`, child exit 1, peak 18.0 GB, no `mojo_selfhost` produced, so none of the three
+probes (funcs/26+41, 42, 43) could run and none is `identical`. First gcc diagnostics verbatim
+(log order; line numbers are generated-file / source-file as reported):
+
+    link_inline_module.cpp:374:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope
+    fire_compiler.py:10841:31: error: expected expression before '(' token
+    fire_compiler.py:10843:31: error: expected expression before '(' token
+    fire_compiler.py:10967:31: error: expected expression before '(' token
+    fire_compiler.py:11104:32: error: expected expression before '(' token
+    fire_compiler.py:11241:1: error: invalid argument to gimple call
+
+followed by the same families as `bugs/CODEGEN_selfhost_build_gcc_failures.md` (27 distinct
+`(file, line, message)` sites in this build: the `return self.<method>(...)` '(' / gimple-call
+sites in `fire_compiler.py`/`myinterpreter.py`, `gimple_codegen.py:5696-5697`, and the missing
+`_clscell_*` members in `myinterpreter.py`). This is the tracked fleet-wide blocker owned by
+the a20n196 lane; do not re-bisect it here and never substitute a sibling/CAS binary.
+
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its fix, build once
+under a gb30 memslot (no nested memcap), then require `identical` from
+`test_gir_selfhost_worklist_part7.py` (26+41), `test_gir_selfhost_worklist_part7_part2.py`
+(42) and `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute the exact
+closing sequence steps 1–5 above, with that commit message naming all three verdicts.
