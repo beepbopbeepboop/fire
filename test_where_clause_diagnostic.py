@@ -6,7 +6,6 @@ the pretty-printed expression, the `function declared here` note), instead of
 being silently accepted. Expected text captured from `tools/mojo build`
 (DIAGNOSTICS_formatting_modular part 1, group A)."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402

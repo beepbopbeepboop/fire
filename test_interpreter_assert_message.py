@@ -10,7 +10,6 @@ Runs real programs through `python3 fire.py run` in a temp dir and checks the
 exit code and stderr. Run with: python3 test_interpreter_assert_message.py
 """
 import os
-import subprocess
 import sys
 import tempfile
 

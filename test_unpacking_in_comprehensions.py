@@ -6,7 +6,6 @@ Covers:
   `{**d for d in ds}` evaluate by spreading each element/mapping.
 """
 import os
-import subprocess
 import sys
 import tempfile
 

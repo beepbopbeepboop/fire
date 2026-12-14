@@ -7,7 +7,6 @@ by `Imported from <file>:<line>:`. Expected text captured from `tools/mojo build
 The package is the trait part of modular's test/mojo-integration/inputs/
 diags_package."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402

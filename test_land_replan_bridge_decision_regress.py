@@ -67,7 +67,6 @@ merged tree. The stems are assembled below so this file does not itself
 become a citation of the deleted doc."""
 import hashlib
 import os
-import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 from exec_budget import run_captured  # noqa: E402

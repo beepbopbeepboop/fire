@@ -11,7 +11,6 @@ expected text captured from `tools/mojo build` on the same source
   requirements) that finds any; a trait's own default `comptime` member is not
   a requirement."""
 import os
-import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402
