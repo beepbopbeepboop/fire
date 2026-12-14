@@ -847,6 +847,15 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
         if os.path.exists(path):
+            # A dylib-member module's HOST Lib source is on the candidate list so
+            # symbol-home resolution can READ it (`_dylib_member_host_roots`), but it
+            # must never be COMPILED here: the dylib already defines its symbols, and
+            # inlining it drags in the whole CPython Lib graph (`types`, `re`,
+            # `email.*`, `pydoc`, ...), each refusing with `# ERROR: compiling imported
+            # module` and re-compiled at every import site. A `fire.py build fire.py`
+            # that ran ~25 min before the host roots were added then ran past 90 min.
+            if _is_cpython_dylib_member_path(_as_str(module_name), _as_str(path)):
+                continue
             if isinstance(path, str) and path.endswith('.mojoc'):
                 # A precompiled signature artifact: read the signatures, no
                 # statements to inline (there is no code in the artifact).
