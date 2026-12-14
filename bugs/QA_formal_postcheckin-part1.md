@@ -90,9 +90,11 @@ it needs.
 4. Prove the row moved: `python3 test_formal_doc_truth_peak_row.py` exits 0
    (the pin, committed RED at this replan — see Done when).
 5. Sanity: `python3 test_suite.py`'s class-covers-peak ratchet passes. NOTE:
-   the estate check inside it is red on master for 12 other lanes' files
-   (measured 2026-12-13, filed as
-   `bugs/SUITE_estate_undeclared_test_files.md`; the formal-doc-index row of
+   the estate check inside it was red on master for 12 other lanes' files
+   (measured 2026-12-13; fixed the same day by lane a20n197 — eight
+   registered in `check`, four declared with measured reasons in
+   `test_suite.py`'s `UNREGISTERED`, the estate row then reading
+   0 undeclared; the formal-doc-index row of
    the same job is red too, `bugs/SUITE_formal_doc_index_stale.md`) — your
    landing must not add to either red, and fixing those 12+1 is not this
    part's work.

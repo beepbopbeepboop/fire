@@ -5781,6 +5781,56 @@ UNREGISTERED = {
         'Run directly (`python3 test_formal_doc_truth_peak_row.py`), '
         'sub-second, imports tools/suite.py only. Unregistered so far: a '
         'green one wants a bucket.'),
+
+    # Declared 2026-12-13 by the estate lane (a20n197) that closed the
+    # 12-undeclared estate bug: the four files it named that do
+    # not belong in a bucket, each measured bare alone under
+    # `tools/memslot.py --gb 8` on that date. (The other eight it named
+    # were cheap and green -- 0.7-16.4 s, 0.0-0.2 GB -- and are registered
+    # in `check` in tools/suite.py instead.)
+    #
+    # The contextlib async pin: calling an inherited closure-returning
+    # factory inside a compiled coroutine. Measured 79 passed / 6 failed
+    # (64 s, 0.2 GB): the three imported awaiting-callable shapes --
+    # managed+Dec, Dec-as-manager reuse, and athrow suppressed by the
+    # generator -- each fail runs-cleanly and stdout with "awaiting a
+    # callable value whose result is not a plain int is not supported".
+    # Red until those imported shapes land, so it cannot be registered
+    # clean; an expect= marker for them belongs to that subject lane.
+    'test_codegen_async_inherited_closure_factory_call.py': (
+        'A standalone contextlib pin (an inherited closure-returning '
+        'factory called inside a compiled coroutine, including the '
+        'imported host-shim forms): measured 2026-12-13 at 79 passed / '
+        '6 failed, 64 s, 0.2 GB -- the three imported awaiting-callable '
+        'shapes are red until they land, so it is not a registered job. '
+        'Run directly (`python3 '
+        'test_codegen_async_inherited_closure_factory_call.py`).'),
+    # The two **dict-spread binder pins: each of their programs runs
+    # through CPython, `fire.py run` and `fire.py --jit`, so one file is a
+    # minutes-long three-engine sweep (measured 129 s / 101 s, 0.4 GB,
+    # 24/24 outputs each) -- the same shape as their already-declared
+    # dict-spread siblings above, and not a `check` job at that cost.
+    'test_dict_spread_tagged_default.py': (
+        'A standalone **dict-spread pin: a tagged (bool/None) default or '
+        'spread value keeps its kind through the binder. Measured '
+        '2026-12-13: 24/24 engine outputs (CPython, fire run, fire --jit), '
+        '129 s, 0.4 GB peak -- a minutes-long three-engine sweep like its '
+        'dict-spread siblings, so run directly rather than gated '
+        '(`python3 test_dict_spread_tagged_default.py`).'),
+    'test_dict_spread_zero_param_callee.py': (
+        'A standalone **dict-spread pin: a spread into a zero-parameter '
+        'callee compiles and binds (and a non-empty mapping raises '
+        'CPython TypeError at run time). Measured 2026-12-13: 24/24 '
+        'engine outputs (CPython, fire run, fire --jit), 101 s, 0.4 GB '
+        'peak -- a minutes-long three-engine sweep like its dict-spread '
+        'siblings, so run directly rather than gated '
+        '(`python3 test_dict_spread_zero_param_callee.py`).'),
+    # The binder-core-by-name part of the GIR self-host worklist: its
+    # self-hosted half fails (does not skip) when SELFHOST_OUT is unset,
+    # so a registered job would be red on every machine without the
+    # built binary. Same disposition as its part2_part4 siblings above.
+    'test_gir_selfhost_worklist_part2_part4_part1.py':
+        _GIR_WORKLIST_PART_REASON,
 }
 
 

@@ -987,6 +987,15 @@ MEASURED_PEAK_GB = {
     'linked-list-bracketed-iter':             (0.7, 'measured'),
     # Direct memslot gb8 run of the pin alone, 2026-12-13 (a20n97): 0.2 GB.
     'linked-list-copycounter-element':        (0.2, 'measured'),
+    # The four estate registrations (a20n197, 2026-12-13) whose suite-run
+    # peaks the log trusted (passed, >= 2 s): the 8-job suite run of the
+    # registrations alone, memcap peak 0.2 GB each. The other four
+    # registrations measured 0.0-0.1 GB bare but ran under the log's 2 s
+    # trust line, so they stay unmeasured rather than guessed.
+    'bytes-subscript-concat-frees':           (0.2, 'measured'),
+    'scalar-conv-frees-fresh-operand':        (0.2, 'measured'),
+    'returns-fresh-bytes-credit':             (0.2, 'measured'),
+    'gir-part8-vararg-slot-empty-pack':       (0.2, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -6501,6 +6510,68 @@ test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
      desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
           'not a wall clock (`exec_budget.run_captured`/`run_program`)')
 BUCKETS['check'].append('exec-budget-check')
+
+# The eight cheap green pins the estate check named as run by nothing
+# (the 12-undeclared estate bug, fixed here 2026-12-13, lane a20n197).
+# Each was measured bare alone under `tools/memslot.py --gb 8` on this tree
+# before registration (memcap peak over the whole process tree):
+#   ab-native-registration               0.7 s, 0.0 GB
+#   async-gen-runtime-include            1.8 s, 0.1 GB
+#   bytes-subscript-concat-frees         2.9 s, 0.2 GB
+#   scalar-conv-frees-fresh-operand      3.4 s, 0.2 GB
+#   returns-fresh-bytes-credit           6.7 s, 0.2 GB
+#   fw-walker-scalar-entries             1.8 s, 0.1 GB
+#   gir-part8-vararg-slot-empty-pack    16.4 s, 0.2 GB
+#   gir-part4-part3-part3-bool-valued    0.7 s, 0.0 GB
+# so every one is `tiny` (4 GB, the smallest class: 1.5x each measured peak
+# is far inside it) and in `check`, the everyday loop. None is cached: each
+# runs in seconds, so a recorded PASS buys nothing and would replay over
+# exactly the compiler/registry inputs the pin exists to catch a change in.
+# The other four files the estate check named are declared in
+# test_suite.py's UNREGISTERED instead, each for a measured reason (red,
+# minutes-long, or needing a built SELFHOST_OUT): see the block at the end
+# of that table.
+test('ab-native-registration', [PY, 'test_ab_native_registration.py'],
+     mem='tiny',
+     desc='the ab-native registration is enabled and its memwhy does not '
+          'say the job is disabled (or cite a deleted part doc)')
+BUCKETS['check'].append('ab-native-registration')
+test('async-gen-runtime-include', [PY, 'test_async_gen_runtime_include.py'],
+     mem='tiny',
+     desc='a unit whose companion .cpp references the dyn-async runtime '
+          'has the fire_async_runtime.h include in its main C')
+BUCKETS['check'].append('async-gen-runtime-include')
+test('bytes-subscript-concat-frees',
+     [PY, 'test_bytes_subscript_concat_frees.py'], mem='tiny',
+     desc='fresh bytes subscript/slice/concat/repeat operands are freed '
+          'after the read that consumes them; bytearray() is credited fresh')
+BUCKETS['check'].append('bytes-subscript-concat-frees')
+test('scalar-conv-frees-fresh-operand',
+     [PY, 'test_scalar_conv_frees_fresh_operand.py'], mem='tiny',
+     desc='a fresh string/bytes operand of hash/int/float/len is freed '
+          'after the read; a named or pooled operand keeps its owner')
+BUCKETS['check'].append('scalar-conv-frees-fresh-operand')
+test('returns-fresh-bytes-credit',
+     [PY, 'test_returns_fresh_bytes_credit.py'], mem='tiny',
+     desc='a callee returning a fresh-bytes expression is credited fresh, '
+          'so read-once consumers release the result temp (declined shapes '
+          'still alias)')
+BUCKETS['check'].append('returns-fresh-bytes-credit')
+test('fw-walker-scalar-entries', [PY, 'test_fw_walker_scalar_entries.py'],
+     mem='tiny',
+     desc='the fw census walkers stop at scalar list/tuple entries and '
+          'still collect decls, escapes and pattern names past them')
+BUCKETS['check'].append('fw-walker-scalar-entries')
+test('gir-part8-vararg-slot-empty-pack',
+     [PY, 'test_gir_part8_vararg_slot_empty_pack.py'], mem='tiny',
+     desc='a *extra slot with no extra arguments holds an empty tuple, '
+          'never a padded 0 (params/30 shapes against CPython)')
+BUCKETS['check'].append('gir-part8-vararg-slot-empty-pack')
+test('gir-part4-part3-part3-bool-valued',
+     [PY, 'test_gir_selfhost_worklist_part4_part3_part3.py'], mem='tiny',
+     desc='the _bool_valued record and lookup sides key by the name text '
+          '(modelled compiled path flips i->b; reference path unchanged)')
+BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

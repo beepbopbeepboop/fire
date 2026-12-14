@@ -22,7 +22,7 @@ The rendered diff: the `FORMAL_arm64_instruction_coverage` row moved — the gen
 
 and commit `bugs/OPEN_WORK.md` alone — the QA lane's `ed3bea09d` did exactly this for the seq2 replan docs. Two notes: the CLAIMED BY column is derived from `tools/control.py`'s registry at run time, so whoever runs `--write` bakes in their registry view (the tool's design, not a defect); and the check goes stale again on the next doc add/delete, which is what it exists to say — run `--write` in the same landing as any doc change, as the QA lane's `ed3bea09d` and this replan's own docs demonstrate.
 
-The `suite-self-test` job is red for a second, unrelated cause on the same date — the estate check — filed separately as `bugs/SUITE_estate_undeclared_test_files.md`. This doc is only the index row; the job goes green when both land.
+The `suite-self-test` job is red for a second, unrelated cause on the same date — the estate check naming 12 undeclared test files (fixed 2026-12-13 by lane a20n197: eight registered in `check`, four declared with measured reasons in `test_suite.py`'s `UNREGISTERED`, the estate row then reading 0 undeclared). This doc is only the index row; the job goes green when this row also lands.
 
 ## Done when
 
