@@ -173,3 +173,50 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   expecting `43_kwargs_statement_default_view identical`, and on green delete
   this doc and the test's `UNREGISTERED` entry in the same commit and run the
   dangling-refs ratchet. No code change in this round; doc retained.
+- 2026-12-14 (quick-close ROUND 4, branch
+  `work/a20n302-gir-selfhost-worklist-part7-pa`, base `e9a59a015`): reference
+  half re-run fresh at this base. The landed fix is still present
+  (round-1 `ed65308ad`, landed `f8d065fa4`): defaults-dict build and lookup
+  both key by `ggc._ggc_as_str` (`emit_stmts.py:7969` build, `:8011` lookup).
+  `python3 test_gir_selfhost_worklist_part7_part1_part2.py` with no
+  `SELFHOST_OUT`: structural/reference half PASS (1 defaults-dict build keyed
+  by `ggc._ggc_as_str`, 1 lookup using it, funcs/43 registered and matching
+  CPython); probe half FAILs only for unset `SELFHOST_OUT`, by design, exit 1.
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  -> `1 programs: OK 1`, exit 0, with CPython output unchanged
+  (`1 bee cee-default` / `2 bee-default cee-default` /
+  `3 mid tail-default` / `4 mid-default tail-default`).
+  One fresh self-hosted build attempt (the single attempt this round;
+  `python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): exit 1, `build failed`, memcap peak 19.4 GB under the
+  30 GB ceiling, no `mojo_selfhost` produced (out dir empty), so no probe was
+  run (no sibling/CAS binary used). Generation also printed, first:
+  `# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' ...
+  'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound
+  to a container or pointer value (container value of C type 'MojoList *')
+  elsewhere in this function and also to a tagged generator word here cannot
+  also hold a value of another C type; no representation holds both; refused`.
+  124 distinct gcc `: error:` sites in this build, dominated by the
+  implicit-declaration / int-conversion / conflicting-types family for
+  cross-module `emit_funcs`/`emit_exprs`/`emit_methods` helpers. First gcc
+  diagnostics verbatim (paths made relative):
+  `mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]`,
+  `mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]`,
+  `mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]`,
+  `mojo/backend_gimple/emit_resolve.py:4893:10: error: implicit declaration of function 'mojo_middle_resolve_shared__is_none_literal_9f63a2'; did you mean 'mojo_middle_module_shared__gmi_as_str_9f63a2'? [-Wimplicit-function-declaration]`,
+  `mojo/backend_gimple/emit_stmts.py:937:12: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__const_int_fold_text_ba2192'; did you mean 'mojo_backend_gimple_emit_stmts__gen_stmt_ForStmt_ba2192'? [-Wimplicit-function-declaration]`,
+  `mojo/backend_gimple/emit_stmts.py:1846:11: error: implicit declaration of function 'mojo_backend_gimple_emit_methods__is_frame_expr_ba2192'; did you mean 'mojo_backend_gimple_emit_methods__frame_enter_ba2192'? [-Wimplicit-function-declaration]`.
+  Forward movement vs round 3: the `funcs_shared.py:4050/4066` locus (1b)
+  non-trivial-conversion errors no longer appear as `: error:` diagnostics
+  at this base, and no `myinterpreter.py`/`fire_compiler.py`/`gimple_codegen.py`
+  gcc error lines appear; the cross-module implicit-declaration family above
+  is now the whole remaining error set. The dangling-refs ratchet at this
+  base exits 1 with one pre-existing over-baseline file outside this chain
+  (unchanged by this round; zero lines naming this part).
+  Remaining unchanged in substance: a gcc-green self-hosted build at a base
+  containing `ed65308ad`/`f8d065fa4` is still owed fleet-wide
+  ((the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b), cross-module implicit-declaration family first); then
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  expecting `43_kwargs_statement_default_view identical`, and on green delete
+  this doc and the test's `UNREGISTERED` entry in the same commit and run the
+  dangling-refs ratchet. No code change in this round; doc retained.
