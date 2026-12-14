@@ -575,12 +575,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # this binder's decline path (fca35dff2), and this guard change makes the
     # star-slot paths live for the first time.
     #
-    # TRAILING-STARS condition: the fill loops below walk `param_names`
-    # positionally, so they are slot-aligned only when every star slot comes
-    # AFTER the last named parameter (`def f(a, *xs, **kw)`, the shape
-    # Python itself enforces for `**`). A pack BEFORE a named parameter
-    # (`def f(*xs, a)`) would fill the wrong slots and keeps declining to
-    # the paths that own it.
+    # TRAILING-STARS condition, relaxed (2026-12-13, a20n92): the fill loops
+    # below no longer walk `param_names` as if name index == slot index.
+    # `_name_slots` (built below, once `_var_slot` is known) maps each name
+    # to its C slot by skipping the pack and dict slots, so a keyword-only
+    # parameter BETWEEN the pack and the dict (`def gen(n, *xs, b=5, **kw)`)
+    # binds by name instead of declining to a positional fallback that
+    # packed the spread dict into `*xs` (measured: `b` took its default and
+    # the pack held the dict). A name list that still CARRIES a star
+    # spelling (`'*xs'` / `'**kw'` at its slot) is not this named-only list
+    # and keeps declining, exactly as before.
     # The `*args` slot: the caller's own when it knows it (a generator start,
     # whose def is not a free-function def `_callee_slot_layout` can find --
     # `_root_function_def` answers None for it, so the layout came back
@@ -593,15 +597,14 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                                           len(expected_params))
     _n_star_b = 0
     if _star_slot_b >= 0:
-        if _star_slot_b < len(param_names):
-            return None
         _n_star_b += 1
     if kwslot is not None and 0 <= kwslot < len(expected_params):
-        if kwslot < len(param_names):
-            return None
         _n_star_b += 1
     if len(param_names) != len(expected_params) - _n_star_b:
         return None
+    for _pn_b in param_names:
+        if _as_str(_pn_b).startswith('*'):
+            return None
     # The collapsed packing sentinel: with no pack slot identified, a `'...'`
     # in the slot list means the callee's trailing parameters collapsed into
     # the pack (`def f(a, *xs, b)` -- `_signature_ctypes` drops everything
@@ -635,6 +638,26 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         if _var_slot < 0 and _callee_has_vararg(
                 gen, fname_raw, fname, False):
             _var_slot = kwslot - 1
+    # Name -> C slot, skipping the pack (`_var_slot`) and dict (`kwslot`)
+    # slots: `param_names[i]` lives at slot `_name_slots[i]`. For the
+    # trailing-stars shapes this is the identity on the named prefix and
+    # nothing changes; for a keyword-only parameter between the pack and
+    # the dict (`def gen(n, *xs, b=5, **kw)`: names `[n, b]`, slots
+    # `[n, pack, b, dict]`) it is `[0, 2]`, which is what makes the
+    # explicit-keyword and fill loops below bind `b` at slot 2 instead of
+    # at the pack's slot 1. A count mismatch here means a slot this binder
+    # was not told about (a pack discovered by the fallback above at a
+    # position the caller's name list did not account for), so decline
+    # before anything is lowered, exactly like the guard above.
+    _name_slots = []
+    for _ms in range(len(expected_params)):
+        if kwslot is not None and 0 <= kwslot < len(expected_params) and _ms == kwslot:
+            continue
+        if _var_slot >= 0 and _ms == _var_slot:
+            continue
+        _name_slots.append(_ms)
+    if len(_name_slots) != len(param_names):
+        return None
     # The TRAILING packing sentinel: `_emit_call` packs `arg_pairs` past its
     # fixed prefix into the callee's `*args` tuple ITSELF (the trailing-'...'
     # arm), with the per-slot kinds that arm records. A pre-packed list at
@@ -679,7 +702,12 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 for _dn, _dv in defaults:
                     dflt_by_name[_as_str(_dn)] = _dv
             else:
-                _first = nparams - len(defaults)
+                # Plain default exprs belong to the trailing NAMED
+                # parameters (in slot order); counting them from the last
+                # slot (`nparams - len(defaults)`) indexed past the named
+                # list whenever a pack/dict slot trails, which dropped
+                # the default for a keyword-only parameter after `*xs`.
+                _first = len(param_names) - len(defaults)
                 for _i, _dv in enumerate(defaults):
                     _pi = _first + _i
                     if 0 <= _pi < len(param_names):
@@ -775,7 +803,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # Apply explicit keywords to named slots.
     for _k, _v in list(kw_pairs.items()):
         if _k in param_names:
-            _idx = param_names.index(_k)
+            _idx = _name_slots[param_names.index(_k)]
             if bound[_idx] is not None:
                 raise RuntimeError(
                     f"cannot compile module: multiple values for argument "
@@ -919,7 +947,8 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # spread keys that don't map to fixed params - but we must consume fixed params
     # by name. So for each fixed param slot != kwslot, if unbound, try pop from _dvar.
     # Remaining keys in _dvar plus explicit extra kw_pairs go to kwslot if present.
-    for _i, _name in enumerate(param_names):
+    for _ni, _name in enumerate(param_names):
+        _i = _name_slots[_ni]
         if kwslot is not None and _i == kwslot and kwslot >= 0:
             continue
         if bound[_i] is not None:
@@ -1041,7 +1070,10 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 bound[_i] = ('MojoList *', _pl0)
             else:
                 _pct = expected_params[_i]
-                _name_s = _as_str(param_names[_i]) if _i < len(param_names) else ''
+                _name_s = ''
+                for _ni2 in range(len(param_names)):
+                    if _name_slots[_ni2] == _i:
+                        _name_s = _as_str(param_names[_ni2])
                 _dflt_expr = dflt_by_name.get(_name_s)
                 if _dflt_expr is not None:
                     bound[_i] = gen._default_expr_to_pair(_dflt_expr, param_ctype=_pct)
