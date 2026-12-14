@@ -310,7 +310,7 @@ both now fixed:
    (`test_gates_bootstrap_jobs_not_off.py` remainder logic,
    `bugs/hard/README.md` row if the hard copy remains,
    `bugs/xhard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:55`,
-   `bugs/hard/GATE_red_recover-land_2026-11-02-part5.md:14,20`,
+   the deleted part5 predecessor doc (deleted by `8d17f3461`),
    `test_gates_runtime_jobs_not_off.py:3`,
    `test_gates_doc_refs_jobs_regression.py:5`), run
    `python3 tools/dangling_doc_refs.py --ratchet` clean, run the named
@@ -320,3 +320,81 @@ both now fixed:
    (memslot 8) and confirm the same 10 pre-existing failures.
 4. Watch item only: `driver.py:315` keys the same async-runtime link on
    client `c_code` alone; leave unless a link-mode repro fails.
+
+### 2026-12-13 resume (a20n86): pins retargeted, spot checks green, gate verdict still owed
+
+Branch `work/a20n86-gate-recover-land-remainder`. Unpark move in
+`0bcfb5828` (this doc `bugs/xhard/` -> `bugs/hard/`, with the
+`tools/gates.json` OFF-entry `doc` pointer retargeted in the same commit).
+
+Ancestry on current HEAD: the parked checkpoint `57470e80b` (sig-arity +
+closure-wide async linking) IS an ancestor of HEAD, and bu2's
+`bootstrap-stage1-transitive` re-enable `8d17f3461` is too. Both fixes are
+present in the tree: the 7-parameter `jit_compile_and_execute` row in
+`_SELFHOST_SIGS`, and `_needs_async_runtime_box` / `async_runtime_out`
+threaded through `gimple_codegen.py`, `fire.py` and the
+`mojo/backend_gimple/` emitters, pinned by
+`sibling_async_gen_links_async_runtime` in `test_selfhost.py`. The
+`^(mojoc|selfhost)$` OFF entry is unchanged and still owned by this doc;
+`test_gates_bootstrap_jobs_not_off.py` now lists only `mojoc` in
+`REMAINDER_JOBS_STILL_OFF`, matching the bu2 landscape.
+
+Real partial landings in this lane (no compiled-path files touched):
+
+- `test_gates_bootstrap_jobs_not_off.py`: `REMAINDER_DOC` retargeted
+  `bugs/xhard/...` -> `bugs/hard/...`. Without this the pin fails after
+  the unpark move (it finds zero remainder entries by doc path).
+- Prose citations retargeted xhard -> hard in
+  `test_gates_runtime_jobs_not_off.py` and
+  `test_gates_doc_refs_jobs_regression.py`, and the deleted part5
+  predecessor citation in this doc replaced by its deleting commit, so
+  this file adds no new dangling-citation ratchet entry.
+
+Spot checks run on current HEAD (named tests only; no gate jobs):
+
+- Done-when `test_gates_off_entries_name_a_doc.py`: PASS (direct
+  unittest). The memslot-wrapped form stalled in the admission queue
+  (fleet at the 120 GB system cap, 7 jobs ahead); the lane's own wrapper
+  was identified by exact pid and terminated, and the same test was run
+  directly instead.
+- Gates pins combined (`test_gates_bootstrap_jobs_not_off`,
+  `test_gates_runtime_jobs_not_off`,
+  `test_gates_doc_refs_jobs_regression`,
+  `test_gates_off_entries_name_a_doc`): 7 tests PASS.
+- Sig-drift pin `handwritten_selfhost_signature_tables_match_the_source`
+  (AST-extracted standalone, as at park): PASS.
+- `sibling_async_gen_links_async_runtime` (standalone, minimal repro
+  build, not the `selfhost` job): PASS.
+- `python3 test_gimple_async_runner.py`: 41 passed, 0 failed.
+
+Not run, and why the doc is NOT deleted: the `mojoc`/`selfhost` suite
+jobs are out of scope for this lane (no gate runs), and no completed
+verdict for them exists on current HEAD -- the parked final rerun's log
+is gone with its worktree, and neither `build/suite.log` nor a final log
+is present here. Parked evidence (`mojoc` PASS with fix (1) only on the
+old base; fix (2) proven by minimal repro) plus the spot checks above do
+not prove both whole-closure jobs green on today's HEAD, so the OFF
+entry must not be removed on ancestry alone. Full `test_gimple.py` and
+the stdlib suite were also not run in this lane (no compiled-path touch
+here; both remain owed from the parked checkpoint before OFF removal).
+
+Exact integrator steps:
+
+1. Run `python3 tools/suite.py mojoc selfhost --timeout 7200` on landed
+   master and read the `build/suite.log` sections.
+2. If both PASS: remove the `^(mojoc|selfhost)$` OFF entry from
+   `tools/gates.json`; update `test_gates_bootstrap_jobs_not_off.py`
+   (drop the remainder-entry test and `REMAINDER_DOC` /
+   `REMAINDER_JOBS_STILL_OFF`, keep the bootstrap-not-off pin); rewrite
+   the remaining path citations (runtime/doc-refs pins,
+   `bugs/xhard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`)
+   to name this bug / commit `57470e80b`; DELETE this doc in the same
+   commit; run `python3 tools/dangling_doc_refs.py --ratchet` (zero new
+   from these files), the Done-when test and the `gates-*` pins; run
+   `python3 tools/suite.py stdlib` and full `test_gimple.py`, comparing
+   against the parked baselines (stdlib `skip`/`U` counts; the same 10
+   pre-existing `test_gimple.py` failures recorded in the PARKED section).
+3. If either job is red: its suite.log section names the next defect --
+   that becomes the remainder; keep this doc and the OFF entry, and
+   split the defect into its own doc if it is unrelated to the two
+   `57470e80b` fixes.
