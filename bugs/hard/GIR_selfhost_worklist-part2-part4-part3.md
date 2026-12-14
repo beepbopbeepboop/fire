@@ -261,8 +261,118 @@ Exact remaining steps on resume, in order:
    funcs/28 crash shape). Re-run steps 2-4 after any such fix; a binary
    built from a tree without the fix does not verify the fix.
 6. Close-out when all 28 shapes probe `identical` rc=0: DELETE this doc
-   (`bugs/xhard/GIR_selfhost_worklist-part2-part4-part3.md`) in the same
+   (at park time under `bugs/xhard/`; since `0c734fd4c` it lives at
+   `bugs/hard/GIR_selfhost_worklist-part2-part4-part3.md`) in the same
    commit, run `python3 tools/dangling_doc_refs.py --ratchet` until
    clean, and remove `record_binary_shapes.py` in that commit if still
    present. Otherwise leave this doc with a dated Status naming the
    measured divergence and the next step.
+
+## Status (2026-12-13, resume lane a20n83 — planning round, build admission + colorize blocker)
+
+Branch `work/a20n83-gir-selfhost-worklist-part2-pa`. Doc moved
+`bugs/xhard/` -> `bugs/hard/` in `0c734fd4c` (rename only). **No compiler
+source changed this round, and no self-hosted verdict was observed**:
+no binary built from this tree exists (see gb30 facts below), so no
+shape is claimed `identical`/`DIFFERENT` on the binary, and no
+bound-vs-declined classification is recorded. What follows is measured
+step-2 verification, a discriminated compiler-half blocker, and the
+exact integrator steps.
+
+Established this round (measured, not inferred):
+
+- **Both parked fixes are already ancestors of HEAD** (`0a8b2438e`, the
+  branch base): `git merge-base --is-ancestor` is true for both
+  `d50b295e2` (the decline-path fix) and `648986aea` (the 7-slot
+  `_SELFHOST_SIGS['jit_compile_and_execute']` row, present at
+  `gimple_codegen.py` with 7 `int64_t` params + `_Bool` return).
+- **PARKED step 1 (build log): dead end confirmed.** The relaunched
+  build's log (`a20as_selfhost-build.log` beside the parked out-dir)
+  ends "memcap: interrupted by signal 15" after waiting in queue; the
+  out-dir is empty — no `mojo_selfhost` was ever produced by it.
+- **PARKED step 2 is now DONE** (`648986aea` had no run against it at
+  park time). Note: `test_selfhost_sigs.py` does not exist under that
+  name; the pins are `test_selfhost_sig_types_declared.py` and the
+  `test_gimple.py` handwritten-signature cases.
+  - `test_selfhost_sig_types_declared.py` under gb8 memslot: PASS
+    (3 struct types declared).
+  - Direct arity check (`inspect.signature(fire.jit_compile_and_execute)`
+    vs the `_SELFHOST_SIGS` row): row 7 params, real 7 params
+    (`input_file, src, opt_flag, debug_flag, program_args, auto_gpu,
+    gcc_extra_flags`) — match. (Scratch checker under `.tmp/`, not a
+    product test.)
+  - `python3 tools/suite.py stdlib`: exit 0 — 1 passed, 0 failed,
+    1 disabled (`stdlib-dylib`, disabled under
+    `bugs/gate-stdlib-dylib.md`), `stdlib-syntax` peak 4.3 GB.
+- **Named test re-run this round** (`test_gir_selfhost_worklist_part2_part4_part3.py`
+  under gb8 memslot, peak 1.0 GB): reference half PASS (6/6 shapes match
+  CPython). Compiler half FAIL: all 28 shapes rc=1 with blank stdout.
+  **Discriminated as not this bug:** a hello-world `print(1+2)` built
+  the same way on this tree (build rc=0) dies identically at startup —
+  `AttributeError: __dataclass_fields__` in the stdlib `colorize`
+  toplevel (`_colorize_Theme_no_colors` / `_colorize_Argparse_no_colors`
+  via `libmojostdlib` initialisers), before any program code runs.
+  That is the documented master-wide remainder in
+  `bugs/hard/gate-gimple.md` (full `test_gimple.py` 498 passed / 1
+  failed, the failure being this same startup death) and
+  `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`.
+  The 2026-12-12 compiler 28/28 evidence above is prior-tree evidence,
+  not re-claimed here. Until the colorize dylib defect lands, the
+  compiler half (and any probe of a binary linking the same dylib)
+  cannot produce a verdict about the decline path.
+- **gb30 build attempt (PARKED step 1, fresh ticket): queue-stalled.**
+  Launched `memslot --gb 30 --minutes 240 --label a20n83-part3-build`
+  wrapping `tools/selfhost_probe.py build <absolute-out-dir>`:
+  7 ahead in line, "system used 117.3 GB (cap 120.0): waiting". After
+  ~4 min still 7 ahead (30 GB `a20n18-...-part7-pa`, 24 GB
+  `reg-formal-ast-bridge-two-arg`, 24 GB `prooflib`, 24 GB
+  `bootstrap-stage1-transitive`, 30 GB `a20n82-...-part2-pa`, 30 GB
+  `a20n81-gir-part2p1p2`, plus one more), system used 117.7 GB /
+  avail 10.3 GB, build dir never created. Killed own memslot pid
+  36291 (SIGTERM, after `ps` tree identification) and verified it
+  absent from the ledger holders and queue. Strict FIFO + the 120 GB
+  system cap give no admission path in a 1-hour slice; shrinking the
+  30 GB reservation is not an accepted workaround (PARKED section).
+- `record_binary_shapes.py` (scratch recorder from `648986aea`) is
+  still present on master, unchanged; it is deleted only in the
+  close-out commit (step 6 below), per the PARKED section.
+- Citations of this doc outside `bugs/xhard/` (pruned by the ratchet
+  walker): none seen in `bugs/hard/`, `tools/`, or `test_*.py` this
+  round, so a future deletion should be ratchet-clean zero-NEW.
+
+Exact integrator steps remaining (in order):
+
+1. **Sequence after the colorize dylib defect lands**
+   (`CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined` /
+   `gate-gimple` remainder). First re-run the hello-world control
+   (`print(1+2)` via `fire.py build` + run) on the merged tree: if it
+   still dies in colorize startup, compiler/probe verdicts are masked
+   and are not evidence about this bug either way.
+2. Build at current master when the queue admits:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label <lane> -- python3 tools/selfhost_probe.py build <absolute-out-dir>`
+   (binary must appear as `<dir>/mojo_selfhost`; a sibling binary is
+   not proof). If wedged (memslot pid absent from the ledger queue
+   with no holder entry), kill only that verified tree by exact pid
+   after a `ps` tree check and relaunch.
+3. `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
+   — all three halves. Record per-shape rc + `identical`/`DIFFERENT`
+   verdicts in this doc (28 shapes: the six `funcs/28` shapes plus
+   every decline shape), including per shape whether it bound by name
+   or declined (Acceptance).
+4. `python3 record_binary_shapes.py <dir>/mojo_selfhost` — the
+   bound-by-name (`mojo_dict_pop_*`) vs declined (`mojo_dict_get_*` +
+   `mojo_args_extend_word`) classification from the binary's own
+   `.ci`. Record the table here.
+5. If any shape diverges on the binary (hello-world control passing):
+   fix at the first divergence, locus
+   `mojo/backend_gimple/emit_calls.py` `_decline_spread_dict_pair` and
+   the `_kwp` capture/read in `_expand_sole_spread_into_fixed_slots`
+   (including the still-unmeasured tuple-pair subscripts
+   `_kwp[0]`/`_kwp[1]` inside the compiled expander). Any compiled-path
+   fix re-runs steps 2-4 plus `python3 tools/suite.py stdlib` exit 0 —
+   a binary built from a tree without the fix does not verify the fix.
+6. Close-out when all 28 shapes probe `identical` rc=0: DELETE this
+   doc (now `bugs/hard/GIR_selfhost_worklist-part2-part4-part3.md`) in
+   the same commit, run `python3 tools/dangling_doc_refs.py --ratchet`
+   until clean (zero-NEW), and remove `record_binary_shapes.py` in
+   that commit.
