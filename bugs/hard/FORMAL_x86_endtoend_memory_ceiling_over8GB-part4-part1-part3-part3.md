@@ -221,3 +221,146 @@ still loads, which is all a light worker can show without the heavy run.
   tests (no code changed), and no gate/bootstrap/native/
   full-check run was made.
 - CONTROL-STATUS: PARTIAL
+- 2026-12-14, branch `work/a20n344-formal-x86-endtoend-memory-cei`
+  (base `44d42886e`, HEAD == master at round start): PLANNING round,
+  `CONTROL-STATUS: PARTIAL`. No change to `tools/suite.py`,
+  `formal/lean.py`, `formal/x86_64_endtoend_test.py`,
+  `formal/proof_memory_peaks.json` or the emitter; no memclass
+  re-classed, no record hand-written, no Lean peak or corpus run
+  started (both integrator-owned). This entry supersedes the
+  2026-12-13 entry above only where the prerequisite state has
+  moved, and records the heartbeat sequencing that entry lacked.
+- Prerequisites (a) and (b) have now LANDED (both were open in the
+  2026-12-13 entry; ancestor-checked against this base): (a)
+  `b6c731d79`/`c0420eb41` -- `formal.lean.entry_ceiling_mb`
+  (`formal/lean.py:447`) is the one record reading, and
+  `registration_line` consults it at
+  `tools/measure_proof_peaks.py:433`; the 2026-12-13 synthetic
+  refused record (peak 5000 MB, returncode 1) now yields `None`,
+  not the bogus 6656 registration line (an elaborated 5000 MB
+  record still derives 6656). (b) `0caa3bc10` (land `4d524a8d6`)
+  -- `proof_memory_mb_for_stem` (`formal/lean.py:517`) is the one
+  table lookup and the corpus `_run_lean(text, source_path)`
+  resolves `mem_mb` by stem (`formal/x86_64_endtoend_test.py:5361`),
+  both corpus call sites passing the example (`:5419`, `:5535`).
+  The original `cd50c5232`/`f0a8dc7be` are still NOT ancestors:
+  the adapted landings above are the landed ones, do not
+  cherry-pick the originals.
+- Part 1 of this SPLIT has still NOT landed, so precondition 1
+  fails on the fit branch, and the gap branch cannot be taken
+  either (it needs a fresh elaborated record whose derived
+  ceiling is `None`): `PROOF_MEMORY_MB` is exactly `wide_recv`
+  8192 and `bigbody_proof` 8192 (`formal/lean.py:405`),
+  `wide_expr` still resolves to the 6144 default, and its
+  committed record is unchanged (peak 7987 MB, returncode 1,
+  `ran_at` 2026-12-10T11:57:13Z, no `text_sha256`);
+  `entry_ceiling_mb` on it is `None` by the refused rule alone,
+  identification only, not a gap verdict. The current emitter's
+  `wide_expr` text, regenerated through the harness `_generate`
+  under `--gb 8`, is unchanged from the 2026-12-13 probe: 408831
+  chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk` runs -- the integrator freeze-confirm step
+  passes on this base today, but must be re-probed after any
+  further emitter change, heartbeat included.
+- Heartbeat sequencing (new): `87a3cff1a` (scoped
+  `HEARTBEAT_BUDGETS`, `list_literal_index` at 80000000, suite
+  prose for that stem updated, count stated to stay 3) is still
+  NOT an ancestor of this base. It must be landed/adapted or
+  rejected BEFORE the corpus verdict, not between the verdict
+  and this part's marker edit: an emitter change in between
+  makes the verdict stale for the affected stem (count and
+  reported reason alike). Its commit claims `wide_expr` text
+  byte-identical under it; re-probe the sha256 above after
+  adapting it rather than trusting that claim.
+- Named test verdicts (2026-12-14, under `tools/memslot.py
+  --gb 8`; no Lean elaboration): `python3 tools/suite.py --list`
+  exits 0, `formal-x86-endtoend` EXPECTED-FAIL, `mem=module`,
+  peak 6.10 GB -> module (24 GB, 3.9x), marker at
+  `tools/suite.py:4017` still "3 of 68" naming `wide_expr` and
+  `wide_recv` under `-M 6144` and `list_literal_index` under the
+  wall/heartbeat bound -- this doc's Done-when test, proving
+  only that the registry loads and the marker is untouched.
+  Targeted ceiling tests (6 ran): 4 ok
+  (`test_freshness_accepts_a_record_of_the_current_text`,
+  `test_table_matches_the_measured_peaks`,
+  `test_refused_record_backs_no_entry_whatever_its_peak`,
+  `test_for_stem_resolver_is_the_one_table_lookup` -- the (a)
+  and (b) pins), 2 FAIL exactly at the missing `text_sha256`
+  (`test_wide_expr_record_is_fresh`,
+  `test_wide_expr_ceiling_matches_policy`), as designed. Whole
+  ceiling file: 26 ran, 7 failures, the identical set to the
+  2026-12-13 census (the two `wide_expr` reds, `wide_recv`
+  freshness, `bigbody_proof` and `list_literal_index`
+  freshness, and both `test_over8gb_root_both_stems_elaborate_and_fit`
+  stems); sibling loci, not this part's. A `ps` walk showed no
+  `measure_proof_peaks` or wide-stem `lean` in flight. Suite
+  targeted sections (expect-count reader, expect-doc existence,
+  class covers measured/last-run peak, over-provisioning,
+  `--apply-peaks` trust rule, debt-line reasons) under `--gb 8`:
+  44 passed, 0 failed -- the marker's stated count is still
+  readable by the checker and `formal-x86-endtoend`'s `module`
+  class still covers its measured peak with its debt reason
+  intact (targeted sections only; no whole-file
+  `test_suite.py` verdict is claimed here, and count AGREEMENT
+  with a run remains unproved until step 4).
+- Preconditions, both still NOT met, so no count is guessed and
+  `tools/suite.py` is untouched:
+  1. Part 1 (fit entry) has not landed, per above; the gap
+     branch likewise cannot be taken without a fresh record.
+  2. No post-entry corpus verdict exists or can exist on this
+     tree (no entry, and no `build/suite.log` in this worktree).
+     A corpus run taken today would still launch `wide_expr`
+     at `-M 6144` (it has no entry) and would prove nothing
+     about a post-entry count -- prerequisite (b) is landed,
+     so it WOULD honour an entry the moment one exists.
+- Integrator steps, in order (supersedes the 2026-12-13 steps;
+  its steps 1(a)-1(b) are done, above):
+  1. Decide the heartbeat lane (`87a3cff1a` adapted, or reject
+     it), with its named tests green; re-probe the `wide_expr`
+     sha256 above afterwards. Touch nothing in `tools/suite.py`
+     in that commit except any prose that lane itself owns.
+  2. Freeze the emitter; confirm the sha256 above. Run the
+     measurement ALONE, harness-direct (bare invocation books
+     its own 8 GB reservation, inner cap 149 minutes around
+     `lean -M 8192`, 9000 s wall budget):
+     `python3 tools/measure_proof_peaks.py wide_expr`. No outer
+     `--minutes 150` wrap; if fleet accounting requires one,
+     use >= 160. The harness writes the record; never hand-write.
+  3. Rerun the two `wide_expr` ceiling tests under `--gb 8`,
+     take exactly one row via `entry_ceiling_mb(rec)`: FIT
+     (rc 0, ceiling not `None`) -- part 1 enters
+     `PROOF_MEMORY_MB["wide_expr"]` at that ceiling, policy test
+     green, part 1 doc deleted in that commit; then step 4.
+     GAP (rc 0, ceiling `None`, peak > 6554 MB) or REFUSED
+     (rc != 0, backs no entry) -- record peak/derived ceiling
+     here, touch nothing in `tools/suite.py`, close this part
+     inapplicable per Acceptance precondition 1.
+  4. FIT only: `python3 tools/suite.py formal-x86-endtoend`
+     (module class), quoting date, printed PASS/FAIL summary,
+     EACH counted failure's own case verdict and reported
+     reason as run (`wide_expr`, `wide_recv`,
+     `list_literal_index`), and the marker's leading count at
+     the time -- on the same frozen tree, heartbeat decision
+     included. Any peak drift only via `--apply-peaks` from a
+     PASSED >=2 s run (`formal-x86-endtoend` stays `module`
+     on its measured job peak; never re-class it, or any job,
+     from a per-proof peak).
+  5. Then this part takes exactly one branch off that verdict:
+     FAIL count still 3 -- no count change, record the verdict
+     here and close as verified-no-change. FAIL count changed
+     -- edit only the `formal-x86-endtoend` expect= prose
+     (leading count, drop `wide_expr` from the `-M 6144` list
+     only if the verdict shows that is no longer its failure
+     mode, name each remaining failure's reported reason, no
+     new citation), `--list` must show the new count, the
+     dangling-refs ratchet must show zero new citations, and
+     this doc is deleted in the same commit.
+- NOT DONE: the heartbeat decision (step 1); the fresh
+  `wide_expr` measurement (step 2, integrator alone); the
+  FIT/GAP/REFUSED classification and part 1 entry (step 3);
+  the post-entry corpus verdict (step 4); any marker edit
+  (step 5). No stdlib-compile verification was owed beyond
+  these quick tests (no code changed), and no gate/bootstrap/
+  native/full-check run was made.
+- CONTROL-STATUS: PARTIAL
