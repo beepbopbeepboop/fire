@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part1-part1, GIR_selfhost_worklist-part2-part4-part1-part2, GIR_selfhost_worklist-part2-part4-part1-part3, GIR_selfhost_worklist-part2-part4-part1-part4 (part 5 closed by the multi-missing grouping fix, a20n231)
+SPLIT: GIR_selfhost_worklist-part2-part4-part1-part3 (part1 closed a20n223, part2 closed a20n236, part4 closed a20n222, part5 closed a20n231)
 
 # GIR self-host worklist part 2 part 4 part 1: binder core by-name binding for `**dict` spreads
 

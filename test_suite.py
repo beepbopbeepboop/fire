@@ -5645,6 +5645,7 @@ UNREGISTERED = {
     'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_nonstring_keys.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_multi_missing_required.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_nested_closure.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
     'test_elaborate_arch_plumb.py': _STANDALONE_TEST_REASON,
     'test_elf_arches.py': _STANDALONE_TEST_REASON,
