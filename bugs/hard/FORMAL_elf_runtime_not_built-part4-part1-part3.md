@@ -215,3 +215,20 @@ A darwin run that prints SKIP does not close this part.
   - Sole remainder is again exactly the Linux run: steps 2-3 of the a20n261 sequence above
     (Done-when `5/5` on a Linux host, then the execution companion with no SKIP line) are
     unchanged and still unobservable here. No code changed in this round; doc kept.
+- 2026-12-14 (branch `work/a20n336-formal-elf-runtime-not-built-p` round 3; HEAD `02e8ae294`
+  == `master` at measurement; ancestor-check vs HEAD/master: `-U` fix `aa4223885` via
+  `d62b10b67` YES, `704e9d578`/`f240fbe91`/`37647af49`/`0407006ea`/`e2263d592`/
+  `961928883`/`219e404a4` YES; `82674c33c`/`6c82988c5` still NO):
+  - Only new facts vs the a20n322 entry: HEAD advanced `961928883` -> `02e8ae294` with no
+    change to the ELF/runtime paths in between (`formal/elf.py`, `formal/build.py`,
+    `build_stdlib_dylib.py` and the named tests -- empty log), and every count below is
+    unchanged from that entry.
+  - Measured on this darwin/arm64 host under `tools/memslot.py --gb 8`, all exit 0: Done-when
+    `test_formal_elf_runtime_bind.py` -> SKIP, `0/0 checks passed` (NOT evidence, never a
+    pass); `test_formal_elf_runtime_run.py` -> same SKIP for its execution half, `11/11`
+    on its host-independent half only. Pins: `test_formal_elf_dylink_command.py` 38/38,
+    `test_formal_elf_needed_roundtrip.py` 142/142, `test_formal_runtime_manifest_elf.py`
+    8/8, `test_formal_runtime_elf_select_1.py`/_2/_3 1/1 each,
+    `test_formal_elf_exit_status.py` 47/47, `test_formal_elf_runtime_bind_wiring.py` 9/9.
+  - Sole remainder unchanged: the Linux Done-when `5/5` (steps 2-3 of the a20n261 sequence
+    above). No code changed in this round; doc kept.
