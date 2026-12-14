@@ -744,7 +744,7 @@ class _Summarizer:
             if path not in self.mods:
                 continue
             target: _Mod = self.mods[path]
-            for name in target.names:
+            for name in target.top_names:
                 if name.startswith('_') or name in mod.top_names:
                     continue
                 mod.top_names[name] = _Binding('alias', '', -1, path, name)
