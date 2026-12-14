@@ -204,3 +204,24 @@ separate open problem).
   the Linux x86_64 Done-when run, then localize/fix only on wrong-exit
   evidence, or delete as void only in a green-Linux-run commit. No
   compiled-path files were touched, so no stdlib compile was owed.
+- 2026-12-14 (branch `work/a20n325-formal-elf-runtime-not-built-p`; round-6
+  refresh, doc stays open, nothing code-changed — sole remainder is still
+  Linux execution): HEAD is `7c2189b3a`, identical to `master` (ancestor
+  both ways); `aa4223885` and `d62b10b67` are ancestors of both. Since
+  `fd2aa7d34` (the round-5 entry above), the five named elf tests and
+  `formal/elf.py`, `formal/x86_64_codegen.py`, `formal/build.py` are
+  unchanged (empty diff for those paths). Part1's doc is still present
+  (last touch `1a9581519`, its round-6 refresh) with no Linux verdict, so
+  this contingency is still neither activated nor void. Measured this
+  round on `Darwin 27.2.0 arm64` (no `docker`/`podman`/`colima`/`lima`/
+  `qemu-x86_64` on PATH, no `~/.lima`), under `tools/memslot.py --gb 8`:
+  `test_formal_elf_runtime_run.py` SKIP then `11/11 checks passed` exit 0
+  peak 0.2 GB; `test_formal_elf_exit_status.py` 47/47;
+  `test_formal_elf_needed_roundtrip.py` 142/142;
+  `test_formal_elf_dylink_command.py` 38/38;
+  `test_formal_elf_runtime_bind.py` SKIP `0/0`. The execution-half SKIP
+  is NOT done and NOT evidence for or against a wrong exit. Exact
+  remaining step and deletion cascade unchanged from the entries above:
+  the Linux x86_64 Done-when run, then localize/fix only on wrong-exit
+  evidence, or delete as void only in a green-Linux-run commit. No
+  compiled-path files were touched, so no stdlib compile was owed.
