@@ -3085,8 +3085,8 @@ NOT verified and NOT done:
   separate defects, filed:
   the int-element list-param loop target typed `char *` (arithmetic on an int
   element read a pointer; now fixed, doc deleted), and
-  a `str` or `double` element yielded as an int (that filing's fix
-  `10ee514eb` deleted its doc). Neither blocks the packing, but
+  `bugs/CODEGEN_coro_star_args_str_double_elements_yield_as_int.md` (a `str`
+  or `double` element is yielded as an int). Neither blocks the packing, but
   any `contextlib` body that does arithmetic or yields a loop element over a
   `*args` parameter will hit them. The contextlib bodies have not been probed
   for that.

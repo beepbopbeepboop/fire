@@ -126,7 +126,7 @@ def _mask(c_text: str) -> list[int]:
 
 def _param_declarations(ptx: str) -> list[str]:
     """The `.param` declarations of the `.entry`/`.func` signature."""
-    m = re.search(r'^(?:\.visible )?\.(?:entry|func)\s+\w+\((.*)\)$', ptx, re.MULTILINE)
+    m = re.search(r'^\.(?:entry|func)\s+\w+\((.*)\)$', ptx, re.MULTILINE)
     assert m is not None, f'no .entry/.func signature in:\n{ptx}'
     return [d.strip() for d in m.group(1).split(',') if d.strip()]
 
@@ -277,24 +277,14 @@ class TestOneHostMarshallingContract(unittest.TestCase):
             dglue_nv.LaunchArg.__module__,
             'mojo.backend_gimple.device_glue_common')
 
-    def test_wrapper_text_matches_except_the_dispatch_name(self) -> None:
-        # One marshalling contract, two device lookup keys: Metal resolves
-        # its kernels by source name, CUDA by the PTX linkage name
-        # (`shared_kernel_<hash>`), so the wrapper texts are identical
-        # apart from the `_mg_run("...", ...)` dispatch string.
+    def test_wrapper_text_is_the_same_for_both_backends(self) -> None:
         params = [('a', 'UnsafePointer[Float32, ImmutAnyOrigin]'),
                   ('c', 'UnsafePointer[Float32, MutAnyOrigin]'),
                   ('n', 'Int')]
         types, count = dglue_nv.launch_arg_types(params)
         kernels = {'k': (types, count)}
-        metal = dglue.emit_launch_wrappers(kernels)
-        cuda = dglue_nv.emit_launch_wrappers(kernels)
-        linkage = dglue_nv.ptx_kernel_linkage_name('k', types)
-        self.assertIn('_mg_run("k",', metal)
-        self.assertIn(f'_mg_run("{linkage}",', cuda)
-        self.assertEqual(
-            metal.replace('_mg_run("k",', '_mg_run("<name>",'),
-            cuda.replace(f'_mg_run("{linkage}",', '_mg_run("<name>",'))
+        self.assertEqual(dglue.emit_launch_wrappers(kernels),
+                         dglue_nv.emit_launch_wrappers(kernels))
 
     def test_each_backend_keeps_its_own_runtime_entry_points(self) -> None:
         """The shared sidecar is parameterised, not merged: Metal still calls

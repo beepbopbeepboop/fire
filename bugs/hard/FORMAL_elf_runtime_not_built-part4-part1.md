@@ -146,34 +146,3 @@ the part being done; the run must happen on a Linux runner.
     `part4-part1-part3` parent, and this doc in the same commit with
     `python3 tools/dangling_doc_refs.py --ratchet` zero-new; the `part4`
     doc and umbrella wait for the sibling `part4-part2` chain.
-- 2026-12-14 (branch `work/a20n262-formal-elf-runtime-not-built-p`, HEAD =
-  master `48e0f4552`, 0 ahead / 0 behind; round-3 refresh, doc stays open,
-  no code changed): sole remainder unchanged -- Linux execution of
-  `test_formal_elf_runtime_bind.py`.
-  - Ancestors re-verified vs master: `704e9d578`, `f240fbe91`, `37647af49`
-    and round-2 master `cb29f79e2` are all ancestors of HEAD/master.
-  - Re-measured at HEAD under `python3 tools/memslot.py --gb 8` on this
-    darwin/arm64 worker (no docker/podman/colima/lima/qemu on PATH, no
-    `~/.lima`): bind prints `SKIP host container is 'macho', not ELF`,
-    `0/0 checks passed`, exit 0 -- not done and not claimed as a pass.
-    Neighbours, all exit 0: `test_formal_elf_needed_roundtrip.py` 49/49,
-    `test_formal_elf_exit_status.py` 47/47,
-    `test_formal_elf_runtime_bind_wiring.py` 9/9,
-    `test_formal_runtime_manifest_elf.py` 8/8. One count moved:
-    `test_formal_elf_runtime_run.py` is now 11/11 (was 10/10) -- its
-    execution half still SKIPs on darwin -- because `bba5582b5` routed
-    both of its runs through the CPU-bounded budget and added the
-    every-run-is-CPU-bounded check.
-  - New drift since round 2: `e4fa19845` shortened the
-    `formal-x86-cost-baseline` comment in `tools/suite.py`, shifting the
-    ELF registrations up two lines -- wiring `:4539`, exit-status `:4544`,
-    needed-roundtrip `:4548`, bind `:4553`, run `:4558`, and the `check`
-    bucket appends at `:6481-6485` (bind still `tiny`, darwin 0/0 SKIP
-    noted). The Stage A-D lines above are unchanged at HEAD
-    (`formal/build.py:1300,22384,22433,22481,22635`;
-    `formal/elf.py:622,849,1087,1133`; `build_stdlib_dylib.py:2644,2710`):
-    the only diffs to `formal/build.py`/`build_stdlib_dylib.py` since
-    `cb29f79e2` are docstring count bumps (1222->1223 and 1102->1103
-    entry points), with no line drift. No compiled-path files were
-    touched by this round, so no stdlib compile was owed.
-  - Linux step and deletion cascade unchanged from the entries above.

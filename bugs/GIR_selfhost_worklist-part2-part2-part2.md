@@ -97,7 +97,7 @@ No production code changed this round. What landed, and what was measured:
 - **Ancestor-binary probe measured, unusable for the verdict:** probing the `9e5670197`
   binary with trivial + both shapes gives all `DIFFERENT`, rc=1, `use of unknown
   declaration 'print'` (trivial) / `'a'` (both shapes) — the same universal upstream crash
-  the parent doc (`bugs/hard/GIR_selfhost_worklist-part2-part2.md`) measured on its
+  the parked parent doc (`bugs/xhard/GIR_selfhost_worklist-part2-part2.md`) measured on its
   own binary, failing a two-line program before any call lowering. Caveat on top: that
   binary's `emit_calls.py` differs from HEAD's by ~1.7k lines, so even a working ancestor
   binary would not verdict HEAD's arm. No usable binary exists today; the arm question is
@@ -128,7 +128,7 @@ No production code changed this round. What landed, and what was measured:
 4. Decision rule, remapped to current loci: both `identical` → this arm is not the crash
    site for these shapes: delete this doc in that commit, fix the citations in
    `bugs/hard/GIR_selfhost_worklist.md` and the SPLIT line of
-   `bugs/hard/GIR_selfhost_worklist-part2-part2.md`, and run
+   `bugs/xhard/GIR_selfhost_worklist-part2-part2.md`, and run
    `python3 tools/dangling_doc_refs.py --ratchet` clean. `s1` DIFFERENT only → the
    multi-spread `'elem'` handling / ordinary positional binding (expander bypass at
    15244-15250). `s2` DIFFERENT only → per-element lowering in the literal arm

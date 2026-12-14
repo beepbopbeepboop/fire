@@ -6,7 +6,7 @@ ONE conversion. `mojo_hash_str` / `mojo_make_int` / `mojo_make_int_base` /
 `mojo_make_float` read the characters and answer a scalar VALUE copied out of
 them, so nothing references the temp once the call has returned: it leaked on
 every evaluation -- the small-strings live set of the 2026-12-08c census
-(`bugs/hard/GIR_selfhost_compiled_output_diverges.md`, design (1), consumer
+(`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`, design (1), consumer
 classes `hash(<fresh str>)` / `int(<fresh str>)`).
 
 `len(s.encode())` / `len(bytes(s, "utf-8"))` are the bytes twin: the MojoBytes

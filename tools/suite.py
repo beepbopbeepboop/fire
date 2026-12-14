@@ -533,21 +533,7 @@ MEASURED_PEAK_GB = {
     'formal-hashlib':   (0.10, 'measured'),   # 390 s cold, 36 s warm
     'formal-struct':    (0.08, 'measured'),
     'formal-os':        (0.06, 'measured'),
-    # Registered 2026-10-07 (import-and-compare) at the 0.17 s-era 0.08 GB.
-    # Refreshed 2026-12-13 on a clean tree at master 70f644689, after the
-    # census repair b2e7e65a3 re-enabled the job green at 463 checks: the
-    # runner's own tree (checked_run wrapper + test, fresh --no-cache path),
-    # `procrun.tree_rss` polled at 20 ms under `tools/memslot.py --gb 8`, max
-    # of 3 runs 0.153 GB -> 0.15 (the test process alone: 0.11). The suite's
-    # memcap reads 0.2 for the same tree — this number at its 0.1 GB report
-    # resolution. The refresh is manual because the row cannot wait on a gate
-    # run: `--apply-peaks` trusts only PASS suite runs >= MIN_MEASURED_SECS
-    # (2 s), a cached replay records no peak, and the job's suite-measured
-    # wall straddles that boundary with load (2.2 s on a busy machine here;
-    # the tree itself is ~0.5 s). Re-verified at landing (a20n277 ADAPT,
-    # master 73650596f, 2026-12-14): subject still 463 PASS / 0 FAIL under
-    # `memslot --gb 8`, memcap peak 0.2 GB — the measured row stands.
-    'formal-doc-truth': (0.15, 'measured'),
+    'formal-doc-truth': (0.08, 'measured'),   # registered 2026-10-07, import-and-compare
     'formal-sys':       (0.06, 'measured'),
     'formal-time':      (0.06, 'measured'),
     'formal-frame-len': (0.05, 'measured'),
@@ -2168,8 +2154,7 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code',
-     disabled='bugs/gate-runtimediff.md')
+     desc='interpreter vs JIT: identical stdout and exit code')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2530,28 +2515,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fix, and the round is pinned in
 # test_gate_doc_refs_847f30dc_gain_is_retargeted.
 #
-# Turned back on again after the b11f1eed69 full gate went red on both this
-# job and the regress pins' job (ledger: last good 52c275088e, first bad
-# c7fd5a36ac -- a merge -- and red alone on master, exiting 1 naming 38
-# files, so it is not load). The gains are the unpark move artefact one
-# round later, plus four citations of docs deleted with their fixes:
-#   * thirty-four files cited a doc at its parked xhard/ path after the
-#     unpark moves took the docs to bugs/hard/ (one to the bugs/ root);
-#     those citations now name the class directory the doc lives in;
-#   * the QA postcheckin doc named the formal-doc-truth filing by path
-#     in the commit that deleted it (562070486, landing b2e7e65a3);
-#   * the contextlib doc named the coro star-args str/double doc by path
-#     after 10ee514eb deleted it with its fix;
-#   * the recover-land part-2 doc named its parent part-1 doc by path
-#     after 8d17f3461 deleted it with its fix; and
-#   * the instance-module sidecar pin named the gate-gimple doc by path
-#     after 513acde30 deleted it when it re-enabled that job.
-# The last four now name the bug and its fix commit instead of the deleted
-# path. Both filing docs (gate-doc-refs and
-# gate-doc-refs-ratchet-regress) leave with the fix and both jobs come back
-# enabled, their markers removed in the same commit; the round is pinned in
-# test_gate_doc_refs_b11f1eed_gains_are_retargeted.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2606,16 +2569,6 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # class directory follow it to the parked directory. This commit takes
 # the marker off and the filing doc leaves with it; the round is pinned
 # in test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers.
-# The b11f1eed69 full gate re-filed this job's side on the same red as
-# doc-refs above (the unpark move artefacts plus the four deleted-doc
-# citations); the two pins that read the arm64 coverage doc in the parked
-# directory now follow it to bugs/hard/, where cdf00545d resumed it, and
-# the cf4aa5a3 pin's parked-record example (the gate-gimple record) resumed
-# to bugs/hard/ in d52a74bb6 and left with its fix in 513acde30, so that
-# pin now asserts the exclusion mechanism and the deletion instead of a
-# parked file on disk. This commit takes the marker off and the filing doc
-# leaves with it; the round is pinned in
-# test_gate_doc_refs_b11f1eed_gains_are_retargeted.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
@@ -2647,13 +2600,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     # The live-tree halves of this file (the hard-index rows and the
-     # stale-parked-path guard) read the whole corpus, so the cache key must
-     # cover it like `doc-refs`' does -- plus the `.mojo`/`.lean` citers the
-     # parked-path guard scans -- or a cached PASS replays over a tree that
-     # gained a stale citation neither file named.
-     extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
-     desc='the stale-verdict report flags a wrong row and passes a right one')
+     desc='the stale-verdict report flags a wrong row and passes a right one',
+     disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -5349,8 +5297,7 @@ test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      desc='a generic comptime alias folds (registered by the estate audit)')
 test('extend-register-refusal', [PY, 'test_extend_register_refusal.py'],
      mem='tiny',
-     desc='the extended-register refusal names the word\'s own sf, option and '
-          'imm3; only the unallocated imm3>4 words of a non-UXTX option reach it')
+     desc='extend-register refusal (registered by the estate audit)')
 test('gates-coro-jobs-not-off', [PY, 'test_gates_coro_jobs_not_off.py'],
      mem='tiny',
      desc='no gates.json OFF pattern may name a coro gate job (registered by the estate audit)')

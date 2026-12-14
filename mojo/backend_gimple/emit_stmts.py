@@ -7795,20 +7795,6 @@ def _gen_stmt_ExprStmt(gen, node):
         # all, so without this its prototype was never recorded and the
         # call stayed an implicit declaration.
         ggc._ensure_libc_self_extern(gen, raw_name)
-        # A `**` spread in statement position binds by parameter NAME through
-        # the value-consuming path's binder (`_lower_named_call` routes it
-        # to `_try_lower_call_with_dict_spreads` before lowering anything);
-        # this generic path has no spread dict, so it passed the mapping as
-        # a positional argument or dropped it (`f(1, **{"a": 2})` ran with
-        # a=1 where CPython raises the multiple-values TypeError, and a
-        # clean `f(**{"a": 1})` never bound `a` from the dict). Every
-        # special-cased callee above (async, closures, builtins, fnptrs)
-        # has already returned, so the remaining names are exactly the
-        # plain named calls `_lower_call` owns; discard its result.
-        if ggc._call_has_double_star_spread(node.value):
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
-            return
         # The same argument lowering the value-consuming call path uses
         # (`_lower_named_call` -> `lower_call_args`): a tuple-recorded or
         # literal `*spread` expands to per-slot pairs here too. This used to

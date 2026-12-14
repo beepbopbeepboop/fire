@@ -8,7 +8,7 @@ carry `X` the compiler used to stop the whole closure with
 and wrong for a guarded one: the program handles the absence itself.
 
 Policy (the guarded-import part of the CODEGEN python stdlib closure
-compilation bug, split out of bugs/CODEGEN_python_stdlib_closure_compilation.md):
+compilation bug, split out of bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md):
 
   * an import inside a `try` body whose handler catches a failed import
     (`ImportError`, `ModuleNotFoundError`, `Exception`, `BaseException`, a bare

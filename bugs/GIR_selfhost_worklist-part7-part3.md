@@ -140,72 +140,14 @@ probes (funcs/26+41, 42, 43) could run and none is `identical`. First gcc diagno
     fire_compiler.py:11104:32: error: expected expression before '(' token
     fire_compiler.py:11241:1: error: invalid argument to gimple call
 
-followed by the same families as `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (27 distinct
+followed by the same families as `bugs/CODEGEN_selfhost_build_gcc_failures.md` (27 distinct
 `(file, line, message)` sites in this build: the `return self.<method>(...)` '(' / gimple-call
 sites in `fire_compiler.py`/`myinterpreter.py`, `gimple_codegen.py:5696-5697`, and the missing
 `_clscell_*` members in `myinterpreter.py`). This is the tracked fleet-wide blocker owned by
 the a20n196 lane; do not re-bisect it here and never substitute a sibling/CAS binary.
 
-Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` lands its fix, build once
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its fix, build once
 under a gb30 memslot (no nested memcap), then require `identical` from
 `test_gir_selfhost_worklist_part7.py` (26+41), `test_gir_selfhost_worklist_part7_part2.py`
 (42) and `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute the exact
 closing sequence steps 1–5 above, with that commit message naming all three verdicts.
-
-## Status 2026-12-14 (a20n267 lane, round 2 — reference green fresh, one gb30 build attempt red, nothing deleted)
-
-Branch `work/a20n267-gir-selfhost-worklist-part7-pa`, base `29b8b3eb6`. This part's Done-when
-still binds: no probe has recorded `identical`, so the six-doc deletion above does NOT run.
-
-Measured fresh on this tree today (all under `tools/memslot.py`, no nested memcap):
-
-- Reference pydiff vs CPython, funcs/26, 41, 42, 43 under an 8 GB memslot: `4 programs: OK 4`,
-  peak 1.1 GB, exit 0.
-- Structural pins with `SELFHOST_OUT` unset: `test_gir_selfhost_worklist_part7_part1.py` PASS
-  (peak 0.2 GB); `test_gir_selfhost_worklist_part7_part2_part1.py` PASS (peak 0.2 GB);
-  `test_gir_selfhost_worklist_part7_stmt_dstar.py` PASS (peak 0.3 GB). The probe-bearing pins
-  pass their structural halves and FAIL only on `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by
-  design, not evidence about the binary): `test_gir_selfhost_worklist_part7_part2.py` (1
-  `kw_name` normalisation before the `'file'` comparison; funcs/42 registered) and
-  `test_gir_selfhost_worklist_part7_part1_part2.py` (defaults-dict build + lookup by
-  `ggc._ggc_as_str`; funcs/43 registered and matches CPython, peak 0.3 GB);
-  `test_gir_selfhost_worklist_part7.py` likewise fails only on the unset variable.
-- Current loci: `emit_stmts.py:7854/7860` (kwarg keys), `:7969` (defaults-dict build),
-  `:8000` (padding LOOKUP name), `:8011` (defaults lookup), all `ggc._ggc_as_str`;
-  `emit_infra.py:13846` (`kw_name` in `_gen_print`, before the `'file'` comparison at `:13847`).
-- `python3 tools/dangling_doc_refs.py --ratchet` at base `29b8b3eb6`: exit 1, 38 files over
-  baseline — pre-existing fleet drift. This round adds zero new citations and zero lines naming
-  this part7 chain; the closing commit must still re-prove the ratchet against its own base.
-
-One build attempt (the only one this round; reference was green first):
-`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <out_dir>` —
-`build failed`, child exit 1, peak 19.5 GB, no `mojo_selfhost` produced, so none of the three
-probes (funcs/26+41, 42, 43) could run and none is `identical`. Generation also printed, first:
-`# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' ... 'full_arg_pairs' (in
-_lower_outer_closure_call, line 13447): a name bound to a container or pointer value (container
-value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word
-here cannot also hold a value of another C type; no representation holds both; refused`.
-First gcc diagnostics verbatim (log order; relative paths):
-
-    mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
-    mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
-    mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]
-    mojo/backend_gimple/emit_resolve.py:4418:8: error: assignment to 'MojoSet *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
-    mojo/backend_gimple/emit_resolve.py:4893:10: error: implicit declaration of function 'mojo_middle_resolve_shared__is_none_literal_9f63a2'; did you mean 'mojo_middle_module_shared__gmi_as_str_9f63a2'? [-Wimplicit-function-declaration]
-    mojo/backend_gimple/emit_resolve.py:4903:11: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__names_bound_by_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__mojo_base_of_9f63a2'? [-Wimplicit-function-declaration]
-
-127 distinct `(file, line, message)` gcc error sites in this build, dominated by the
-implicit-declaration / int-conversion / conflicting-types family for cross-module
-`emit_funcs`/`emit_methods`/`emit_exprs` helpers (`cpp_core.py`, `emit_resolve.py`,
-`emit_stmts.py`, `module_gen.py`, `methods_shared.py`, `emit_funcs.py`) — a shifted, larger
-family than the a20n237 eight lines. The `funcs_shared.py:4050/4066` ClosureLoader
-non-trivial-conversion sites are still present; no `myinterpreter.py` gcc error lines and no
-link-inline Awaiter error appear among this build's distinct gcc errors. This remains the
-tracked fleet-wide blocker owned by (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b); do not
-re-bisect it here and never substitute a sibling/CAS binary.
-
-Next step, unchanged: once that blocker lands its fix, build once under a gb30 memslot (no
-nested memcap), then require `identical` from `test_gir_selfhost_worklist_part7.py` (26+41),
-`test_gir_selfhost_worklist_part7_part2.py` (42) and
-`test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute the exact closing
-sequence steps 1–5 above, with that commit message naming all three verdicts.

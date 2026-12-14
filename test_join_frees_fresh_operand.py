@@ -4,7 +4,7 @@
 temp for ONE join call. `mojo_str_join` copies the element text into a new
 buffer and keeps neither the list nor its strings, but the list temp was never
 released: it leaked on every evaluation -- the containers-and-strings live set
-of the 2026-12-08c census (`bugs/hard/GIR_selfhost_compiled_output_diverges.md`,
+of the 2026-12-08c census (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`,
 design (1), consumer class `",".join(<fresh list>)`).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate

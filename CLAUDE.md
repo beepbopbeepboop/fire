@@ -592,13 +592,6 @@ cases where a Status section carrying the evidence and the exact next step
 is worth more than the absence of a file. `bugs/hard/` is for the ones that
 need their own careful pass; `bugs/OPEN_WORK.md` is the triage index.
 
-Resuming a parked doc is `control.py unpark <stem> --to <easy|mid|hard>`, not
-a hand `git mv`: it delegates to `swarm.py --unpark`, which moves the doc,
-rewrites every live citer of its parked path, syncs the hard index and
-commits all three as one commit. A hand move rewrites none of that; the
-stale-parked guard (`test_dangling_doc_refs.StaleParkedPathCitations`, in
-`doc-refs-stale-verdicts`) is what names the citers left behind.
-
 **Deleting a doc has a second half, and it is the half that gets skipped.**
 Every file that cited it now cites nothing. Run
 

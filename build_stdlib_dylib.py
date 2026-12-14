@@ -575,7 +575,7 @@ def _excluded_platform(fname: str) -> bool:
 # `import argparse` in a compiled program otherwise binds a module marker
 # no dylib can answer (the marker raise at construction), because the
 # inline-closure route explodes across the whole CPython Lib graph
-# (bugs/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
+# (bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
 # the dylib, its structs register allocators (round-6 alloc-by-tag) and
 # its methods dispatch through the home TU like any stdlib struct.
 # Companions, not decoration: argparse's TU references `_colorize` entry
@@ -762,8 +762,7 @@ def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
 def compile_module_to_c(src: str, path: str, module_name: str,
                         linkable: bool = True, no_mangle: tuple = (),
                         publish_signatures: bool = False,
-                        arch: str = None, emit_struct_defs: bool = True,
-                        emit_registration_functions: bool = None) -> str:
+                        arch: str = None) -> str:
     """Compile one library module to GIMPLE C with no main/entry points.
 
     `arch` is the TARGET architecture the module is being built for (None =
@@ -779,11 +778,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
     exact symbols callers in OTHER modules reference — the caller's own
     `_func_csym` spelling, which this side must not re-derive. Empty for every
     ordinary module compile, so their symbols are unchanged.
-
-    `emit_struct_defs`: whether to emit struct definitions and registration
-    functions (constructors). Should be False for generic instances, which
-    only need the class/struct definitions themselves (the template module
-    already emits the registration functions).
 
     Deep-but-finite generic-instantiation chains (a module pulling in nested
     generics) can run many thousands of Python frames deep on a COLD cache before
@@ -814,8 +808,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
                             no_mangle=no_mangle, stdlib_mode=True, arch=arch,
-                            emit_struct_defs=emit_struct_defs,
-                            emit_registration_functions=emit_registration_functions,
                             relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
@@ -1810,12 +1802,8 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     caller's per-module skip path handles it the same way the sweep does."""
     cfile = os.path.join(workdir, name + '.c')
     ofile = os.path.join(workdir, name + '.o')
-    # For generic instances (no_mangle not empty), don't emit registration
-    # functions — the template module already emits them. But keep struct defs.
-    _emit_registration_functions = len(no_mangle) == 0
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
-                                 arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions)
+                                 arch=arch)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -2341,9 +2329,9 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             for _ipath in sorted(instance_jobs):
                 _inst = instance_jobs[_ipath]
                 _ires = _compile_module_job(
-                        _ipath, workdir, use_cache, objflags, known_structs,
-                        dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                        gcc=module_gcc)
+                    _ipath, workdir, use_cache, objflags, known_structs,
+                    dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
+                    gcc=module_gcc)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
@@ -2683,14 +2671,11 @@ def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
     architecture out of correctly-built objects. Defaults to the host, so an
     ordinary build is unchanged.
 
-    force_undefined: list of symbol names to force as undefined
-    (`-Wl,-U,symbol` on macOS/ld64, `-Wl,--undefined=symbol` elsewhere):
-    each symbol is entered as undefined so the link binds the system
-    library's definition. The spellings are not byte-for-byte equivalents --
-    ld64's `-U` also hides a locally defined symbol, and GNU ld offers no
-    such switch -- so on the ELF arm the guarantee is the documented
-    `--undefined` one, and a runtime object that must not shadow a libc
-    symbol has to simply not define it."""
+    force_undefined: list of symbol names to force as undefined (using
+    `-Wl,-U,symbol` on macOS), preventing the linker from resolving them
+    from libraries or local definitions. Useful to prevent a local symbol
+    from shadowing a system library symbol (e.g., a local `write` shadowing
+    libc's `malloc` due to linker confusion)."""
     driver = link_driver or gcc
     if platform.system() == 'Darwin':
         cmd = [driver, '-dynamiclib',
@@ -2711,15 +2696,8 @@ def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
     # Objects first, then force-undefined flags, then libraries
     result = cmd + objs
     if force_undefined:
-        # `-U` is ld64's spelling and GNU ld / lld's ELF driver reject it as
-        # an unknown option (fatal), so it must never reach a non-Darwin
-        # argv; `--undefined=<sym>` is GNU ld's documented equivalent.
-        if platform.system() == 'Darwin':
-            flag = '-Wl,-U,'
-        else:
-            flag = '-Wl,--undefined='
         for sym in force_undefined:
-            result.append(flag + sym)
+            result.append('-Wl,-U,' + sym)
     # Always link against libSystem on macOS to resolve libc symbols like malloc, write, etc.
     if platform.system() == 'Darwin':
         result.append('-lSystem')
@@ -2851,9 +2829,8 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
         # empty arm64 dylib. A link driver that cannot target an architecture
         # ignores its flag exactly as quietly as a compiler does.
         staged = os.path.join(wd, name)
-        # force_undefined=['malloc'] enters malloc as undefined on both arms
-        # (ld64 -U on Darwin, GNU --undefined= elsewhere; see _dylink), so the
-        # link binds the host C library's malloc, not a local definition.
+        # Use force_undefined to force malloc to remain undefined so it's resolved from libSystem,
+        # not incorrectly resolved to a local symbol like write.
         subprocess.run(_dylink(cc, staged, objs, undefined=False, link_driver=cxx,
                                install_name='@rpath/' + name, arch=arch,
                                force_undefined=['malloc']), check=True)

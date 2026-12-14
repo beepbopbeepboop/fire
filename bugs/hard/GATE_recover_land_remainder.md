@@ -309,7 +309,7 @@ both now fixed:
    entry from `tools/gates.json`, DELETE this doc, fix citations
    (`test_gates_bootstrap_jobs_not_off.py` remainder logic,
    `bugs/hard/README.md` row if the hard copy remains,
-   `bugs/hard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:55`,
+   `bugs/xhard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:55`,
    the deleted part5 predecessor doc (deleted by `8d17f3461`),
    `test_gates_runtime_jobs_not_off.py:3`,
    `test_gates_doc_refs_jobs_regression.py:5`), run
@@ -387,7 +387,7 @@ Exact integrator steps:
    (drop the remainder-entry test and `REMAINDER_DOC` /
    `REMAINDER_JOBS_STILL_OFF`, keep the bootstrap-not-off pin); rewrite
    the remaining path citations (runtime/doc-refs pins,
-   `bugs/hard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`)
+   `bugs/xhard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`)
    to name this bug / commit `57470e80b`; DELETE this doc in the same
    commit; run `python3 tools/dangling_doc_refs.py --ratchet` (zero new
    from these files), the Done-when test and the `gates-*` pins; run

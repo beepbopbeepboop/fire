@@ -2894,25 +2894,6 @@ class MojoFunction:
         # the original FunctionDef node around at call time.
         self.is_async = is_async
 
-    def __getattr__(self, name):
-        # CPython functions carry their source name as `__name__` (the
-        # compiled path answers the same default from its `mojo_func_note`
-        # table -- see `_note_func_value` in
-        # mojo/backend_gimple/emit_exprs.py), and kernel code reads it
-        # (`kern.__name__` in the GPU offload cases). `MojoClass` answers
-        # the same way in its `__getattr__`; a MojoFunction had no
-        # `__getattr__` at all, so the read refused with "'MojoFunction'
-        # object has no attribute '__name__'" and Python-level
-        # `getattr(f, "__name__")` missed too. An explicit
-        # `f.__name__ = "..."` assignment lands in the instance dict, which
-        # normal lookup finds first, so this arm only ever answers the
-        # declared name. Every other missing name keeps raising
-        # AttributeError, so `getattr(f, attr, default)` probes (the
-        # conditional `_pd` read in `_invoke`) are unchanged.
-        if name == '__name__':
-            return self.name
-        raise AttributeError(f"'MojoFunction' object has no attribute '{name}'")
-
     def __call__(self, *args, **kwargs):
         # The interpreter used to be a REQUIRED first positional argument, so
         # every caller had to know about it: `Interpreter.invoke` threads it
@@ -5177,13 +5158,8 @@ class _MojoEnqueueFunctionAccessor:
     def __getitem__(self, item):
         # `ctx.enqueue_function[kernel]` or `[kernel, extra_type_param, ...]`
         # — the kernel function is always the first element when subscripted
-        # with more than one. A `_MojoCompiledKernel` token from
-        # `compile_function[kernel]()` unwraps to the kernel it wraps, so a
-        # launch through the compiled value runs (and is argument-checked
-        # by `_mojo_check_enqueue_arguments`) exactly like the direct one.
+        # with more than one.
         kernel = item[0] if isinstance(item, tuple) else item
-        if isinstance(kernel, _MojoCompiledKernel):
-            kernel = kernel.kernel
         return _MojoEnqueueFunctionCall(kernel, self.interpreter)
 
 
@@ -5199,68 +5175,6 @@ class _MojoCreateBufferCall:
 class _MojoCreateBufferAccessor:
     def __getitem__(self, dtype):
         return _MojoCreateBufferCall(dtype)
-
-
-class _MojoCompiledKernel:
-    """The value `ctx.compile_function[kernel]()` answers: a compiled-kernel
-    token wrapping the kernel it was compiled from. There is no device code
-    to hand to a driver here, so the token carries the kernel itself;
-    `ctx.enqueue_function[token](...)` unwraps it back to that kernel (see
-    `_MojoEnqueueFunctionAccessor`)."""
-    def __init__(self, kernel):
-        self.kernel = kernel
-
-    def __repr__(self):
-        return f"<compiled kernel {getattr(self.kernel, 'name', '?')}>"
-
-
-class _MojoCompileFunctionCall:
-    """`ctx.compile_function[kernel](...)` — the call arms the bracketed
-    kernel, answering a `_MojoCompiledKernel` token. Any call arguments are
-    accepted and ignored: on a real device they would name launch metadata,
-    which a CPU-simulated launch has no use for."""
-    def __init__(self, kernel):
-        self.kernel = kernel
-
-    def __call__(self, *args, **kwargs):
-        return _MojoCompiledKernel(self.kernel)
-
-
-class _MojoCompileFunctionAccessor:
-    def __getitem__(self, item):
-        # `ctx.compile_function[kernel]` or `[kernel, extra_type_param, ...]`
-        # — the kernel function is always the first element when subscripted
-        # with more than one (the `_MojoEnqueueFunctionAccessor` rule).
-        kernel = item[0] if isinstance(item, tuple) else item
-        return _MojoCompileFunctionCall(kernel)
-
-
-def _mojo_function_value_name(obj):
-    """The source name a function VALUE answers for `__name__`, or None.
-
-    One unwrap for every representation the interpreter hands a Mojo
-    program as a callable value: a plain `MojoFunction` and an overload
-    set (both carry `name`), a comptime-bound function (`f[T]`, whose
-    `func` is the declared function), a bound method/classmethod (whose
-    `bound_func` may itself be an overload set), a comptime-bound
-    receiver (`obj.m[T]`), and the `compile_function[kernel]()` pair
-    (the call wrapper and the token it answers, both carrying the
-    `kernel` that was compiled). `_eval_member_of` uses it for the
-    `f.__name__` spelling; `MojoFunction.__getattr__` answers the plain
-    case for Python-level `getattr(f, "__name__")`, and the wrapper
-    values have no `__getattr__`, so the member arm is what answers
-    for them."""
-    if isinstance(obj, (MojoFunction, MojoOverloadSet)):
-        return obj.name
-    if isinstance(obj, _MojoBoundComptimeFunction):
-        return _mojo_function_value_name(obj.func)
-    if isinstance(obj, (BoundMethod, BoundClassMethod)):
-        return _mojo_function_value_name(obj.bound_func)
-    if isinstance(obj, _MojoBoundComptimeReceiver):
-        return _mojo_function_value_name(obj.receiver)
-    if isinstance(obj, (_MojoCompiledKernel, _MojoCompileFunctionCall)):
-        return _mojo_function_value_name(obj.kernel)
-    return None
 
 
 class _MojoDeviceContext:
@@ -5303,10 +5217,6 @@ class _MojoDeviceContext:
     def enqueue_create_buffer(self):
         return _MojoCreateBufferAccessor()
 
-    @property
-    def compile_function(self):
-        return _MojoCompileFunctionAccessor()
-
     def enqueue_copy(self, dst, src):
         if isinstance(src, _MojoPointer):
             src.enqueue_copy_to(dst)
@@ -5317,12 +5227,6 @@ class _MojoDeviceContext:
     def enqueue_memset(self, dst, value):
         for i in range(len(dst.buffer) - dst.offset):
             dst[i] = value
-
-    def enqueue_fill(self, dst, value):
-        """`ctx.enqueue_fill(buffer, value)` — the fill spelling Modular's
-        offload cases use. On this CPU-simulated context a fill and a memset
-        are the same serial buffer write, so both names share the loop."""
-        self.enqueue_memset(dst, value)
 
 
 class _MojoGPUTarget:
@@ -11849,7 +11753,6 @@ class Interpreter:
         # the mapping's items) into the flat args/kwargs actually passed.
         args = []
         kwargs = {}
-        _spread_keys = []
         for arg in expr.args:
             if isinstance(arg, N.UnaryOp) and arg.op == '*':
                 args.extend(self.eval_expr(arg.operand))
@@ -11870,7 +11773,6 @@ class Interpreter:
                     if _sk in kwargs:
                         raise TypeError(
                             f"got multiple values for keyword argument '{_sk}'")
-                    _spread_keys.append(_sk)
                 kwargs.update(_spread)
             else:
                 args.append(self.eval_expr(arg))
@@ -11884,20 +11786,7 @@ class Interpreter:
         # They JOIN what a `**mapping` spread already put in `kwargs`; assigning
         # replaced it, so `f(named=6, **rest)` lost every key of `rest`.
         if getattr(expr, 'kwargs', None):
-            for _ekw_name, _ekw_node in expr.kwargs:
-                _ekw_val = self.eval_expr(_ekw_node)
-                # A spread key the explicit keyword also names is a second
-                # binding of that name: CPython raises "multiple values for
-                # keyword argument" whichever spelling came first in the
-                # source (the parser has already separated the two). Without
-                # this the update silently kept the explicit value, so
-                # `f(a=1, **{"a": 2})` printed 1. A positional collision is
-                # not seen here (positionals never enter `kwargs`) and keeps
-                # the callee binder's "multiple values for argument".
-                if _ekw_name in _spread_keys:
-                    raise TypeError(
-                        f"got multiple values for keyword argument '{_ekw_name}'")
-                kwargs[_ekw_name] = _ekw_val
+            kwargs.update({k: self.eval_expr(v) for k, v in expr.kwargs})
 
         # The bound spellings of the Mojo callable `argv()`: `from sys
         # import argv` binds the `_SysProxy` list itself, and `sys.argv()`
@@ -11992,24 +11881,6 @@ class Interpreter:
                 and expr.member in _MOJO_STRING_ONLY_MEMBERS):
             return getattr(MojoString(obj), expr.member)
         if not hasattr(obj, expr.member):
-            # `f.__name__` on a function value: a MojoFunction answers
-            # through its own `__getattr__` above this check in the
-            # Python-interpreted engine, but the wrapper values
-            # (`_MojoBoundComptimeFunction`, bound methods, overload
-            # sets, compiled-kernel tokens) have no `__getattr__`, and
-            # the self-hosted engine's dispatch need not consult one
-            # either -- so the declared source name is answered here,
-            # for every representation, from the one unwrap. Sitting
-            # inside the `not hasattr` branch is what keeps an explicit
-            # `f.__name__ = "..."` assignment authoritative: `setattr`
-            # puts it in the instance dict, this check then finds it,
-            # and the plain `getattr` below answers it -- the same
-            # default-vs-assigned split the compiled path makes between
-            # its noted function name and its per-word attribute table.
-            if expr.member == '__name__':
-                _fn_name = _mojo_function_value_name(obj)
-                if _fn_name is not None:
-                    return _fn_name
             raise _tag_attribute_error(
                 AttributeError(f"{self._loc(expr)}'{type(obj).__name__}' object has no attribute '{expr.member}'"),
                 obj, expr.member, _frame_self(self))

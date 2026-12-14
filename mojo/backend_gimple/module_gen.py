@@ -2769,22 +2769,12 @@ def _ctor_sym(self, base: str) -> str:
     module name but a unique, deterministic file name such as
     `check_bounds_16_cpu_x005Fdefault_5_False.mojo`). Nothing address- or
     directory-dependent, so the output stays byte-identical across runs. With
-    neither, the bare name.
-
-    For generic instances (module_name='' with no_mangle set), use the
-    mangled instance name from no_mangle as the suffix to ensure uniqueness
-    across instances of the same template."""
+    neither, the bare name."""
     _mn = _as_str(getattr(self, 'module_name', '') or '')
     if _mn == '':
-        # For generic instances (no_mangle set), use the mangled name as suffix
-        _extra_nm = getattr(self, '_extra_no_mangle', None)
-        if _extra_nm and len(_extra_nm) > 0:
-            # Use the first mangled name as the unique suffix
-            _mn = sorted(_extra_nm)[0]
-        else:
-            _fn = _as_str(getattr(self, '_current_filename', '') or '')
-            if _fn != '':
-                _mn = os.path.splitext(os.path.basename(_fn))[0]
+        _fn = _as_str(getattr(self, '_current_filename', '') or '')
+        if _fn != '':
+            _mn = os.path.splitext(os.path.basename(_fn))[0]
     if _mn == '':
         return base
     return base + '_' + re.sub(r'[^a-zA-Z0-9_]', '_', _mn.lstrip('.'))
@@ -3663,15 +3653,11 @@ def _emit_reflection_dispatch(self, parts):
             + ("  return mojo_list_new();\n"
                "}\n")
             + asdict_dispatch_part
-        )
-        if self.emit_registration_functions:
-            parts.append(
-                (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
-                   f"void {_gr_sym} (void) {{\n"
-                   "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
-                   "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
-                   "}\n")
-            )
+            + (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
+               f"void {_gr_sym} (void) {{\n"
+               "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
+               "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
+               "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
                + _unbox_line
                + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
@@ -3697,6 +3683,7 @@ def _emit_reflection_dispatch(self, parts):
             + f"{tag_cases_copy}\n"
             + ("  return _w;\n"
                "}\n")
+        )
         tag_cases_repr = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)obj);'
             for sn in reflect_emitted)
@@ -11152,14 +11139,6 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                                     or (existing_ft == s.name + ' *'
                                         and ft != existing_ft
                                         and not _annotated_self))
-                    # An explicitly annotated field (class-body VarDecl, or a
-                    # `self.f: ann = v` assign recorded above) is pinned: an
-                    # `int64_t` annotation must not be overridden to a pointer
-                    # by another method's weaker evidence (the ClosureLoader
-                    # `self.gen: object` shape -- the typedef then disagreed
-                    # with the defining gen's `int64_t` parameter).
-                    if (s.name + '.' + fn) in self._field_annotations:
-                        can_override = False
                     if fn not in self.struct_field_types[s.name] or can_override:
                         self.struct_field_types[s.name][fn] = ft
                         if fn not in already:
@@ -17428,8 +17407,7 @@ def _gmp_apply_xmod_ctor_field_hints(self) -> None:
             if _xf_hfield not in self.struct_field_types[_xf_hstruct]:
                 continue
             _xf_cur = self.struct_field_types[_xf_hstruct].get(_xf_hfield)
-            if (gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_cur)
-                    and (_xf_hstruct + '.' + _xf_hfield) not in self._field_annotations):
+            if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_cur):
                 self.struct_field_types[_xf_hstruct][_xf_hfield] = _xf_ct
 
 
@@ -18836,28 +18814,6 @@ def _gmp_emit_entry_point(self, stmts: list, func_parts: list[str], has_toplevel
         has_main = False
         for _hs in stmts:
             if isinstance(_hs, FunctionDef) and _hs.name == 'main':
-                # A `main` gen_module's body loop SKIPS gets no C `main`
-                # wrapper from gen_func either (emit_funcs appends that
-                # wrapper only on the gen_func path): the loop `continue`s
-                # for a name registered in _supported_generators /
-                # _supported_async / _supported_async_gen (lowered to a
-                # coroutine/generator unit elsewhere) or in
-                # _unsupported_generator_names, so counting such a main
-                # here suppressed this synthesized entry point and left
-                # the unit with NO `main` at all -- undefined `_main` at
-                # link. Measured: an `async def main()` awaiting a
-                # variadic async method takes the _supported_async C++
-                # lowering, and its FunctionDef STAYS in `stmts`, while a
-                # stack-switch-lowered async main is rewritten out of
-                # `stmts` entirely -- which is why only the former lost
-                # its entry point. No wrapper call is owed to a skipped
-                # main: an async/generator main runs only when top-level
-                # code drives it (e.g. `asyncio.run(main())` in _toplevel).
-                if (_hs.name in self._supported_generators
-                        or _hs.name in self._supported_async
-                        or _hs.name in self._supported_async_gen
-                        or _hs.name in self._unsupported_generator_names):
-                    continue
                 has_main = True
                 break
         if not has_main:
@@ -18966,12 +18922,12 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # bases/names; `mojo_register_classattr_reader` dedups by
             # function pointer), so the startup constructors that still
             # run afterwards are harmless no-ops. The emitters below are
-            # unconditional under `emit_registration_functions` (an empty body when
+            # unconditional under `emit_struct_defs` (an empty body when
             # the module declares no classes) so these calls always name
             # a defined symbol; the forward declarations ride in
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
-            if self.emit_registration_functions:
+            if self.emit_struct_defs:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
                 func_parts.append('')
@@ -18980,7 +18936,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
-            if self.emit_registration_functions:
+            if self.emit_struct_defs:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classattr_reader") + " ();")
             func_parts.append(f"  {sub_fn} ();")
@@ -20141,12 +20097,12 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     reader with a unique name, attributes only, so no symbol this unit does not
     define is referenced there.
 
-    Emitted unconditionally under `emit_registration_functions` (a reader answering
+    Emitted unconditionally under `emit_struct_defs` (a reader answering
     0 for every name when the module declares no class attributes or
     methods) so the toplevel constructor can call its registration by
     name before the module's own top-level statements run -- see
     `_gmp_emit_toplevel_function`."""
-    if self.emit_registration_functions:
+    if self.emit_struct_defs:
         _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
         # The reader the run-time class table asks for an attribute a class BODY declares:
         # the live global, as one word (a float boxed, a string/container by address).
@@ -20201,11 +20157,11 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
 
     One pass of `gen_module_impl`, which calls this once.
 
-    Emitted unconditionally under `emit_registration_functions` (an empty body
+    Emitted unconditionally under `emit_struct_defs` (an empty body
     when the module declares no classes) so the toplevel constructor
     can call it by name before the module's own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
-    if self.emit_registration_functions:
+    if self.emit_struct_defs:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
         # declared find them through the bases (`mojo_class_getattr`).
@@ -26384,14 +26340,7 @@ def gen_module_impl(self, stmts: list):
                     v = node.value
                     if isinstance(v, IdentExpr) and v.name == pname:
                         _fld_types = self.struct_field_types.setdefault(_csn, {})
-                        # An annotated field stays annotated (see the
-                        # can_override pin in `_gmp_register_struct_fields`):
-                        # call-site evidence retyping `self.gen: object` to
-                        # `GimpleGen *` here, in the importer's gen only, is
-                        # what split the typedef from the defining gen's
-                        # `int64_t` parameter in the self-host build.
-                        if (gimple_ctypes.TypeLattice.is_int_word_or_none(_fld_types.get(tgt.member))
-                                and (_csn + '.' + _as_str(tgt.member)) not in self._field_annotations):
+                        if gimple_ctypes.TypeLattice.is_int_word_or_none(_fld_types.get(tgt.member)):
                             _fld_types[tgt.member] = _resolved_type
 
         # The CALLER-side twin of the same fixpoint: a free function's
@@ -30047,10 +29996,10 @@ def gen_module_impl(self, stmts: list):
         parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
-    if self.emit_registration_functions:
+    if self.emit_struct_defs:
         _emit_reflection_dispatch(self, parts)
 
-    if self.emit_registration_functions:
+    if self.emit_struct_defs:
         parts.append("static void _mojo_classattr_init (void);")
         parts.append('')
 
@@ -30279,7 +30228,7 @@ def gen_module_impl(self, stmts: list):
     parts.extend(func_parts)
     _gmp_emit_str_pool_registration(self, parts)
 
-    if (not self.emit_struct_defs) and self._struct_bases and self.emit_registration_functions:
+    if (not self.emit_struct_defs) and self._struct_bases:
         # TAG/BASES registration only, for an IMPORTED module compiled by a
         # throwaway temp_gen (`_compile_imported_module` passes
         # `emit_struct_defs=False`): the block below is skipped for it, so the
@@ -30304,12 +30253,12 @@ def gen_module_impl(self, stmts: list):
     _gmp_emit_class_registration(self, all_struct_defs, parts)
 
     _method_entries: list = []
-    if self.emit_registration_functions:
+    if self.emit_struct_defs:
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)
     _gmp_emit_classattr_reader(self, parts, _method_entries)
 
 
-    if self.emit_registration_functions:
+    if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
         parts.append("static void _mojo_classattr_init (void)")
         parts.append("{")
@@ -30385,6 +30334,8 @@ def gen_module_impl(self, stmts: list):
     try:
         result = self._dedup_variadic_externs(_drop_unreferenced_unimpl_stubs(_drop_unreachable_repr_cluster(parts)))
     except Exception as e:
+        import sys
+        print(f"DEBUG: module_gen exception: {type(e).__name__}: {e}", file=sys.stderr)
         result = None
     if result is not None:
         try:

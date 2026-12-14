@@ -159,34 +159,3 @@ The controller must route this part to a Linux runner.
      `runtime_manifest`, `elf_dylib_exports`, `build_elf`, `elf_needed`, `dt_needed_names`);
      missing-library loader failure -> `DT_NEEDED`/`DT_RUNPATH` read back from the file
      first. The expected value stays the Python twin's printed output (literal 5, computed 11).
-- 2026-12-14 (branch `work/a20n288-formal-elf-runtime-not-built-p`; round 2,
-  doc stays open, nothing code-changed): the Linux Stage-A `-Wl,-U` blocker
-  recorded after the prior entry is FIXED on master, so Linux execution is
-  again the sole remainder in principle — still unobservable on this
-  darwin/arm64 host and never claimed as done from a SKIP. HEAD `888f4d0bb`
-  equals `master` at check time (`git merge-base --is-ancestor` both ways,
-  0 commits either side), and the fix `aa4223885` (landed as `d62b10b67`,
-  a20n263) is an ancestor of HEAD, as are all prerequisites cited above:
-  `_dylink` now emits `-Wl,-U,<sym>` only on Darwin/ld64 and
-  `-Wl,--undefined=<sym>` elsewhere, pinned by
-  `test_formal_elf_dylink_command.py::test_force_undefined_follows_the_linker`
-  (Linux exact argv with no `-U`-shaped token; Darwin unchanged). The
-  sibling round-3 records `1cc151492`/`db83e7225` (a20n268, computed case)
-  and `98c6ed0cc`/`72a82f290` (a20n279, wrong-exit contingency) likewise
-  record the unblock for their docs; this subtree's cascade and deletion
-  order are unchanged from the prior entry (all cascade docs still present,
-  all five suite registrations still present, no pre-deletion here).
-  Measured this round (darwin/arm64, `tools/memslot.py --gb 8`; no
-  docker/podman/colima/lima/qemu binary on PATH, no `~/.lima`):
-  `test_formal_elf_runtime_run.py` `11/11` exit 0 (execution half SKIP);
-  `test_formal_elf_runtime_bind.py` SKIP `0/0` exit 0;
-  `test_formal_elf_needed_roundtrip.py` `142/142`;
-  `test_formal_elf_exit_status.py` `47/47`;
-  `test_formal_elf_runtime_bind_wiring.py` `9/9`;
-  `test_formal_runtime_manifest_elf.py` 8/8;
-  `test_formal_elf_dylink_command.py` `38/38` (the `-U` pin above).
-  Counts `11/11` and `142/142` supersede the prior entry's `10/10` and
-  `49/49`. No compiled-path files touched, so no stdlib compile owed.
-  The exact Linux steps and red-fix routing in the prior entry govern
-  unchanged: bind `5/5` then the run command with no SKIP line on a Linux
-  x86_64 host, and only then delete this subtree in cascade order.
