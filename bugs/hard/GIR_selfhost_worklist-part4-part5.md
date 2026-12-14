@@ -247,3 +247,57 @@ tests and `test_mixed_kind_name_representation.py` against that binary;
 (3) only on a full `identical` pass, delete this doc in the same commit, fix
 its citations, and ratchet to zero NEW. This doc must not be deleted on the
 reference-path results above alone.
+
+## Status (2026-12-14, lane `a20n387-gir-selfhost-worklist-part4-pa` — reference half re-run fresh green; gb30 build TIMEOUT at the 60-min fleet cap, doc stays open)
+
+Verdict: **partial**. This commit lands the fresh reference half plus this
+build verdict only — no codegen change, so no compiled-path re-verification
+was owed. The Done-when (`test_gir_selfhost_worklist_part4.py` against a
+binary built from this tree, all three programs `identical`) was NOT met:
+the build attempt timed out in generation and produced no binary, so the
+probe was not run and this doc is NOT deleted (this doc's own terms forbid
+closing on reference results alone). Branch
+`work/a20n387-gir-selfhost-worklist-part4-pa`, base `770a36dbc`. Ancestry
+re-verified with `git merge-base --is-ancestor`: `3169f082c` (the fleet
+self-host build green close) and `0df15425b` are both ancestors of
+`770a36dbc`; no sibling/CAS binary was used as evidence.
+
+Measured fresh this round at `770a36dbc` (tree clean before and after):
+
+- Pinned tests named in this doc's Acceptance, all PASS:
+  `test_ptr_registry.py --group kinds_table` (4 passed);
+  `test_rowless_list_repr.py` PASS; `test_gimple_list_repr_precedence.py`
+  PASS; `test_mixed_kind_name_representation.py` PASS (all 20 cases).
+- Done-when test as designed: `env -u SELFHOST_OUT python3
+  test_gir_selfhost_worklist_part4.py` FAILS (exit 1, "SELFHOST_OUT is
+  unset") — it cannot pass by accident and has not been run against a
+  built binary.
+
+Build attempt: one attempt from this tree, fleet form
+(`tools/memslot.py --gb 30 --minutes 60 -- python3
+tools/selfhost_probe.py build <abs-out>`; `python3` is 3.15.2 here).
+Verdict: `memcap: TIMEOUT  ran 60.0 min > 60.0 min time limit`, peak
+7.4 GB under the 30 GB ceiling, child exit 124, out dir empty — no
+`mojo_selfhost` was produced and generation never reached the main
+compile/link. The machine carried load average ~13 (18 cores) with a
+concurrent sibling gb30 build throughout; a cold fresh-worktree
+generation did not finish inside the 60-min fleet cap under that load.
+No sibling/CAS binary was substituted.
+
+First errors verbatim (absolute path prefixes stripped; non-fatal
+fallbacks generation continued past — 13 link-mode cpp unit failures and
+106 gcc error lines in the whole log, plus 2417 `# ERROR: compiling
+imported module` lines over 108 distinct modules in 2734 log lines):
+
+- `# ERROR: compiling imported module 'types' from types.py: cannot compile module: frame attribute \`f_locals\` is not modelled on the compiled path (CODEGEN_frame_f_locals_and_settrace)`
+- `link_inline_module.cpp:200:87: error: request for member 'get' in 'mojo_class_getattr(2192268, ((char*)((const char*)"_value2member_map_")))', which is of non-class type 'int64_t' {aka 'long long int'}`
+- `link_inline_module.cpp:237:26: error: cast from 'Popen*' to 'int' loses precision [-fpermissive]`
+
+The kill cause is the wall clock, not these lines: memcap's own verdict
+records it as a TIME failure, not a verdict on the code. Exact remaining
+plan is unchanged from the 2026-12-13 entry above (build once from this
+tree when the queue admits a sole build, then the Done-when probe over
+strings/17, 19, 20 requiring `identical`, then delete this doc in the
+same commit with citations fixed and the ratchet at zero NEW only on a
+full pass). This doc must not be deleted on the reference-path results
+above alone.
