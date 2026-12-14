@@ -592,19 +592,7 @@ def _excluded_platform(fname: str) -> bool:
 # dylib-linked binary aborted at load. It compiles under the real-Lib
 # relaxed rule in `compile_module_to_c` below (its one nested generator is
 # stubbed rather than refusing the whole module).
-# `shutil` is argparse's `HelpFormatter.__init__` width fallback
-# (`import shutil; shutil.get_terminal_size().columns` when width is
-# None — the default every `ArgumentParser(...)` construction reaches
-# through `_get_validation_formatter`): without it that call went through
-# an undefined lazy stub and segfaulted at address 0 inside
-# `HelpFormatter.__init__` (measured on the factory pin). It is a
-# SURGICAL member: the host Lib file's toplevel is not load-safe in this
-# link (it reads `os.stat_result` through a module marker at load) and
-# drags stat/fnmatch/posix markers with it, so `stdlib_modules` prefers
-# the tree-local `runtime/dylib_members/shutil.py`, which provides only
-# `get_terminal_size` (the one entry point argparse calls).
-CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings', '_py_warnings',
-                         'shutil')
+CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings', '_py_warnings')
 
 
 def _cpython_lib_roots() -> list:
@@ -678,17 +666,6 @@ def stdlib_modules() -> list:
             if fname.endswith('.mojo') and not _excluded_platform(fname):
                 modules.append(os.path.join(dirpath, fname))
     for _member in CPYTHON_DYLIB_MODULES:
-        # A tree-local member source (`runtime/dylib_members/<name>.py`)
-        # wins over the host Lib file: the surgical members (today
-        # `shutil`, whose full Lib file drags its import closure and a
-        # load-unsafe toplevel into the link for the one
-        # `get_terminal_size` argparse needs) ship a minimal
-        # load-safe source here instead of the host file.
-        _shim = os.path.join(HERE, 'runtime', 'dylib_members',
-                             _member + '.py')
-        if os.path.exists(_shim):
-            modules.append(_shim)
-            continue
         _mp = _cpython_lib_module_path(_member)
         if _mp:
             modules.append(_mp)
@@ -1865,7 +1842,7 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
+                         arch: str = None) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1882,7 +1859,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     ofile = os.path.join(workdir, name + '.o')
     # For generic instances (no_mangle not empty), don't emit registration
     # functions — the template module already emits them. But keep struct defs.
-    _emit_registration_functions = emit_registration_functions
+    _emit_registration_functions = len(no_mangle) == 0
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
                                  emit_registration_functions=_emit_registration_functions)
@@ -1914,7 +1891,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
                          instances: dict = None, cross_snapshot: dict = None,
-                         arch: str = None, gcc: str = None, emit_registration_functions: bool = True):
+                         arch: str = None, gcc: str = None):
     """Per-module independent work (source → object): read, collect exports,
     compile (cache-or-build). Each module is fully independent — no shared
     state — so this parallelizes across processes the same way
@@ -2004,7 +1981,6 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     except Exception:
         exports = []
     no_mangle = ()
-    _emit_registration_functions = True
     if instances:
         # Sorted, so the appended text (and therefore the CAS key and the
         # emitted C) is the same byte for byte on every build.
@@ -2013,17 +1989,14 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             _parts.append(instances[_sym])
         src = src + '\n\n\n' + '\n\n\n'.join(_parts)
         no_mangle = tuple(sorted(instances))
-        _emit_registration_functions = False
     hit = None
     try:
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
-                                 dep_fingerprint=dep_fingerprint,
-                                 emit_registration_functions=_emit_registration_functions)
+                                 dep_fingerprint=dep_fingerprint)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
-                                                       objflags, no_mangle, arch,
-                                                       emit_registration_functions=_emit_registration_functions))
+                                                       objflags, no_mangle, arch))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2043,8 +2016,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             if csyms is None or inst_objs is None or _gone:
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
-                        src, path, name, workdir, gcc, objflags, no_mangle, arch,
-                        emit_registration_functions=_emit_registration_functions))
+                        src, path, name, workdir, gcc, objflags, no_mangle, arch))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2054,8 +2026,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             ofile = os.path.join(workdir, name + '.o')
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
-                                            objflags, no_mangle, arch,
-                                            emit_registration_functions=_emit_registration_functions))
+                                            objflags, no_mangle, arch))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -2419,7 +2390,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _ires = _compile_module_job(
                         _ipath, workdir, use_cache, objflags, known_structs,
                         dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                        gcc=module_gcc, emit_registration_functions=False)
+                        gcc=module_gcc)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
@@ -2587,25 +2558,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     subprocess.run([_driver, *_uflags, '-c', '-o', o, _src], check=True)
                     return open(o, 'rb').read()
                 _o, _ = cas.get_or_build(_key, '.o', _build_rt_obj)
-                # Deduplicate runtime objects against already-seen symbols
-                _defs = _defined_symbols(cc, _o, include_weak=True)
-                _clash = _defs & seen_syms
-                if _clash:
-                    _iedit = _localize_symbols(
-                        _o, _clash, workdir,
-                        'rtobj_' + os.path.basename(_o))
-                    if _iedit:
-                        _o = _iedit
-                        _defs = _defined_symbols(cc, _o, include_weak=True)
-                        _clash = _defs & seen_syms
-                    if _clash:
-                        # Still clashes after localization - skip this object
-                        _clash_names = sorted(_clash)[:5]
-                        print(f"  skip runtime object {os.path.basename(_o)}: "
-                              f"symbols {', '.join(_clash_names)} already defined",
-                              file=sys.stderr)
-                        continue
-                seen_syms |= _defs
                 objs.append(_o)
             rt_path = None
 
@@ -3126,7 +3078,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1116
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1114
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

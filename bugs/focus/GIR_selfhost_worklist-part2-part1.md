@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1-part1, GIR_selfhost_worklist-part2-part1-part3
+SPLIT: GIR_selfhost_worklist-part2-part1-part1, GIR_selfhost_worklist-part2-part1-part2, GIR_selfhost_worklist-part2-part1-part3
 
 # GIR self-host worklist part 2 part 1: the unknown-arity `*args` pair in `lower_call_args`
 
@@ -468,25 +468,4 @@ Still open (the doc is NOT deleted):
    still prints the list (needs the runtime-loop emission in `_gen_print`);
    `len(*"ab")` keeps the old path. Generator-method call loci remain
    unmeasured (PARKED item 2 remainder).
-
-## Status (2026-12-14, a20n440: the unknown-arity pair measurement part closed)
-
-The static-plus-runtime measurement part for the pass-through pair
-(`add3(*args)`; producer append under kind `'l'`, consumer typed-accessor
-reads) is deleted in closing commit `1704e2ec3` (lane
-a20n440-gir-selfhost-worklist-part2-pa). Evidence on that tree (base
-`0f4fd130e`; fleet green `3169f082c` and the runtime-reading closing
-commit `b98cd90e6` verified ancestors): static named test fresh 3/3 OK;
-sole from-tree fleet-form build (`tools/memslot.py --gb 30 --minutes 240
--- python3 tools/selfhost_probe.py build <abs-out>`, no nested memcap, no
-sibling/CAS binary) exit 0, peak 20.4 GB; full runtime-reading done-when
-exit 0 (reference PASS, self-hosted probe `add3` and funcs/28 `identical`
-rc=0, lldb filtered pair read len=2, no raise); direct probe `add3` and
-`28_star_double_star_unpack` both `identical (0 diff lines)`. No
-production code was touched, so no stdlib/test_gimple baseline run is
-owed. The SPLIT line above is repaired (that part's stem removed), the
-hard-index row is removed, and the runtime-reading test's docstring
-citation is rewritten to name the shapes, all in the closing commit;
-`--ratchet` exit 0 zero-NEW. This doc and its remaining parts stay open
-for their own Done-when.
 

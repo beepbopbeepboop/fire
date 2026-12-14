@@ -2225,8 +2225,7 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'driver.py', 'test_link_mode.py'],
-     desc='the real driver.compile_program link-mode pipeline',
-     disabled='bugs/gate-linkmode.md')
+     desc='the real driver.compile_program link-mode pipeline')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
@@ -2622,8 +2621,7 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2654,8 +2652,7 @@ test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      # parked-path guard scans -- or a cached PASS replays over a tree that
      # gained a stale citation neither file named.
      extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
-     desc='the stale-verdict report flags a wrong row and passes a right one',
-     disabled='bugs/gate-doc-refs-stale-verdicts.md')
+     desc='the stale-verdict report flags a wrong row and passes a right one')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -5418,7 +5415,8 @@ test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='t
           'flat, entry-dir and relative imports still resolve')
 test('import-relative-signature', [PY, 'test_import_relative_signature.py'], mem='tiny',
      desc='a relative sibling import keeps the definition\'s char * first parameter '
-          '(one canonical module name and one committed signature per file)')
+          '(one canonical module name and one committed signature per file)',
+     disabled='bugs/gate-import-relative-signature.md')
 test('logging-shim', [PY, 'test_logging_shim.py'], mem='tiny',
      desc='the logging runtime shim: level gating, stderr warnings/errors, '
           'constants and the empty handler list')

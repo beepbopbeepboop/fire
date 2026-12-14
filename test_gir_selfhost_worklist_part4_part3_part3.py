@@ -3,7 +3,7 @@
 
 The self-hosted compiler records `'i'` for a list-literal slot that is a NAME
 bound to a bool (`x = True` then `[x]`), where the reference records `'b'`
-(the self-hosted None/bool list-slot-kinds bug, fixed by 7477c2c07). The slot kind
+(bug doc bugs/mid/GIR_selfhost_worklist-part4-part3-part3.md). The slot kind
 comes from `is_python_bool_expr` (mojo/middle/exprtypes.py), and for a bare
 name its only evidence is `gen._bool_valued`, written by
 `_record_bool_valued` (mojo/backend_gimple/emit_stmts.py). Both sides compared

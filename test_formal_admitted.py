@@ -2839,9 +2839,8 @@ LIBRARY_TRUST = {
 #: how many reached a decide axiom, and the two disagreements with the text
 #: census. Read out of a real `#print axioms` run over all of `lib/` through
 #: `formal/admitted.py::theorem_axiom_census`, and pinned because the number §7
-#: publishes is this one and there was nothing measuring it. **All 817 asked
-#: answered** (799 summed at the previous pin, +18 with the 2026-12-14
-#: ProofLibSteps8 re-pin below) —
+#: publishes is this one and there was nothing measuring it. **All 796 asked
+#: answered** (774 at the 2026-11-29 pin, +22 with the 2026-12-09 re-pin below) —
 #: the two `private theorem`s in `ProofLib` (`ifUpdate_congr` at
 #: `lib/ProofLib.lean:7766`, `congrAux` at `:7781`), whose names Lean mangles and
 #: which carry no tactic site (checked, not assumed), are not askable and are
@@ -2849,7 +2848,7 @@ LIBRARY_TRUST = {
 #: exactly, which is asserted rather than hoped for: an unanswered theorem is
 #: counted in none of them.
 #:
-#: `reaches` is the honest fact: of the theorems in `lib/`, **122** rest on a
+#: `reaches` is the honest fact: of the theorems in `lib/`, **104** rest on a
 #: decide axiom and the rest are kernel-checked. `text_only` are theorems whose
 #: source names one of the tactics and whose closure has none — a losing tactic
 #: alternative is still text, so the site census overcounts, and each row is a
@@ -2936,11 +2935,7 @@ AXIOM_CLOSURE = {
     "ProofLibSteps5": (4, 4, 0, 0, 0, 0),
     "ProofLibSteps6": (4, 4, 0, 0, 0, 0),
     "ProofLibSteps7": (6, 6, 0, 0, 0, 0),
-    # 2026-12-14: re-measured by `#print axioms` over the freshly elaborated
-    # shard (direct `lean -o lib/ProofLibSteps8.olean`, exit 0): asked and
-    # reaches +18 (`work_step_*_ext_*` rows 86-103, each carrying its own
-    # `bv_decide` sites), closure_only unchanged (`cbnz_not_taken`).
-    "ProofLibSteps8": (24, 23, 0, 0, 1, 0),
+    "ProofLibSteps8": (6, 5, 0, 0, 1, 0),
     "Refine": (32, 0, 32, 0, 0, 0),
     "Scaffold": (0, 0, 0, 0, 0, 0),
     "Specs": (67, 0, 67, 0, 0, 0),

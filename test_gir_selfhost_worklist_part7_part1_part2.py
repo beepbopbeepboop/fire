@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
-"""GIR self-host worklist part 7 part 1 part 2: the defaults dict mirrors the value twin.
+"""GIR self-host worklist part 7 part 1 part 2: the defaults dict uses one `str` view.
 
 `_gen_stmt_ExprStmt`'s by-name padding loop (mojo/backend_gimple/emit_stmts.py)
 fills an omitted parameter from the callee's declared defaults through
-`_dflt_by_pos_s`, a dict keyed by parameter name. Measured against a from-tree
-self-hosted binary, this loop's defaults path must mirror the value twin
-`_lnc_pad_args` (emit_calls.py) exactly: the recorded pairs read through
-`ggc._pdefs_for` (typed-local presence tests), UNPACKED into the dict keyed by
-the plain name, looked up by `_as_str(slot_name)`. The earlier statement-twin
-forms all misaligned in the binary: subscripting the loop-built pairs padded
-an omitted parameter with the NEXT slot's default, and routing the unpacking
-build's key/lookup through the cross-module `ggc._ggc_as_str` view missed
-outright (omitted slots padded 0) -- while the value twin's forms probe
-`identical` in value position against the same binary (same slot layout, same
-recorded pairs). The kwarg LOOKUP (`_kwn_here`, part 1) keeps
-`ggc._ggc_as_str`; only the defaults dict takes the value twin's forms.
+`_dflt_by_pos_s`, a dict keyed by parameter name. Both ends of that dict must
+go through the same same-module `str` view as the loop's kwarg LOOKUP
+(`ggc._ggc_as_str`, part 1): the imported `_as_str` quick-types its result as
+an erased word in the self-hosted binary, so a dict store stringifies the
+pointer and a lookup by a *different* (but equal-content) name string misses
+-- the key comes from the recorded defaults, the lookup from
+`_callee_slot_layout`'s names. An omitted `str`-defaulted parameter then
+pads with 0/NULL instead of its default, visible only in the self-hosted
+binary (the reference's names are already plain `str`, so `_as_str` is the
+identity there).
 
 Two halves:
   1. Structural + reference (cheap, always runnable): parses emit_stmts.py,
-     requires the `_dflt_by_pos_s` build to unpack each pair keyed by the plain
-     name from `ggc._pdefs_for`, its `.get(...)` lookup to be `_as_str(...)`,
-     and requires
+     requires the `_dflt_by_pos_s` build's key and its `.get(...)` lookup in
+     `_gen_stmt_ExprStmt` to both be `ggc._ggc_as_str(...)`, and requires
      `funcs/43_kwargs_statement_default_view.py` (statement-level keyword
      calls whose omitted parameters carry `str` defaults, in by-name,
      trailing and post-`*args` slots) to be registered in
@@ -49,14 +46,9 @@ PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', PROGRAM_REL)
 OK_LIST = os.path.join(HERE, 'tools', 'pydiff_ok.txt')
 
 
-def _is_as_str(node: ast.AST) -> bool:
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id == '_as_str')
-
-
-def _is_pdefs_for(node: ast.AST) -> bool:
+def _is_ggc_as_str(node: ast.AST) -> bool:
     return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == '_pdefs_for'
+            and node.func.attr == '_ggc_as_str'
             and isinstance(node.func.value, ast.Name) and node.func.value.id == 'ggc')
 
 
@@ -78,41 +70,11 @@ def check_structure() -> int:
         return 1
     for site in builds:
         v = site.value
-        if not isinstance(v, ast.DictComp) or len(v.generators) != 1:
-            print('FAIL: line %d: defaults dict is `%s`, not a one-generator dict comprehension'
+        if not (isinstance(v, ast.DictComp) and _is_ggc_as_str(v.key)):
+            print('FAIL: line %d: defaults-dict key is `%s`, not ggc._ggc_as_str(...)'
                   % (site.lineno, ast.unparse(v)))
             return 1
-        gen = v.generators[0]
-        if not isinstance(gen.target, ast.Tuple) or len(gen.target.elts) != 2:
-            print('FAIL: line %d: defaults-dict comprehension iterates `%s` without unpacking '
-                  'the (name, default) pair' % (site.lineno, ast.unparse(gen.target)))
-            return 1
-        if ast.unparse(v.key) != ast.unparse(gen.target.elts[0]):
-            print('FAIL: line %d: defaults-dict key is `%s`, not the plain unpacked name `%s`'
-                  % (site.lineno, ast.unparse(v), ast.unparse(gen.target.elts[0])))
-            return 1
-        if ast.unparse(v.value) != ast.unparse(gen.target.elts[1]):
-            print('FAIL: line %d: defaults-dict value is `%s`, not the unpacked default `%s`'
-                  % (site.lineno, ast.unparse(v.value), ast.unparse(gen.target.elts[1])))
-            return 1
-        for sub in ast.walk(v):
-            if isinstance(sub, ast.Subscript):
-                print('FAIL: line %d: defaults-dict build subscripts a recorded pair: `%s`'
-                      % (site.lineno, ast.unparse(v)))
-                return 1
-    srcs = [n for n in ast.walk(fn)
-            if isinstance(n, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == '_dflts' for t in n.targets)]
-    if not srcs:
-        print('FAIL: no `_dflts = ...` recorded-defaults source found in _gen_stmt_ExprStmt')
-        return 1
-    for site in srcs:
-        if not _is_pdefs_for(site.value):
-            print('FAIL: line %d: recorded defaults come from `%s`, not '
-                  'ggc._pdefs_for(gen, fname, raw_name)' % (site.lineno, ast.unparse(site.value)))
-            return 1
-    print('PASS: %d defaults-dict build(s) unpack each pair keyed by the plain name, '
-          'from ggc._pdefs_for' % len(builds))
+    print('PASS: %d defaults-dict build(s) key by ggc._ggc_as_str' % len(builds))
 
     lookups = [n for n in ast.walk(fn)
                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -123,11 +85,11 @@ def check_structure() -> int:
         print('FAIL: no `_dflt_by_pos_s.get(...)` lookup found in _gen_stmt_ExprStmt')
         return 1
     for site in lookups:
-        if not site.args or not _is_as_str(site.args[0]):
-            print('FAIL: line %d: defaults-dict lookup is `%s`, not _as_str(...)'
-                  % (site.lineno, ast.unparse(site)))
+        if not site.args or not _is_ggc_as_str(site.args[0]):
+            print('FAIL: line %d: defaults-dict lookup is `%s`, not '
+                  'ggc._ggc_as_str(...)' % (site.lineno, ast.unparse(site)))
             return 1
-    print('PASS: %d defaults-dict lookup(s) use _as_str' % len(lookups))
+    print('PASS: %d defaults-dict lookup(s) use ggc._ggc_as_str' % len(lookups))
 
     if not os.path.isfile(PROGRAM):
         print('FAIL: missing corpus program ' + PROGRAM)

@@ -4871,20 +4871,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         gen._asdict_dispatch_needed.add(1)
         return 'MojoDict *', gen._call_expr(
             'MojoDict *', '_mojo_dispatch_asdict', [(ot, ov)])
-    # A nested class of this struct (`self._Section` where
-    # `class _Section` is declared in the class body): the class VALUE
-    # is its type tag, exactly what a bare class name lowers to. Without
-    # this arm the read fell through to the phantom presence-checked
-    # FIELD the self-reads mint created for the name and raised
-    # AttributeError on the never-set slot (the mint now skips nested
-    # names; the hoisted struct is registered like any module struct).
-    if (getattr(gen, '_nested_struct_parent', None) or {}).get(node.member) == struct_name:
-        gen._struct_allocs_needed.add(_as_str(node.member))
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}',
-                     f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
-                     f'  /* nested class {struct_name}.{node.member} as value */')
-        return 'int64_t', t
     # Span/StringSlice's `mut` bracket-parameter isn't a real field of the
     # erased fat-pointer struct (see struct_field_types['Span'] and
     # _param_ctype's _span_mut_params bookkeeping) — resolve it from the
@@ -4964,35 +4950,16 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # access (`'C' has no member named 'b'` from the C compiler; see
     # CODEGEN_bound_method_as_value_not_resolved). Recognize the
     # method case first and produce a real bound-method value instead.
-    # The defining-struct resolution is the value-read twin of the one
-    # `_lower_struct_method_call` does for a CALL (`_lmc_defining_struct`):
-    # when the receiver's struct does not itself define the method but a
-    # base in its MRO does (the unmerged subclass — argparse's
-    # `add_group = self.add_argument_group` inside
-    # `ArgumentParser.__init__`, defined on `_ActionsContainer`), the
-    # own-struct criteria below either miss entirely (the read fell to the
-    # generic dispatch and raised AttributeError) or answer on a phantom
-    # subclass key return-type inference registered for a body never
-    # emitted under the subclass name (`Child_record` declared nowhere —
-    # the funcptr static then failed gcc as undeclared). Binding to the
-    # defining struct names the symbol that exists; an override still
-    # wins, because the MRO walk stops at the receiver. When no defining
-    # struct is known the receiver name stands, exactly as before.
-    _bm_defining = ''
-    if struct_name in gen.struct_field_types:
-        _bm_defining = gmp._lmc_defining_struct(gen, struct_name, node.member) or struct_name
-    if _bm_defining and (
-            f"{_bm_defining}_{node.member}" in gen.func_return_types
-            or _sms_key(_bm_defining, node.member) in gen._struct_method_signatures
-            or (_bm_defining != struct_name
-                and node.member in gen._struct_property_names.get(_bm_defining, ()))):
+    if struct_name in gen.struct_field_types and (
+            f"{struct_name}_{node.member}" in gen.func_return_types
+            or _sms_key(struct_name, node.member) in gen._struct_method_signatures):
         # A `@property` read is the getter's RESULT, not the method as a value:
         # `print(s.val)` printed the bound-method pointer and `s.val == o.val`
         # compared two such pointers (False for equal values), at exit 0.
-        if node.member in gen._struct_property_names.get(_bm_defining, ()):
+        if node.member in gen._struct_property_names.get(struct_name, ()):
             return gen.lower_expr(gimple_ctypes.CallExpr(
                 func=node, args=[], line=node.line, col=node.col))
-        return gen._lower_bound_method_value(_bm_defining, node.member, ot, ov)
+        return gen._lower_bound_method_value(struct_name, node.member, ot, ov)
     # A BUILTIN-container method referenced as a plain VALUE (`append =
     # l.append`) — the container twin of the user-struct case just above.
     # MojoList*/MojoDict*/MojoSet* have no per-method C symbol for a
@@ -9083,40 +9050,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
-    # A struct FIELD with a recorded `None` store (`self._cached_formatter
-    # = None` in `ArgumentParser.__init__`): its None is the shared BOX
-    # (a non-refs field's None store boxes it), whatever its other stores
-    # classify as ('unknown' there: None + a call-result instance), and
-    # the read temp carries no mark for that — `field_value_class` says
-    # 'unknown', so neither the mixed nor the refs arm marked it, and
-    # `_lbt_identity`'s asymmetric compare (`field == box_word(none)`,
-    # i.e. `== 0`) answered "not None" for the box. Ask the store
-    # classes directly. Refs fields are excluded: their None is the bare
-    # 0 by rule 1, which the word compare already answers.
-    if isinstance(_other_node, gimple_ctypes.MemberExpr):
-        _recv_name_sb = (_as_str(_other_node.obj.name)
-                         if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
-        _sn_sb = ''
-        if _recv_name_sb == 'self':
-            _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
-        elif _recv_name_sb:
-            _vt_sb = (getattr(gen, 'var_types', {}) or {}).get(_recv_name_sb)
-            if _vt_sb:
-                _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
-        if _sn_sb:
-            _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb)
-            if _sst_sb is not None:
-                try:
-                    _classes_sb = ginf._field_store_classes(
-                        gen, _sst_sb, _as_str(_other_node.member), 0)
-                except Exception:
-                    _classes_sb = []
-                for _cls_sb in _classes_sb:
-                    if _cls_sb == 'none':
-                        if ginf.field_value_class(
-                                gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
-                            _maybe_none = True
-                        break
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
