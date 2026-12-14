@@ -25,11 +25,11 @@ Close the job out:
      the colorize startup death is this doc's remainder. Name the defect instead (the compiled-dataclass
      `__dataclass_fields__` registration, fixed by `fbd90085e`/`1c1b478ff`).
    - `bugs/hard/GIR_selfhost_worklist-part2-part4-part1.md` (~line 193) and
-     `bugs/CODEGEN_linked_list_reflection_and_struct_elements.md` (~line 372) cite the old
-     `bugs/xhard/gate-gimple.md` path, which is already dangling; rewrite them to name the symptom or the fix
-     commit at the same time so the citation campaign stops carrying them.
-   - `tools/test_gate_doc.py` and `test_suite.py` mentions are synthetic fixtures (they fabricate
-     `bugs/gate-gimple.md` in a temp dir), not citations — leave them.
+     `bugs/CODEGEN_linked_list_reflection_and_struct_elements.md` (~line 372) cite the old `xhard/` spelling of
+     this gate doc's path, which is already dangling; rewrite them to name the symptom or the fix commit at the
+     same time so the citation campaign stops carrying them.
+   - `tools/test_gate_doc.py` and `test_suite.py` mentions are synthetic fixtures (they fabricate a file under a
+     temporary `bugs/` directory), not citations — leave them.
 5. Run `python3 tools/dangling_doc_refs.py --ratchet` and make sure no file's dangling count rises because of this
    change. It is already red on master for unrelated pre-existing citations (36 files over `BASELINE`); this part
    must not add one. `--write-baseline` is not the answer here.
