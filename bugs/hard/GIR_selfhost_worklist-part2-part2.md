@@ -353,3 +353,96 @@ everything above is intact history.
   the integrator's mechanism — do not attempt to coordinate mid-round).
 - Suite stdlib was PASS (exit 0, MEMLIMIT_GB=8) on `b328a4b00`'s tree in
   round 1; it has NOT been rerun over `a935a3282`.
+
+## Status (2026-12-13, a20n88 resume): planning round — gb30 build admission blocked at the 120 GB cap; no binary verdict claimed
+
+Verdict: planning (outcome 3). No code changed this round. The PARKED
+enablers are already on master and this round re-verified the reference
+half, but no self-hosted binary built from this tree exists, so the
+per-shape verdict (which place fails) is still unmeasured and NO probe
+verdict is claimed for any shape. The doc is NOT deleted.
+
+### Landed/state on this HEAD (measured)
+
+- Unpark move: `e51c76435` (`git mv` bugs/xhard → bugs/hard, alone).
+- `b328a4b00` and `a935a3282` are both ancestors of HEAD
+  (`git merge-base --is-ancestor`): the `_SELFHOST_SIGS` 7th-param fix,
+  the `fire.py` async-runtime link hoist, the unknown-decl v2 port, and
+  the guarded `mojo_isinstance_p(_, 8)` emission are all in. The
+  unknown-decl family gained one more landed round after the park
+  (bound-side `_as_str` completion, `54ad2e73f`/`920e2088e`).
+- Guard present on HEAD by inspection: `emit_calls.py:9492` and
+  `emit_exprs.py:2986,3218` emit `mojo_isinstance_p(_, 8)`; raw
+  `mojo_is_tuple (` remains only in comments. Per the part9 chain
+  status on master, those fixes landed but were "unrebuilt" — still no
+  binary evidence for the guard fix, and none is claimed here.
+- Current arm locations (supersede the PARKED `13184` refs):
+  list/tuple-literal spread expansion at `emit_calls.py:15138-15156`
+  in `lower_call_arg_pairs` (def at `:15078`), per-element
+  `_note_literal_arg_node` at `:15152`; the packing consumer
+  `_expand_sole_spread_into_fixed_slots` (def `:15345`) now declines on
+  `len(arg_kinds) == 0 or len(arg_kinds) != len(arg_pairs)` (~`:15405`)
+  rather than the old `len(arg_pairs) == _nargs` — re-derive the
+  hypothesis from the kinds, not the parked line.
+
+### Reference re-verified (named quick test, binary half unrun by design)
+
+    $ python3 test_gir_selfhost_worklist_part2_part2.py
+    PASS: reference path matches CPython on 3 shapes
+    FAIL: SELFHOST_OUT is unset; ...   (exit 1, by the test's design)
+
+A gb8 memslot attempt for this test queued the same way as the build
+(system used 105–118 GB, 11 ahead); that wrapper was killed by exact
+pid after `ps` identification and the light test run directly.
+
+### Build admission (measured queue; no probe verdict exists)
+
+- A gb30 `--minutes 240` build from THIS tree was enqueued under
+  `tools/memslot.py` (label `a20n88-gir-part2p2-build`, ticket 2985,
+  absolute out dir under this worktree's `build/`). The ledger showed
+  11 tickets / 232 GB ahead in strict FIFO — head ticket 2506 (gb30)
+  already waiting ~4 h, three gb24 tickets of a running gate suite,
+  and the queued gb30 sibling builds — with system used 105.2 GB
+  rising to 117.9 GB against the 120 GB system cap and 0 GB of the
+  96 GB budget reserved, so the head gb30 job (needs system used at
+  or below ~90 GB) could not admit.
+- The queued wrapper was killed by exact pid (memslot pid 50479,
+  SIGTERM after `ps` identification); its ticket is gone from the
+  ledger and no binary was produced. Sibling queued builds are not
+  proof for this tree (the self-host fingerprint folds in the build
+  source dir, so a sibling binary is a different key) and were not
+  used. No CAS shortcut exists for a fresh worktree path.
+
+### Exact integrator steps (next round, in order)
+
+1. `python3 tools/memslot.py status` until the FIFO head clears
+   (system used at or below ~90 GB, gb30 tickets ahead gone). Do not
+   jump the queue or raise the cap.
+2. Build from this tree with an ABSOLUTE out_dir (relative loses the
+   binary in temp cleanup — measured in PARKED):
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label <label> -- python3 tools/selfhost_probe.py build <abs-dir>`
+   (expected peak ~13.5 GB).
+3. Ladder sanity first: `print(1)`, `x = 1; print(x)`, and the
+   def-only `10 * b` shape must all `--dump-full` rc=0 (the guard-fix
+   repro from PARKED §What was measured, item 2).
+4. Probe the three shapes (same texts as the test's `SHAPES`):
+   `python3 tools/selfhost_probe.py probe <abs-dir> s1.mojo s2.mojo s3.mojo`.
+   Record per-shape verdicts and which place fails — per-element
+   expansion (`emit_calls.py:15138-15156`), the kinds-length decline
+   (~`:15405`) / ordinary positional binding, or the `print` builtin
+   path (s3 was rc=0/BAD-UTF8 before the guard fix; recheck).
+5. `SELFHOST_OUT=<abs-dir> python3 test_gir_selfhost_worklist_part2_part2.py`
+   must pass BOTH halves in the fixing commit.
+6. If a shape is DIFFERENT: fix only this part's arm (step 4's named
+   place), rebuild (step 2), re-probe. Verification owed for any code
+   change: named test + `test_selfhost_sig_types_declared.py` +
+   `python3 tools/suite.py stdlib` exit 0 (`MEMLIMIT_GB=8` acceptable;
+   the a935 emission change has still never had a stdlib run recorded
+   against it — PARKED caveat stands until someone runs it). No
+   gate/bootstrap/native/full check by the lane.
+7. Deletion bar: all three shapes identical under a binary built from
+   this tree, failing place recorded (or "none fails" — then this arm
+   is not the crash site; say so), reference unchanged. Only then
+   delete this doc (from `bugs/hard/`) in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW.
+   funcs/28 as a whole also needs parts 1, 3 and 4 — separate docs.
