@@ -189,3 +189,29 @@ part being done; the run must happen on a Linux runner.
   Linux Stage-A bind, so Done-when is still NOT met and this doc is
   kept. No compiled-path files were touched, so no stdlib compile was
   owed.
+- 2026-12-14 (branch `work/a20n317-formal-elf-runtime-not-built-p`, HEAD
+  `ac74d2cc4`, ancestor of master `991f634a8`; short refresh, doc stays
+  open, nothing code-changed): ancestor-checked against master this
+  round (`git merge-base --is-ancestor`, all YES) -- the a20n290 list
+  plus the a20n263 landing `d62b10b67` carrying `aa4223885` (GNU
+  `--undefined` off Darwin). Since the round-2 base `95d583e9f` the
+  only elf-adjacent change on master is in `build_stdlib_dylib.py`
+  (generic-instance registration emission; no `_dylink` /
+  undefined-flag lines), and `formal/build.py` / `formal/elf.py` are
+  untouched. Measured this round on this darwin/arm64 worker under
+  `python3 tools/memslot.py --gb 8 --label formal-elf-run` (execution
+  halves SKIP on darwin and are never claimed as pass):
+  `test_formal_elf_runtime_run.py` `11/11 checks passed` exit 0
+  (execution half SKIP: `host container is 'macho', not ELF`);
+  `test_formal_elf_runtime_bind.py` SKIP `0/0 checks passed` exit 0;
+  `test_formal_elf_needed_roundtrip.py` `142/142`;
+  `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+  `test_formal_runtime_manifest_elf.py` 8/8 (`PASS=8 FAIL=0`);
+  `test_formal_elf_dylink_command.py` `38/38`. No Linux avenue on
+  this worker (Darwin arm64; no docker/podman/colima/orb/qemu/
+  `ld.lld`/`x86_64-linux-gnu-gcc` on PATH, no `~/.lima`). Sole
+  remainder is unchanged: the real Linux bind + execution run
+  (steps 1-2 above); Done-when is still NOT met and this doc is
+  kept. No compiled-path files were touched, so no stdlib compile
+  was owed.
