@@ -231,4 +231,94 @@ branch it is closed inapplicable as above; that is not "done".
   any `wide_expr` table entry (step 3); the post-entry corpus
   verdict and any `formal-x86-endtoend` marker edit (part3-part3).
   No gate/bootstrap/native/full-check run was made.
+- 2026-12-14, branch `work/a20n367-formal-x86-endtoend-memory-cei`
+  (base `ca8138e93`, equal to master at round start): BLOCKED /
+  PLANNING, `CONTROL-STATUS: PARTIAL`. Only this doc's Status changed;
+  no `formal/lean.py` table value, `CEILING_MAX_MB`,
+  `formal/proof_memory_peaks.json` record, emitter text, or
+  `tools/suite.py` registration was touched, no memclass was
+  re-classed, no record was hand-written, and no Lean peak or corpus
+  run was started. The filed precondition still fails, so per
+  Acceptance the fit/gap branches were not taken.
+- Ancestor check against this base: every pin the 2026-12-13 round
+  marked LANDED is still an ancestor, and prerequisite (b) has since
+  landed adapted as `0caa3bc10` (corpus `_run_lean` consults
+  `PROOF_MEMORY_MB` via `proof_memory_mb_for_stem`; the original
+  `cd50c5232` remains NOT an ancestor -- do not cherry-pick it). The
+  sibling part3-part3 planning round `295fa3f87` is also an ancestor.
+  Still NOT ancestors: `f0a8dc7be`, `cd50c5232`, `fa1ffbddd`,
+  `6cb88fc19`, and the heartbeat lane `87a3cff1a` (scoped
+  `HEARTBEAT_BUDGETS` for `list_literal_index`).
+- Census re-measured 2026-12-14 under `tools/memslot.py --gb 8`, no
+  Lean elaboration: targeted ceiling 6 ran, 4 ok
+  (`test_table_matches_the_measured_peaks`,
+  `test_freshness_accepts_a_record_of_the_current_text`,
+  `test_refused_record_backs_no_entry_whatever_its_peak`,
+  `test_for_stem_resolver_is_the_one_table_lookup`), 2 FAIL exactly
+  at the missing `text_sha256` (`test_wide_expr_record_is_fresh`,
+  `test_wide_expr_ceiling_matches_policy`). Whole ceiling file:
+  26 ran, 7 failures, the identical set to the 2026-12-13 census
+  (the two `wide_expr` reds, `wide_recv` freshness,
+  `bigbody_proof` freshness, `list_literal_index` freshness, and
+  both both-stems conjunction stems). Cost pins
+  (`test_formal_x86_endtoend_hval_cost_baseline.py`): 2 ran, OK.
+  Corpus pins
+  (`test_formal_x86_64_endtoend_memory_ceiling.py`, incl.
+  `TestCorpusUsesPerProofCeiling`): 13 ran, OK -- prerequisite (b)
+  is live, so a future entry would be honoured by the corpus.
+  `test_measure_proof_peaks.py`: 28 ran, OK. `tools/suite.py
+  --list` exits 0: `formal-x86-endtoend` stays EXPECTED-FAIL,
+  `mem=module` (24 GB) on its measured 6.10 GB peak (3.9x), marker
+  still "3 of 68"; the eight suite memclass/expect/apply-peaks/debt
+  functions ran 52 passed, 0 failed. No re-class: this round
+  produced no MEASURED peak from a passed run, and a per-proof peak
+  never re-classes the corpus job.
+- Freeze probe 2026-12-14 under `--gb 8`, through the harness's own
+  `_generate`: `wide_expr` text unchanged -- 408831 chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk` runs, identical to the 2026-12-13 probes. The
+  committed record is still the stale one (peak 7987 MB,
+  returncode 1, wall 5641.98 s, `ran_at` 2026-12-10T11:57:13Z, no
+  `text_sha256`); `entry_ceiling_mb` on it is `None` by the refused
+  rule alone -- identification only, not a GAP verdict.
+  `PROOF_MEMORY_MB` is exactly `wide_recv` 8192 and `bigbody_proof`
+  8192; `wide_expr` still resolves to the 6144 default. A `ps` walk
+  showed no measurement or wide-stem `lean` in flight; load
+  averages were ~29/39/30, so the integrator-alone run was not
+  started here.
+- Integrator steps, in order (supersedes the 2026-12-13 steps; its
+  prerequisite (b) is done, above):
+  1. Decide the heartbeat lane (`87a3cff1a` adapted, or reject it),
+     with its named tests green, BEFORE any corpus verdict; re-probe
+     the `wide_expr` sha256 above afterwards rather than trusting
+     that lane's "byte-identical" claim. Touch nothing in
+     `tools/suite.py` in that commit except prose that lane owns.
+  2. Freeze the emitter; confirm the sha256 above still matches, or
+     stop. Run the measurement ALONE, harness-direct (bare
+     invocation books its own 8 GB reservation, inner cap 149
+     minutes around `lean -M 8192`, 9000 s wall budget):
+     `python3 tools/measure_proof_peaks.py wide_expr`. No outer
+     `--minutes 150` wrap; if fleet accounting requires one, use
+     >= 160. The harness writes the record; never hand-write one.
+  3. Rerun `test_wide_expr_record_is_fresh` and
+     `test_wide_expr_ceiling_matches_policy` under `--gb 8`, take
+     exactly one row via `entry_ceiling_mb(rec)`: FIT (returncode 0
+     and ceiling not `None`) -- enter
+     `PROOF_MEMORY_MB["wide_expr"]` at that ceiling, update the
+     policy comment, do not raise `CEILING_MAX_MB`, policy test
+     green, then the part3-part3 corpus verdict decides the
+     `expect=` count; only on that completed branch is this doc
+     deleted, in the same commit as the entry. GAP (returncode 0,
+     ceiling `None`, peak > 6554 MB) or REFUSED (returncode != 0,
+     any peak) -- no table change, record peak and gap
+     (`peak - 6554` MB and % still needed) or
+     returncode/`error`/peak here, close this fit part
+     inapplicable per Acceptance, part 2 owns the gap/reduction.
+- NOT DONE: the heartbeat decision (step 1); the fresh `wide_expr`
+  measurement (step 2, integrator alone); the
+  FIT/GAP/REFUSED classification and any `wide_expr` table entry
+  (step 3); the post-entry corpus verdict and any
+  `formal-x86-endtoend` marker edit (part3-part3). No
+  stdlib-compile verification was owed (no code changed) and no
+  gate/bootstrap/native/full-check run was made.
 - CONTROL-STATUS: PARTIAL
