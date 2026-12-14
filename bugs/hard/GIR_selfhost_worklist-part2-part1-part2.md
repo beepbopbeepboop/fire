@@ -230,3 +230,102 @@ Cold-resume state. Read this section first; everything above it is intact histor
 - **Caveats**: the `'l', 'l'` prior byte and fused-load spelling are HEAD measurements and will drift
   again (they already drifted twice in two days) — the test is meant to fail loudly then. The runtime
   prediction above is a code reading, not a measurement.
+
+## Status update (2026-12-13, xhard-resume worker `a20n81-gir-selfhost-worklist-part2-pa`)
+
+Branch `work/a20n81-gir-selfhost-worklist-part2-pa`. Commits on this branch:
+`de50a27ed` (doc moved `bugs/xhard/` -> `bugs/hard/`, alone) and `0d2c817e1`
+(static re-pin, below). No production code touched (`git diff --stat` against
+the branch base: the doc rename + `test_gir_selfhost_worklist_part2_part1_part2.py`
+only), so no stdlib-suite run was owed for this round's change.
+
+**Static half: re-pinned and passing (real partial).** At current HEAD the named
+test failed again on the consumer assertion (2 passed / 1 failed, found indices
+`[]`): the pair reads at `emit_calls.py:15511-15512` (`_at = _as_str(arg_pairs[_ai][0])`,
+`_av = _as_str(arg_pairs[_ai][1])`, in `_expand_sole_spread_into_fixed_slots` at
+15344; producer pair arm now at 15159 in `lower_call_arg_pairs` at 15077) no
+longer lower to `mojo_word_subscript`. The emitted chain in a full
+`compile_to_gimple(emit_calls.py, do_imports=False)` dump at HEAD is, per slot:
+`mojo_list_get_untyped_keep_none(arg_pairs, i)` ->
+`mojo_word_untyped_from_keep` -> `mojo_box_word` -> `(int64_t)` -> `(MojoList *)`
+cast -> literal index -> typed accessor, namely `mojo_list_get_str_checked`
+at index 0 (`_at`) and `mojo_list_get_int_fast` at index 1 (`_av`). The producer
+arm's own append is still `('l', 'l')` (first byte load-bearing, as before) and
+the `_var_slot = -1` companion pin still holds. `0d2c817e1` re-pins the consumer
+assertion to exactly that chain (scoped to the consumer body, per-accessor, so
+neither slot can satisfy the other). Measured: named test under
+`tools/memslot.py --gb 8` **3/3 OK** (26.8 s, 0.7 GB peak); before the re-pin
+the same command failed the consumer test alone. Sibling note (not run this
+round): part3's helpers evaluated offline against the same HEAD dump still
+return producer `('l', 'l')` and consumer `True`, but only via its whole-file
+anywhere-match for a subscripted `arg_pairs` read, not the scoped pair reads
+above; part3's own re-pin should mirror this round when it resumes.
+
+**Runtime half: still NOT measured — blocked on the stage1 build at HEAD.**
+One build attempt this round, from this tree:
+`tools/memslot.py --gb 30 --minutes 240 --label a20n81-gir-part2p1p2 --
+python3 tools/selfhost_probe.py build <scratch-dir>` (absolute out dir, debug
+info on). It queued behind other lanes, then completed `build failed`, exit 1,
+memcap peak 17.6 GB at the gcc stage. No binary was produced, so there is **no**
+probe verdict and **no** lldb word reading this round; nothing below claims one.
+The first real gcc errors (`: error:` lines in the scratch build log; the many
+other `error:`-looking lines are quoted source text) are the same family the
+parent doc parked, line-shifted:
+
+- `fire_compiler.py:10841,10843,10967,11104` — `expected expression before '('
+  token` in `Parser._parse_stmt` (`self._advance(); return
+  self._parse_funcdef([])`, `return self._parse_assert()`), plus `:11241`
+  `invalid argument to gimple call`;
+- `gimple_codegen.py:5696` — `expected expression before '-' token` in the
+  delegating `_expand_sole_spread_into_fixed_slots` wrapper
+  (`binder_bound=binder_bound` call), plus `:5697` `non-trivial conversion in
+  'integer_cst'` (a stray `_t3 = -2;` diagnostic follows it);
+- `myinterpreter.py` — `'_MojoFloatLiteralType' has no member named
+  '_clscell_infinity'` etc. at `:1504-1507`, `'_clscell___slots__'` at
+  `:2608/:2634`, and a further `expected expression before '('` cluster at
+  `:9019/:9028/:9407ff/:11875`.
+
+Because this branch's diff contains no production files (above), this is a
+failure of the tree at the branch base, not of this round's change; it matches
+the parent doc's parked stage1 gcc failures, which remain unbisected there.
+
+The runtime prediction is unchanged from the PARKED section and remains a code
+reading, not a measurement: a healthy pair slot (kind `'l'`) is read back as
+the bare pair list pointer through the chain above, and the absent-`_kwp` route
+is guarded by `_has_kwp` (`emit_calls.py:15480-15484`, whose comment names this
+exact `add3(*args)` subscript fault). Prepared and ready in scratch for the
+next attempt (outside the repo, may not survive): the `add3` probe program
+(`def add3(a,b,c)` / `args=[1,2,3]` / `print(add3(*args))`) and an lldb
+callback adapted to HEAD — breakpoints on `mojo_list_get_str_checked` and
+`mojo_word_subscript` filtered to the `_expand_sole_spread_into_fixed_slots`
+caller (prints `x0`/`x1` plus the MojoList header `data,len,cap` and the first
+elements at `x0`), and on `mojo_raise_type_error`/`mojo_raise_index_error`
+(printing the message at `x0`).
+
+**Exact integrator steps, in order:**
+
+1. Fix the stage1 gcc failures at HEAD in the parent programme
+   (`bugs/xhard/GIR_selfhost_worklist-part2-part1.md` PARKED item 1 is the
+   owner; its decisive first step is a stage1-only `fire.py build fire.py` on
+   clean master vs the suspect emission changes, then bisect). Do not start
+   from this doc's test file.
+2. Rebuild: `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n81-gir-part2p1p2 -- python3 tools/selfhost_probe.py build <dir>` with an
+   absolute `<dir>`; record exit/peak and the first `: error:` lines if it
+   fails again.
+3. `python3 tools/selfhost_probe.py probe <dir> <add3.mojo>` and on
+   `tools/pydiff_corpus/funcs/28_star_double_star_unpack.py`; record each
+   verdict (`identical`/`refused`/`DIFFERENT`) verbatim.
+4. lldb (ASLR on, debug binary): filtered breakpoints as prepared above;
+   record `x0`/`x1`, the MojoList header (`len==2` with element 0 the ctype
+   string is the healthy-pair reading), or the raised message if it raises.
+   Append all three (verdicts, word, index) to this Status — that is the
+   Acceptance runtime half.
+5. Disposition only after step 4: if the probe is `identical` and the header
+   reading is the healthy pair, this doc's Done-when is fully met — delete it
+   in the same commit as the recording change and run
+   `python3 tools/dangling_doc_refs.py --ratchet` (at last measure the only
+   other citer of this stem is the parent xhard doc's SPLIT line). If it
+   raises, fix at the producer (15159) or consumer (15511-15512) per the
+   measured word — not a funcs/28 special case — rebuild, re-run steps 3-4,
+   and `python3 tools/suite.py stdlib` if `mojo/backend_gimple/*` is touched.
