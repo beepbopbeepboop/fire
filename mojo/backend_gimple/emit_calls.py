@@ -13052,6 +13052,88 @@ def _build_outer_closure_env(gen, ci):
     return gen._new_val(f'{ci.env_struct} *', f'({ci.env_struct} *)0')
 
 
+def _try_lower_closure_spread(gen, ci, fname_raw: str, node: gimple_ctypes.CallExpr):
+    """Bind a `**dict` spread into a lifted closure by parameter NAME.
+
+    Shared by `_lower_closure_call` (a call from the enclosing scope) and
+    `_lower_outer_closure_call` (a call from inside a sibling closure): both
+    built their arguments with `[lower_expr(a) for a in node.args]`, so the
+    `UnaryOp('**')` node lowered to the spread dict itself and landed in
+    parameter 0 (`inner(**{"a": 1, "b": 2})` printed a heap address where
+    CPython prints 3). The free-function binder
+    `_try_lower_call_with_dict_spreads` does the by-name binding (defaults,
+    keyword-only, conflicts, leftover checking); this hands it the closure's
+    own slots. Returns its `arg_pairs` list -- WITHOUT the env pointer, which
+    each caller prepends afterwards exactly as its ordinary path does -- or
+    None when the binder declines the shape, so the caller falls through to
+    today's lowering unchanged. The binder decides declines before lowering
+    anything, so a decline evaluates no argument twice.
+
+    Slots are `func_param_types[lifted]` minus the env slot the lifted
+    signature leads with when the closure captures. The strip is by
+    ALIGNMENT, not by testing `ci.env_struct`: that slot count is recomputed
+    from `inner_def.params` with `_gen_lifted_closure_body`'s own truncation
+    rule (a `*args` slot with no `**kwargs` ends the C signature), and the
+    env slot is stripped only when the registered list is exactly one wider
+    than the user slots; any other disagreement declines rather than binds
+    against the wrong slots. `param_names` is one name per NAMED slot
+    (ordinary and keyword-only), with `kwslot`/`star_slot` naming the
+    `**kwargs`/`*args` C slots in the env-stripped list, which is the
+    binder's contract. Defaults come from `_func_param_defaults[lifted]`,
+    the table `discover_closures` registers from `inner.param_defaults` --
+    the same source `_bind_closure_kwargs` reads.
+    """
+    lifted = _as_str(ci.lifted_name)
+    _ft: dict = gen.func_param_types
+    _all_slots: list = []
+    if lifted in _ft:
+        _all_slots = _ft[lifted]
+    try:
+        _params = ci.inner_def.params
+    except Exception:
+        return None
+    _praw: list = []
+    _has_kw = False
+    for _pp in _params:
+        _praw.append(_as_str(_pp[0]))
+        if _praw[len(_praw) - 1].startswith('**'):
+            _has_kw = True
+    _names: list = []
+    _kwonly = set()
+    _kwslot = -1
+    _star = -1
+    _after_star = False
+    _slot = 0
+    for _raw in _praw:
+        if _raw.startswith('**'):
+            _kwslot = _slot
+            _slot += 1
+            continue
+        if _raw.startswith('*'):
+            if _star < 0:
+                _star = _slot
+            _slot += 1
+            _after_star = True
+            if not _has_kw:
+                break
+            continue
+        _names.append(_raw)
+        if _after_star:
+            _kwonly.add(_raw)
+        _slot += 1
+    for _kn in (getattr(ci.inner_def, 'kwonly', None) or []):
+        _kwonly.add(_as_str(_kn))
+    _user_slots: list = _all_slots
+    if len(_all_slots) == _slot + 1:
+        _user_slots = _all_slots[1:]
+    elif len(_all_slots) != _slot:
+        return None
+    return _try_lower_call_with_dict_spreads(
+        gen, node, lifted, fname_raw, _user_slots,
+        _pdefs_for(gen, lifted, fname_raw), _names,
+        kwslot=_kwslot, kwonly=_kwonly, star_slot=_star)
+
+
 def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Call a SIBLING nested closure of the same parent from inside another
     lifted closure/lambda body (`gen_module_impl`'s `_scan_body_for_local_
@@ -13071,13 +13153,22 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
     """
     lifted    = ci.lifted_name
     ret_type  = gen.func_return_types.get(lifted, 'int64_t')
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
-    # Keyword arguments and omitted-with-default parameters bind here too,
-    # through the same helper the direct closure-call path uses -- see
-    # _bind_closure_kwargs's docstring for what silently went wrong when
-    # this line stood alone.
-    arg_pairs = _bind_closure_kwargs(gen, ci, node, arg_pairs)
-    arg_pairs = _pack_closure_star_slots(gen, ci, node, arg_pairs)
+    # A `**dict` spread binds by name through the shared closure binder
+    # (decided before anything is lowered, so a decline still evaluates each
+    # argument once on the ordinary path below).
+    _spread_pairs = None
+    if _call_has_double_star_spread(node):
+        _spread_pairs = _try_lower_closure_spread(gen, ci, fname_raw, node)
+    if _spread_pairs is not None:
+        arg_pairs = _spread_pairs
+    else:
+        arg_pairs = [gen.lower_expr(a) for a in node.args]
+        # Keyword arguments and omitted-with-default parameters bind here too,
+        # through the same helper the direct closure-call path uses -- see
+        # _bind_closure_kwargs's docstring for what silently went wrong when
+        # this line stood alone.
+        arg_pairs = _bind_closure_kwargs(gen, ci, node, arg_pairs)
+        arg_pairs = _pack_closure_star_slots(gen, ci, node, arg_pairs)
     fname_c   = gimple_ctypes._safe_name(lifted)
     if ci.env_struct:
         full_arg_pairs = [(f'{ci.env_struct} *', _build_outer_closure_env(gen, ci))] + arg_pairs
@@ -13278,7 +13369,18 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
         lifted = f'{gen.current_func_name}_{fname_raw}'
     env_var  = gen._closure_envs[fname_raw]
     ret_type = gen.func_return_types.get(lifted, 'int64_t')
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
+    # A `**dict` spread into a nested function binds by parameter NAME: the
+    # by-name binder decides before anything is lowered, so a decline keeps
+    # the ordinary lowering below (each argument still evaluated once). The
+    # binder's pairs carry no env pointer -- the prepend below still leads
+    # the call, after the closure's own parameters are bound.
+    _spread_pairs = None
+    if _ci_here is not None and _call_has_double_star_spread(node):
+        _spread_pairs = _try_lower_closure_spread(gen, _ci_here, fname_raw, node)
+    if _spread_pairs is not None:
+        arg_pairs = _spread_pairs
+    else:
+        arg_pairs = [gen.lower_expr(a) for a in node.args]
     # Pad missing positional args with the closure's own declared
     # defaults (`def _inject(iterator=iterator, suffix=suffix): ...`
     # called bare as `_inject()`) -- see the defaults registration in
@@ -13290,7 +13392,7 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     # non-null pointer -> truthy in the self-hosted backend, so a bare
     # check wrongly prepended an empty env arg (`outer_inner (, x)`).
     _has_env = len(env_var) > 0
-    if _ci_here is not None:
+    if _ci_here is not None and _spread_pairs is None:
         arg_pairs = _bind_closure_kwargs(gen, _ci_here, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, _ci_here, node, arg_pairs)
     fname_c  = gimple_ctypes._safe_name(lifted)
