@@ -2014,6 +2014,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
         nvvm = self._llvm_intrinsic_call(node)
         if nvvm is not None:
             return nvvm
+        # A `.cast[T]()` on a float8 parameter is a conversion use, refused
+        # with the conversion's own message before the generic call-shape
+        # refusal below (which names only the callee's syntax).
+        self._f8_check_cast(node)
         if not isinstance(node.func, IdentExpr):
             raise NvidiaUnsupported(
                 f'kernel {self.name}: only a bare function call lowers on a '

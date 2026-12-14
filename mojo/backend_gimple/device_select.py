@@ -62,6 +62,13 @@ KERNEL_REGISTRARS = frozenset({'compile_function', 'enqueue_function'})
 #: Decorators that mark a function as a device kernel explicitly.
 KERNEL_DECORATORS = frozenset({'gpu', 'kernel'})
 
+#: Decorators that mark a function as an exported (ABI-called) function.
+#: An `@export` function is neither a kernel nor host-only by construction:
+#: cross-compiling a module for a device target (`fire.py build --emit asm
+#: --target-accelerator nvidia:...`) emits it as a device `.func`, while the
+#: host build path keeps emitting it as C.
+EXPORT_DECORATORS = frozenset({'export'})
+
 
 def _callee_name_from_registrar(node) -> str | None:
     """The function a ``<recv>.compile_function[<fn>]`` / ``enqueue_function[<fn>]``
@@ -249,6 +256,25 @@ def explicitly_marked_functions(stmts: list) -> set:
         elif isinstance(s, StructDef):
             for m in (getattr(s, 'methods', None) or []):
                 if isinstance(m, FunctionDef) and _explicit_marker(m):
+                    out.add(f'{_as_str(s.name)}_{_as_str(m.name)}')
+    return out
+
+
+def exported_functions(stmts: list) -> set:
+    """The names a HUMAN marked `@export`, free functions and methods --
+    the same shape as :func:`explicitly_marked_functions`, for the
+    cross-compile path that emits exported functions as device `.func`s
+    (`fire.py`'s `--emit asm`). A function that is also a kernel is in
+    both sets; the caller decides which emission it gets (a kernel's
+    `.entry` wins, because the host launches it by that entry)."""
+    out: set = set()
+    for s in stmts or []:
+        if isinstance(s, FunctionDef):
+            if _decorator_names(s) & EXPORT_DECORATORS:
+                out.add(_as_str(s.name))
+        elif isinstance(s, StructDef):
+            for m in (getattr(s, 'methods', None) or []):
+                if isinstance(m, FunctionDef) and _decorator_names(m) & EXPORT_DECORATORS:
                     out.add(f'{_as_str(s.name)}_{_as_str(m.name)}')
     return out
 
