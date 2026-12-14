@@ -209,3 +209,56 @@ nested memcap), then require `identical` from `test_gir_selfhost_worklist_part7.
 `test_gir_selfhost_worklist_part7_part2.py` (42) and
 `test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute the exact closing
 sequence steps 1–5 above, with that commit message naming all three verdicts.
+
+## Status 2026-12-14 (a20n295 lane, round 3 — one gb30 build attempt red at this base, nothing deleted)
+
+Branch `work/a20n295-gir-selfhost-worklist-part7-pa`, base `828400795`
+(which has `879acb224` — the a20n253 field-annotation precedence fix whose
+lane measured its own from-tree build green — as an ancestor). This part's
+Done-when still binds: no probe has recorded `identical`, so the six-doc
+deletion above does NOT run.
+
+`python3 tools/dangling_doc_refs.py --ratchet` at base `828400795`: exit 0
+(540 `bugs/`-prefixed citations across 131 files, 90 bare across 46 files,
+all at or below baseline). This round adds zero new citations.
+
+One build attempt (the only one this round):
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <out_dir>`
+(no nested memcap) — `build failed`, child exit 1, memcap peak 18.8 GB under
+the 30 GB ceiling, no `mojo_selfhost` produced (out dir empty), so none of
+the three probes (funcs/26+41, 42, 43) could run and none is `identical`.
+No sibling/CAS binary was substituted. Generation also printed, first:
+`# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' ...
+'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to
+a container or pointer value (container value of C type 'MojoList *')
+elsewhere in this function and also to a tagged generator word here cannot
+also hold a value of another C type; no representation holds both; refused`.
+First gcc diagnostics verbatim (log order; relative paths):
+
+    mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+    mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+    mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_resolve.py:4418:8: error: assignment to 'MojoSet *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+    mojo/backend_gimple/emit_resolve.py:4893:10: error: implicit declaration of function 'mojo_middle_resolve_shared__is_none_literal_9f63a2'; did you mean 'mojo_middle_module_shared__gmi_as_str_9f63a2'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_resolve.py:4903:11: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__names_bound_by_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__mojo_base_of_9f63a2'? [-Wimplicit-function-declaration]
+
+124 distinct `(file, line, message)` gcc error sites in this build,
+dominated by the implicit-declaration / int-conversion / conflicting-types
+family for cross-module `emit_funcs`/`emit_methods`/`emit_exprs` helpers
+(`module_gen.py` 51, `emit_stmts.py` 44, `methods_shared.py` 10,
+`emit_methods.py` 7, `emit_funcs.py` 5, `emit_resolve.py` 5, `cpp_core.py`
+2) — the same family and roughly the same count as the a20n267 round-2
+build above (127 sites), now measured at a base that contains `879acb224`.
+The intervening commits on this base include `2e6305b70` (three
+pydiff-ratchet binder fixes touching `emit_calls.py`, `emit_funcs.py`,
+`emit_infra.py`, `emit_methods.py`); whether one of them regressed the
+self-host build was not bisected this round — that is the fleet-wide
+blocker's lane, and this part's probes remain the only proof wanted here.
+
+Next step, unchanged: once a from-tree gb30 build is green again at the
+then-current base, build once (no nested memcap), then require `identical`
+from `test_gir_selfhost_worklist_part7.py` (26+41),
+`test_gir_selfhost_worklist_part7_part2.py` (42) and
+`test_gir_selfhost_worklist_part7_part1_part2.py` (43); only then execute
+the exact closing sequence steps 1–5 above, with that commit message
+naming all three verdicts.
