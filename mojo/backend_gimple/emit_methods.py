@@ -2447,6 +2447,24 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # anything on a marker either, and `argparse.__doc__ == x` should say
     # the module is missing rather than answer about the integer 0.
     _marker_mod = _uncompiled_module_marker(gen, node)
+    # `_thread.RLock()` / `Lock()` / `allocate_lock()` (and their
+    # `threading` spellings): the runtime is single-threaded, so a lock is
+    # an uncontended registered handle whose `acquire`/`release`/`locked`/
+    # `with` methods are real calls (see `mojo_lock_new`). Lib/_py_warnings.py
+    # does `_lock = _thread.RLock()` at module scope, which without this
+    # raise-and-abort kept every dylib-linked binary from loading.
+    if (_marker_mod in ('_thread', 'threading')
+            and method in ('RLock', 'Lock', 'allocate_lock')
+            and not node.args and not node.kwargs):
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_lock_new', [])
+    # `_contextvars.ContextVar(name[, default])`: one live value (see
+    # `mojo_contextvar_new`; the name is kept for repr/debugging).
+    if (_marker_mod == '_contextvars' and method == 'ContextVar'
+            and node.args and not node.kwargs):
+        _cv_t, _cv_v = gen.lower_expr(node.args[0])
+        return 'int64_t', gen._call_expr(
+            'int64_t', 'mojo_contextvar_new',
+            [('char *', gen._coerce_to_type(_cv_t, 'char *', _cv_v))])
     _libm_mod = _marker_mod
     # Also handle std.math calls
     if not _libm_mod and isinstance(getattr(node,'func',None), gimple_ctypes.MemberExpr):
@@ -3435,12 +3453,43 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     So the KIND decides at run time, as `_lower_re_dynamic_call` does for `split`:
     an instance of a compiled class takes the tag dispatch (`_lmc_dyn_object_call`),
     anything else takes the container lowering the name selects, which is what a
-    real container word has always taken. Both arms join in one word."""
+    real container word has always taken. Both arms join in one word. A
+    `_thread` lock / `_contextvars` handle word takes the tag dispatch too
+    (its method names are tested against the handle registries first; see
+    the `_handle_pred` arm in the body)."""
     recv64 = gen._to_int64(ot, ov)
     res = gen._new_temp('int64_t')
     bb_obj = gen._new_bb()
     bb_cont = gen._new_bb()
     bb_join = gen._new_bb()
+    # A `_thread` lock handle or a `_contextvars.ContextVar` handle is a
+    # plain int64 word the struct test below cannot see (its first word is
+    # a magic, not a type tag), so a direct `lock.locked()` / `cv.get()`
+    # took the container arm's scalar echo and answered the RECEIVER --
+    # measured 2026-12-14 (a20n354): `print(lock.locked())` printed the
+    # handle address and `cv.set(7); cv.get()` printed 0, while `with
+    # lock:` (which lowers through `_mojo_dispatch_getattr` directly)
+    # worked. The handle kinds decide at run time like the struct kind
+    # does: a registered lock/contextvar takes the same tag-dispatch call
+    # (`_lmc_dyn_object_call`, whose `_mojo_builtin_method_attr` arms bind
+    # the handle's methods), and every other word falls through to the
+    # arms below unchanged -- an int or a dict answering `get`, a struct
+    # instance defining its own `acquire`, keep their existing answers.
+    _handle_pred = None
+    if method in ('acquire', 'release', 'locked', '__enter__', '__exit__'):
+        _handle_pred = 'mojo_is_lock'
+    elif method in ('get', 'set', 'reset'):
+        _handle_pred = 'mojo_is_contextvar'
+    if _handle_pred is not None:
+        _bb_handle = gen._new_bb()
+        _bb_kind = gen._new_bb()
+        _uw = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', recv64)])
+        _is_handle = gen._call_expr('int', _handle_pred, [('int64_t', _uw)])
+        gen._cond_goto(_is_handle, _bb_handle, _bb_kind)
+        gen._emit_label(_bb_handle)
+        gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
+        gen._goto(bb_join)
+        gen._emit_label(_bb_kind)
     isobj = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', recv64)])
     gen._cond_goto(isobj, bb_obj, bb_cont)
     gen._emit_label(bb_obj)
