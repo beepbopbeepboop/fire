@@ -1107,9 +1107,7 @@ def _list_literal_slot_kinds(gen, node, param_kinds=None) -> list:
     for _el in node.elements:
         if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
             return []
-        if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
-                isinstance(_el, gimple_ctypes.IdentExpr)
-                and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
+        if gimple_exprtypes.is_none_literal_expr(_el):
             # The slot holds the shared None box (stage 5c): a 'none' kind
             # keeps it distinguishable from the integer 0, which folding to
             # 'int' did not (`(None, 1)` destructured/printed as `(0, 1)`).
@@ -1213,9 +1211,7 @@ wrong-static-answer failure the whole table exists to avoid.
         for _el in (node.elements or []):
             if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
                 return False
-            if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
-                    isinstance(_el, gimple_ctypes.IdentExpr)
-                    and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
+            if gimple_exprtypes.is_none_literal_expr(_el):
                 _kind_add(_kinds, 'n')
                 _saw_typed = True
                 continue
@@ -9651,7 +9647,7 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                                 else:
                                     if rv is None or isinstance(rv, NoneLiteral):
                                         continue
-                                    if isinstance(rv, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(rv.name):
+                                    if gimple_exprtypes.is_none_literal_expr(rv):
                                         continue
                                     bad = True
                                     break
