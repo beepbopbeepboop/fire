@@ -56,3 +56,67 @@ each program is a tiny single-file dump, so the wall time is seconds per shape.
   doc's Status says, do not force the table to match. Record the measured result
   and report the mismatch as a surprise in the commit message.
 - Do not edit `emit_calls.py` in this part. It is a measurement and test part.
+
+## Status (2026-12-13, lane a20n209, branch `work/a20n209-gir-selfhost-worklist-part2-pa`, base `6f57a5122`)
+
+Reference acceptance met; binary agreement is NOT claimed (see the
+retention note below). Measured fresh this round, on the reference
+compiler at base `6f57a5122`:
+
+- New checked test `test_gir_selfhost_worklist_part2_part4_part3_part1.py`
+  dumps each of the 28 shapes with `python3 fire.py --dump-full <file>`
+  (flag form confirmed on the reference CLI) and asserts the expected
+  table written into the test. Run under the doc's gb8 memslot form:
+  exit 0, peak 0.1 GB -- PASS: BINDER=9, DECLINE=17, NEITHER=2, none
+  AMBIG. The six `funcs/28` shapes and the three `binder_bound_*`
+  guards read BINDER; every parent-named decline case (dict-variable
+  operand, several `**` beside a non-literal `*`, `double` parameter,
+  `**[1, 2]`) reads DECLINE.
+- Pydiff funcs vs CPython, fresh: the part3 test's `reference_half`
+  (the six `funcs/28` shapes, `fire.py run` vs `python3`) PASS 6/6.
+- Surprise against the scratch script's marker rule, recorded not
+  forced (per Notes): the scratch required `mojo_args_extend_word`
+  for DECLINE, which is positional packing and is absent on the four
+  pure-`**` declines (`double_pure_dstar`, `double_pos_pure_dstar`,
+  `stmt_double_pure_dstar`, `word_nonmap_double_raises`) -- their
+  `.ci` carries the `mojo_dict_contains` + `mojo_dict_get_*` fill
+  with no extend, so the scratch rule reads them AMBIG. The test's
+  discriminator is therefore pop-vs-get (binder pops, decline reads),
+  with extend recorded as corroboration only. Two further shapes
+  emit neither pop nor get and are pinned NEITHER, each verified in
+  its `.ci`: `star_only_nonlit` (no `**` operand) and
+  `surplus_pure_dstar_raises` (dict built, then a TypeError raise
+  for 4 positionals into 3 slots, before any fill).
+- `record_binary_shapes.py` deleted in the same commit as the test.
+  The full per-shape table is recorded in the parent doc
+  (`bugs/hard/GIR_selfhost_worklist-part2-part4-part3.md`) Status.
+- No `emit_calls.py` change (measurement part, as instructed). No
+  compiled-path files touched, so no stdlib-syntax/test_gimple
+  re-verification was owed beyond the runs above.
+- One gb30 self-host build attempt (this lane's single attempt;
+  admitted immediately, 0 ahead in queue): FAILED, child exit 1,
+  peak 18.6 GB, no `mojo_selfhost` produced. First errors, verbatim
+  with temp paths redacted: `failed to compile link-mode
+  inline-module cpp unit: g++-mp-15 failed on
+  <tmp>/link_inline_module.cpp (exit 1)`, then
+  `:374:18: error: '__mgco_contextlib__run_word_Awaiter' was not
+  declared in this scope` (in
+  `_mojoasync_AsyncExitStack___aexit___impl`), and at link:
+  `Undefined symbols for architecture arm64:
+  "__mojoasync_AsyncContextDecorator___call___inner_make_closure"`,
+  `"__mojoasync_AsyncExitStack_push_async_callback__run_make_closure"`.
+  This is a compiler/linker rejection of the generated closure, but
+  its shapes are not the semicolon/`_clscell_*` family listed in the
+  blocker doc; recorded as measured and not re-bisected (lane
+  scope). Probe `identical` therefore not observed.
+
+Retained, not deleted: no probe `identical` verdict was observed
+this round, and the lane's close-out gate for these GIR docs is a
+probe `identical` from a binary built from this tree. That binary
+is blocked fleet-wide by `bugs/CODEGEN_selfhost_build_gcc_failures.md`,
+whose doc on master at base `6f57a5122` carries no landed fix or
+Status (the a20n196 fix lane owns it). Next step unchanged: when
+that fix lands, build gb30 from the merged tree, run the part3
+test's self-hosted half, and classify the binary `.ci` files with
+this test's `classify_ci` / EXPECTED table (part2 owns that
+measurement); delete this doc only at that close-out.
