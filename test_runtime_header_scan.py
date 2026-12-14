@@ -812,7 +812,48 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1080),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1101),   # --fix writes the live figure
+    # 1080 -> 1101 (2026-12-13, the gate fix for `rthdrscan`): TWENTY-ONE
+    # names, none removed and none re-signed, read off the header by diffing
+    # the scan at 5946b8ffa (the rung below) against HEAD, in eight commits
+    # that landed after that rung without one — the drift this ladder exists
+    # to catch, and the red the gate ledger filed at 264098acae (first bad
+    # 9f94e7ad95, last good 6239255672). Word 584 -> 599 (+15), box 616 ->
+    # 622 (+6), total 1200 -> 1221; `--fix` wrote every quoted figure from
+    # this scan.
+    #   +7  511416538 (summarize_stats round 6, alloc-by-tag registry +
+    #       os.name/parents): `mojo_argv0`, `mojo_module_global_try_get`,
+    #       `mojo_register_module_global`, `mojo_register_struct_alloc`,
+    #       `mojo_struct_alloc_by_tag` and `mojo_struct_set_data_field` are
+    #       word-shaped; `mojo_path_parents` returns a `MojoList *` (box).
+    #   +5  fbd90085e (the a20n91 dataclass-fields landing):
+    #       `mojo_dc_construct_registered`, `mojo_dc_construct_words` and
+    #       `mojo_register_dc_construct` are word-shaped;
+    #       `mojo_sys_modules` (`MojoDict *` out) and `mojo_sys_warnoptions`
+    #       (`MojoList *` out) are box-shaped.
+    #   +3  7342f4a79 (dyn-cm dispatch for word managers):
+    #       `mojo_dyn_cm_enter` / `_exit_normal` / `_exit_exc`, all
+    #       word-shaped.
+    #   +1  479916de6 (sync-generator throw at the yield):
+    #       `mojo_dyn_gen_throw` — box-shaped (its `int64_t *out_yielded`
+    #       out-parameter crosses as a box).
+    #   +2  820f02255 (prelude sort, integer Scalar elements):
+    #       `mojo_pack_list_elems` / `mojo_unpack_list_elems`, both
+    #       box-shaped.
+    #   +1  903067cce (unknown-arity spread consumer):
+    #       `mojo_raise_too_many_positional`, word-shaped.
+    #   +1  ccb869dd9 (cpp backend, str-keyed subscripts):
+    #       `mojo_word_subscript_str`, word-shaped.
+    #   +1  a6ab8d09e (self-host recover from upstream churn):
+    #       `mojo_box_none_if_null`, word-shaped.
+    # All twenty-one are defined in `runtime/fire_runtime.c`, the core
+    # runtime unit, so the §6 exported row moves with the word row; five
+    # of the fifteen new word-shaped names take a `void *` parameter
+    # (`mojo_register_module_global`, `mojo_register_struct_alloc`,
+    # `mojo_struct_set_data_field`, `mojo_dc_construct_words`,
+    # `mojo_register_dc_construct`), so the heap-handle set grows by five
+    # with them — the §6 triple is re-measured by
+    # `test_formal_runtime_link.py`, not scanned here.
     # 1054 -> 1080 (2026-12-12, the `gate-formal-doc-truth` census repair):
     # TWENTY-SIX net declarations, read off the header by diffing the scan
     # at the 1054 rung (cd8265f2c) against HEAD -- 29 added, 3 removed, none
