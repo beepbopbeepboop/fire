@@ -201,3 +201,49 @@ follow-up Status entry/commit on this branch. No sibling/CAS binary is
 counted as evidence either way. If the attempt unexpectedly produces
 `mojo_selfhost`, the next step is plan step 2 of the entry above against
 that binary; the doc is deleted only on a full `identical` pass there.
+
+## Status (2026-12-14, lane `a20n259-gir-selfhost-worklist-part4-pa` — gb30 build attempt verdict: still gcc-red, no binary, doc stays open)
+
+The one mandated build attempt ran from this tree at base `219e404a4` (plus
+the docs-only commit above): `tools/memslot.py --gb 30 --minutes 240 --
+python3 tools/selfhost_probe.py build <abs-out>` — `build failed`, child
+exit 1, peak 18.7 GB under the 30 GB ceiling, and no `mojo_selfhost` was
+produced (out dir empty), so the Done-when probe was NOT run. No
+sibling/CAS binary was substituted. Verdict: **partial** (reference half
+green fresh, binary half blocked on `bugs/CODEGEN_selfhost_build_gcc_failures.md`);
+this doc is not deleted.
+
+First gcc errors verbatim (absolute worktree prefix stripped):
+
+- `mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]`
+- `mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]`
+- `mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]`
+- `mojo/backend_gimple/emit_resolve.py:4418:8: error: assignment to 'MojoSet *' from 'int' makes pointer from integer without a cast [-Wint-conversion]`
+
+Whole-log count: 136 gcc error lines at 98 distinct file:line loci, by file
+`module_gen.py` 61, `emit_stmts.py` 44, `methods_shared.py` 10,
+`emit_methods.py` 7, `emit_resolve.py` 5, `emit_funcs.py` 5, `cpp_core.py` 2,
+`funcs_shared.py` 2. The dominant family in this run is NEW against the
+round-4 enumeration in the CODEGEN doc: implicit declarations (later
+"conflicting types" at their definitions) for cross-module `emit_funcs_*`
+functions called from `cpp_core`/`emit_resolve`/`emit_stmts`/`module_gen`/
+`methods_shared` — a prototype/ordering defect in the single-TU closure,
+owned by the CODEGEN doc, not patched here (per this doc's Notes a residual
+belongs on its owning doc; the `_is_none_literal` implicit declaration at
+`emit_resolve.py:4893` in the same family is likewise CODEGEN's to sequence).
+Of round 4's loci, the `ClosureLoader.gen` pair is present verbatim —
+`mojo/middle/funcs_shared.py:4050:1: error: non-trivial conversion in 'var_decl'`
+and `:4066:1: error: non-trivial conversion in 'component_ref'` — while the
+`myinterpreter.py` double-conversion lines, the `_f8_*` family, the 5696
+locus and the link-inline cpp awaiter line do not appear in this run's error
+set (gcc may have stopped before those TUs/loci; not inferred further).
+
+Exact remaining plan is unchanged from the 2026-12-13 entry above, with the
+CODEGEN doc's next-round order now headed by this run's implicit-declaration
+family: (1) CODEGEN doc lands a from-tree build producing `mojo_selfhost`;
+(2) build once under gb30, then `SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4.py` plus the part1/part2/part3 done-when
+tests and `test_mixed_kind_name_representation.py` against that binary;
+(3) only on a full `identical` pass, delete this doc in the same commit, fix
+its citations, and ratchet to zero NEW. This doc must not be deleted on the
+reference-path results above alone.
