@@ -1,0 +1,124 @@
+# GIR self-host worklist part 2 part 4 part 2 part 2: the self-hosted verdict for the three literal-`*` shapes
+
+Split from `bugs/hard/GIR_selfhost_worklist-part2-part4-part2.md` (see its SPLIT line). That doc owns
+the literal-`*` expansion inside `_try_lower_call_with_dict_spreads`
+(`mojo/backend_gimple/emit_calls.py:511-525`) for three `**dict` shapes whose `*` operand is a literal
+list:
+
+    add3(*[], **kwargs)                  empty list literal `*` + dict variable
+    label(*["a", "-"], **{"tail": ""})   list literal `*` + dict literal
+    add3(0, *[0], **{"c": 0})            positional + list literal `*` + dict literal
+
+This part is the binary half: get the self-hosted compiler's verdict on those three shapes and, when it
+is not `identical`, make the expansion take the binder arm there. The reference half (which arm the
+expansion takes, and that it is not a decline) is part 1
+(`GIR_selfhost_worklist-part2-part4-part2-part1.md`) and does not need a binary.
+
+## Goal
+
+Every one of the three shapes runs under a built `mojo_selfhost` to a `--dump-full` `.ci` identical to
+the reference's (`tools/selfhost_probe.py probe` verdict `identical`, rc=0), and the doc records, per
+shape, whether the binary took the binder arm or declined to the fallback. The tuple-literal sibling
+`label(*("a", "-"), **{"tail": ""})` — the same success arm's other node kind (`TupleExpr`) — is
+probed too; it costs one more `probe` line.
+
+## Measured (2026-12-13, reference only; no binary available in this worktree)
+
+- **The reference takes the binder for all three shapes** (part 1's pin): `mojo_dict_pop_*` present,
+  `mojo_dict_get_*` and `mojo_args_extend_word` absent. `fire.py run` equals CPython on all three.
+  Prior evidence from the parked round (2026-12-12, older tree) was the same for the reference and for
+  `fire.py build` of the three shapes; the binary was never measured.
+- **The parent doc's first hypothesis has lost its stated premise at HEAD.** The compiled path no
+  longer stubs `isinstance(x, (A, B))` to 0: `_lower_builtin_isinstance` (`emit_calls.py:9582-9606`)
+  ORs a per-alternative check for a `TupleExpr` type argument ("Previously stubbed to always-False"),
+  so the `doc/BUGS-AST.md` BUG-028 text describes an older codegen. Whether that OR chain evaluates
+  correctly in a self-hosted binary is still unmeasured; what is gone is the documented
+  always-False stub, so do not treat the tuple-`isinstance` form as a known decline on that evidence
+  alone.
+- **The second hypothesis is still open, but its measured precedent is narrower than it reads.**
+  `_call_has_star_spread` (`emit_calls.py:175-198`) was rewritten from an `any(... _a.op in ('*','**')
+  for ...)` generator to an explicit `==` chain because the generator form mis-evaluated self-hosted.
+  The remaining `_as_str(_el.op) in ('*', '**')` at `:519` is a tuple-membership test, not that
+  generator form; nothing has measured it. The probe decides.
+- **`fire.py build` is red on master for an unrelated, documented reason.** Any `fire.py build`
+  currently fails compiling the stdlib dylib at
+  `_mojo_cb_python3_15_argparse_*__expand_help_colorize undeclared`
+  (`bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`, pre-existing at its base). That
+  blocks the existing test's COMPILER half, not this part: the probe uses a single-unit build and
+  `--dump-full`. Do not chase it here; do not weaken the existing test to get past it.
+
+## Acceptance
+
+- `test_gir_selfhost_worklist_part2_part4_part2_selfhost.py` (NEW; written by this part) exits 0 with
+  `SELFHOST_OUT` set: every shape (the three list-literal shapes and the tuple-literal sibling)
+  `identical`, rc=0.
+- The doc's Status records the per-shape verdict AND the arm the binary took, read from the binary's
+  own `.ci` markers (the table in part 1), not inferred from the verdict.
+- If `mojo/backend_gimple/emit_calls.py` changes: the reference `--dump-full` for all six shapes of
+  part 1 is byte-identical before vs after (the change is CPython-semantics-preserving, so any C diff
+  is a finding), part 1's marker test still passes, and `python3 tools/suite.py stdlib` is left to the
+  integrator/owner with its result reported, per `CLAUDE.md`.
+- The by-name binding core (parent part 1, `GIR_selfhost_worklist-part2-part4-part1.md`) and the
+  `_kwp` fallback (parent part 3, `GIR_selfhost_worklist-part2-part4-part3.md`) are not touched here.
+
+## Done when
+
+`test_gir_selfhost_worklist_part2_part4_part2_selfhost.py` (NEW; written by this part) imports
+`PROGRAMS` from `test_gir_selfhost_worklist_part2_part4_part2.py` (one source of truth for the three
+program texts), adds the tuple-literal sibling above, copies all four into a scratch directory, runs
+`tools/selfhost_probe.py probe <SELFHOST_OUT> <the four files>`, and requires rc=0 and verdict
+`identical` for every line. It FAILS (does not skip) when `SELFHOST_OUT` is unset or
+`<SELFHOST_OUT>/mojo_selfhost` is missing.
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part2_selfhost.py
+
+The self-hosted half costs seconds per program; the ~15-minute build behind `SELFHOST_OUT` is the
+integrator's (`python3 tools/selfhost_probe.py build <absolute-out-dir>` under `tools/memslot.py`; an
+absolute out-dir, because a relative one resolves inside the probe's temp build dir and is deleted
+with it). A lane without a binary is not done: land the test, record the build as the blocker, and
+report PARTIAL with this exact command.
+
+## Notes: the measurement, then the decision
+
+1. Build/obtain the binary, then run the named test **before touching `emit_calls.py`** and keep its
+   output. `probe` leaves two artifacts per program in `<SELFHOST_OUT>/probe/`: `<name>.ci` is the
+   BINARY's dump and `<name>.ref` is the reference's (the reference's `.ci` is renamed before the
+   binary runs). That pair is the measurement; cite both paths in the Status.
+2. Classify each binary `<name>.ci` with part 1's markers:
+   - `mojo_dict_pop_*` present (and `mojo_dict_get_*` / `mojo_args_extend_word` absent): the binder
+     ran. A DIFFERENT verdict is then NOT an expansion decline — record the first differing line of
+     `probe -v`, and file ONE doc for that measured difference rather than patching speculation.
+   - `mojo_dict_pop_*` absent with `mojo_dict_get_*` present: the binary DECLINED the literal `*` and
+     fell to the `_kwp` fallback. That is this part's case; apply the patch in step 4.
+   - no binary `.ci` at all and rc != 0: the binary crashed before emitting. Record rc and stderr;
+     reproduce with `lldb -b -o 'settings set target.disable-aslr false' -o 'run --dump-full prog.mojo'
+     -o 'bt 12' <SELFHOST_OUT>/mojo_selfhost` (the recipe in `tools/selfhost_probe.py`'s docstring)
+     and file the measured crash as its own doc if it is not the expansion.
+3. A non-literal `*` (`add3(*args, **kwargs)`) still declines and is correct; it is a CONTROL here,
+   not a shape to fix (`bugs/hard/GIR_selfhost_worklist-part2-part1.md` owns unknown-arity `*x`).
+4. If the markers say the binary DECLINED: name the decline site BEFORE patching. Add a temporary
+   stderr print at each of the two decline `return None` sites (`:516-517` non-literal operand,
+   `:519-520` starred element in the literal), rebuild a scratch binary, re-probe, and read which one
+   fires. Then make that one test explicit — both are CPython-semantics-preserving rewrites, so patch
+   only the form the print names, and only both if both fire:
+
+   ```python
+   # :516 — the operand check
+   if not isinstance(_op, gimple_ctypes.ListExpr) \
+           and not isinstance(_op, gimple_ctypes.TupleExpr):
+       return None
+   # :519 — the nested-star element check
+   if isinstance(_el, gimple_ctypes.UnaryOp) \
+           and (_as_str(_el.op) == '*' or _as_str(_el.op) == '**'):
+       return None
+   ```
+
+   Rebuild, re-probe, repeat until all four are `identical` rc=0. If the decline persists with the
+   explicit form, the print has already told you the site — investigate that one construct, do not
+   broaden the patch, and do not change the binding core or the fallback in the same commit.
+5. When all four are `identical` AND part 1 is green: the parent's remaining question is answered.
+   Close `bugs/hard/GIR_selfhost_worklist-part2-part4-part2.md` in that commit (delete it, rewrite its
+   citers — `bugs/GIR_selfhost_worklist-part2-part4-part2-part1.md`'s intro, the SPLIT line of
+   `bugs/xhard/GIR_selfhost_worklist-part2-part4.md`, and
+   `bugs/hard/GIR_selfhost_worklist-part4-part2.md:134` — the way that doc's own closing step
+   describes) and run `python3 tools/dangling_doc_refs.py --ratchet` clean.
