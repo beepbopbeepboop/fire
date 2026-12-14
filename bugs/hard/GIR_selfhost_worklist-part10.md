@@ -237,3 +237,60 @@ later from this section. Resume state, complete:
 - **Blockers:** none for the landed code. The only open scope is the binary-level acceptance
   above, gated on a green self-host build on the resume base. Nothing in this park round was
   re-verified; all measurements are the pre-park ones recorded above.
+
+## Status (2026-12-13, a20n95 resume): pins re-verified on master; binary acceptance blocked on memslot admission
+
+Branch `work/a20n95-gir-selfhost-worklist-part10` (base `661341353`). Unpark move alone:
+`6ac464119` (`bugs/xhard/` → `bugs/hard/`). No code changed this round — move, the parent-doc
+pointer fix in `bugs/hard/GIR_selfhost_worklist.md:115`, and this Status only — so no
+compiled-path stdlib suite is owed; the doc's named quick tests below are the verification.
+
+Re-verified on this base:
+
+- Ancestry: `86bba5a6d` (part 3 remainder) and `fd911352f` (`jit_compile_and_execute` sig fix)
+  are both ancestors of HEAD (`git merge-base --is-ancestor`, checked). Their presence is not a
+  green build — the build itself was not exercised (admission below).
+- Pins, all PASS: `test_gir_selfhost_worklist_part10_part1.py`,
+  `..._part2.py`, `..._part2_bake.py`, `..._part3.py` (8/8). Main harness with `SELFHOST_OUT`
+  unset FAILs exit 1 as designed.
+- Byte-identical spot-check (isolated pair, temp worktrees at `a2e69e3f0` pre-fix and
+  `86bba5a6d` post-fix, removed after): trivial one-line program `--dump-full` under
+  `tools/memcap.py --limit-gb 8` exits 0 both sides; `prog.ci` is 30,650 bytes and `cmp`
+  identical. The same program dumped on current HEAD differs in size (31,508 bytes) — expected
+  after the sibling fixes since `86bba5a6d`, not a part-10 claim, and not chased here.
+
+Admission attempt (honest queue facts; no sibling binary was invoked as proof):
+
+- Enqueued the gb30 self-host build to a fresh absolute out-dir outside the tree:
+  `python3 tools/memslot.py --gb 30 --minutes 45 --label a20n95-part10-selfhost -- env
+  SELFHOST_PROBE_DEBUG=1 python3 tools/selfhost_probe.py build <DIR>` — ticket #3015,
+  13 ahead in line, system used 106.8 GB at enqueue (cap 120 GB, so a 30 GB admission needs
+  used ≤ 90 GB).
+- Observed ~5 minutes: used fell to ~66–73 GB and the head tickets were admitted
+  (reserved 78/96 GB, 18 GB free), but this ticket stayed WAIT with 6 tickets ahead
+  (`bootstrap-stage1-transitive` gb24, the a20n82/a20n81 gb30 self-host builds,
+  `a20n87-mojoc` gb30, `a20n91-...` gb24, the a20n92 gb30 self-host build) behind holders
+  running ~15-minute builds. Not admitted within this slice.
+- Stopped by killing only its own memslot wrapper, by exact pid after `ps` identification
+  (verified no children; the job had not started). Ticket confirmed gone from the ledger;
+  the out-dir is empty. Nothing was built.
+
+Exact integrator steps (unchanged in substance from the PARKED record, now executable on a
+base that contains both `86bba5a6d` and `fd911352f`):
+
+1. When `python3 tools/memslot.py status` shows the queue can admit gb30 (system used ≤ 90 GB
+   and this ticket at the head), build once to a fresh absolute out-dir:
+   `python3 tools/memslot.py --gb 30 --minutes 45 --label a20n95-part10-selfhost -- env
+   SELFHOST_PROBE_DEBUG=1 python3 tools/selfhost_probe.py build <DIR>`. If gcc fails again,
+   record the first error verbatim — do not substitute any sibling lane's binary.
+2. Ten-run harness from the program's own directory:
+   `SELFHOST_OUT=<DIR> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part10.py`.
+3. Trigger split (step 3 of the 2026-12-10 Status): empty dir / `gimple_codegen.py` decoy /
+   `<module>.py` decoy, recording the pass/fail rate of each.
+4. If anything still crashes: lldb, ASLR on, `bt 12` in `gen_module_impl` (recipe in the
+   PARKED section / `tools/selfhost_probe.py` docstring).
+5. On a green harness: delete this doc, drop `GIR_selfhost_worklist-part10` from the SPLIT
+   line and the cwd-segfault line in `bugs/hard/GIR_selfhost_worklist.md` (checked
+   2026-12-13: `bugs/hard/README.md` carries no part10 row), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` expecting zero NEW citations.
