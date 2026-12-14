@@ -42,8 +42,21 @@ used to start the first segment at file offset 288 with `p_vaddr`
 0x400000, so the image could not be executed on Linux at all. Both numbers
 are page multiples now, the code still lands at `vaddr`, and the headers
 are in the first segment.
+
+The `readelf -l` case asks the rest of the question a refusal raises: the
+segment table can be congruent and still be one `load_elf_binary` rejects,
+and every one of those reasons is a property of the produced FILE. So the
+same shapes are checked against the kernel's own refusal set (header
+class/type/machine, a program-header table inside the file, no PT_LOAD with
+`p_filesz > p_memsz`, an entry point inside an executable load, a
+`PT_INTERP` that is one absolute NUL-terminated path within `PATH_MAX`, a
+`PT_DYNAMIC` inside a mapping) and against ld.so's (every `.rela.dyn`
+target writable). That is what makes an exec refusal diagnosable on a
+Mach-O host, where the execution half of `test_formal_elf_runtime_run.py`
+cannot run at all.
 """
 
+import os
 import struct
 import sys
 import traceback
@@ -303,26 +316,38 @@ def test_got_addrs_agree_when_runpaths_present():
           f'image {offsets!r}, compute_got_addrs {[got[s] for s in syms]!r}')
 
 
-def test_load_segments_are_congruent():
-    """Every PT_LOAD's p_offset and p_vaddr agree modulo the page size.
+# The code every synthesized shape below is built around: sixteen NOPs and a
+# `ret`, long enough that the body's own offsets and the `.got` are non-trivial.
+_KERNEL_CODE = b"\x90" * 16 + b"\xc3"
 
-    The ELF spec requires `p_vaddr ≡ p_offset (mod p_align)` for every
-    loadable segment, and Linux's loader enforces it: `elf_map` derives the
-    mmap offset as `p_offset - (p_vaddr mod page)` and `vm_mmap` refuses an
-    offset that is not a page multiple. The writer used to start the first
-    PT_LOAD's file offset just past the headers (`p_offset=288`,
-    `p_vaddr=0x400000`), so on Linux the first mapping was refused and the
-    image could not be executed at all. Both numbers are page multiples now,
-    the headers are inside the first segment (which is where `AT_PHDR`
-    points), and the code still lands at `vaddr` in memory — read back from
-    the FILE, for every image shape the backend emits.
+# The kernel's own limits, from `fs/binfmt_elf.c`: `PATH_MAX` is the longest
+# interpreter path `load_elf_binary` will copy out of `PT_INTERP`, and the
+# program-header table is rejected when `e_phentsize` is not one `Elf64_Phdr`
+# or when `e_phnum` does not fit the count it validates against the buffer it
+# kmallocs (0x10000 / sizeof).
+_PATH_MAX = 4096
+_ELF64_PHDR_SIZE = 56
+_PHDR_TABLE_LIMIT = 0x10000 // _ELF64_PHDR_SIZE
+
+
+def _kernel_images():
+    """The image shapes the formal backend emits, as `(name, image)` pairs.
+
+    ONE list, because two cases below ask different questions of the SAME
+    shapes: `test_load_segments_are_congruent` asks whether the loader can
+    MAP them (the congruence `elf_map` needs), and
+    `test_every_image_is_one_the_kernel_will_load` asks whether
+    `load_elf_binary` will accept them at all. A second copy of this list
+    would be a second shape set that can drift from what the backend emits,
+    which is the failure both cases exist to prevent — an image shape that
+    nothing reads back is an image shape nothing checks.
     """
     from formal.model import GlobalDataImage
-    code = b"\x90" * 16 + b"\xc3"
+    code = _KERNEL_CODE
     gimg = GlobalDataImage(blob=b"\x00" * 64, fixups=[],
                            init_flag_offset=0)
     entry = elf.DYLIB_BASE + 0x1000
-    shapes = [
+    return [
         ("ET_EXEC static", elf.build_elf(code)),
         ("ET_EXEC dynamic", elf.build_elf(code, external_syms=["mojo_strlen"],
                                           deps=[RUNTIME], runpaths=[CAS_DIR])),
@@ -340,8 +365,25 @@ def test_load_segments_are_congruent():
             soname="libmodule.so", external_syms=["mojo_strlen"],
             deps=[RUNTIME], runpaths=[CAS_DIR], globals_image=gimg)),
     ]
+
+
+def test_load_segments_are_congruent():
+    """Every PT_LOAD's p_offset and p_vaddr agree modulo the page size.
+
+    The ELF spec requires `p_vaddr ≡ p_offset (mod p_align)` for every
+    loadable segment, and Linux's loader enforces it: `elf_map` derives the
+    mmap offset as `p_offset - (p_vaddr mod page)` and `vm_mmap` refuses an
+    offset that is not a page multiple. The writer used to start the first
+    PT_LOAD's file offset just past the headers (`p_offset=288`,
+    `p_vaddr=0x400000`), so on Linux the first mapping was refused and the
+    image could not be executed at all. Both numbers are page multiples now,
+    the headers are inside the first segment (which is where `AT_PHDR`
+    points), and the code still lands at `vaddr` in memory — read back from
+    the FILE, for every image shape the backend emits.
+    """
+    code = _KERNEL_CODE
     page = 0x1000
-    for what, image in shapes:
+    for what, image in _kernel_images():
         head = elf._read_header(image)
         loads = [p for p in elf._program_headers(image, head)
                  if p[0] == elf.PT_LOAD]
@@ -375,6 +417,134 @@ def test_load_segments_are_congruent():
               elf._at_vaddr(image, head, base, len(code)).hex())
 
 
+def test_every_image_is_one_the_kernel_will_load():
+    """Each emitted image satisfies the conditions `load_elf_binary` refuses on.
+
+    `test_load_segments_are_congruent` pins the property `elf_map` needs to
+    MAP a segment. Exec refuses for MORE than that, and every one of those
+    reasons is a property of the produced FILE, which is what `readelf -l` is
+    read against after a refusal: the header's class/data/type/machine, a
+    program-header table the kernel can read whole, no `PT_LOAD` whose
+    `p_filesz` exceeds its `p_memsz` (ENOEXEC), an entry point inside an
+    EXECUTABLE load segment, and a `PT_INTERP` that is one NUL-terminated
+    absolute path of at most `PATH_MAX`. Pinned HERE, on any host, because
+    the alternative is that the first reader of these conditions is a Linux
+    runner that reports "refused at exec" with nothing on darwin ever having
+    been able to say so — the same one-host-verifies-it situation that let a
+    non-congruent first segment ship.
+
+    The last case is ld.so's rather than the kernel's: every `GLOB_DAT`
+    r_offset has to be inside a WRITABLE segment with room for its word, or
+    the loader faults writing the addresses it was told to write, which looks
+    like an exec failure from outside the process.
+    """
+    for what, image in _kernel_images():
+        head = elf._read_header(image)
+        (e_type, e_machine, _e_version, e_entry, e_phoff, _e_shoff,
+         _e_flags) = struct.unpack_from("<HHIQQQI", image, 16)
+        e_ehsize, e_phentsize, e_phnum = struct.unpack_from("<HHH", image, 52)
+        phdrs = elf._program_headers(image, head)
+        loads = [p for p in phdrs if p[0] == elf.PT_LOAD]
+
+        check(image[:7] == b"\x7fELF\x02\x01\x01",
+              f"{what}: e_ident is ELFCLASS64, little-endian, EV_CURRENT -- "
+              f"the handler the kernel registers for this machine",
+              image[:7].hex())
+        check(e_type in (elf.ET_EXEC, elf.ET_DYN),
+              f"{what}: e_type is ET_EXEC or ET_DYN, the only two types "
+              f"`load_elf_binary` executes", e_type)
+        check(e_machine == elf.EM_X86_64,
+              f"{what}: e_machine is EM_X86_64, the question `elf_check_arch` "
+              f"asks", e_machine)
+        check(e_ehsize == 64,
+              f"{what}: e_ehsize is the ELF64 header's own 64 bytes", e_ehsize)
+        check(e_phentsize == _ELF64_PHDR_SIZE,
+              f"{what}: e_phentsize is one Elf64_Phdr, {_ELF64_PHDR_SIZE} "
+              f"bytes -- any other size is ENOEXEC before a segment is read",
+              e_phentsize)
+        check(0 < e_phnum <= _PHDR_TABLE_LIMIT,
+              f"{what}: e_phnum is within the 0x10000/sizeof(Elf64_Phdr) "
+              f"limit `load_elf_binary` validates it against", e_phnum)
+        check(e_phoff + e_phnum * e_phentsize <= len(image),
+              f"{what}: the whole program-header table is in the FILE "
+              f"(`load_elf_phdrs` reads it in one `kernel_read`; a short read "
+              f"is EIO, not an executable)",
+              f"table ends at {e_phoff + e_phnum * e_phentsize:#x}, the file "
+              f"is {len(image):#x}")
+        check(bool(loads), f"{what}: the image has a PT_LOAD")
+
+        for p_type, _p_flags, p_offset, p_vaddr, p_filesz, p_memsz in phdrs:
+            if p_type == elf.PT_LOAD:
+                check(p_filesz <= p_memsz,
+                      f"{what}: the PT_LOAD at {p_vaddr:#x} has p_filesz "
+                      f"{p_filesz:#x} <= p_memsz {p_memsz:#x}; the kernel "
+                      f"refuses `p_filesz > p_memsz` with ENOEXEC")
+            check(p_offset + p_filesz <= len(image),
+                  f"{what}: the {p_filesz:#x} byte(s) PT_{p_type} names at "
+                  f"file offset {p_offset:#x} are inside the file",
+                  f"they end at {p_offset + p_filesz:#x}; the file is "
+                  f"{len(image):#x}")
+        check(any((p_flags & elf.PF_X) and p_vaddr <= e_entry < p_vaddr + p_filesz
+                  for _t, p_flags, _o, p_vaddr, p_filesz, _m in loads),
+              f"{what}: e_entry {e_entry:#x} is inside an EXECUTABLE PT_LOAD, "
+              f"where the kernel jumps for a static image and where ld.so "
+              f"jumps for AT_ENTRY",
+              f"loads {[(hex(p[3]), hex(p[3] + p[4]), p[1]) for p in loads]}")
+
+        interps = [p for p in phdrs if p[0] == elf.PT_INTERP]
+        check(len(interps) <= 1,
+              f"{what}: the image carries at most one PT_INTERP", len(interps))
+        for _pt, _pf, i_off, _iv, i_filesz, _im in interps:
+            raw = image[i_off:i_off + i_filesz]
+            check(0 < i_filesz <= _PATH_MAX,
+                  f"{what}: PT_INTERP is 1..{_PATH_MAX} bytes -- PATH_MAX is "
+                  f"what `load_elf_binary` copies out of the segment",
+                  i_filesz)
+            check(raw.endswith(b"\x00") and bool(raw[:-1])
+                  and b"\x00" not in raw[:-1],
+                  f"{what}: PT_INTERP is ONE NUL-terminated path, so the "
+                  f"kernel opens the string it was handed", repr(raw))
+            check(os.path.isabs(raw.split(b"\x00")[0].decode("utf-8",
+                                                             "replace")),
+                  f"{what}: PT_INTERP names an ABSOLUTE path -- the kernel "
+                  f"`open_exec`s it from the root, not from the cwd",
+                  repr(raw))
+
+        dynamics = [p for p in phdrs if p[0] == elf.PT_DYNAMIC]
+        check(len(dynamics) <= 1,
+              f"{what}: the image carries at most one PT_DYNAMIC",
+              len(dynamics))
+        for _pt, _pf, d_off, d_vaddr, d_filesz, _dm in dynamics:
+            check(d_filesz % 16 == 0,
+                  f"{what}: PT_DYNAMIC is whole 16-byte (tag, value) entries",
+                  d_filesz)
+            check(any(t == elf.PT_LOAD and lo <= d_vaddr
+                      and d_vaddr + d_filesz <= lo + fsz
+                      for t, _fl, _o, lo, fsz, _ms in phdrs),
+                  f"{what}: PT_DYNAMIC is inside a PT_LOAD, because ld.so is "
+                  f"given .dynamic's ADDRESS, not its file offset",
+                  hex(d_vaddr))
+            dyn = elf._dyn_entries(image, head)
+            tags = {t for t, _v in dyn}
+            if elf.DT_RELA in tags and elf.DT_RELASZ in tags:
+                rela = elf._at_vaddr(image, head,
+                                     elf.dyn_tag(dyn, elf.DT_RELA),
+                                     elf.dyn_tag(dyn, elf.DT_RELASZ))
+                targets = [struct.unpack_from("<Q", rela, i * elf._RELASZ)[0]
+                           for i in range(len(rela) // elf._RELASZ)]
+                unwritable = [
+                    o for o in targets
+                    if not any((fl & elf.PF_W) and lo <= o
+                               and o + elf._GOTSLOT <= lo + msz
+                               for t, fl, _o, lo, _fsz, msz in phdrs
+                               if t == elf.PT_LOAD)]
+                check(not unwritable,
+                      f"{what}: every .rela.dyn r_offset is in a WRITABLE "
+                      f"PT_LOAD with a word of room, which is where ld.so "
+                      f"writes each GLOB_DAT slot",
+                      repr(unwritable))
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -391,7 +561,8 @@ def main():
                  test_executable_dynamic_carries_interp,
                  test_static_executable_and_shared_object_have_no_interp,
                  test_got_addrs_agree_when_interp_present,
-                 test_load_segments_are_congruent):
+                 test_load_segments_are_congruent,
+                 test_every_image_is_one_the_kernel_will_load):
         try:
             case()
         except Exception:
