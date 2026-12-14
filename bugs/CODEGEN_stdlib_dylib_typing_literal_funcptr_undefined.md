@@ -276,3 +276,36 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   step 6, neither on master), the run-side proof inside the monolithic
   dylib (gated by that same pre-existing `argparse` TU gcc skip), then
   step 7's deletion of this doc and the LAND doc in one commit.
+- 2026-12-14 (lane a20n378-land-codegen-stdlib-dylib-typi, round 5, branch
+  `work/a20n378-land-codegen-stdlib-dylib-typi`): PARTIAL — the `argparse`
+  TU gcc skip that gated step 7 is cleared; the doc stays open. Landed
+  in `8650d45c4` (`mojo/backend_gimple/emit_methods.py`): typed and
+  class-ref calls to methods inherited from a base the inheritance merge
+  could not graft (both `_ActionsContainer(object)`/`ArgumentParser` and
+  `ThemeSection(Mapping[str, str])`/sections abort the merge incomplete)
+  composed phantom `<Subclass>_<method>` symbols no TU defines —
+  7 sites in `argparse`, 14 in `_colorize`, measured this round.
+  `_lmc_defining_struct` now resolves the defining struct through
+  `_struct_bases` and both call paths bind to it (guard: signature
+  candidates / method-name registration / home sigs, never
+  `func_return_types`, which registers subclass keys for methods never
+  emitted under the subclass name). Measured (memslot gb8): both TUs
+  gcc rc 0; full driver 253 modules, 0 skips (temp-worktree baseline at
+  `f0b0b3b5f`: exactly `_colorize` + `argparse`), companions in link,
+  no `U _typing_Literal`; pin
+  `test_p14_inherited_method_calls_bind_to_defining_struct`;
+  `test_gimple.py` 500/0; `tools/suite.py stdlib-syntax` exit 0,
+  `FAILED: 0 (0 expected, 0 unexpected)` unchanged; header scan 102/0.
+  Run-side: a linked binary loads with every companion toplevel
+  (`_colorize`'s `Theme.no_colors()` chain completes) and prints `13`
+  for the nested-bracket shape. Remaining run-side loci (exact next
+  steps, in order): (1) client-TU `warnings` calls — `warnings.simplefilter`
+  takes the module-not-compiled marker stub (re-exported `_py_warnings`
+  free-function home unresolved in link mode) and the
+  `sys.modules["warnings"]` handle misses from-imported names
+  (`filters` absent from warnings' globals struct/accessor);
+  (2) `ArgumentParser(...)` construction dies at the
+  `conflict_handler=''` cross-unit bound-call kwargs locus recorded in
+  `bugs/COMPILE_FAIL_Tools_scripts_summarize_stats.md`. Done-when
+  unchanged: full run-side p13, then delete this doc and the LAND doc
+  together with the ratchet.

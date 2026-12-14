@@ -22,6 +22,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p12_sys
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13a_lock
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13_warnings
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p14_inherited
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1334,6 +1335,78 @@ def test_p13b_lock_and_contextvar_in_mojo_build_and_run():
         assert r.returncode == 0, 'lockctx run failed:\n' + r.stdout
         assert r.stdout.strip().splitlines() == [
             '1', '0', '41', '42', '0', '99', '0', '7'], r.stdout
+
+
+# part 14 (step 7's gate: the `argparse`/`_colorize` TU gcc skips): a typed
+# call to a method INHERITED from a base the subclass's inheritance merge
+# could not graft (the merge aborted incomplete: `_ActionsContainer(object)`
+# poisons `ArgumentParser(_AttributeHolder, _ActionsContainer)`;
+# `ThemeSection(Mapping[str, str])` poisons `_colorize`'s sections) used to
+# compose the callee symbol from the RECEIVER's struct name --
+# `argparse_ArgumentParser_add_argument`, `_colorize_Argparse_no_colors` --
+# a symbol no TU defines or declares. gcc refused both whole TUs
+# ("implicit declaration", 7 sites in argparse + 14 in _colorize measured
+# 2026-12-14), the dylib driver skipped them, and the companions
+# (`warnings`/`_py_warnings`, whose TUs need them in the same link) were
+# left out -- the gate that kept p13's run-side proof inside the
+# monolithic dylib impossible. `_lower_struct_method_call` and
+# `_lmc_unbound_class_receiver` now resolve the DEFINING struct through
+# the MRO (`_lmc_defining_struct`) before composing the symbol, exactly
+# as their own comments always claimed the keys were the defining
+# class's. Measured with the fix: both TUs gcc rc 0, driver skip set
+# empty. A subclass that overrides the method or was grafted by the
+# merge keeps its own binding (the walk stops at the receiver).
+def test_p14_inherited_method_calls_bind_to_defining_struct():
+    import sysconfig
+    _libc = sysconfig.get_path('stdlib')
+    # argparse: `self.<method>` inside ArgumentParser methods, where the
+    # method is _ActionsContainer's. The phantom is the call shape
+    # `argparse_ArgumentParser_<m> (` (note the space-paren: it keeps
+    # `add_argument` distinct from `add_argument_group`).
+    _apath = os.path.join(_libc, 'argparse.py')
+    if os.path.exists(_apath):
+        _asrc = open(_apath).read()
+        if 'class ArgumentParser' in _asrc and 'class _ActionsContainer' in _asrc:
+            _ac = b.compile_module_to_c(_asrc, _apath, 'argparse',
+                                         linkable=False)
+            for _m in ('mojo_register', 'add_argument',
+                       '_add_container_actions', 'add_argument_group',
+                       '_pop_action_class', '_check_help', '_registry_get'):
+                _phantom = 'argparse_ArgumentParser_%s (' % _m
+                assert _phantom not in _ac, (
+                    'argparse C still calls the phantom %s (binds to the '
+                    'receiver struct, defined nowhere):\n' % _phantom
+                    + '\n'.join(l for l in _ac.splitlines()
+                                if _phantom in l)[:2000])
+            for _m in ('mojo_register', 'add_argument',
+                       '_add_container_actions', 'add_argument_group',
+                       '_pop_action_class', '_check_help', '_registry_get'):
+                _defining = 'argparse__ActionsContainer_%s (' % _m
+                assert _defining in _ac, (
+                    'argparse C has no call to the defining %s:\n' % _defining
+                    + '\n'.join(l for l in _ac.splitlines()
+                                if '_ActionsContainer_' in l)[:2000])
+    # _colorize: `Section.no_colors()` class-ref calls inside
+    # `Theme.no_colors`, where `no_colors` is ThemeSection's classmethod.
+    _cpath = os.path.join(_libc, '_colorize.py')
+    if os.path.exists(_cpath):
+        _csrc = open(_cpath).read()
+        _sections = re.findall(r'class (\w+)\(ThemeSection\)', _csrc)
+        if _sections:
+            _cc = b.compile_module_to_c(_csrc, _cpath, '_colorize',
+                                         linkable=False)
+            assert '_colorize_ThemeSection_no_colors (' in _cc, (
+                '_colorize C has no call to the defining '
+                '_colorize_ThemeSection_no_colors:\n'
+                + '\n'.join(l for l in _cc.splitlines()
+                            if 'no_colors' in l)[:2000])
+            for _s in _sections:
+                _phantom = '_colorize_%s_no_colors' % _s
+                assert _phantom not in _cc, (
+                    '_colorize C still names the phantom %s (binds to '
+                    'the subclass, defined nowhere):\n' % _phantom
+                    + '\n'.join(l for l in _cc.splitlines()
+                                if _phantom in l)[:2000])
 
 
 if __name__ == '__main__':
