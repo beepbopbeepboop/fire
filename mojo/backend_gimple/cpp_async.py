@@ -4758,27 +4758,6 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
             'nested_name': n.name, 'captures': _captures,
             'mut_capture_names': _mut_names,
         }
-        # A CAPTURE-FREE variadic nested def read AS A VALUE in its
-        # enclosing body (`return inner` in a sync factory): the value
-        # word must be a `MojoVarargFn` wrap of the packed `_start`, not
-        # the bare address -- generic dispatch (`mojo_dyn_call`) feeds a
-        # plain function pointer loose scalars positionally, so the
-        # callee's packed `MojoList *` slot received the first scalar
-        # (measured: `len(args)` dispatched on the integer 1 and raised
-        # AttributeError, no output, where CPython answers the sum).
-        # Register the shape under the `_start` target
-        # `_callable_value_symbol`'s variadic arm looks up -- the same
-        # registration `coro.register` makes for stack-switch nested
-        # defs. Capture-free only: a capturing variadic's value word is
-        # `{base}_make_closure`, which wraps itself at emission.
-        if not _captures:
-            _vnf_n, _vkind_n = _variadic_param_shape(
-                [_pn_n for _pn_n, _pt_n in (n.params or [])])
-            if _vkind_n >= 0 and _vnf_n <= 4:
-                _vs_n = getattr(gen, '_variadic_func_shape', None)
-                if _vs_n is None:
-                    _vs_n = gen._variadic_func_shape = {}
-                _vs_n[f"{base}_start"] = (_vnf_n, _vkind_n)
         gen.func_param_types[f"{base}_start"] = param_ctypes
         gen._generator_cpp_units.append(cpp_text)
         async_fns.pop(id(n), None)

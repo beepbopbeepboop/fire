@@ -1361,23 +1361,10 @@ def _tstring_param_arrivals(fn):
 
 def _tstring_field_sites(fn, root, field):
     """The gated read sites of `<root>.<field>` in `fn`, or None when
-    any read of that field is ungated (value position, a condition).
-    The param scan's twin (`_tstring_param_sites`) with a member base:
-    other fields of `root` are not this scan's business, and a bare
-    `root` is the holder word, never a Template read.
-
-    A plain store of a t-string LITERAL to this field is not a read
-    and does not veto (store-established arrival, round 23): the
-    readback emitted for the reads after it is the generic
-    conditional over the loaded slot word (`hslot` + `TemplateAt`
-    hypotheses), exactly the construction-established form, so the
-    store's provenance is the emitter's nearest-preceding-store door
-    (`_template_store_established`, both backends), not this scan's
-    claim.  Only the literal store qualifies: a name-valued store
-    refuses earlier in the fold (the name is read in value position,
-    measured both backends), and any other stored value — or an
-    augmented store, which the generic walk still reads as a use —
-    vetoes to None, preserving the halt-only outcome for that shape."""
+    any read of that field is ungated (value position, a store, a
+    condition).  The param scan's twin (`_tstring_param_sites`) with a
+    member base: other fields of `root` are not this scan's business,
+    and a bare `root` is the holder word, never a Template read."""
     out = []
 
     def is_base(b):
@@ -1404,15 +1391,6 @@ def _tstring_field_sites(fn, root, field):
             if g is not None:
                 out.append((g[0], g[1]))
                 return True
-        elif isinstance(node_, Assign) \
-                and is_base(getattr(node_, "target", None)):
-            # Store-established (see the docstring): a t-string literal
-            # store qualifies, its value walked in value position so a
-            # field read spelled inside it stays ungated; every other
-            # stored value vetoes the scan to None.
-            if not _is_tstring(getattr(node_, "value", None)):
-                return False
-            return walk(node_.value, None)
         elif is_base(node_):
             return False
         if isinstance(node_, ExprStmt):
@@ -1676,11 +1654,7 @@ def _tstring_field_arrivals(fn, structs_by_name):
     (`struct_frame_slot`); a one-field holder has no frame slot to
     load from memory and is absent here (its keeper refusal is the
     classification locus recorded in the doc Status).  Annotation
-    alone establishes nothing: no construction, no arrival.  A plain
-    store of a t-string literal to the field does not veto the
-    arrival (round 23, `_tstring_field_sites`' store arm) — the
-    construction still binds `root` exactly once (a member store is
-    not a root binding); a non-Template store still vetoes."""
+    alone establishes nothing: no construction, no arrival."""
     from formal import model as M
     sb = structs_by_name or {}
     ctors, binds, bind_stmts = {}, {}, {}
@@ -7637,19 +7611,11 @@ def _step_rhs_generic(idx: int):
         _EA = f"(arm64_reg_or_sp {_RN} s)"
 
         def _ext_rhs(_b, _op, _trunc, _flags):
-            # The truncation must sit INSIDE the value's own parens:
-            # `(a + b) &&& 0xffffffff` appended after the closing paren
-            # binds to the whole `arm64_set_reg ...` application on the
-            # else branch (application binds tighter than `&&&`), which
-            # masks an `Arm64State`, not the result word.  Spell it as
-            # `_step_rhs` does: `((a + b) &&& 0xffffffff)`.
-            def _trunc_v(_e):
-                return f"(({_e}) &&& 0xffffffff)" if _trunc else f"({_e})"
-            _v = _trunc_v(f"{_EA} {_op} {_b}")
+            _v = f"({_EA} {_op} {_b})" + (" &&& 0xffffffff" if _trunc else "")
             if _flags is None:
                 return (f"(if {_RD} = 31 then some {{ s with sp := {_v} }} "
                         f"else some (arm64_set_reg {_RD} s {_v}))")
-            _d = _trunc_v(f"{_EA} - {_b}")
+            _d = f"({_EA} - {_b})" + (" &&& 0xffffffff" if _trunc else "")
             return (f"some {{ (arm64_set_reg {_RD} s {_d}) with "
                     f"nzcv := {_flags} {_EA} {_b} }}")
 
@@ -7817,10 +7783,7 @@ _WORK_STEP = [
     # The extended-register class (86-103), APPENDED with their arms in
     # lib/ProofLibSteps8.lean.  Rows 89-94 and 98-103 carry the imm3 <= 4
     # guard as the lemma's `himm` hypothesis; the run-cert closer discharges
-    # it with `(by decide)` (see `_EXT_GUARDED_ROWS`).  The unsigned rows
-    # (89-91, 98-100) carry a second hypothesis, `huxtx`, excluding the
-    # same-op UXTX predecessor their mask overlaps at option=011, likewise
-    # discharged by `(by decide)`.  The UXTX rows
+    # it with `(by decide)` (see `_EXT_GUARDED_ROWS`).  The UXTX rows
     # (86-88, 95-97) are unguarded, exactly as their model branches are.
     (86, "work_step_add_ext_uxtx", [(0xffe0e000, 0x8b206000)]),
     (87, "work_step_sub_ext_uxtx", [(0xffe0e000, 0xcb206000)]),
@@ -20029,17 +19992,8 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
             # 98-103) take the imm3 <= 4 guard as a hypothesis; on the
             # literal word `by decide` discharges it, and a word whose
             # imm3 > 4 never reaches here (`_step_branch_index` does not
-            # claim it).  The UNSIGNED lemmas (89-91, 98-100) take a second
-            # hypothesis, `huxtx`: their mask (bit 15 clear, option bits
-            # 13-14 free) also matches option=011 words, which the model
-            # claims at the same-op UXTX branch (86-88/95-97) BEFORE
-            # reaching them -- as measured by Lean (a bv_decide
-            # counterexample at opt=3, imm3=7), the lemma is false without
-            # it.  On the literal word `by decide` discharges it too (a
-            # word reaching here has option != 011 by branch order).
+            # claim it).
             _himm = " (by decide)" if idx in _EXT_GUARDED_ROWS else ""
-            if idx in _EXT_UNSIGNED_ROWS:
-                _himm += " (by decide)"
             _exact = f"{lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw{_himm}"
             _closer = (f"simpa [h] using ({_exact})" if _pc_dependent else
                        f"first | exact {_exact} | "

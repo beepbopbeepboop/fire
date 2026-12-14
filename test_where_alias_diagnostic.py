@@ -166,6 +166,7 @@ if __name__ == '__main__':
 # These run the program through the real `fire.py run` CLI, the path that
 # reported the error.
 
+import subprocess
 
 
 def _run_program(src):

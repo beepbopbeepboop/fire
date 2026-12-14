@@ -26,6 +26,43 @@ Master-tip self-host build break (2026-12-11): after master absorbed other lanes
 
 Scan/emission agreement for `gen`/`self` params exposes more of the same class (2026-12-11): seeding the scan's unannotated `gen`/`self` first params from `_selfhost_gen_self_param_ctype` (`resolve_shared._infer_return_elem_type` + `_infer_local_var_types_core`; patch preserved at tree root `b-scan-seeding.patch`, NOT landed) makes the scan type receivers `GimpleGen *` as emission does — but in a monolith build it then refuses `cpp_core` (bisected: with seeding, 2 refusals and the module dropped from `fire.ci`; without, clean). Mechanism: dict-get bindings off `gen` (`gen._generator_api.get(...)` cpp_core.py:2792, `getattr(gen, '_cpp_generator_var_api', {}).get(...)` :1060/:2441/:6734, `_generator_home_api.get` :2815/:13145, and `_cpp_tagged_next_api`'s triple-bound `api` :3481-3485) scan-type `MojoDict *` instead of the int64 word the slot historically carried, and the tagged-word store refusal (emit_stmts) fires. Cure per the landed pattern above (`_star: int = -1` slots, no-rebind helpers): annotate the word-slot locals `: int` or split names per binding; instance count unenumerated (the compile aborts at the first). Land the seeding together with those cures. (The `-Wint-conversion` build break that prompted this investigation is fixed without it: the frozen GimpleGen sigs now agree with the definitions — `emit_funcs._sgfs_inferred_ret` presence seeding plus word-annotation preference, and the `GimpleGen._get_fn_body -> list` annotation; gcc-verified.)
 
+## Status 2026-12-13 (gir-build: master self-host build unblocked in pieces; binary NOT yet produced)
+
+`python3 fire.py build fire.py` on master 09013261b failed in gcc. Measured causes, each fixed at its
+emitter and pinned by `test_gir_build_gimple_operands.py`:
+
+1. **Host python moved to 3.15.2.** The dylib compiles CPython `argparse`/`_colorize`/`warnings`
+   (`CPYTHON_DYLIB_MODULES`) from the host's Lib. 3.15's `_colorize` has `type X = Literal[...]`
+   (PEP 695), which the parser read as the expression `type` plus an EAGER assignment, so module init
+   referenced `typing.Literal` as a function: undefined `_typing_Literal`, every program aborted at
+   load (this is the cause of the deleted `CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined`).
+   Fix: `_parse_stmt` parses `type NAME[..] = expr` as an `is_alias` AssignStmt with the new
+   `is_type_stmt` flag; `_gen_toplevel` does not evaluate it (struct table entry added in module_gen).
+2. With that gone, `_colorize`'s module scope (`ANSIColors.__dict__.items()`) aborts at load in the
+   dylib constructor, and 3.15 `argparse` itself does not compile (re.sub callback closure
+   `_mojo_cb_..._expand_help_colorize` undeclared in 5 subclasses). The companions exist only to bind
+   argparse's references, so `build_stdlib_dylib` now leaves them out when argparse did not compile.
+   OPEN: argparse's closure-callback declaration gap (dylib `skip` count is 1, not 0, on python 3.15).
+3. `fire_compiler` `self._parse_funcdef([])` etc: `_spread_default_value` passed `(int64_t)0` as a call
+   argument (GIMPLE needs an SSA temp); now `_call_expr` with a typed pair (the "invalid argument to
+   gimple call" at fire_compiler.py:11169).
+4. `_cast`/`_cast_into`/`_copy` emitted `(int64_t)-2` and `_t = 0;` for word destinations (padding of
+   `hint_star: int = -2`); routed through `_new_val`'s safe negative-literal spelling.
+5. `_rt_args`: a string-pool global `_slit_N` is a VAR_DECL, now copied to a temp (myinterpreter
+   `_MojoInvokeWrapper.__call__` `**kwargs` binder).
+6. `_imported_overload_home_module` needs `-> str` (self-host conflicting-types).
+7. Hidden `_clscell_<attr>` typedef fields of function-scoped classes (myinterpreter's
+   `_MojoFloatLiteralType`, `sentinel`, `frozendict`) were registered in the imported module's temp gen
+   but the typedef is rendered by the root gen: `_cell_struct_fields` is now shared like
+   `struct_field_types` (emit_resolve).
+
+Verified: compile_stdlib 610 passed / 0 failed; dylib skip 1 (argparse, python 3.15); test_tsolve 209 OK
+(it was failing on master from item 1); the standalone gcc compile of `fire --dump` of fire_compiler,
+myinterpreter and the `--dump-full` small repros is clean. Three `fire.py build fire.py` runs were used
+(first killed by memcap's default 20 min limit: pass `--time-limit-min 90`, a build takes 20-28 min at
+~15 GB; second and third found items 3-7). A fourth full build has NOT run, so the corpus count is
+unmeasured (mojoc122 stays the last measured: 279 SAME).
+
 ## Status 2026-12-13 (gir-reg: self-host regression round, mojoc122)
 
 Evidence root: /Users/mrs/net/chatgpt/claude/gir-artifacts (per-program results `prog/res*.txt`, harness `prog/cmp_t.sh`,
@@ -112,7 +149,7 @@ form here, since scratch is not a bug queue.
 - Untyped `acc`/`items` (funcs/32, params/21) → part 9 family, live in `bugs/hard/` (part9,
   part9-part3; part9-part2 parked in `bugs/xhard/`); proving tests
   `test_gir_selfhost_worklist_part9.py`, `test_gir_selfhost_worklist_part9_first_negative.py`.
-- mojoc cwd segfault → part 10, live in `bugs/hard/`.
+- mojoc cwd segfault → part 10, parked in `bugs/xhard/`.
 
 ### Remaining programmes recorded only in this file (the reason it stays)
 

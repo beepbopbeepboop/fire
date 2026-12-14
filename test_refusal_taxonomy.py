@@ -2123,9 +2123,8 @@ _HOST_REFUSAL_HOST = ("gimple_codegen.py imports 'zlib', which is a host "
 # state, so it is the next example and the premise is asserted below rather
 # than trusted: if `bz2` is ever classified, this fails saying so.
 _HOST_UNTIERED_NAME = "bz2"
-# **The untiered-CPython wording `formal/imports.py::unresolvable_import_
-# error` can produce (its third arm when it landed), and the one this sample
-# has to be written in.** It used to
+# **The THIRD of the three wordings `formal/imports.py::unresolvable_import_
+# error` can produce, and the one this sample has to be written in.** It used to
 # be `"… which is not a stdlib or sibling module, and no such file exists"`,
 # which was what a module in neither tier was refused with until
 # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §0 gave the function a

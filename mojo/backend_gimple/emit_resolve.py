@@ -1199,6 +1199,15 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._emitted_decorated_getters = gen._emitted_decorated_getters  # share: one `_wrapped_<S>_<m>` DEFINITION per TU — the closure's sections all splice into the ROOT's unit, so per-gen dedup would double-define
                 temp_gen._const_str_locals = gen._const_str_locals  # share: re.sub() compile-time pattern folding (see _try_const_fold_str)
                 temp_gen.struct_field_types = gen.struct_field_types
+                # share: the hidden `_clscell_<attr>` typedef fields of a
+                # function-scoped class (`_struct_typedef_fields`) are
+                # registered by whichever gen lowers the DEFINING module, but
+                # the struct's typedef is rendered by the ROOT gen: an unshared
+                # table left the typedef without the field the allocator and
+                # every read site name ("has no member named `_clscell_x`").
+                if getattr(gen, '_cell_struct_fields', None) is None:
+                    gen._cell_struct_fields = {}
+                temp_gen._cell_struct_fields = gen._cell_struct_fields
                 # share: a struct's home-module qualifier (_struct_method_qualifier)
                 # must be visible to every ancestor gen's call sites, not just the
                 # one that happened to first compile the struct's defining module —
@@ -3008,7 +3017,13 @@ def _rt_args(gen, fname: str, args: list) -> list:
     fixed: list = ginf._repr_fix_args(gen, fname, args)
     parts: list = []
     for a in fixed:
-        parts.append(_as_str(a))
+        _a: str = _as_str(a)
+        # A string-pool global (`_slit_N`) is a VAR_DECL, not a GIMPLE call
+        # operand ("invalid argument to gimple call"): it reaches the call
+        # through an SSA temp, like every other string argument.
+        if _a.startswith('_slit_') and _a[6:].isdigit():
+            _a = gen._new_val('char *', _a)
+        parts.append(_a)
     return parts
 
 
@@ -3076,6 +3091,21 @@ def _ptr_cast_widen(gen, ctype: str, val: str) -> str:
     return _w
 
 
+def _is_int_literal_for_word(ctype: str, val: str) -> bool:
+    """True when `val` is an integer literal headed for a word (`int64_t`) or
+    `_Bool` destination of type `ctype`.
+
+    A bare literal is typed `int` by the C front end, and `__GIMPLE` rejects
+    both `t = 0;` ("non-trivial conversion in 'integer_cst'") and a cast
+    applied to a negative literal (`(int64_t)-2`: "expected expression before
+    '-' token"). `_new_val` is the one place that knows the safe spelling (the
+    positive magnitude cast into its own temp, then negated), so such a
+    literal is routed through it."""
+    if len(val) == 0 or not val.lstrip('-').isdigit():
+        return False
+    return gimple_ctypes.TypeLattice.is_word(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype)
+
+
 def _cast(gen, ctype: str, val: str) -> str:
     """`t = (ctype) val;` in a new temp of type `ctype`; returns the temp.
 
@@ -3086,7 +3116,10 @@ def _cast(gen, ctype: str, val: str) -> str:
     inside `gen._new_val(...)` (GIR stage 2)."""
     ctype = gimple_ctypes._elem_name(ctype)
     val = _ptr_cast_widen(gen, ctype, val)
-    return gen._new_val(ctype, '(' + ctype + ')' + _as_str(val))
+    _vs: str = _as_str(val)
+    if _vs.startswith('-') and _is_int_literal_for_word(ctype, _vs):
+        return gen._new_val(ctype, _vs)
+    return gen._new_val(ctype, '(' + ctype + ')' + _vs)
 
 
 def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
@@ -3094,6 +3127,9 @@ def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     `ctype`."""
     _ct = gimple_ctypes._elem_name(ctype)
     val = _ptr_cast_widen(gen, _ct, val)
+    if _as_str(val).startswith('-') and _is_int_literal_for_word(_ct, _as_str(val)):
+        build.assign(gen, _as_str(dst), gen._new_val(_ct, _as_str(val)))
+        return
     build.cast_into(gen, _as_str(dst), _ct, _as_str(val))
 
 
@@ -3246,6 +3282,9 @@ def _copy(gen, dst: str, src: str) -> None:
     src = _as_str(src)
     dt = _elem_name(gen.var_types.get(dst))
     st = _elem_name(gen.var_types.get(src))
+    if dt is not None and st is None and _is_int_literal_for_word(_as_str(dt), src):
+        src = gen._new_val(_as_str(dt), src)
+        st = _elem_name(gen.var_types.get(src))
     if dt is not None and st is not None:
         dts: str = _as_str(dt)
         sts: str = _as_str(st)
