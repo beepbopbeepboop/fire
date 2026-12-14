@@ -13444,7 +13444,10 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
     if ci.env_struct:
         full_arg_pairs = [(f'{ci.env_struct} *', _build_outer_closure_env(gen, ci))] + arg_pairs
     else:
-        full_arg_pairs = arg_pairs
+        # A fresh container, not `= arg_pairs`: `arg_pairs` can be a tagged
+        # word in the compiled compiler, and one name cannot hold both a
+        # container and a tagged word (the module is refused otherwise).
+        full_arg_pairs = [] + arg_pairs
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gen._void_call(fname_c, full_arg_pairs)
     return ret_type, gen._call_expr(ret_type, fname_c, full_arg_pairs)
