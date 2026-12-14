@@ -27092,6 +27092,87 @@ char mojo_fnptr_retkind_of(void *fp)
     return 0;
 }
 
+/* Trailing-default rows for plain function pointers (see fire_runtime.h).
+ * The helpers below consult this on EVERY plain indirect call, so the
+ * table is a small open-addressing hash keyed by the code address rather
+ * than the retkind table's linear scan (`mojo_fpret` already pays one of
+ * those per call; a second linear scan over a table that grows with every
+ * compiled module's defaulted functions would not stay free). Rows are
+ * only ever inserted or replaced at load -- never deleted -- so lookup
+ * stops at the first empty slot. */
+typedef struct { void *fn; int64_t n_total; int64_t first; int64_t n_words; int64_t words[8]; } _FnDefaults;
+static _FnDefaults *_fp_defaults_tab = 0;
+static int64_t _fp_defaults_cap = 0;
+static int64_t _fp_defaults_n = 0;
+
+static _FnDefaults *_fp_defaults_slot(void *fp, int64_t cap, _FnDefaults *tab)
+{
+    uintptr_t h = (uintptr_t)fp >> 4;
+    h *= (uintptr_t)0x9E3779B97F4A7C15ULL;
+    int64_t i = (int64_t)(h & (uintptr_t)(cap - 1));
+    while (tab[i].fn && tab[i].fn != fp) i = (i + 1) & (cap - 1);
+    return &tab[i];
+}
+
+static int64_t _fp_defaults_grow(void)
+{
+    int64_t ncap = _fp_defaults_cap ? _fp_defaults_cap * 2 : 1024;
+    _FnDefaults *nt = (_FnDefaults *)calloc((size_t)ncap, sizeof(_FnDefaults));
+    if (!nt) return 0;
+    for (int64_t i = 0; i < _fp_defaults_cap; i++) {
+        if (_fp_defaults_tab[i].fn)
+            *_fp_defaults_slot(_fp_defaults_tab[i].fn, ncap, nt) = _fp_defaults_tab[i];
+    }
+    free(_fp_defaults_tab);
+    _fp_defaults_tab = nt;
+    _fp_defaults_cap = ncap;
+    return 1;
+}
+
+void mojo_fnptr_defaults_register(void *fp, int64_t n_total, int64_t *words, int64_t n_words)
+{
+    if (!fp || n_total <= 0 || n_total > 8 || !words || n_words <= 0) return;
+    if (n_words > 8) n_words = 8;
+    if (!_fp_defaults_tab || (_fp_defaults_n + 1) * 10 > _fp_defaults_cap * 7) {
+        if (!_fp_defaults_grow()) return;
+    }
+    _FnDefaults *e = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
+    if (!e->fn) _fp_defaults_n++;
+    e->fn = fp;
+    e->n_total = n_total;
+    e->n_words = n_words;
+    e->first = n_total - n_words;
+    for (int64_t i = 0; i < n_words; i++) e->words[i] = words[i];
+}
+
+int64_t mojo_fnptr_call_padded(void *fp, int64_t n, int64_t *args)
+{
+    _FnDefaults *e = 0;
+    if (fp && _fp_defaults_tab) {
+        _FnDefaults *s = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
+        if (s->fn == fp) e = s;
+    }
+    int64_t total = n;
+    if (e && e->n_total > total) total = e->n_total;
+    if (total > 8) total = 8;
+    int64_t v[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    for (int64_t i = 0; i < total; i++) {
+        if (i < n) v[i] = args[i];
+        else if (e && i >= e->first && i < e->first + e->n_words) v[i] = e->words[i - e->first];
+    }
+    switch (total) {
+    case 0: return ((int64_t (*)(void))fp)();
+    case 1: return ((int64_t (*)(int64_t))fp)(v[0]);
+    case 2: return ((int64_t (*)(int64_t, int64_t))fp)(v[0], v[1]);
+    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2]);
+    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3]);
+    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4]);
+    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5]);
+    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    }
+}
+
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;
