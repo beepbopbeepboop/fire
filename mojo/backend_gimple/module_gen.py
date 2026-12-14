@@ -1849,7 +1849,7 @@ def _render_struct_typedef_body(struct_name: str, fields: dict, optional_tags=No
 # declaration but keeping the definition (or the reverse) is a link error, and
 # `undefined reference to _mojo_repr_list` somewhere in the self-hosted closure
 # is the loud failure mode to expect while landing this.
-REPR_CLUSTER_NAMES = (
+REPR_CLUSTER_NAMES: list[str] = [
     '_mojo_dispatch_repr',
     '_mojo_dispatch_repr_owned',
     '_mojo_dispatch_str',
@@ -1858,7 +1858,7 @@ REPR_CLUSTER_NAMES = (
     '_mojo_repr_dict',
     '_mojo_repr_pair',
     '_mojo_repr_set',
-)
+]
 # The four declarations EVERY module gets (`gen_module_impl`, ungated, because
 # a transitively-imported module is compiled with `emit_struct_defs=False` and
 # still calls these) plus the fifth only the `emit_struct_defs` module gets
@@ -1871,7 +1871,7 @@ REPR_CLUSTER_NAMES = (
 # Exact equality with a `parts` entry is how the gate finds them:
 # a part that is one of these strings IS a cluster declaration and nothing else
 # can be.
-REPR_CLUSTER_DECLS = (
+REPR_CLUSTER_DECLS: list[str] = [
     'static char * _mojo_dispatch_repr (void *);',
     'static char * _mojo_dispatch_repr_owned (void *);',
     'static char * _mojo_dispatch_str (void *);',
@@ -1880,7 +1880,7 @@ REPR_CLUSTER_DECLS = (
     'static char * _mojo_generic_elem_repr (int64_t);',
     'static char * _mojo_repr_pair (MojoList *);',
     'static char * _mojo_repr_set (MojoSet *);',
-)
+]
 # The single `parts` entry that carries all six definitions, recognised by its
 # first line. `_emit_reflection_dispatch` builds the block as ONE append, so one
 # prefix test withdraws it as a unit rather than six text edits that could leave
@@ -1918,9 +1918,13 @@ def _repr_cluster_reachable(parts: list[str]) -> bool:
         if part.startswith(REPR_CLUSTER_DEFS_HEAD):
             continue
         text.append(part)
-    outside = '\n'.join(text)
-    for name in REPR_CLUSTER_NAMES:
-        if name in outside:
+    outside: str = '\n'.join(text)
+    # Typed `str` needle and `find`, not `name in outside` over a tuple's untyped slot: in the
+    # compiled compiler that membership compared the needle's ADDRESS, never matched, and
+    # the cluster was dropped from every program that needs `repr` (67 corpus DIFFs).
+    for _ni in range(len(REPR_CLUSTER_NAMES)):
+        _nm: str = _as_str(REPR_CLUSTER_NAMES[_ni])
+        if outside.find(_nm) >= 0:
             return True
     return False
 
