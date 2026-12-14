@@ -1,7 +1,7 @@
 # Unparking a parked doc leaves its citers pointing at `bugs/xhard/`
 
 **Filed:** 2026-12-14, by `fix-gate-doc-refs` (the `doc-refs` gate job was red on master at `b11f1eed69`). Landed here adapted from that branch's commit `815140fd9`, whose retarget half landed on master instead as `feb15b854` (landed by `75a901ff7`, a20n271); this filing was the one part of `815140fd9` master did not take.
-**Status:** open. The job itself is green again (its 38 gains were retargeted in `feb15b854`); the root cause below is not.
+**Status:** open, partial fix landed 2026-12-14 (see Status below). The job itself is green again (its 38 gains were retargeted in `feb15b854`); the root cause below is not.
 
 ## What happens
 
@@ -24,3 +24,8 @@ Parking and resuming a doc keeps every citer resolvable: a resume that moves a d
 3. Add a `doc-refs` check, or extend `test_regress_*`, that fails when a resume leaves a `bugs/xhard/<name>` citation to a doc that is no longer parked.
 
 The ratchet-regress half of the b11f1eed69 red (the pins that read a doc at its parked path, and the parked-record pin) landed separately in `feb15b854`; it is not part of this filing.
+
+## Status
+
+- 2026-12-14, branch `work/a20n278-gate-xhard-unpark-leaves-citer`, fix commit `222ae87bc`: **index symptom closed, systemic cause open (real partial).** Measured census first: 58 docs in `bugs/hard/`, 35 indexed, 23 missing from `bugs/hard/README.md`, every one of the 23 with parked-directory history. Regenerated the 23 rows via the owning tool (`tools/swarm.py::_sync_hard_index`, driven with the measured parked->hard moves; pure appends in the existing row form, no existing line changed). `test_dangling_doc_refs.py` passes in full, including both `HardIndexIsTrue` checks; the stale-verdict gate doc was deleted per its own rule and its job re-enabled (the `disabled=` marker removed in `tools/suite.py`). The ratchet stayed at exit 0 with no baseline writes. Owner-tool tests for the index sync pass.
+- What remains, and why this doc stays open: a hand resume (`git mv` out of the parked directory) still bypasses the tool. Swarm reclass moves already rewrite citers and sync the index in the same commit (`apply_moves`), but that path excludes parked docs from its candidates, so a hand unpark rewrites neither citers nor the index row. One live pre-existing citation of a resumed doc at its parked path remains (in `formal/hostmods/ctypes.mojo`, at its ratchet baseline). Next step is steps 1 and 3 above: a resume path that rewrites citers when a doc leaves the parked directory, plus a check that fails when a parked-path citation survives a resume.
