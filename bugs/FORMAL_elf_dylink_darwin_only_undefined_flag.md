@@ -136,3 +136,42 @@ part of the chain.
   argv (measured, above) and the linker's option table (quoted, above); the
   first Linux run will show `ld: unrecognized option '-U'` in the
   `CalledProcessError` text, which is the confirmation to paste here.
+- 2026-12-14 (branch `work/a20n263-land-elf-dylink-undefined-flag`; steps 1-2
+  LANDED host-independently, doc stays open for step 3 only): the carried
+  work was adapt-landed first -- the exec-refusal pin in
+  `test_formal_elf_needed_roundtrip.py` (`874d781f0`) and this filing plus
+  its part Status (`171632ddc`, `bugs/OPEN_WORK.md` regenerated with
+  `tools/formal_doc_index.py --write` against current master) -- and the fix
+  itself lands in this commit. `_dylink` now selects the flag by linker:
+  `-Wl,-U,<sym>` on Darwin/ld64, `-Wl,--undefined=<sym>` elsewhere, so no
+  `-U`-shaped token reaches GNU ld or lld; the `_dylink` docstring and the
+  `runtime_dylib` comment say the same, including that `--undefined` is the
+  documented safe minimum and not byte-for-byte ld64's hide-a-local-definition
+  semantics. The Darwin argv is unchanged in flag and position.
+- Pin landed in this commit: `test_formal_elf_dylink_command.py::
+  test_force_undefined_follows_the_linker`, next to `test_linux_command_shape`
+  and through the same `_on(...)` platform seam. Under `_on('Linux')` with
+  `force_undefined=['malloc']` it asserts the exact argv
+  (`BASE + OBJS + ['-Wl,--undefined=malloc']`) and that no token is
+  `-U`-shaped; under `_on('Darwin')` it asserts `-Wl,-U,malloc` appears
+  exactly once, after every object and before `-lSystem`, with no GNU
+  spelling on the Mach-O line. On the pre-fix tree the Linux argv was
+  `BASE + OBJS + ['-Wl,-U,malloc']`, so both Linux checks fail there.
+- Measured this round under `tools/memslot.py --gb 8`, all exit 0:
+  `test_formal_elf_dylink_command.py` `38/38 checks passed` (was `33/33`;
+  five new checks from the pin above), peak 0.1 GB;
+  `test_formal_elf_needed_roundtrip.py` `142/142 checks passed`, peak
+  0.0 GB; `test_formal_elf_runtime_run.py` prints the execution-half SKIP
+  line then `11/11 checks passed` (host-independent half only), peak
+  0.1 GB; `test_formal_elf_runtime_bind.py` prints its SKIP line then
+  `0/0 checks passed`, peak 0.0 GB.
+- Sole remainder, unchanged: step 3. No Linux x86_64 host exists on this
+  worker (`Darwin arm64`, no GNU ld), so Stage A has not been run against a
+  real GNU/lld link and the bind test's `5/5` is not claimed -- its SKIP
+  above is honest, not a pass. Next step: on a Linux x86_64 runner, run
+  `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+  -> `5/5`; paste the verbatim output (host, exit status, any `ld` text)
+  into this Status and delete this doc in that same commit, running
+  `python3 tools/dangling_doc_refs.py --ratchet` and
+  `python3 tools/formal_doc_index.py --write` (this doc is indexed) in that
+  commit.

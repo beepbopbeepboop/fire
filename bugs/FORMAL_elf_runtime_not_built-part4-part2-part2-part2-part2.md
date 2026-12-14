@@ -230,4 +230,28 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   4. Case A green, or case B after its own fix passes a re-run: delete this
      doc in that same commit with the cascade already written above (ratchet
      clean, `formal_doc_index.py --write` if a deleted doc is indexed).
+- 2026-12-14 (branch `work/a20n263-land-elf-dylink-undefined-flag`; the
+  carried pin + filing adapt-landed and step 1 above LANDED
+  host-independently in this commit, doc stays open): the exec-refusal pin
+  landed as `874d781f0` and the filing above (with this entry) as
+  `171632ddc`, both adapted from
+  `work/bug-formal-elf-runtime-not-built-part4-p-6` (`82674c33c` /
+  `6c82988c5`) onto current master, `bugs/OPEN_WORK.md` regenerated with
+  `tools/formal_doc_index.py --write` rather than blind-picked. The Stage-A
+  flag fix then lands in this commit: `_dylink` emits `-Wl,-U,<sym>` only on
+  Darwin/ld64 and `-Wl,--undefined=<sym>` elsewhere, pinned by
+  `test_formal_elf_dylink_command.py::test_force_undefined_follows_the_linker`
+  (Linux exact argv with no `-U`-shaped token; Darwin keeps `-Wl,-U,malloc`
+  exactly once). Measured this round under `tools/memslot.py --gb 8`, all
+  exit 0: `test_formal_elf_dylink_command.py` `38/38`;
+  `test_formal_elf_needed_roundtrip.py` `142/142`;
+  `test_formal_elf_runtime_run.py` execution-half SKIP then `11/11`
+  host-independent; `test_formal_elf_runtime_bind.py` SKIP then `0/0`.
+- Verdict and next steps, updated: step 1 above is done at the argv seam
+  (its Linux-link verification is the `-U` doc's sole remainder, kept open
+  there). This contingency is still neither ACTIVATED (no exec-refusal
+  evidence exists) nor VOID (void needs part1's green Linux run). Exact
+  next steps are now steps 2-3 above, unchanged and Linux x86_64 only:
+  bind `5/5`, then the run command with no SKIP line and the `computed:`
+  checks passing; then case A/B/C exactly as written above.
 

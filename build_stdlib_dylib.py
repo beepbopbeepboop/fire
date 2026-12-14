@@ -2671,11 +2671,14 @@ def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
     architecture out of correctly-built objects. Defaults to the host, so an
     ordinary build is unchanged.
 
-    force_undefined: list of symbol names to force as undefined (using
-    `-Wl,-U,symbol` on macOS), preventing the linker from resolving them
-    from libraries or local definitions. Useful to prevent a local symbol
-    from shadowing a system library symbol (e.g., a local `write` shadowing
-    libc's `malloc` due to linker confusion)."""
+    force_undefined: list of symbol names to force as undefined
+    (`-Wl,-U,symbol` on macOS/ld64, `-Wl,--undefined=symbol` elsewhere):
+    each symbol is entered as undefined so the link binds the system
+    library's definition. The spellings are not byte-for-byte equivalents --
+    ld64's `-U` also hides a locally defined symbol, and GNU ld offers no
+    such switch -- so on the ELF arm the guarantee is the documented
+    `--undefined` one, and a runtime object that must not shadow a libc
+    symbol has to simply not define it."""
     driver = link_driver or gcc
     if platform.system() == 'Darwin':
         cmd = [driver, '-dynamiclib',
@@ -2696,8 +2699,15 @@ def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
     # Objects first, then force-undefined flags, then libraries
     result = cmd + objs
     if force_undefined:
+        # `-U` is ld64's spelling and GNU ld / lld's ELF driver reject it as
+        # an unknown option (fatal), so it must never reach a non-Darwin
+        # argv; `--undefined=<sym>` is GNU ld's documented equivalent.
+        if platform.system() == 'Darwin':
+            flag = '-Wl,-U,'
+        else:
+            flag = '-Wl,--undefined='
         for sym in force_undefined:
-            result.append('-Wl,-U,' + sym)
+            result.append(flag + sym)
     # Always link against libSystem on macOS to resolve libc symbols like malloc, write, etc.
     if platform.system() == 'Darwin':
         result.append('-lSystem')
@@ -2829,8 +2839,9 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
         # empty arm64 dylib. A link driver that cannot target an architecture
         # ignores its flag exactly as quietly as a compiler does.
         staged = os.path.join(wd, name)
-        # Use force_undefined to force malloc to remain undefined so it's resolved from libSystem,
-        # not incorrectly resolved to a local symbol like write.
+        # force_undefined=['malloc'] enters malloc as undefined on both arms
+        # (ld64 -U on Darwin, GNU --undefined= elsewhere; see _dylink), so the
+        # link binds the host C library's malloc, not a local definition.
         subprocess.run(_dylink(cc, staged, objs, undefined=False, link_driver=cxx,
                                install_name='@rpath/' + name, arch=arch,
                                force_undefined=['malloc']), check=True)
