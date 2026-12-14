@@ -1,4 +1,4 @@
-SPLIT: all four parts have landed and their docs are deleted (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — part 3 — blank inferred-parameter signature evidence, `test_signature_ctypes_blank_evidence.py` — and part 4 — the return-annotation `_ann_absent` class, test_erased_return_annotation_gates.py). What remains is only the parent job going green; see Status 2026-12-13.
+SPLIT: gate-ab-native-part1
 
 # Gate: `ab-native` is red because the native compiler's output differs from the reference's
 
@@ -216,3 +216,21 @@ Proving tests for closure: `ab-native` itself green, with the three pins
 above (`test_default_literal_param_ctype_erased.py`,
 `test_erased_param_annotation_gates.py`,
 `test_signature_ctypes_blank_evidence.py`) still passing.
+
+## Status 2026-12-13 (replan, branch work/fix-replan-gate-ab-native) — split into gate-ab-native-part1; the closure stays here
+
+What is left after the four landed parts, decomposed:
+
+- **gate-ab-native-part1** (`bugs/gate-ab-native-part1.md`, easy): the `ab-native` registration narrative in
+  `tools/suite.py` still says the job is disabled, and `test_signature_ctypes_blank_evidence.py` cites a deleted part doc.
+  Pinned by `python3 test_ab_native_registration.py`, committed red at `0c2b1cb1b`.
+- **Closure (not a part):** `python3 tools/suite.py ab-native` green on master. Its `test_ab_native.py` runs the
+  python-vs-native byte comparison over the corpus, with `mem=program` (55 GB), `excl`, `deps=['mojoc']`. That is a
+  heavy run, not a cheap test, so it cannot be a part under the easy-class rule. It stays the integrator's step, with
+  the closing plan above.
+- **Residual divergence (not yet a part):** if the closure run is red, the next candidate class is an erased-annotation
+  gate of a kind not yet converted. A raw-slot scan of `mojo/middle` and `mojo/backend_gimple` for `][1] is None` /
+  `is not None` finds one hit, `mojo/backend_gimple/emit_calls.py:16394` (`_trailing_names_defaults[_i2][1] is not None`,
+  the `_has_dflt` test for a keyword-only parameter's DEFAULT slot). It is a default slot, not an annotation slot, so it
+  is outside this doc's class as written. Whether a no-default row reads as word 0 there is unmeasured. Turning that
+  into a part needs an instrumented `mojoc` run to measure, so it is not filed yet.
