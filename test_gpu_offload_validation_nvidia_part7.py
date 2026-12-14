@@ -52,6 +52,45 @@ def main():
     p.free()
 '''
 
+# The exact-file shape of Modular's `sanitize_address_inlined.mojo`:
+# part 6's typed-alloc spelling, the step_b/step_a chain above, and the
+# offset driven from `argv()[0].byte_length()` (`from sys import argv`,
+# the Mojo callable spelling) instead of a literal. Before the
+# `_is_sys_argv_call` arm in `emit_calls._lower_call` this bound `argv`
+# to the weak "argv: unavailable in compiled mode" stub returning 0, so
+# the subscript/`byte_length()` chain never reached a real store.
+INLINED_ARGV_PROBE = '''from sys import argv
+
+def step_b(p: UnsafePointer[Int], i: Int):
+    p[i] = 42
+
+def step_a(p: UnsafePointer[Int], i: Int):
+    step_b(p, i)
+
+def main():
+    var p = alloc[Int]({length = 1}).unsafe_leak()
+    step_a(p, argv()[0].byte_length())
+    print(p[0])
+'''
+
+# The shadow guard's control: a same-module `def argv` must keep the
+# generic dispatch (its own call), never the process-argv lowering.
+USER_ARGV_PROBE = '''def argv():
+    return 42
+
+def main():
+    print(argv())
+'''
+
+GENERATE_ARGCOUNTS = (
+    "import json, sys, gimple_codegen as g\n"
+    "src = open(sys.argv[1]).read()\n"
+    "c = g.compile_to_gimple(src, do_imports=True, filename=sys.argv[1])\n"
+    "print(json.dumps({'get_argv': c.count('mojo_get_argv'),\n"
+    "                   'strlen': c.count('mojo_strlen'),\n"
+    "                   'stub': c.count('unavailable in compiled mode')}))\n"
+)
+
 
 class Skip(Exception):
     pass
@@ -108,6 +147,75 @@ def check_sanitized(tmp, src, opt):
         f"{opt}: the helper frame step_b is missing from the report:\n{err}")
 
 
+def generate_argcounts(src):
+    """In-process codegen counts for one source, through the same
+    `compile_to_gimple` translation unit `fire.py build` compiles, so
+    the argv lowering is pinned even where a built binary cannot start
+    (see the dyld-initializer note in `check_inlined_argv_o3`)."""
+    import json
+    cmd = [sys.executable, MEMSLOT, '--gb', '8',
+           '--label', 'part7-gen-' + os.path.basename(src), '--',
+           sys.executable, '-c', GENERATE_ARGCOUNTS, src]
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       timeout=BUILD_TIMEOUT)
+    assert r.returncode == 0, (
+        f"in-process generation failed for {src} (rc={r.returncode}):\n"
+        f"{r.stdout}\n{r.stderr}")
+    (line,) = [ln for ln in r.stdout.splitlines() if ln.startswith('{')][-1:]
+    return json.loads(line)
+
+
+# A freshly built binary in a fresh worktree dies in the stdlib dylib's
+# dyld initializer, before `main`, on the missing `__dataclass_fields__`
+# registration (measured 2026-12-13; the a20n91 lane's fix is unlanded --
+# round 1 measured the sibling dyld signature, `_typing_Literal` symbol
+# not found). That is a fact about the dylib, not this probe: the build
+# must still succeed and the in-process generation above is the pin
+# that runs here; the ASan run assertion applies the moment a binary
+# can start.
+DYLD_BLOCKER_SIGS = ('__dataclass_fields__', 'symbol not found in flat namespace')
+
+
+def check_inlined_argv_o3(tmp):
+    src = os.path.join(tmp, 'inlined_argv.mojo')
+    with open(src, 'w') as f:
+        f.write(INLINED_ARGV_PROBE)
+    counts = generate_argcounts(src)
+    assert counts['get_argv'] >= 1, (
+        f"argv()[0].byte_length() did not lower to mojo_get_argv: {counts}")
+    assert counts['strlen'] >= 1, (
+        f"argv()[0].byte_length() did not lower to mojo_strlen: {counts}")
+    assert counts['stub'] == 0, (
+        f"argv() still binds the unavailable stub: {counts}")
+    user_src = os.path.join(tmp, 'user_argv.mojo')
+    with open(user_src, 'w') as f:
+        f.write(USER_ARGV_PROBE)
+    user_counts = generate_argcounts(user_src)
+    assert user_counts['get_argv'] == 0, (
+        f"a same-module def argv was hijacked by the argv() arm: {user_counts}")
+    out = os.path.join(tmp, 'inlined_argv_asan_o3')
+    b = build(src, out, ['--sanitize', 'address', '-O3'])
+    assert b.returncode == 0, (
+        f"inlined-argv sanitized -O3 build failed (rc={b.returncode}):\n"
+        f"{b.stdout}\n{b.stderr}")
+    assert os.path.exists(out), "inlined-argv build produced no binary"
+    r = run_bin(out)
+    if r.returncode != 0 and any(s in r.stderr for s in DYLD_BLOCKER_SIGS) \
+            and 'heap-buffer-overflow' not in r.stderr:
+        print(f"SKIP: inlined-argv ASan run blocked at dyld load "
+              f"({r.stderr.strip().splitlines()[0] if r.stderr.strip() else r.returncode}); "
+              f"in-process pin above passed")
+        return
+    assert r.returncode != 0, (
+        f"-O3: the argv-driven OOB write was not stopped "
+        f"(rc=0, stdout={r.stdout!r})")
+    err = r.stderr
+    assert 'heap-buffer-overflow' in err, (
+        f"-O3: no heap-buffer-overflow report:\n{err}")
+    assert 'step_b' in err, (
+        f"-O3: the helper frame step_b is missing from the report:\n{err}")
+
+
 def check_plain_o3(tmp, src):
     out = os.path.join(tmp, 'probe_plain_o3')
     b = build(src, out, ['-O3'])
@@ -131,6 +239,7 @@ def main():
         src = os.path.join(tmp, 'probe.mojo')
         with open(src, 'w') as f:
             f.write(PROBE)
+        check_inlined_argv_o3(tmp)
         check_sanitized(tmp, src, '-O3')
         check_sanitized(tmp, src, '-O0')
         check_plain_o3(tmp, src)
