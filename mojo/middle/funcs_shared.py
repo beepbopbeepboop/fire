@@ -4056,7 +4056,11 @@ class ClosureLoader:
     one tree per module."""
 
     def __init__(self, gen):
-        self.owner: object = gen
+        # A one-element holder, not a `GimpleGen`-typed field: the compiled field scan types a bare field
+        # that is later passed to a `gen` parameter as `GimpleGen *`, while this `__init__`'s unannotated
+        # `gen` stays `int64_t`: gcc `non-trivial conversion` in `var_decl` / `component_ref` at both the
+        # store and the read (funcs_shared.py:4060/4083, a20n237 locus 1b). The holder is a plain list.
+        self.owner_cell: list = [gen]
         # path -> the statements first parsed for it. The solver asks once per import STATEMENT of
         # every module in the closure and keeps only the first tree it gets for a path (a later answer
         # for a path it has seen is read for `.path` and dropped), so every repeat ask used to parse
@@ -4074,7 +4078,8 @@ class ClosureLoader:
 
     def resolve(self, ref: str, importer_path: str):
         """A ModuleFile for `ref` as the compile would load it, or None (external)."""
-        for path in _closure_candidate_paths(self.owner, ref, importer_path):
+        _owner = self.owner_cell[0]
+        for path in _closure_candidate_paths(_owner, ref, importer_path):
             if os.path.exists(path):
                 if path.endswith('.mojoc'):
                     return None
