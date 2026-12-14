@@ -11753,6 +11753,7 @@ class Interpreter:
         # the mapping's items) into the flat args/kwargs actually passed.
         args = []
         kwargs = {}
+        _spread_keys = []
         for arg in expr.args:
             if isinstance(arg, N.UnaryOp) and arg.op == '*':
                 args.extend(self.eval_expr(arg.operand))
@@ -11773,6 +11774,7 @@ class Interpreter:
                     if _sk in kwargs:
                         raise TypeError(
                             f"got multiple values for keyword argument '{_sk}'")
+                    _spread_keys.append(_sk)
                 kwargs.update(_spread)
             else:
                 args.append(self.eval_expr(arg))
@@ -11786,7 +11788,20 @@ class Interpreter:
         # They JOIN what a `**mapping` spread already put in `kwargs`; assigning
         # replaced it, so `f(named=6, **rest)` lost every key of `rest`.
         if getattr(expr, 'kwargs', None):
-            kwargs.update({k: self.eval_expr(v) for k, v in expr.kwargs})
+            for _ekw_name, _ekw_node in expr.kwargs:
+                _ekw_val = self.eval_expr(_ekw_node)
+                # A spread key the explicit keyword also names is a second
+                # binding of that name: CPython raises "multiple values for
+                # keyword argument" whichever spelling came first in the
+                # source (the parser has already separated the two). Without
+                # this the update silently kept the explicit value, so
+                # `f(a=1, **{"a": 2})` printed 1. A positional collision is
+                # not seen here (positionals never enter `kwargs`) and keeps
+                # the callee binder's "multiple values for argument".
+                if _ekw_name in _spread_keys:
+                    raise TypeError(
+                        f"got multiple values for keyword argument '{_ekw_name}'")
+                kwargs[_ekw_name] = _ekw_val
 
         # The bound spellings of the Mojo callable `argv()`: `from sys
         # import argv` binds the `_SysProxy` list itself, and `sys.argv()`
