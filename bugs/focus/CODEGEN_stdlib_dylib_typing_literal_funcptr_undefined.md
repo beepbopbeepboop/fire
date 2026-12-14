@@ -306,7 +306,7 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   (`filters` absent from warnings' globals struct/accessor);
   (2) `ArgumentParser(...)` construction dies at the
   `conflict_handler=''` cross-unit bound-call kwargs locus recorded in
-  `bugs/COMPILE_FAIL_Tools_scripts_summarize_stats.md`. Done-when
+  `bugs/focus/COMPILE_FAIL_Tools_scripts_summarize_stats.md`. Done-when
   unchanged: full run-side p13, then delete this doc and the LAND doc
   together with the ratchet.
 - 2026-12-14 (lane a20n382-land-codegen-stdlib-dylib-typi, round 6, branch

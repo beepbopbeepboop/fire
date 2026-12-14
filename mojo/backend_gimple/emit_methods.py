@@ -1373,6 +1373,28 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
         at, av = gen.lower_expr(a)
         widened.append(av if gimple_ctypes.TypeLattice.is_word(at) else gen._cast('int64_t', av))
     n = len(widened)
+    # Keyword arguments through a bound VALUE (`superinit = super(...).__init__`
+    # then `superinit(description=..., ...)`): pack the dict and go through
+    # the `..._kw_N` twin, whose runtime arm binds by name from the
+    # method-signature registry (see `mojo_bound_method_call_kw` in
+    # fire_runtime.h). Without this the keyword values were never even
+    # evaluated and the callee read register garbage in every named slot.
+    # The `_lower_maybe_bound_call` pattern, verbatim. A `double`-returning
+    # bound method with keywords keeps today's path (recorded decline: the
+    # kw core returns a word).
+    _kwargs = getattr(node, 'kwargs', None) or []
+    if _kwargs and not gimple_ctypes.TypeLattice.is_double(ret_type):
+        _kw = gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in _kwargs})
+        helper = f'mojo_bound_method_call_kw_{min(n, 8)}'
+        raw_t = gen._call_expr('int64_t', helper,
+                               [('MojoBoundMethod *', bm), ('void *', _kw)] +
+                               [('int64_t', w) for w in widened[:8]])
+        if gimple_ctypes.TypeLattice.is_int_word(ret_type):
+            return ret_type, raw_t
+        if gimple_ctypes.TypeLattice.is_void(ret_type):
+            return 'int', gen._new_val('int', '0')
+        t = gen._cast(ret_type, raw_t)
+        return ret_type, t
     # A `double`-returning bound method must go through the `dN` twin
     # (same ABI fix as `mojo_fnptr_call_dN`): calling through the `int64_t`
     # helper reads the wrong register and truncates.

@@ -6480,6 +6480,45 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_cset_xd_cond(13, "eq"))
             self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
 
+    def _emit_key_blob_eq(self, n_elems: int, cand: int, ok: int) -> None:
+        """X{ok} = 1 iff the blob in X{cand} equals the MATERIALISED needle.
+
+        The needle blob pointer is at `[SP+0]` — both callers (the dict scan
+        and the dict del scan) push the evaluated key there — and is loaded
+        into X10, which is then preserved: X11-X13 are the only other
+        registers touched, plus `ok` itself, so every caller's live scan
+        state (the base, the count, the index, the candidate in X{cand})
+        survives. `n_elems` is the needle literal's arity, known while
+        emitting; the candidate's count word is still compared against it at
+        run time, count first, then each element WORD — the run-time form of
+        `_emit_key_eq`'s canonical compare, and the reason a computed element
+        (a name, an arithmetic expression, a call) hits a key an equal
+        literal inserted. Elements are words by the admission rule
+        (`model.container_key_is_admissible`), the same model scalar keys
+        use; a nested container element is refused there, not compared here.
+        """
+        self.asm.emit(encode_movz_wd_imm(ok, 1))
+        self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 0))   # X10 = needle blob
+        self.asm.emit(encode_ldr_xt_xn_imm(11, cand, 0))
+        self._emit_mov_imm("X12", n_elems)
+        self.asm.emit(encode_cmp_xn_xm(11, 12))
+        self.asm.emit(encode_cset_xd_cond(13, "eq"))
+        self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
+        for j in range(n_elems):
+            off = M.element_offset(j)
+            if off <= 0xfff:
+                self.asm.emit(encode_add_xd_xn_imm(11, cand, off))
+                self.asm.emit(encode_add_xd_xn_imm(12, 10, off))
+            else:
+                self._emit_mov_imm("X13", off)
+                self.asm.emit(encode_add_xd_xn_xm(11, cand, 13))
+                self.asm.emit(encode_add_xd_xn_xm(12, 10, 13))
+            self.asm.emit(encode_ldr_xt_xn_imm(11, 11, 0))
+            self.asm.emit(encode_ldr_xt_xn_imm(12, 12, 0))
+            self.asm.emit(encode_cmp_xn_xm(11, 12))
+            self.asm.emit(encode_cset_xd_cond(13, "eq"))
+            self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
+
     def _emit_dict_lookup_addr(self, e: F.SubscriptExpr,
                                  store: bool = False) -> None:
         """X0 = &dict[key] value slot. A missing key on a READ stops the
@@ -6488,8 +6527,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         Pair-blob layout: [count][k0][v0]…; value i is at base+16+16*i.
         Key compare is raw 64-bit equality — valid for interned string
         literals and integer keys (the formal dict surface) — except for a
-        static container key, which is compared element-wise (see
-        `_static_key_needle`): a tuple key's blob pointer is not a value.
+        container-literal key, which is MATERIALISED (its blob pointer is
+        the pushed key, and the word an insert writes) and compared
+        element-wise at run time against each candidate blob
+        (`_emit_key_blob_eq`): a tuple key's blob pointer is not a value,
+        and a computed element's word is compared as a word, cross-spelling.
 
         **`store` is what separates the two miss answers, and it is why the
         miss arm is three arms and not one.**  `d[k] = v` INSERTS in CPython,
@@ -6500,10 +6542,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         count, so what is new is the ROOM — `model.dict_store_capacity`
         reserves `pairs + store sites` at the literal, and the arm below is
         that capacity checked, a pair written at the count, and the count
-        bumped. The two arms that cannot insert say so in a sentence instead of
+        bumped. The arm that cannot insert says so in a sentence instead of
         exiting silently: no capacity (the blob was built by another function,
-        so this build never saw its pairs) and a static container key (compared
-        element-wise, never materialised, so there is no key word to write).
+        so this build never saw its pairs to reserve room for). A container key
+        inserts like any other now that its blob is materialised and pushed.
 
         `self._emit_subscript_addr` passes `store` down from the ONE caller
         that stores, so the read, the store and the augmented assignment cannot
@@ -6511,8 +6553,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         (`d[k] += v`) deliberately keeps the READ arm, because it raises
         `KeyError` on a missing key and exiting is the right answer for it.
 
-        Stack on entry to the scan (two STP pushes, or one when the key is
-        compared element-wise and never needs a slot):
+        Stack on entry to the scan (two STP pushes; the key is always pushed,
+        materialised, because a container key's blob pointer is both its
+        run-time compare needle and the word an insert writes):
           [SP+0]  key (lookup), [SP+8] XZR
           [SP+16] base,        [SP+24] junk
         On the store arm the CALLER's spilled value is above those two pushes —
@@ -6531,27 +6574,29 @@ ctor_field_value=self._ctor_field_value_for(name),
         # `_emit_list_append` reads its capacity from the name table.
         cap = None
         why_no_room = None
+        # A container-literal key is materialised below and compared
+        # element-wise at run time; an inadmissible one (a nested-container
+        # or float element) is refused here rather than falling through to
+        # the raw compare — placement asks the same rule first, so this is
+        # defence in depth for a path placement did not walk.
+        key_elems = M.container_key_elements(e.index)
+        if key_elems is not None and not M.container_key_is_admissible(e.index):
+            raise CodegenError(M.container_key_element_refusal(e.index))
         if store:
             base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
-            if M.static_key_elements(e.index) is not None:
-                why_no_room = M.dict_store_no_room_message(
+            cap = self._dict_caps_by_name.get(base_name)
+            if cap is None:
+                why_no_room = M.dict_store_other_blob_message(
                     base_name or "<expr>", M.spelled(e.index))
-            else:
-                cap = self._dict_caps_by_name.get(base_name)
-                if cap is None:
-                    why_no_room = M.dict_store_other_blob_message(
-                        base_name or "<expr>", M.spelled(e.index))
 
         if isinstance(e.obj, F.DictExpr):
             self._emit_dict(e.obj)
         else:
             self._emit_expr(e.obj)
         self.asm.emit(encode_stp_sp_pre(0, 2))          # push base
-        key_pushed = self._static_key_needle(e.index) is None
-        if key_pushed:
-            self._emit_expr_to(e.index, "X1")           # X1 = key
-            self.asm.emit(encode_stp_sp_pre(1, 31))     # push key
-        base_off = 16 if key_pushed else 0
+        self._emit_expr_to(e.index, "X1")               # X1 = key / needle blob
+        self.asm.emit(encode_stp_sp_pre(1, 31))         # push key
+        base_off = 16
         self.asm.emit(encode_ldr_xt_xn_imm(9, 31, base_off))  # X9 = base
         self.asm.emit(encode_ldr_xt_xn_imm(2, 9, 0))    # X2 = count
         self.asm.emit(encode_movz_wd_imm(3, 0))         # X3 = i
@@ -6565,12 +6610,14 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
         self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 3))
         self.asm.emit(encode_ldr_xt_xn_imm(6, 5, 0))    # X6 = key_i
-        if key_pushed:
+        if key_elems is not None:
+            # Element-wise at run time against the materialised needle at
+            # [SP+0]: the candidate blob's count, then each element word.
+            self._emit_key_blob_eq(len(key_elems), 6, 8)
+        else:
             self.asm.emit(encode_ldr_xt_xn_imm(7, 31, 0))   # X7 = lookup key
             self.asm.emit(encode_cmp_xn_xm(6, 7))
             self.asm.emit(encode_cset_xd_cond(8, "eq"))
-        else:
-            self._emit_key_eq(e.index, 6, 8)
         self.asm.emit(encode_cbnz_xn(0, 8))
         self.asm.emit_label_rel(hit_label, here_offset=-4)
         self.asm.emit(encode_add_xd_xn_imm(3, 3, 1))
@@ -6578,8 +6625,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit_label_rel(loop_label, here_offset=-4)
 
         def _pop_scan():
-            if key_pushed:
-                self.asm.emit(encode_ldp_sp_post(0, 31))    # pop key
+            self.asm.emit(encode_ldp_sp_post(0, 31))        # pop key
             self.asm.emit(encode_ldp_sp_post(0, 31))        # pop base
 
         self.asm.label(hit_label)
@@ -17347,13 +17393,25 @@ ctor_field_value=self._ctor_field_value_for(name),
             if isinstance(target, F.SubscriptExpr) and (
                     M.is_multi_index(target.index)
                     or M.is_mlir_template(target)):
-                why = M.multi_index_refusal_for(
-                    target, self._is_dict_subscript(target.obj),
-                    self._functions, self._structs)
-                raise CodegenError(
-                    f"del {why}" if why is not None else
-                    "del on a subscript with a tuple index is not supported "
-                    "on the formal arm64 path")
+                # The dict-known container key falls through to
+                # `_emit_del_dict_key`, which materialises the needle and
+                # compares element-wise at run time — the same admission
+                # placement and the dict scan ask, so `del` cannot disagree
+                # with a read of the same key. An inadmissible spelling
+                # (a nested-container or float element) keeps its refusal.
+                if (M.is_multi_index(target.index)
+                        and not M.is_mlir_template(target)
+                        and self._is_dict_subscript(target.obj)
+                        and M.container_key_is_admissible(target.index)):
+                    pass
+                else:
+                    why = M.multi_index_refusal_for(
+                        target, self._is_dict_subscript(target.obj),
+                        self._functions, self._structs)
+                    raise CodegenError(
+                        f"del {why}" if why is not None else
+                        "del on a subscript with a tuple index is not supported "
+                        "on the formal arm64 path")
             # A `del` from a DICT inside a walk over it changes the size
             # unconditionally, so whether CPython would accept the program is
             # decidable while emitting — unlike the store's INSERT arm, which
@@ -17505,10 +17563,18 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_imm(5, 2, 0))
         self.asm.emit(encode_add_xd_xn_xm_lsl4(4, 4, 5))
         self.asm.emit(encode_ldr_xt_xn_imm(4, 4, 0))  # pair key
-        self.asm.emit(encode_ldr_xt_xn_imm(5, 31, 0))  # want key
-        self.asm.emit(encode_cmp_xn_xm(4, 5))
-        self.asm.emit(encode_cset_xd_cond(4, "eq"))
-        self.asm.emit(encode_cbnz_xn(0, 4))
+        _del_elems = M.container_key_elements(target.index)
+        if _del_elems is not None:
+            # Container key: element-wise at run time against the
+            # materialised needle at [SP+0], the dict scan's own compare.
+            # X5 is the result word; the helper touches X10-X13 only.
+            self._emit_key_blob_eq(len(_del_elems), 4, 5)
+            self.asm.emit(encode_cbnz_xn(0, 5))
+        else:
+            self.asm.emit(encode_ldr_xt_xn_imm(5, 31, 0))  # want key
+            self.asm.emit(encode_cmp_xn_xm(4, 5))
+            self.asm.emit(encode_cset_xd_cond(4, "eq"))
+            self.asm.emit(encode_cbnz_xn(0, 4))
         self.asm.emit_label_rel(found, here_offset=-4)
         self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
         self._emit_b_to(loop)

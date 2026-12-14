@@ -16658,17 +16658,20 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
         # supplied: member and call-result bases answer None/False here and
         # keep their refusal, which is conservative — the emitters' declared-
         # field evidence needs frame-candidate resolution this pass does not
-        # own. The canonical-element conjunct is the helpers' contract, not
-        # an invention: both emitters compare a tuple key element-wise only
-        # when `static_key_elements` recognises it (canonical literal
-        # elements); a computed element compares raw blob pointers today and
-        # misses, so admitting one here would build a program that stops at
-        # run time instead of answering — it stays refused until the emitter
-        # compare is run-time element-wise.
+        # own. The element conjunct is the emitters' contract, not an
+        # invention: both now materialise a container-literal key and compare
+        # it element-wise at RUN time against the candidate blob, so a
+        # computed element (a name, an arithmetic expression, a call) whose
+        # value is one word compares by that word — the same model scalar
+        # dict keys use. What keeps a spelling refused is an element that
+        # builds a container (or a float) anywhere in its subtree, whose
+        # word is a blob address or a bit pattern rather than its equality
+        # (`model.container_key_is_admissible` is the one rule both emitters
+        # and this pass ask).
         _dict_scan = []
 
         def _known_dict_tuple_key(s):
-            if M.static_key_elements(s.index) is None:
+            if not M.container_key_is_admissible(s.index):
                 return False
             if not _dict_scan:
                 _vk = M.ValueKinds(fn)
@@ -22674,7 +22677,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1232 entry points, 605 of them word-shaped,
+    §3.1 for the word-shaped surface (1234 entry points, 605 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
