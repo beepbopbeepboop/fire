@@ -533,7 +533,21 @@ MEASURED_PEAK_GB = {
     'formal-hashlib':   (0.10, 'measured'),   # 390 s cold, 36 s warm
     'formal-struct':    (0.08, 'measured'),
     'formal-os':        (0.06, 'measured'),
-    'formal-doc-truth': (0.08, 'measured'),   # registered 2026-10-07, import-and-compare
+    # Registered 2026-10-07 (import-and-compare) at the 0.17 s-era 0.08 GB.
+    # Refreshed 2026-12-13 on a clean tree at master 70f644689, after the
+    # census repair b2e7e65a3 re-enabled the job green at 463 checks: the
+    # runner's own tree (checked_run wrapper + test, fresh --no-cache path),
+    # `procrun.tree_rss` polled at 20 ms under `tools/memslot.py --gb 8`, max
+    # of 3 runs 0.153 GB -> 0.15 (the test process alone: 0.11). The suite's
+    # memcap reads 0.2 for the same tree — this number at its 0.1 GB report
+    # resolution. The refresh is manual because the row cannot wait on a gate
+    # run: `--apply-peaks` trusts only PASS suite runs >= MIN_MEASURED_SECS
+    # (2 s), a cached replay records no peak, and the job's suite-measured
+    # wall straddles that boundary with load (2.2 s on a busy machine here;
+    # the tree itself is ~0.5 s). Re-verified at landing (a20n277 ADAPT,
+    # master 73650596f, 2026-12-14): subject still 463 PASS / 0 FAIL under
+    # `memslot --gb 8`, memcap peak 0.2 GB — the measured row stands.
+    'formal-doc-truth': (0.15, 'measured'),
     'formal-sys':       (0.06, 'measured'),
     'formal-time':      (0.06, 'measured'),
     'formal-frame-len': (0.05, 'measured'),

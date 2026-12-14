@@ -1654,13 +1654,17 @@ def test_gate_doc_refs_b11f1eed_gains_are_retargeted():
     assert 'bugs/hard/' + part9p3 + '.md' in part9_text, \
         'the part9 part-2-part2 doc lost its pointer to the part-3 doc'
     # The four deleted-doc citations now name the bug and its fix commit.
-    with open(os.path.join(HERE, 'bugs', 'QA_formal_postcheckin-part1.md'),
-              encoding='utf-8') as f:
-        qa_text = f.read()
-    assert 'bugs/' + 'gate-formal-doc-truth' + '.md' not in qa_text, \
-        'the QA postcheckin doc cites the deleted formal-doc-truth filing again'
-    assert '562070486' in qa_text, \
-        'the QA postcheckin doc no longer names the formal-doc-truth fix commit'
+    # The QA postcheckin part doc is superseded differently: it was itself
+    # deleted when the formal-doc-truth peak-row refresh it existed solely
+    # for landed, so its retargeted citation of the deleted gate filing is
+    # gone with it. Stays-gone pins both lane docs so neither re-enters the
+    # queue (a re-filed occurrence takes a new name).
+    qa_part = 'QA_formal_postcheckin-part1'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', qa_part + '.md')), \
+        f'the {qa_part} doc is back in the queue after its peak-row fix'
+    assert not os.path.exists(os.path.join(
+        HERE, 'bugs', 'hard', 'QA_formal_postcheckin' + '.md')), \
+        'the QA_formal_postcheckin lane record is back in bugs/hard/ after its closure'
     coro_deleted = 'CODEGEN_coro_star_args_str_double_elements_yield_as_int'
     assert not os.path.exists(os.path.join(HERE, 'bugs', coro_deleted + '.md')), \
         f'the deleted {coro_deleted} doc is back; its fix deleted it'
