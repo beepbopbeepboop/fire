@@ -1190,49 +1190,52 @@ class X86_64Codegen:
             # `sum(argc)` = 1). `info["entry_sym"]` is that symbol;
             # `_build_object_file` defines it at the image's first byte.
             self.asm.label(M.PROGRAM_ENTRY_SYMBOL)
-            # **The stack floor is read FIRST, before anything else in the
-            # startup stub.** Both halves of that placement are load-bearing and
-            # neither is visible in the emitted text:
+            # **The frame is established FIRST, and the two 8-byte words it
+            # accounts for are the whole of the container difference.**
             #
-            #   * BEFORE `push rbp`, so RSP is the value the ABI guarantees —
-            #     16-byte aligned at process entry, with no return address on
-            #     the stack — and SysV wants RSP 16-byte aligned AT a `call`.
-            #     After the `push rbp` it is 8 mod 16 and a `callq` from there is
-            #     misaligned, which faults inside the callee's own SSE prologue.
-            #     Measured: SIGSEGV inside `getrlimit` on every program,
-            #     `def main(): printf("hi")` among them.
-            #   * BEFORE the argument materialisation below, because the read
-            #     needs RDI and RSI for the `getrlimit(RLIMIT_STACK, &rlim)`
-            #     call and RDI is where argument 0 goes. Emitted after it, the
-            #     stub handed `main` the resource SELECTOR as its first
-            #     argument: measured as `deep(0..5000)` all refusing with the
-            #     trap, the tell being that every depth tripped at once instead
-            #     of at its own budget.
+            # SysV x86-64 wants RSP 16-byte aligned AT a `call` — the same
+            # statement as "a callee's entry sees it 8 mod 16", because the
+            # call pushes its return address. The two entries do not arrive on
+            # the same stack:
             #
-            # It is also the only place a `call` can live that no path tree
-            # walks; see `_emit_stack_floor_init`.
-            self._emit_stack_floor_init()
-            # Save/restore RBP around the call so the kernel's return lands
-            # with RAX still holding the entry function's value: that value
-            # becomes the process exit status, which is what makes a formal
-            # build runnable (same contract as the arm64 startup stub).
+            #   * Mach-O: dyld CALLS the entry point as a function, so one
+            #     return address is already on the stack and RSP is 8 mod 16.
+            #     `push rbp` takes it to 0, and every `call` below is aligned
+            #     exactly as `_emit_library_floor_init` documents for a
+            #     function the loader calls. Measured on this tree: the
+            #     trailing `ret` returns to dyld and the process exits with the
+            #     entry function's value (x86-64 Mach-O images run under
+            #     Rosetta here).
+            #   * ELF: ld.so JUMPS to the process entry — the kernel built the
+            #     stack (`argc` at `[rsp]`) and nothing pushed a return
+            #     address, which is the platform ABI's 16-byte alignment for a
+            #     process entry — so RSP is 0 mod 16. `push rbp` takes it to 8,
+            #     and the 8 bytes dyld's call would have spent are reclaimed
+            #     explicitly, so the body below runs at 0 mod 16 in BOTH
+            #     containers. Without that pad `call main` is issued at 8 mod
+            #     16: `main` then sees an entry residue of 0 instead of 8, and
+            #     every call in its whole tree is 8 bytes off the alignment
+            #     the ABI promises — a misalignment any callee's SSE spill
+            #     turns into a fault. The ELF exit tail's `call fflush` is the
+            #     same fact from the other end; it is aligned only because the
+            #     pad is released before `pop rbp` below.
+            #
+            # Save/restore RBP around the call as the stub's own frame, so the
+            # entry function's result lands in RAX with the stub still able to
+            # leave: that value becomes the process exit status, which is what
+            # makes a formal build runnable (same contract as the arm64
+            # startup stub).
             self.asm.emit(encode_push_r64(Reg.RBP))
             self.asm.emit(encode_mov_r64_r64(Reg.RBP, Reg.RSP))
-            if functions[0].params:
-                # One materializer per entry argument, in argument order, for
-                # the same reason arm64's startup stub has one per argument: a
-                # `def main(n: Int, m: Int)` receives its second parameter in
-                # RSI, and the proof's concrete run test compares against
-                # exactly what is emitted here.  The values are normalised by
-                # `formal/build.py::_make_codegen` (`model.entry_arg_values`),
-                # so the one-argument entry every program in the corpus has
-                # still emits the single `MOV` it always did, and a nullary
-                # entry still emits none.
-                for _ai, _av in enumerate(
-                        self.entry_args[:len(functions[0].params)]):
-                    self._emit_mov_imm(ARG_REGS[_ai], _av)
-            # The stack floor, read ONCE, HERE — before the entry function is
-            # called and outside every function body.
+            if self._target_fmt == "elf":
+                self.asm.emit(encode_sub_r64_imm8(Reg.RSP, 8))
+            # The stack floor is read HERE: inside the frame, on the aligned
+            # stack the block above provides, and outside every function body.
+            #
+            # FRAME first, then this read: the read is a `call` (`getrlimit`),
+            # so it must be issued at 0 mod 16. This is the same order arm64
+            # uses (its `stp` frame save comes before its read) and the same one
+            # `_emit_library_floor_init` documents for the dylib initializer.
             #
             # This is where the runtime read belongs on this backend, and the
             # reason is the WALKER rather than taste. `getrlimit` is a `call`, and
@@ -1250,21 +1253,41 @@ class X86_64Codegen:
             # `__DATA` and outlives the stub, so every guarded prologue reads it
             # with four already-proven instructions and no call of its own.
             #
-            # RSP is 8 mod 16 here — a `call` has just been made, so this is a
-            # callee frame — and SysV wants RSP 16-byte aligned AT a call, so the
-            # `sub rsp, #8` / `add rsp, #8` pair is what makes the `callq` below
-            # aligned. Measured without it: `def main(): printf("hi")`, three
-            # lines and no recursion, SIGSEGV at every depth with every emitted
-            # instruction individually correct.
+            # BEFORE the argument materialisation below, because the read needs
+            # RDI and RSI for `getrlimit(RLIMIT_STACK, &rlim)` and RDI is where
+            # argument 0 goes. Emitted after it, the stub handed `main` the
+            # resource SELECTOR as its first argument: measured as
+            # `deep(0..5000)` all refusing with the trap, the tell being that
+            # every depth tripped at once instead of at its own budget.
             #
-            # Nothing is saved: this runs before any argument is materialised
-            # into an argument register below, and after it the four
-            # `entry_arg_values` MOVs set whatever the entry takes. So there is
-            # no caller-saved register to protect and no callee-saved one to
-            # borrow — which is why this needs no `push`/`pop`, and so why
-            # `lib/X86.lean` needs no `pop` lemma for it.
+            # Nothing else is saved: after it the four `entry_arg_values` MOVs
+            # set whatever the entry takes, so there is no caller-saved register
+            # to protect and no callee-saved one to borrow — which is why this
+            # needs no `push`/`pop` of its own, and so why `lib/X86.lean` needs
+            # no `pop` lemma for it.
+            self._emit_stack_floor_init()
+            if functions[0].params:
+                # One materializer per entry argument, in argument order, for
+                # the same reason arm64's startup stub has one per argument: a
+                # `def main(n: Int, m: Int)` receives its second parameter in
+                # RSI, and the proof's concrete run test compares against
+                # exactly what is emitted here.  The values are normalised by
+                # `formal/build.py::_make_codegen` (`model.entry_arg_values`),
+                # so the one-argument entry every program in the corpus has
+                # still emits the single `MOV` it always did, and a nullary
+                # entry still emits none.
+                for _ai, _av in enumerate(
+                        self.entry_args[:len(functions[0].params)]):
+                    self._emit_mov_imm(ARG_REGS[_ai], _av)
             self.asm.emit(encode_call_rel32(0))
             self.asm.emit_label_rel32(first_func_name, here_offset=-4)
+            # Release the slot the ELF entry did not have, so `pop rbp` restores
+            # RSP to the value the PROCESS started with: the ELF tail runs its
+            # `fflush` call on that stack (16-byte aligned), and the Mach-O arm
+            # never took the slot, so its `ret` still finds dyld's return
+            # address on top.
+            if self._target_fmt == "elf":
+                self.asm.emit(encode_add_r64_imm8(Reg.RSP, 8))
             self.asm.emit(encode_pop_r64(Reg.RBP))
             if self._target_fmt == "elf":
                 # An ELF image has no dyld to return to: the process entry
@@ -2418,11 +2441,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         entry; see the arm64 method for why the lazy store is wrong either way.
 
         The frame is `push rbp ; mov rbp, rsp`, and it is what keeps the
-        `getrlimit` CALL aligned: the loader calls this with RSP 8 mod 16 (the
+        `getrlimit` CALL aligned: the loader CALLS this with RSP 8 mod 16 (the
         return address is on the stack), and SysV wants RSP 16-byte aligned AT a
-        `call`. The stub avoids the same problem by reading the floor before its
-        own `push rbp`; a function has to push first, because it is entered with
-        a return address on the stack. `pop rbp ; ret` returns to the loader.
+        `call`, so the push takes it to 0. The startup stub is the same shape
+        for the same reason — it pushes its frame first and then reads the floor
+        — with one extra 8-byte slot on the ELF arm, where the entry was
+        JUMPED to and no return address is on the stack (see the call site in
+        `compile`). `pop rbp ; ret` returns to the loader.
         """
         self.asm.label(M.LIBRARY_FLOOR_INIT_LABEL)
         self.asm.emit(encode_push_r64(Reg.RBP))

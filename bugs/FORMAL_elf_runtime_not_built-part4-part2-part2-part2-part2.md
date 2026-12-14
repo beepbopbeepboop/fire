@@ -48,6 +48,72 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
 
 ## Status
 
+- 2026-12-14 (branch `work/bug-formal-elf-runtime-not-built-part4-p-8`; the
+  Linux-run leaf is still unrun, but a REAL defect ON ITS EXECUTION PATH was
+  found and fixed host-independently — doc stays open). This is the part2
+  branch's own entry; the two commits this branch started from
+  (`82674c33c`/`6c82988c5`) were adapt-landed on master as
+  `874d781f0`/`171632ddc`, and the Stage-A `-U` blocker this doc's earlier
+  Status names is now FIXED on master (`aa4223885`: `_dylink` emits ld64's
+  `-Wl,-U,<sym>` only on Darwin and `-Wl,--undefined=<sym>` elsewhere,
+  pinned by `test_formal_elf_dylink_command.py::test_force_undefined_follows_the_linker`).
+- The defect: the x86-64 **startup stub** called `main` with RSP `8 mod 16`,
+  which SysV forbids (RSP must be 16-byte aligned AT a `call` — equivalently,
+  a callee's entry sees `8 mod 16`). The stub had one frame layout for both
+  containers, but the two entries do not arrive on the same stack: dyld
+  CALLS a Mach-O entry point (return address pushed, residue 8 — measured on
+  this host by running x86-64 Mach-O images under Rosetta, i.e. the stub's
+  trailing `ret` really does return to dyld), while ld.so JUMPS to an ELF
+  process entry (kernel-built stack, `argc` at `[rsp]`, residue 0). So the
+  `push rbp` that puts Mach-O at 0 puts ELF at 8: `main` ran with an entry
+  residue of 0 instead of 8, and every call below it was 8 bytes off the
+  alignment the ABI promises (an SSE spill in any callee is a fault). The
+  Mach-O arm had the mirror-image defect in the same block: the stack-floor
+  read (`getrlimit`) was emitted BEFORE `push rbp`, i.e. at residue 8 there
+  (latent — `getrlimit` tolerates it; measured, the corpus runs either way).
+- The fix, `formal/x86_64_codegen.py`'s `emit_startup` branch: establish the
+  frame FIRST (`push rbp ; mov rbp, rsp`), add the 8-byte slot the ELF entry
+  does not have (`sub rsp, 8`, ELF only — released with `add rsp, 8` before
+  `pop rbp`), THEN read the floor, then materialise the args, then
+  `call main`. Both containers now run the body at residue 0, so every
+  `call` in the stub — the floor read, `main`, and the ELF tail's `fflush` —
+  is at a 16-byte boundary; the ELF tail and the Mach-O `ret` still get back
+  the stack their container started them on. The order is the one
+  `_emit_library_floor_init` documents for the dylib initializer and the one
+  arm64 already used (`stp` then read).
+- Pin (next to the exit-tail case, same `_make_codegen` seam, no toolchain):
+  `test_formal_elf_exit_status.py::test_x86_stub_stack_discipline` decodes
+  the stub and tracks RSP mod 16 through `push`/`pop`/immediate SUB-ADD,
+  asserting every `call` is at 0, the entry-function call happens once, and
+  the frame is balanced (the terminator sees the entry's own residue:
+  0 for the ELF `syscall` tail, 8 for the Mach-O `ret`'s return address).
+  It FAILS on the pre-fix tree — measured 53/55 with exactly the two
+  alignment checks red (`call` to `main` at `0x8e` residue 8 on ELF; the
+  `getrlimit` call at `0x28` residue 8 on Mach-O) — and passes after: 55/55.
+- Measured this round under `tools/memslot.py --gb 8`, all exit 0:
+  `test_formal_elf_exit_status.py` `55/55`; `test_formal_elf_runtime_run.py`
+  execution-half SKIP then `10/10` host-independent (still NOT the Done-when);
+  `test_formal_elf_needed_roundtrip.py` `142/142`; `test_x86_64_examples.py`
+  `PASS=92 of 94` (`NO-ORACLE=2`, `SKIP=0` — the test's own third-column
+  status for `udivmod`/`wide_recv`, and the run exits 0), i.e. neither codegen
+  regressed over the example corpus; and a 7-program Rosetta run of x86-64
+  Mach-O images (literal 42, computed 13, sum, `deep(200)`, `print`, a float
+  print, a string print) matched every expected exit value and every stdout
+  line. That last path's `call main` was already at residue 0 before this
+  change (the defect here is the floor read there, and `main`-and-below on
+  the ELF side), so the corpus is the regression guard rather than the
+  evidence for the ELF fix — the ELF evidence is the pin's pre/post numbers
+  above and the emitted stub read back (`sub rsp, 8` at `0x04`, `call main`
+  at `0x92`, `add rsp, 8` at `0x97`, `fflush` call at `0xb4`, all at
+  residue 0).
+- Verdict: still neither ACTIVATED (no exec-refusal evidence exists anywhere;
+  the segment-table class stays excluded by
+  `test_formal_elf_needed_roundtrip.py::test_every_image_is_one_the_kernel_will_load`)
+  nor VOID (void needs part1's green Linux run). This entry is the parent
+  plan's "if it exits with a wrong value, fix the x86-64 stub" branch taken
+  on the strongest evidence available without a Linux host; the Done-when
+  command itself is unchanged and still needs a Linux x86_64 runner.
+
 - Planned 2026-12-13 by the replan of the original doc. No code changed by this replan; no Linux refusal
   has been observed yet — part1's verdict decides whether this part activates or is deleted as void.
 - Next step: take part1's recorded evidence; if it shows exec refusal, reproduce and fix as above.
