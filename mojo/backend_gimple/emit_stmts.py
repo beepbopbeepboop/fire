@@ -28,7 +28,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    _as_str, _pair_key,
+    _as_str, _as_set, _pair_key,
 )
 import regex_compile
 import ownership_destruct
@@ -535,14 +535,26 @@ def _record_bool_valued(gen, name: str, value) -> None:
         # `__mojo_box_new_i64(<init>)`, so look through the box to the value.
         if (isinstance(value, gimple_ctypes.CallExpr)
                 and isinstance(value.func, gimple_ctypes.IdentExpr)
-                and value.func.name == '__mojo_box_new_i64' and len(value.args) == 1):
+                and _as_str(value.func.name) == '__mojo_box_new_i64' and len(value.args) == 1):
             value = value.args[0]
+        # Keyed by the name's TEXT through the same `_as_str` view the lookup
+        # side (`is_python_bool_expr`, via `_name_set_has`) reads with: the
+        # record side's target read and the lookup side's `IdentExpr.name`
+        # read can hand back different erased handles for one name, and only
+        # the text view makes the two sides agree on one key. The set itself
+        # is mutated through the `_as_set` view, the same view the lookup's
+        # membership test goes through (a bare `.add`/`.discard` on an erased
+        # set handle does not dispatch as a set method on the compiled path,
+        # and a bare `in` over it lowers as a list membership over the set
+        # header -- the defect `_name_set_has` was written for).
+        key = _as_str(name)
+        bool_names = _as_set(gen._bool_valued)
         if isinstance(value, gimple_ctypes.BoolLiteral):
-            gen._bool_valued.add(name)
+            bool_names.add(key)
         elif gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
-            gen._bool_valued.add(name)
+            bool_names.add(key)
         else:
-            gen._bool_valued.discard(name)
+            bool_names.discard(key)
     except Exception:
         # _quick_type is best-effort by contract; a node it cannot type
         # simply leaves the name unmarked (the old behaviour).
@@ -7792,8 +7804,20 @@ def _gen_stmt_ExprStmt(gen, node):
             # Defaults by parameter NAME, aligned with the C slots: the tail
             # index `_pos - _n_req` below is only right when the defaults are
             # the tail of the C list (see `_lnc_pad_args`'s identical lookup).
-            _slot_names_s, _ = ggc._callee_slot_layout(gen, raw_name, len(expected_params))
-            _dflt_by_pos_s = {_as_str(_dp[0]): _dp[1] for _dp in _dflts}
+            _slot_names_s, _star_s = ggc._callee_slot_layout(gen, raw_name, len(expected_params))
+            # The registration table is the fallback vararg-slot source,
+            # exactly as `_lnc_pad_args` (see there).
+            if _star_s < 0:
+                _star_s = gen._func_vararg_slot.get(fname, -1)
+                if _star_s < 0:
+                    _star_s = gen._func_vararg_slot.get(raw_name, -1)
+            # One `str` view for both ends: the imported `_as_str`
+            # quick-types an erased-word in the self-hosted binary, and the
+            # key (from the recorded defaults) and the lookup (from
+            # `_callee_slot_layout`'s names) are different string objects,
+            # so a pointer-stringified key would miss. Same view as the
+            # kwarg LOOKUP above (`ggc._ggc_as_str`).
+            _dflt_by_pos_s = {ggc._ggc_as_str(_dp[0]): _dp[1] for _dp in _dflts}
             _pos = len(arg_pairs)
             while _pos < len(expected_params):
                 # A `'...'` packing sentinel is not a fillable parameter —
@@ -7803,6 +7827,18 @@ def _gen_stmt_ExprStmt(gen, node):
                 # the callee a one-element `[0]` pack. Skip the slot and
                 # keep padding the trailing keyword-only params after it.
                 if _as_str(expected_params[_pos]) == '...':
+                    _pos += 1
+                    continue
+                if _pos == _star_s and gimple_ctypes.TypeLattice.is_list(
+                        _as_str(expected_params[_pos])):
+                    # The CONCRETE `*args` slot, still unfilled because
+                    # neither packer ran for this bare call: pad it with
+                    # the EMPTY tuple CPython passes, never the typed
+                    # NULL/0 the generic pad below would bind (see
+                    # `_lnc_pad_args`'s identical arm).
+                    _empty_s = gen._rt_call('MojoList *', 'mojo_list_new', [])
+                    ggc._mark_varargs_pack(gen, _empty_s)
+                    arg_pairs.append(('MojoList *', _empty_s))
                     _pos += 1
                     continue
                 if _kwn_names is not None:
@@ -7823,7 +7859,7 @@ def _gen_stmt_ExprStmt(gen, node):
                     continue
                 _dv = None
                 if _slot_names_s is not None:
-                    _dv = _dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))
+                    _dv = _dflt_by_pos_s.get(ggc._ggc_as_str(_slot_names_s[_pos]))
                 elif _dflts and 0 <= _pos - _n_req < len(_dflts):
                     _dv = _dflts[_pos - _n_req][1]
                 # The declared parameter type decides the shape of "no

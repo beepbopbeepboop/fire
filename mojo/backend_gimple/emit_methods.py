@@ -2505,7 +2505,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
             _bb_ok = gen._new_bb()
             _bb_raise = gen._new_bb()
             _bb_done = gen._new_bb()
-            _nz = gen._new_temp('int')
+            _nz = gen._new_temp('_Bool')
             gen._binop_into(_nz, _alloc_v, '!=', '0')
             gen._cond_goto(_nz, _bb_ok, _bb_raise)
             gen._emit_label(_bb_ok)
@@ -2513,7 +2513,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
             _bound = gen._call_expr('int64_t', 'mojo_getattr_default',
                                     [('void *', gen._cast('void *', f"{_alloc_v}")),
                                      ('char *', _init_name), ('int64_t', '0')])
-            _has = gen._new_temp('int')
+            _has = gen._new_temp('_Bool')
             gen._binop_into(_has, _bound, '!=', '0')
             _bb_call = gen._new_bb()
             gen._cond_goto(_has, _bb_call, _bb_raise)
@@ -11125,8 +11125,14 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             _err_val = gen._intern_string('strict')
         else:
             _err_val = _err[1] if gimple_ctypes.TypeLattice.is_cstr(_err[0]) else gen._coerce_to_type(_err[0], 'char *', _err[1])
-        return 'MojoBytes *', gen._call_expr('MojoBytes *', 'mojo_bytes_from_str',
-                                             [('char *', cstr_ov), ('char *', _enc_val), ('char *', _err_val)])
+        _enc_b = gen._call_expr('MojoBytes *', 'mojo_bytes_from_str',
+                                [('char *', cstr_ov), ('char *', _enc_val), ('char *', _err_val)])
+        # `mojo_bytes_from_str` always allocates: note the result fresh so a
+        # read-once consumer (`len(s.encode())`) releases it behind its read,
+        # the same credit `_lc_bytes_ctor` gives `bytes(s)`. A name or return
+        # claims it through the usual bind path.
+        ginf.note_fresh_result(gen, _enc_b)
+        return 'MojoBytes *', _enc_b
     if method in ('decode', 'readlink'):
         return gen._stub_result('char *', cstr_ov, f'TODO: {method}')
     # Unknown method on char* — stub

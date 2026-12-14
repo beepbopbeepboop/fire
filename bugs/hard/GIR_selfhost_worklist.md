@@ -56,3 +56,111 @@ Master itself (d3cd868c2) is not self-host-buildable: gcc fails at fire_compiler
 Held back (not landed; diffs preserved in gir-artifacts/stale-diffs/): `wt-d2.diff` (d2c: 9 more programs but flow/33 segfaults ~50%
 of runs; suspects `desired.append(f + '')` in module_gen, `_exc_name_text` read in stmts_shared) and `wt-gc.diff` (GC docs, plus S4
 type-solver parameter adoption behind `FIRE_TSOLVE_PARAMS=1`, default off). Type solver status: bugs/hard/GIR_type_solver.md stays.
+||||||| d3cd868c2
+
+
+## Status (2026-12-13, planning round on branch `work/a20n05-gir-selfhost-worklist`): this file is not empty; do not delete it yet
+
+No code changed this round. The blocker for every remaining item below is the same and is not
+this lane's to spend: a self-hosted binary built from the current tree (`tools/selfhost_probe.py
+build`, ~10 GB / memcap 30 per the part docs, over this lane's 8 GB memslot budget). Every part
+doc below names that build the integrator's step. What this round did: measured the reference
+path on the current tree, mapped every line above to its part doc, and transcribed the two
+scratch-note designs (`c4.md`, `attr_plan.json` in the gir lane's scratch dir) into durable
+form here, since scratch is not a bug queue.
+
+### Measured this round (reference path, current tree)
+
+- `python3 tools/pydiff.py` (reference-compiled program vs CPython) over the 16 corpus programs
+  the lines above name — strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32, 41, 42;
+  params/21, 30, 33; containers/34; flow/14 — prints `16 programs: OK 16`, exit 0, peak 2.1 GB
+  under an 8 GB memslot. So the reference halves of parts 4 (repr kinds), 5 (NUL literal),
+  6 (`!a`), 7 (statement kwargs) and 9 (untyped params) are landed and correct; what remains
+  for them is only the self-hosted probe verdict, which needs the binary above.
+- Line 25 (master-tip build break, mojoc56) is superseded: mojoc104 recovered the self-host to
+  276 SAME of 293 (commit `a6ab8d09e`), past the refusals it lists. A later self-host build on
+  checkpoint `36610b9c4` also completed and linked (recorded 2026-12-13 in the parked
+  `GIR_selfhost_compiled_output_diverges` record). No build from current master was run or
+  claimed this round; that measurement is still owed by whoever builds next.
+- mojoc104's non-SAME set (17 of 293: 16 DIFF + the params/41 refusal) is: classes/07,
+  flow/14, flow/24, flow/35, funcs/09, funcs/14, funcs/22, funcs/26, funcs/27, funcs/40,
+  min/big_int_bitwise, min/ptr_print, min/sort_tuples, params/32, params/33, strings/32.
+  Of these, funcs/26 is part 7's live item. Strings/32, flow/14 and params/33 (line 8's
+  "3 baseline programs") have no part doc — they exist only in this file.
+
+### Line-by-line disposition (where each line above now lives)
+
+- containers/34 segfault → part 1, parked in `bugs/xhard/`. Not live work for this queue.
+- funcs/28 `object is not subscriptable` → part 2 and subparts, parked in `bugs/xhard/`, except
+  the live leaf `bugs/GIR_selfhost_worklist-part2-part2-part2.md` (add3 spread shapes; reference
+  pin landed there, binary verdict owed).
+- params/41 refusal half → part 3, closed and deleted on master (commit `273c9e9e8`), pinned by
+  `test_params41_reference_refusal.py`. The compile half (`_mojo_dflt_` cell) was explicitly
+  left open in this file by that commit — see programme A below. It is recorded nowhere else.
+- repr kinds (strings/17, 19, 20) → part 4 family, live in `bugs/hard/` (parts 4, 4-part2,
+  4-part3, 4-part5; part4-part1 and part4-part3-part3 are parked in `bugs/xhard/`). Reference
+  halves landed; `test_gir_selfhost_worklist_part4.py` is the proving test, needs `SELFHOST_OUT`.
+- `repr("\x00")` (strings/18) → part 5, live in `bugs/hard/`; reference fix landed (modified
+  UTF-8 `C0 80`), proving test `test_gir_selfhost_worklist_part5.py` needs `SELFHOST_OUT`.
+- `!a` on literal f-strings (strings/10) → part 6, live in `bugs/hard/`; reference guard and
+  row-annotation fix landed, proving test `test_gir_selfhost_worklist_part6.py` needs
+  `SELFHOST_OUT`.
+- Statement kwargs (funcs/26) → part 7 family, live in `bugs/hard/` and `bugs/` leaves
+  (part7-part3 is the closer); proving test `test_gir_selfhost_worklist_part7.py`.
+- `*extra` padded with 0 (params/30) → part 8, live in `bugs/hard/`; proving test
+  `test_gir_selfhost_worklist_part8.py` needs `SELFHOST_OUT`.
+- Untyped `acc`/`items` (funcs/32, params/21) → part 9 family, live in `bugs/hard/` (part9,
+  part9-part3; part9-part2 parked in `bugs/xhard/`); proving tests
+  `test_gir_selfhost_worklist_part9.py`, `test_gir_selfhost_worklist_part9_first_negative.py`.
+- mojoc cwd segfault → part 10, parked in `bugs/xhard/`.
+
+### Remaining programmes recorded only in this file (the reason it stays)
+
+A. **params/41 compile half.** Today both engines refuse: `_refuse_dropped_companion`
+   (`gimple_codegen.py`, called from `compile_to_gimple` and
+   `compile_to_gimple_parallel_frozen`) fires because `def g(x, *, t=[])` falls off the
+   stack-switch path — `_unrepresentable_kwonly` / `_default_is_faithful_literal`
+   (`mojo/middle/coro.py`) accept only None/bool/int/float/str literals and bare names, so a
+   container kwonly default routes the generator to the C++20 companion the single-.ci entry
+   points cannot return. The cell mechanism already exists for non-generators
+   (`_gmi_register_mutable_default_cells`, `module_gen.py`; consumed in `calls_shared.py`) but
+   is unreachable for a lowered generator: the stack-switch body carries no `param_defaults`.
+   Plan (from the c4 scratch design, transcribed 2026-12-13): (1) carry the container defaults
+   onto the lowered body fd (or register their cells from the coro meta), and (2) relax
+   `_default_is_faithful_literal` for containers only where that cell is registered
+   (top-level defs). Relaxing (2) alone pads a NULL list and crashes — do not land it alone.
+   Proving tests: `test_params41_reference_refusal.py` must flip to a compile-success pin;
+   `fire.py --dump-full` on params/41 exits 0 with a `_mojo_dflt_g_t` cell in the `.ci`;
+   pydiff on params/41 OK.
+B. **Systemic undeclared GimpleGen attributes** (line 23). The scratch plan counts 150
+   candidates (108 None-only, 24 MIXED, 18 SAME) but is stale in at least one entry, measured
+   today: `_intu_local_copy_structs` is classified None-only there, yet its readers pass `()`
+   (`emit_methods.py`, the `getattr(gen, '_intu_local_copy_structs', ())` gate) and `None`
+   (`elab_intu.py`, `getattr(gen, '_intu_local_copy_structs', None)`) — it is MIXED, exactly as
+   line 23 warns. Re-derive the plan from current readers before declaring anything.
+   Plan unchanged: per attribute, match each reader's default, small groups, with
+   `python3 tools/suite.py stdlib` and a self-host rebuild + corpus SAME count per group.
+   Bulk `= None` declaration is known-harmful (line 23) — do not retry.
+C. **Scan seeding + cpp_core word-slot cures** (line 27). Verified unlanded today: no
+   `_selfhost_gen_self_param_ctype` use in `mojo/middle/resolve_shared.py`;
+   `b-scan-seeding.patch` at the tree root is still the whole proposal. Cure sites have moved
+   since line 27 was written; current dict-get bindings off `gen` in `cpp_core.py` include the
+   `getattr(gen, '_cpp_generator_var_api', {}).get(...)` reads and `gen._generator_api.get` /
+   `gen._generator_home_api.get` reads, plus `_cpp_tagged_next_api`. Plan unchanged: land the
+   seeding together with `: int` annotations or split names at those bindings (instance count
+   still unenumerated — the monolith compile aborts at the first refusal, so enumerate by
+   repeated build-fix cycles), proving with stdlib compile + a monolith self-host build in
+   which `cpp_core` is not dropped from `fire.ci`.
+D. **mojoc104 non-SAME remainder with no part doc**: strings/32, flow/14, params/33 (and the
+   other mojoc104 DIFFs listed above that no live part owns). Each needs, first, a current-tree
+   binary and a `cmp_one`-style diff (self-hosted vs reference `.ci`) to localise; the
+   reference path already matches CPython for strings/32, flow/14, params/33 (measured above),
+   so these are self-host divergences, not reference bugs.
+
+### Done when (unchanged)
+
+Delete this file when empty. It is not empty: programmes A–D above are recorded only here, and
+the live part docs (part 4/5/6/7/8/9 families and their leaves in `bugs/` and `bugs/hard/`)
+still await their `SELFHOST_OUT` probe verdicts. The next round that can move this file is the
+integrator's binary build: build once from master, run the part proving tests listed above,
+record each verdict on its own part doc, and only then prune lines here.

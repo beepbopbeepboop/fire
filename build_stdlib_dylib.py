@@ -575,7 +575,7 @@ def _excluded_platform(fname: str) -> bool:
 # `import argparse` in a compiled program otherwise binds a module marker
 # no dylib can answer (the marker raise at construction), because the
 # inline-closure route explodes across the whole CPython Lib graph
-# (bugs/hard/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
+# (bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
 # the dylib, its structs register allocators (round-6 alloc-by-tag) and
 # its methods dispatch through the home TU like any stdlib struct.
 # Companions, not decoration: argparse's TU references `_colorize` entry

@@ -105,3 +105,62 @@ None for the reference path. For the self-hosted path, the next step is the meas
    and `retries` gets `3`, `verbose` gets `False`.
 5. Done when: the Done-when test passes with `SELFHOST_OUT` set, and the doc is deleted with
    `dangling_doc_refs.py --ratchet` in that same commit.
+
+## Status (2026-12-13): reference-side fix landed (8cb45b5f2 on work/a20n19-gir-selfhost-worklist-part8); self-host probe still open
+
+Partial fix (plan step 3, bullets 1-2 as they apply to the current tree).
+The tail-index default lookup of candidate (1) was already superseded
+before this round: both padding loops now look defaults up BY NAME through
+`_callee_slot_layout` (`_lnc_pad_args` in `mojo/backend_gimple/emit_calls.py`,
+its statement twin in `mojo/backend_gimple/emit_stmts.py`), falling back to
+the tail index only when the layout is unknown. What remained, and landed:
+
+- **Concrete vararg slot pads an empty tuple, never 0/NULL.** In both
+  padding loops, a slot that IS the `*args` slot (`_callee_slot_layout`'s
+  star index, `_func_vararg_slot` as fallback) whose declared type is the
+  concrete `MojoList *` now pads with `mojo_list_new()` marked as a tuple
+  (`_mark_varargs_pack`), instead of falling through to the typed-null/0
+  pad. The `'...'` sentinel slot keeps its existing skip (the `_emit_call`
+  sentinel arms insert the pack downstream). A keyword spelled like the
+  pack (`extra=9`) is deliberately NOT consumed into this slot; it still
+  routes to the `**kwargs` slot, as CPython does. Slot reservation locus
+  (acceptance): `module_gen.py` writes `_func_vararg_slot[name] = _star_i`;
+  the zero-fill locus was the generic pad at the end of `_lnc_pad_args`
+  (`(_pct, '0')` / `('int', '0')`), now unreachable for the vararg slot.
+- **`_pack_kwargs_slot_call` marks its pack as a tuple**, after the fills,
+  matching every other pack site. Measured in generated code: for
+  `configure("a")` the `extra` temp is now `mojo_list_new()` +
+  `mojo_mark_as_tuple(...)` (before: `mojo_list_new()` only).
+
+Measured this round (reference path):
+
+- `params/31_varargs_sum.py`: every call packs `mojo_list_new()` +
+  `mojo_mark_as_tuple(...)` — the sentinel route, untouched by this change.
+  So the defect is NOT "only when `*extra` is combined with keyword
+  collection" on the reference path; plain `params/30` shapes also pack an
+  empty list there. No reference program probed (plain, bare-statement,
+  runtime `*xs`, `**`-only, mixed, two-spread) reaches the new pad arm --
+  the packers/binders own them all -- which is consistent with candidate
+  (3): the arm is the guard for the self-hosted binary declining a packer.
+- New `test_gir_part8_vararg_slot_empty_pack.py`: 5 params/30-shaped cases
+  compiled and run against CPython stdout (no-extra value call, extras +
+  kws, bare statement, `extra=9` routing to `**options`, keyword-only
+  default) -- all pass. Siblings still pass:
+  `test_gir_spread_fixed_default_star_extra.py` (10 cases),
+  `test_gir_selfhost_worklist_part8_part2.py` (4 cases), part3 (PASS).
+- `python3 tools/suite.py stdlib`: exit 0 (`stdlib-syntax` ok;
+  `MEMLIMIT_GB=8` rerun after a first RESOURCE cap at the 4 GB ceiling;
+  `stdlib-dylib` remains DISABLED by its own pre-existing doc switch).
+
+What remains (why this doc stays): the Done-when test
+`test_gir_selfhost_worklist_part8.py` needs the self-hosted binary
+(`tools/selfhost_probe.py build`, ~15 min/~10 GB) and asserts probe
+verdict `identical` for `params/30`; that build was not run this round
+(memslot contention: 9-11 admissions ahead throughout). Next round: build
+once, run the Done-when test with `SELFHOST_OUT` set; if `identical`, the
+remaining step is only deleting this doc with
+`python3 tools/dangling_doc_refs.py --ratchet` clean in the same commit.
+Unrelated observation, not pursued: a `fire.py build` link-mode binary of
+`params/30` aborted at startup on a missing stdlib dylib symbol
+(`_typing_Literal`, one stdlib module skipped in that build); the
+gimple-harness route above is clean.

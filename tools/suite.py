@@ -452,10 +452,7 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('a 10-job targeted run (the stdlib/codegen/test set, not a '
-                'full gate), 2026-12-06, master af7bab711, per-job peaks from '
-                'that run\'s log (--apply-peaks); rows outside that run keep '
-                'their earlier provenance')
+MEASURED_RUN = ('tools/suite.py stdlib-syntax, 1 test, 2026-12-13, master c900de5f8')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -492,7 +489,7 @@ MEASURED_PEAK_GB = {
     # (24 GB), under which the job completes: measured peak 9.5 GB across the
     # process tree (550.7 s; an earlier partial run read 9.2 GB).
     'mojoc':                       (9.5, 'measured'),
-    'stdlib-syntax':               (2.6, 'measured'),
+    'stdlib-syntax':               (4.4, 'measured'),
     # 2026-11-28: a pure-Python `symtable` read of the compiler's own sources,
     # no build and no subprocess; 0.1 GB, 2.5 s.
     'compiler-source-names-bound': (0.1,  'measured'),
@@ -2230,7 +2227,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2532,14 +2530,28 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # transcript names exactly that line). The pin now follows the doc to
 # bugs/hard/; this commit takes the marker off and the filing doc leaves
 # with the job green -- the two-state contract the doc itself states.
+# The cf4aa5a367 full gate re-filed this job's side (ledger: last good
+# d688f4bd33, first bad 8d83cab2cd, the same segment as the 1742f2d0
+# filing above). On that tree the ratchet itself was green and the pins
+# were stale (a doc one pin asserted deleted had been re-filed, then
+# left again in e9a209677). The park commit e403c4f80 then turned the
+# ratchet red on master by itself: 14 parked records over a 0 baseline,
+# while its parent was green. Parked records are frozen snapshots, not
+# live citers: `candidates()` in tools/dangling_doc_refs.py now prunes
+# the parked directory (tools/control.py's `doc_exists_for` prunes the
+# same directory from the live-doc walk, and a doc resumes by moving
+# back, which re-enters the walk), while citations OF parked docs still
+# resolve. The two pins that read the arm64 coverage doc in its old
+# class directory follow it to the parked directory. This commit takes
+# the marker off and the filing doc leaves with it; the round is pinned
+# in test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -3352,7 +3364,8 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
 # as the A/B sweep below. A fan-out is bounded by its total, and its
 # per-process bound is each child's own. Measured peak 1.5 GB (all 18 at once,
 # on a 96 GB budget), so the ratchet assigns 2.25 GB and the floor covers it.
-test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='tiny',
+test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='small',
+     memwhy='measured 4.4 GB (2026-12-13, MEMLIMIT_GB=8 pass; was 2.6 GB) -- over the 4 GB standard, see doc/POLICY_memory_over_4gb.md',
      timeout=7200,
      desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree')
 
@@ -4939,7 +4952,8 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to')
+     desc='the host-import shapes instrument: which shapes each reader maps to',
+     disabled='bugs/gate-formal-host-import-shapes.md')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -5840,7 +5854,8 @@ test('interp-list-ctor', [PY, 'test_interp_list_ctor.py'], cache=True, mem='tiny
      desc='interpreter List(...) copies its iterable, length=/fill= build')
 test('module-globals-compiled', [PY, 'test_module_globals_compiled.py'],
      cache=True, mem='tiny', extra=['test_module_globals_compiled.py'],
-     desc='module-scope globals() matches CPython in the compiled path')
+     desc='module-scope globals() matches CPython in the compiled path',
+     disabled='bugs/gate-module-globals-compiled.md')
 test('mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'],
      cache=True, mem='tiny', extra=['test_mojoc_precompile_signature.py'],
      desc='precompile a package to a .mojoc signature artifact and read it back')

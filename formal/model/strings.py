@@ -4675,6 +4675,17 @@ INTEGER_TEXT_WIDTHS = {8: 4, 16: 6, 32: 11, 64: 20}
 EXPORT_RULE_DECLARED = "declared"
 EXPORT_RULE_ABSENT = "absent"
 
+#: The sixth answer, beside DECLARED/ABSENT above: the defining module's own
+#: source names the name only by RE-EXPORTING it (`from .sub import name` in
+#: a package `__init__.mojo`, which defines no function or struct of that name
+#: itself). `export_rule_for` read that source as ABSENT, and the refusal
+#: then claimed the module "declares no function or struct named `name` at
+#: all" about `std.pwd`/`getpwnam` and `std.memory`/`Pointer` -- both
+#: re-exported, both falsely denied. REEXPORTED is the answer that says the
+#: name is bound in the module but DEFINED in the submodule it re-exports
+#: from, so no export rule stated in the package's own source applies to it.
+EXPORT_RULE_REEXPORTED = "re-exported"
+
 # What an f-string's FIELD has to be for a buffer's bound to be known before
 # the program runs. Read out of the corpus by
 # `test_formal_run.py::check_interpolated_literal_bound_census`, which is where

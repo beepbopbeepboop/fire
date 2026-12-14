@@ -58,3 +58,46 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   measurement names it.
 - Part 1 (`GIR_selfhost_worklist-part7-part1-part1`) is the proof of the landed LOOKUP fix. Both parts
   use the same built binary, so the integrator should build once and run both probes.
+
+## Status
+
+- 2026-12-13 (partial, on branch `work/a20n13-gir-selfhost-worklist-part7-pa`, this commit):
+  source half landed. Both defaults-dict ends in `_gen_stmt_ExprStmt`
+  (`mojo/backend_gimple/emit_stmts.py:7802` build, `:7832` lookup) now use
+  `ggc._ggc_as_str`, one view with part 1's kwarg LOOKUP and the `kwarg_dict`
+  keys. Rationale, by part 1's measured mechanism: the key comes from the
+  recorded defaults and the lookup from `_callee_slot_layout`'s names --
+  different string objects -- so an imported-`_as_str` erased-word key
+  (pointer-stringified at dict store) would miss an equal-content lookup.
+  The vararg-sentinel `_as_str` test and the `emit_calls.py` value twin are
+  untouched, per the Notes above.
+  Corpus case `tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  added and listed in `tools/pydiff_ok.txt`: statement-level calls whose
+  omitted parameters carry `str` defaults in by-name (`show(2)` -> `b`),
+  trailing (`show(1, b="bee")` -> `c`), and post-`*args` (`place(3, label="mid")`
+  -> `tail`; `place(4)` -> `label`, `tail`) slots. Reference output (CPython
+  and `tools/pydiff.py`, `1 programs: OK 1`):
+  `1 bee cee-default` / `2 bee-default cee-default` / `3 mid tail-default` /
+  `4 mid-default tail-default`.
+  New test `test_gir_selfhost_worklist_part7_part1_part2.py` (structural +
+  reference half, and the self-hosted probe half that fails when
+  `SELFHOST_OUT` is unset), registered in `test_suite.py`'s `UNREGISTERED`
+  table with the other GIR worklist part pins.
+  Verified here: the new test's structural guard was red on the pre-fix
+  source and green after (defaults key + lookup PASS, funcs/43 registered +
+  reference PASS; probe half FAILs only for unset `SELFHOST_OUT`, by design,
+  so the file exits 1 without a binary); `test_gir_selfhost_worklist_part7_part1.py`
+  exits 0; pydiff funcs/41 + funcs/43 OK. `python3 tools/suite.py stdlib`
+  was RESOURCE-capped at the 4 GB ceiling on the first run and PASSed on
+  rerun with `MEMLIMIT_GB=8` (`stdlib-syntax` ok; `stdlib-dylib` is
+  registry-DISABLED under its own doc). Side observation, not this change:
+  funcs/26 is WRONG in the reference pydiff at the base commit too
+  (identical line-15 failure on a clean baseline), so it is pre-existing.
+  Remaining: the integrator builds the self-hosted binary once and runs
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`,
+  expecting `43_kwargs_statement_default_view identical` (and part 1's
+  probe on the same binary). On a green probe, delete this doc and the
+  test's `UNREGISTERED` entry in the same commit and run the dangling-refs
+  ratchet; on a mismatch, record the `.ci` diff here -- the next locus
+  would be the untouched sentinel test or the `emit_calls.py` twin, filed
+  separately per the Notes.

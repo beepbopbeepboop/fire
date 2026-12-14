@@ -1,4 +1,4 @@
-SPLIT: gate-ab-native-part3 (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — and part 4 — the return-annotation `_ann_absent` class, test_erased_return_annotation_gates.py — have landed and their docs are deleted)
+SPLIT: all four parts have landed and their docs are deleted (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — part 3 — blank inferred-parameter signature evidence, `test_signature_ctypes_blank_evidence.py` — and part 4 — the return-annotation `_ann_absent` class, test_erased_return_annotation_gates.py). What remains is only the parent job going green; see Status 2026-12-13.
 
 # Gate: `ab-native` is red because the native compiler's output differs from the reference's
 
@@ -151,3 +151,68 @@ Pinned by `test_erased_param_annotation_gates.py::test_sgfs_param_ct_erased_anno
 
 Still open, unchanged: the job itself. `python3 tools/suite.py ab-native` needs a built `mojoc`
 and was not run by this round (light-worker scope). The doc stays until that job is green on master.
+
+## Status 2026-12-13 — planning round (branch work/a20n41-gate-ab-native): all four parts landed; closure is the native gate run this lane must not do
+
+Measurement (ancestry, verified with `git merge-base --is-ancestor` against
+HEAD `833796e00`): every fix this doc spawned is on master — part 1
+`09b57a09a` (struct-field `_ann_absent`, `reflect._struct_layout_sig`), part 2
+`3989ffa5e`/`ed59bb734` (base-constraint `_ann_absent`,
+`elaborate._base_type_name`), part 3 `4601c82f5` (blank inferred-param entry
+treated as absent, `funcs_shared._inferred_param_entry`), part 4
+`b9bbf666a`/`dc43c221e` (return-annotation `_ann_absent`), plus the two
+pre-split conversions `90b1769a3` (34 parameter-annotation sites) and
+`ee82c486a` (frozen-sig reads). The four `bugs/gate-ab-native-part*.md` docs
+are deleted; this parent doc is the only one left, and the SPLIT header above
+now says so. This round landed no code.
+
+Spot checks run this round (each under `tools/memslot.py --gb 8`, all exit 0):
+`test_default_literal_param_ctype_erased.py` PASS,
+`test_erased_param_annotation_gates.py` PASS,
+`test_signature_ctypes_blank_evidence.py` OK (part 3's pin). No compiler
+source was touched, so no stdlib recompile is owed.
+
+Registry measurement: the `ab-native` registration at `tools/suite.py:3221`
+carries neither `disabled=` nor `expect=`; `--list` shows it enabled,
+`mem=program` (55 GB, measured peak 20.5 GB), EXCLUSIVE, `deps=['mojoc']`, in
+the `gate` and `native` buckets. The DISABLED narrative at
+`tools/suite.py:3182`–`3228` and in its `memwhy` ("the job is disabled …
+reserves 0") is stale — it predates the marker's removal when the
+`CODEGEN_ab_native_fails` doc was deleted (2026-11-13). The closing round
+should rewrite that comment/memwhy to match the enabled registration and
+refresh the measured peak.
+
+Why this doc is not deleted here: the Done-when criterion is
+`python3 tools/suite.py ab-native` green on master. That job builds `./mojoc`
+first (its `mojoc` dep) and then runs `test_ab_native.py`'s python-vs-native
+byte-for-byte comparison over the A/B corpus. A fresh worktree has no `mojoc`
+binary, and building/running it is native gate work — explicitly out of scope
+for this lane (no gate runs; disposition on ancestry + spot checks only).
+Ancestry and the three pins above prove the erased-annotation fixes are
+landed and still firing on the reference path; they cannot prove the compiled
+compiler's `.ci` is byte-identical, which is the job's whole claim.
+
+Exact closing plan for the owner/integrator round (branch
+work/a20n41-gate-ab-native or its landing successor):
+
+1. Run `python3 tools/suite.py ab-native` on master (builds the `mojoc` dep
+   first; `program` class reserving 55 GB, `excl` — budget machine memory).
+2. If green: delete this doc in the same commit; fix every citation of it
+   (both the `bugs/…/gate-ab-native.md` path and the bare
+   `gate-ab-native.md` stem) to name the fix commits above; run
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean; rewrite the
+   stale DISABLED comment/memwhy at `tools/suite.py:3182`–`3228` and refresh
+   `MEASURED_PEAK_GB` from the run (`--apply-peaks`).
+3. If red: read the failing corpus cases from `build/suite.log`, re-measure
+   the remaining divergences with `tools/selfhost_probe.py` against the
+   corpus, and continue from `bugs/xhard/GIR_selfhost_compiled_output_diverges.md`;
+   the next candidate class is any remaining raw `is None`/`is not None` gate
+   on an annotation slot or inferred-evidence entry in `mojo/middle/` and
+   `mojo/backend_gimple/` (grep `params[i][1] is`, `return_type is`,
+   `_ipt`/`_inferred_param` reads), converted to the `_ann_absent` /
+   `_inferred_param_entry` contract with a red-before pin per site.
+
+Proving tests for closure: `ab-native` itself green, with the three pins
+above (`test_default_literal_param_ctype_erased.py`,
+`test_erased_param_annotation_gates.py`,
+`test_signature_ctypes_blank_evidence.py`) still passing.

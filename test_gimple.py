@@ -6042,6 +6042,26 @@ def main():
         print(x)
 """), 'conv_kw_prefix_for_loop_target_still_works')
 
+    # 169b. A convention-KW word (`imm`, `out`, ...) as the LAST element of a
+    # parenthesised for-target must be read as the NAME it is, not swallowed
+    # as a convention prefix: peek(1) there is RPAREN, which the exclusion
+    # list in `_parse_unpack_target`/`_parse_generator_target` did not have,
+    # so the prefix-skip consumed the name, the else-branch then consumed
+    # the `)` as a name, and the parse ran to EOF ("Expected RPAREN got
+    # EOF") — measured on test_arm64_encoders.py's
+    # `for (t1, t2, rn, imm) in ...` and test_formal_globals.py's
+    # `for backend, (rc2, out) in got.items():` (step-22 verdicts rows
+    # 7/11). The comprehension spelling exercises the generator-target
+    # parser's own copy of the same guard.
+    _run_isolated(lambda: test("conv_kw_word_last_in_paren_for_target", """\
+def main():
+    for (t1, imm) in ((0, 16), (3, 32)):
+        print(t1, imm)
+    for backend, (rc2, out) in {"a": (0, "x")}.items():
+        print(backend, rc2, out)
+    print([imm for (a, imm) in [(1, 5), (2, 6)]])
+"""), 'conv_kw_word_last_in_paren_for_target')
+
     # 170. A raw string containing a `\t` escape (or any prefixed ordinary
     # string whose content happens to look like a t-string prefix run
     # ending right before its own closing quote), followed later in the

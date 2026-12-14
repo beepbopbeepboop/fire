@@ -586,6 +586,13 @@ class DictExpr:
     pairs: list  # [(key_expr, val_expr), ...]
     line: int = 0
     col: int = 0
+    # `{field = value, ...}` struct-initializer fields, as
+    # [(name_str_or_None, value_expr), ...]. `pairs` stays empty for this
+    # spelling (every consumer that reads `pairs` keeps today's behaviour);
+    # the fields are preserved so a consumer that IS the initializer's
+    # target type (the compiled `alloc[T]({length = N})` lowering) can read
+    # the length instead of discarding it at parse time.
+    struct_fields: list = field(default_factory=list)
 
 @dataclass
 class SetExpr:
@@ -7318,11 +7325,47 @@ class Parser:
         self._pos = saved
         return False
 
+    def _is_match_case_if(self):
+        """True when the tokens ahead are Mojo's `case <pattern> = <value>`
+        condition form, as opposed to an ordinary condition that merely
+        STARTS with a variable named `case` (`if case.refusal:`,
+        `if case == "":`, `if case.get(k) in (...):`). The discriminator is
+        a depth-0 ASSIGN before the depth-0 COLON that ends the header: a
+        comparison's `==` is one OP token and any `=` inside a call,
+        subscript or dict sits below depth 0, so an ordinary condition
+        reaches the COLON first. Keyed on the tokens and not on the name
+        alone, because `case` is an ordinary identifier in Python and in
+        Mojo alike -- keying on the name refused every `if case...:` whose
+        variable was called `case` with "Expected ASSIGN got COLON"
+        (step-22 verdicts chunk b, rows 12-16)."""
+        t = self._peek()
+        if t.kind != "NAME" or t.value != "case":
+            return False
+        saved = self._pos
+        depth = 0
+        self._advance()  # consume 'case'
+        result = False
+        while True:
+            t = self._peek()
+            if t.kind == "EOF":
+                break
+            if depth == 0 and t.kind in ("NEWLINE", "DEDENT", "COLON"):
+                break
+            if depth == 0 and t.kind == "ASSIGN":
+                result = True
+                break
+            if t.kind in ("LBRACKET", "LPAREN", "LBRACE"):
+                depth += 1
+            elif t.kind in ("RBRACKET", "RPAREN", "RBRACE"):
+                depth -= 1
+            self._advance()
+        self._pos = saved
+        return result
+
     def _parse_comptime_if(self):
         self._expect("KW","if")
         # Check for `if case ... = ...:` pattern
-        t = self._peek()
-        if t.kind == "NAME" and t.value == "case":
+        if self._is_match_case_if():
             self._advance()  # consume 'case'
             # Parse pattern and binding: case .Some(f) = expr
             pattern = self._parse_expr(0)
@@ -8878,19 +8921,32 @@ class Parser:
         first = self._parse_expr(0)
         # Check for struct initializer syntax: {field = value, ...}
         if self._peek().kind == "ASSIGN":
-            # This is a struct initializer with named fields
+            # This is a struct initializer with named fields. The fields are
+            # PRESERVED (as `struct_fields`, with `pairs` empty exactly as
+            # before) rather than parsed-and-discarded: `pairs` consumers
+            # see no change, and a target-aware consumer (the compiled
+            # `alloc[T]({length = N})` lowering) can read the field values
+            # the spelling carries.
             self._advance()  # skip =
-            self._parse_expr(0)  # parse and discard field value
-            # Skip any remaining fields
+            _first_val = self._parse_expr(0)
+            struct_fields = [(
+                first.name if isinstance(first, IdentExpr) else None,
+                _first_val,
+            )]
             while self._peek().kind == "COMMA":
                 self._advance()
                 if self._peek().kind == "RBRACE": break
-                self._parse_expr(0)  # skip field name
-                if self._peek().kind == "ASSIGN": self._advance()
-                self._parse_expr(0)  # skip field value
+                _fname = self._parse_expr(0)
+                _fval = None
+                if self._peek().kind == "ASSIGN":
+                    self._advance()
+                    _fval = self._parse_expr(0)
+                struct_fields.append((
+                    _fname.name if isinstance(_fname, IdentExpr) else None,
+                    _fval,
+                ))
             self._expect("RBRACE")
-            # Return as dict for now (struct init not semantically tracked)
-            return DictExpr(pairs=[])
+            return DictExpr(pairs=[], struct_fields=struct_fields)
         if self._peek().kind == "COLON":
             self._advance(); val = self._parse_expr(0)
             if self._is_kw("for"):
@@ -9005,11 +9061,16 @@ class Parser:
         top-level trailing comma, as an earlier version of this function did,
         makes it indistinguishable from the parenthesised single name and puts
         the two parsers at odds with each other for the same source line."""
-        # Skip convention keywords (var, ref, mut, etc.)
+        # Skip convention keywords (var, ref, mut, etc.). RPAREN/RBRACKET are
+        # exclusions for the same reason as in `_parse_unpack_target`: this
+        # parser is entered just inside a `(...)`/`[...]` group, where a
+        # convention-word name in last place is followed by the closer.
         if (self._peek().kind == "KW" and self._peek().value in self._CONV_KWS
                 and not (self._peek(1).kind == "KW" and self._peek(1).value == "in")
                 and self._peek(1).kind != "COLON"
-                and self._peek(1).kind != "COMMA"):
+                and self._peek(1).kind != "COMMA"
+                and self._peek(1).kind != "RPAREN"
+                and self._peek(1).kind != "RBRACKET"):
             self._advance()
         t = self._peek()
         saw_comma = False
@@ -9107,11 +9168,15 @@ class Parser:
             if self._peek().kind in ("RPAREN", "RBRACKET"):
                 break
             sub_t = self._peek()
-            # Skip convention keywords
+            # Skip convention keywords (not when the keyword IS the name:
+            # followed by `in`, `:`, `,`, or the group's closer -- see
+            # `_parse_unpack_target` for the runaway that last case caused)
             if (sub_t.kind == "KW" and sub_t.value in self._CONV_KWS
                     and self._peek(1).kind != "KW" and self._peek(1).value != "in"
                     and self._peek(1).kind != "COLON"
-                    and self._peek(1).kind != "COMMA"):
+                    and self._peek(1).kind != "COMMA"
+                    and self._peek(1).kind != "RPAREN"
+                    and self._peek(1).kind != "RBRACKET"):
                 self._advance()
                 sub_t = self._peek()
             if sub_t.kind == "LPAREN":
@@ -10093,11 +10158,18 @@ class Parser:
         convention). (Chained-assignment tuple targets use a separate
         Expr-based TupleExpr representation, not this string form — see
         _parse_stmt's ASSIGN handling.)"""
-        # Skip convention keywords (var, ref, mut, etc.) in tuple unpacking targets
+        # Skip convention keywords (var, ref, mut, etc.) in tuple unpacking targets.
+        # The RPAREN exclusion is load-bearing: inside a parenthesised target the
+        # LAST element is followed by `)`, so without it a convention-word NAME
+        # there (`for (t1, imm) in ...`, `for backend, (rc2, out) in ...`) was
+        # swallowed as a prefix, the `)` was then consumed as a name by the
+        # else-branch below, and the parse ran to EOF reporting
+        # "Expected RPAREN got EOF" hundreds of lines from the cause.
         if (self._peek().kind == "KW" and self._peek().value in self._CONV_KWS
                 and not (self._peek(1).kind == "KW" and self._peek(1).value == "in")
                 and self._peek(1).kind != "COLON"
-                and self._peek(1).kind != "COMMA"):
+                and self._peek(1).kind != "COMMA"
+                and self._peek(1).kind != "RPAREN"):
             self._advance()
         if self._peek().kind == "LPAREN":
             self._advance()
@@ -11406,8 +11478,7 @@ class Parser:
         by its FIRST binding in the self-hosted compiler, so the `(cond, body)` tuple
         built from it recorded a `MatchCaseIf` element repr and a stage2 `.ast` printed
         every elif's BinaryOp with a MatchCaseIf's field names."""
-        t = self._peek()
-        if t.kind == "NAME" and t.value == "case":
+        if self._is_match_case_if():
             self._advance()  # consume 'case'
             pattern = self._parse_expr(0)
             self._expect("ASSIGN")
@@ -11605,7 +11676,8 @@ class Parser:
         if (self._peek().kind == "KW" and self._peek().value in self._CONV_KWS
                 and not (self._peek(1).kind == "KW" and self._peek(1).value == "in")
                 and self._peek(1).kind != "COLON"
-                and self._peek(1).kind != "COMMA"):
+                and self._peek(1).kind != "COMMA"
+                and self._peek(1).kind != "RPAREN"):
             self._advance()
 
         # Handle tuple unpacking: for (a, b) in ..., for a, b in ..., or

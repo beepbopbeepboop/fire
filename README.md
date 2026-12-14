@@ -157,7 +157,7 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 
 ## What remains
 
-The queue is `bugs/` — **51 open docs** (34 top-level + 17 in `bugs/hard/`),
+The queue is `bugs/` — **50 open docs** (34 top-level + 16 in `bugs/hard/`),
 indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 

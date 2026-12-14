@@ -37,3 +37,80 @@ wording is wrong; until that is settled these rows should not be read as
 "dismissed". What is true is that the arm64 path does not implement Python-only
 constructs (annotations at those columns), which is a coverage statement, not a
 false positive.
+
+## 2026-12-13: partial fix landed (branch `work/a20n09-step-22-verdicts-a`, commit `68cdcb008`)
+
+Re-measured every row on the current tree with
+`fire.py build --formal --no-prove --backend=arm64 <file>`. Per-row state:
+
+| # | file | current verdict |
+|---|------|-----------------|
+| 1 | bootstrap_test_classes.mojo | BUILDS. `create_point` now returns `Int` (file changed upstream 2026-11-30); the T verdict is stale. |
+| 2 | formal/build.py | Parse error gone. Now `not-answerable/unresolved-import` (8 named imports). Note the sweep's `find_source_files` skips `formal/*.py` today, so this row is not in sweep scope any more. |
+| 3 | formal/hostmods/subprocess.mojo | BUILDS with admitted contracts (exit 0). Resolved upstream (`CompletedProcess` constructor signature, 2026-12-10). |
+| 4 | formal/x86_64_decode.py | STILL REFUSES — see below. |
+| 5 | runtime/stdlib_wrapper.mojo | Unchanged, by design (false positive, above). |
+| 6 | t1.mojo | Unchanged, by design: `sys.exit` absence is the settled ABI export rule (`formal/hostmods/sys.mojo:54`), and `test_formal_toplevel.py` asserts this refusal is CORRECT. Not a fix target short of overturning that rule. |
+| 7 | test_arm64_encoders.py | PARSE FIXED by this lane. Now refuses at a host import (`importlib.util`) — `not-answerable`, past the parser. |
+| 8 | test_char_star_local_regress.py | Still refuses: formal `print()` cannot type a subscript result (`formal/model/builtins.py`). Genuine formal-backend feature work; remains. |
+| 9 | test_dict_literal_container_key_pin.py | Still refuses: tuple index has no representation on the formal path (`formal/model/layout.py:2742`). Remains. |
+| 10 | test_exception_object_attributes_regression.py | File DELETED by its own fix commit (2026-12-09, `182310a61`). Row moot. |
+| 11 | test_formal_globals.py | PARSE FIXED by this lane. Now refuses at an unresolved import (`exec_budget`) — `not-answerable`, past the parser. |
+
+### What landed: the parser fix behind rows 7 and 11 (commit `68cdcb008`)
+
+Both files died with `Expected RPAREN got EOF` at the last line, but the
+token stream is balanced — the parser desynced mid-file. Root cause: the
+convention-prefix guards in `_parse_unpack_target`,
+`_parse_generator_target` (two sites) and `_parse_for` skipped a leading
+`_CONV_KWS` word (`imm`, `out`, `var`, …) as a prefix unless followed by
+`in`, `:` or `,`. In last place in a parenthesised target the next token is
+`)`, so `for (t1, t2, rn, imm) in ...` (row 7, line 154) and
+`for backend, (rc2, out) in got.items():` (row 11, line 2099) swallowed the
+name as a prefix, consumed the `)` as a name, and ran to EOF. Fix: add
+`RPAREN` to the exclusions at all four sites, plus `RBRACKET` in the
+generator-target guards (that parser also handles `[...]` patterns). Pin:
+`test_gimple.py` case `conv_kw_word_last_in_paren_for_target`.
+
+### Row 4: exact locus for the next round
+
+`formal/x86_64_decode.py` still refuses with "`_modrm_fields` returns a
+frame address on one path and falls off the end of its body on another",
+even though every path returns the tuple. The refusing predicate is
+`formal/model/frames.py::returns_on_every_path` (line 124): its walk
+returns `False` at the first `IfStmt` whose branches do not all return,
+ignoring any later `return` — which contradicts its own docstring ("the
+last statement of the list must be a return"). A source-side
+single-exit restructure of `_modrm_fields` was tried (3000-case CPython
+equivalence held, `test_x86_64_decode.py` passed) and changed the verdict
+not at all, so it was reverted; the fix is analyzer-side. Next round: make
+the IfStmt arm fall through to subsequent statements when not every branch
+returns, then prove it with the formal suites plus a sweep regression
+check (functions currently refused as frame-returns will be admitted, so
+caller block reservation changes — that is the point, and the blast radius
+to measure). Proving tests: `test_x86_64_decode.py`, formal build of the
+file, `test_formal_frame_len.py`, and the formal buckets.
+
+### Verification (this lane)
+
+- Both row 7/11 files now parse (30/31 top-level statements, 0 recovered
+  errors); formal builds move past parse to `not-answerable` (above).
+- Snippets (`for (t1, imm)`, `for backend, (rc2, out)`, single-paren
+  `for (imm)` over tuple and bare items, comprehension forms) run under
+  `fire.py run` byte-identical to CPython, including 1-tuple semantics.
+- `python3 tools/suite.py stdlib`: RESOURCE-capped at the default 4 GB
+  ceiling on first run; rerun with `MEMLIMIT_GB=8` → `stdlib-syntax`
+  PASS (peak 2.3 GB), `stdlib-dylib` DISABLED by design (its bug doc is
+  the switch). No unexpected-failure increase.
+- `test_gimple.py` run directly (the suite `gimple` job is disabled by an
+  xhard doc): 491 passed / 8 failed, the new pin among the passes.
+  Baseline at unmodified HEAD in a temp worktree: 490 / 8 with an
+  IDENTICAL failure set — zero regressions from the parser change.
+
+### What remains
+
+Rows 4, 8, 9 are genuine formal-backend gaps (row 4's analyzer locus
+above; rows 8/9 are the `print()` typing and tuple-index refusals). Rows
+5 and 6 are settled by design. Rows 1, 2, 3, 10 are resolved or moot
+upstream. Rows 7 and 11 are parse-fixed; their remaining refusals are
+target facts (host/unresolved imports), not Mojo-source defects.

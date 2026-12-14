@@ -207,7 +207,7 @@ if isinstance(_el, gimple_ctypes.UnaryOp) \
    guess further.
 4. If identical unpatched: the fix is test-only; delete this doc in the
    fix commit and run `python3 tools/dangling_doc_refs.py --ratchet`
-   (note `bugs/hard/GIR_selfhost_worklist-part2-part4.md:1` cites this
+   (note `bugs/xhard/GIR_selfhost_worklist-part2-part4.md:1` cites this
    stem in its SPLIT line).
 5. If `emit_calls.py` is touched, verification owed (CLAUDE.md):
    `python3 tools/suite.py stdlib` exit 0 in the worktree, the parent

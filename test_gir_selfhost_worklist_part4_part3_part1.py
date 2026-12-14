@@ -6,8 +6,10 @@ was defined separately in `mojo/backend_gimple/emit_exprs.py` (the NoneLiteral
 arm OR the bare `None` name, which is what `_list_literal_slot_kind` keys its
 'n' byte on) and in `mojo/middle/resolve_shared.py` (the bare-name arm only).
 This test pins the consolidation: the predicate lives once, in
-`mojo/middle/exprtypes.py`, every consumer reaches the SAME callable, and its
-truth table is the union of the two original arms.
+`mojo/middle/exprtypes.py`, every consumer agrees with it on every case
+(the consumers are deliberate delegating defs since a700544b9 -- a
+renamed-import alias is a stub returning 0 in the compiled compiler),
+and its truth table is the union of the two original arms.
 
 It needs no self-host build and no SELFHOST_OUT; it only imports the modules
 and calls the predicate on hand-built AST nodes.
@@ -38,10 +40,16 @@ def check(label: str, got, want) -> None:
 def main() -> int:
     pred = exprtypes.is_none_literal_expr
 
-    # One home: the predicate is a single callable, and every consumer
-    # reaches that same object rather than a re-definition.
-    check("resolve_shared is the shared predicate", resolve_pred is pred, True)
-    check("emit_exprs is the shared predicate", emit_pred is pred, True)
+    # One home: every consumer ANSWERS as the shared predicate on every
+    # case. (Not object identity: a700544b9 made the three consumers real
+    # defs delegating to it, because a renamed-import alias lowers to the
+    # weak "unavailable in compiled mode" stub returning 0 in the
+    # self-hosted compiler -- so the wrappers are load-bearing, and
+    # agreement, not identity, is the property that must hold.)
+    check("resolve_shared agrees with the shared predicate",
+          all(resolve_pred(x) == pred(x) for x in _cases()), True)
+    check("emit_exprs agrees with the shared predicate",
+          all(emit_pred(x) == pred(x) for x in _cases()), True)
     check("emit_infra's node predicate agrees on every case",
           all(is_none_literal_node(x) == pred(x) for x in _cases()), True)
 
@@ -55,7 +63,7 @@ def main() -> int:
         for f in FAILURES:
             print("FAIL:", f)
         return 1
-    print("PASS: is_none_literal_expr is one predicate, truth table holds")
+    print("PASS: is_none_literal_expr is one definition, consumers agree, truth table holds")
     return 0
 
 

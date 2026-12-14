@@ -408,3 +408,82 @@ passes 11/11 after; `test_gir_selfhost_worklist_part9_part3.py`,
 `_part1.py` and `_part2.py` pass (see the LAND commit). Unchanged: the
 binary probe above remains the only proof of the self-host verdict -- this
 doc stays until the integrator runs it.
+
+## Status (2026-12-13, worker a20n29-gir-selfhost-worklist-part9-pa): planning round -- binary build not admitted; exact integrator steps below
+
+No code change. The source fixes are landed and verified present on current
+HEAD (`1abba89da`); the only remaining step is the self-hosted build + probe,
+which this round could not get admitted (measured). Per this lane's ~1-hour
+scope that makes this a planning round, not a fifth re-verification.
+
+### Verified on this tree (HEAD `1abba89da`, read-only / light checks only)
+
+- Ancestry: the LAND merge `46ed96f91`, the `chain` subcommand `13d39d381`,
+  and part 1's step-5 fix `42900519d` are all ancestors of HEAD.
+- Loci present: the five membership loops are at `module_gen.py` lines
+  24513, 24963, 25065, 25087, 26824; no `_free_params.get(callee)` code
+  remains (only a comment at line 14195). `funcs_shared._callsite_container_ctype`
+  (line 388) reads both levels by membership (lines 410-418).
+- Since `40f5fc509` (the base the sibling lanes built from today),
+  `module_gen.py`, `funcs_shared.py` and `resolve_shared.py` are UNCHANGED;
+  `fire_compiler.py`, `emit_calls.py`, `emit_stmts.py` and `cpp_core.py`
+  changed (257 insertions, 30 deletions across the four).
+- Light checks run here: `test_gir_selfhost_worklist_part9_first_negative`
+  with `SELFHOST_OUT` unset fails in 0.002 s naming the variable (its
+  designed behaviour; no compile ran). `python3 tools/dangling_doc_refs.py
+  --ratchet` at base: no file gained a citation (7 stale baseline entries,
+  all in parked `bugs/xhard/`, are pre-existing ledger notes).
+
+### Why the probe was not run here (measured, not assumed)
+
+- No reusable binary for this tree. Binaries left by sibling lanes today
+  (built ~13:41 and ~13:44 from trees at `40f5fc509` / `f1b4e10aa`) predate
+  the `fire_compiler.py` / `emit_calls.py` / `emit_stmts.py` changes above,
+  so a probe against one would not prove this tree (same refusal as the
+  `a20n20` part7-part1-part1 round today).
+- Own build admission is blocked machine-wide. At measurement time the
+  memslot ledger held only 28 GB (4 jobs) of the 96 GB budget, yet the
+  queue head -- a sibling lane's 30 GB self-host build -- had waited
+  78.6 minutes unadmitted: the binding constraint is the 120 GB
+  system-used admission cap (`tools/memslot.py` `SYSTEM_CAP_GB`), not the
+  budget. This lane's reference tests queued as ticket 2581 (5 ahead) and
+  likewise had not been admitted when this Status was written, so the
+  reference half is re-pinned by step 1 below rather than claimed here.
+  The Dec-12 LAND round's reference reading stands in the Status above,
+  but `fire_compiler.py` has moved since, so it must be re-measured.
+
+### Integrator steps (exact; unchanged acceptance, now with the queue caveat)
+
+1. Reference pins on the build tree, each under memslot:
+   `python3 tools/memslot.py --gb 8 --label <lane> -- python3 -m unittest
+   test_gir_selfhost_worklist_part9_part3
+   test_gir_selfhost_worklist_part9_part3_regression
+   test_gir_selfhost_worklist_part9_part1` -- all must pass, and
+   `GMH_PARAM_CHAIN=first_negative:items` on params/21 must still print the
+   Dec-12 line (`container_obs=['MojoList *'] noncontainer_obs=[]`,
+   `MojoList *` types and inferred).
+2. Build once (8 GB under-reserves a build; sibling peaks are 13-16 GB and
+   `selfhost_probe.py`'s own docstring specifies a 30 GB memcap):
+   `python3 tools/memslot.py --gb 30 --minutes 60 --label <lane> --
+   python3 tools/memcap.py --limit-gb 30 --time-limit-min 60 --label
+   <lane> -- python3 tools/selfhost_probe.py build <dir>`.
+   Expect a long queue wait while system-used is over the cap; that wait
+   is the blocker measured above, not a hang.
+3. `python3 tools/selfhost_probe.py chain <dir> first_negative:items
+   --file tools/pydiff_corpus/params/21_early_returns.py` -- all four
+   steps identical. On a differing field, the decision tree in the first
+   Status applies at that step (functions named there).
+4. `python3 tools/selfhost_probe.py probe <dir>
+   tools/pydiff_corpus/params/21_early_returns.py` must report
+   `identical`, and `SELFHOST_OUT=<dir> python3 -m unittest
+   test_gir_selfhost_worklist_part9_first_negative` must pass. If all
+   four chain fields match but the probe says DIFFERENT, the defect is
+   past the chain (step 5 already landed): diff the `.ci` with `-v` and
+   file the new step here.
+5. On green, in the same commit: `git rm` this doc; delete this doc's row
+   in `bugs/hard/README.md` (line 42 at writing) and strike
+   `GIR_selfhost_worklist-part9-part3` from the SPLIT line in the parent
+   doc; run `python3 tools/dangling_doc_refs.py --ratchet` until clean.
+   Do not regenerate `bugs/OPEN_WORK.md` (the landing stack does).
+   The parent doc and `test_gir_selfhost_worklist_part9.py` stay until
+   part 2 (`funcs/32`, `digits`; parked in `bugs/xhard/`) also lands.

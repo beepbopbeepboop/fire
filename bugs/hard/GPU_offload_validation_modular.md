@@ -40,8 +40,9 @@ these, so they fail or produce wrong code.
 
 Parts 1-4 were the 2026-11-13 dispositions and are kept below, because their
 measurements are what the remaining work is sized from. Parts 5-8 have been
-fixed and their docs deleted. The remaining open work is parts 3-4 (blocked on
-MAX host runtime and sanitizer/GPU backend respectively).
+fixed and their docs deleted. The remaining work at that date was parts 3-4; see
+the Status (2026-12-13) section below for the reconciled state (parts 3c/4
+halves landed; exact-file remainders tracked in the NVIDIA sibling doc).
 
 | part | doc | covers | pinned by |
 |---|---|---|---|
@@ -70,6 +71,78 @@ What is NOT a part, and why:
 - the NVPTX half of `op_with_unsupported_type_error.mojo` is target-specific
   too; the host half (interpreter and compiled codegen) is fixed and pinned
   by `test_regress_gpu_offload_validation_modular_part8.py`.
+
+## Status (2026-12-13, branch `work/a20n40-gpu-offload-validation-modular`): triage reconciled; exact-file remainders scoped as a programme
+
+Planning-grade reconciliation (this doc stays open; the two doc-pinning
+tests named under "Done when" below stay with it). What landed in this
+round is coverage plus this reconciliation, not new compiler behaviour:
+
+- **Coverage:** two in-process pins added to
+  `test_regress_gpu_offload_validation_modular_part1.py` (no build, no
+  reservation): the typed-alloc parser half (`{length = N}` preserved on
+  `DictExpr.struct_fields`, `pairs` empty; a plain dict still lands in
+  `pairs`) and the bundle-order compiled pre-pass
+  (`device_select.validate_nvidia_compile_info` refuses
+  `alpha_kern, yy, zebra_kern` in mangled-name order, the AMD-only kernel
+  unrefused). Both measured green in-process on this tree (2026-12-13).
+- **Reconciliation:** the triage rows for `compile_offload_bundle_order`,
+  `sanitize_address`, `sanitize_address_inlined` and
+  `end_to_end_thunk_with_direct_compile` above were stale 🎯 rows. The
+  diagnostic half (nvidia part 2), the typed-alloc/ASan compiled CPU side
+  (2026-12-13 landing, nvidia part 6 tests) and the direct+thunk dedup
+  half (nvidia part 5) have since landed; the rows now say so. The
+  sibling doc `GPU_offload_validation_nvidia.md` carries the same
+  reconciliations in its own triage table — this doc does not duplicate
+  its programme, it points at it.
+
+Remains (unchanged in kind, now exactly located; each item is tracked in
+`GPU_offload_validation_nvidia.md`'s "Remains" list):
+
+1. `sanitize_address_inlined.mojo` exact file at `-O3`: argv-driven
+   offset (`argv()[0].byte_length()`) plus the inlined `step_b` frame.
+   Loci: compiled `sys.argv` lowering to `mojo_get_argv`
+   (`mojo/backend_gimple/emit_exprs.py` sys.argv case,
+   `mojo/middle/resolve_shared.py` sys.argv case,
+   `runtime/fire_runtime.c` `mojo_get_argv`); typed-alloc half already
+   landed (`fire_compiler.py` `DictExpr.struct_fields`,
+   `mojo/backend_gimple/emit_calls.py` `_alloc_typed_leak_parts`).
+   Proving test: an exact-file-shaped probe (argv-driven index,
+   `step_b` helper) built `--sanitize address -O3`, asserting
+   `heap-buffer-overflow` and the `step_b` frame, in
+   `test_gpu_offload_validation_nvidia_part7.py`'s style. Modular's file
+   itself is not in this tree.
+2. `end_to_end_thunk_with_direct_compile.mojo` exact file: the MAX
+   surface beyond the nvidia part-5 probe — `with DeviceContext()`,
+   `enqueue_fill`, `Pointer[...]` kernel parameter, `@__name__` linkage
+   name, `.visible .entry shared_kernel_<hash>` spelling. Loci:
+   `runtime/host_shims/std_gpu_host.mojo` (host shim surface),
+   `mojo/backend_gimple/module_gen.py` device loop /
+   `finish_translation_unit`, `mojo/backend_gimple/device_select.py`.
+   Proving test: extend `test_gpu_offload_validation_nvidia_part5.py`'s
+   probe to those spellings and assert one `.entry` with the mangled
+   linkage name in the generated PTX text.
+3. `compile_offload_bundle_order.mojo` NVPTX half: A100-target NVPTX
+   emission and offload bundling in mangled-symbol order. Loci:
+   `mojo/backend_gimple/device_select.py` (target validation, landed),
+   `mojo/middle/compile_info_target.py` (target model, landed), and the
+   NVPTX emitter selected by `module_gen`'s device loop for the
+   `nvidia` target. Proving test: `--gpu-target nvidia` / `--emit asm`
+   text-order assertion in nvidia part 3/4 style. No device toolchain
+   in this tree can prove more than the emitted text.
+4. Real CUDA-device execution (PTX end-to-end half): no toolkit or
+   device in this environment; the host `DeviceContext` remains the
+   CPU-simulated shim. Skips by design where pinned.
+
+Decision needed from the owner: none for items 1-2 (they are ordinary
+exact-file probes against landed machinery, sized as follow-up parts on
+the NVIDIA doc). Item 3's bundling order and item 4 are real
+device-toolchain work; when the NVIDIA doc's remainders close,
+`GPU_offload_validation_nvidia.md` and this doc should be deleted
+together with the doc-pinning tests (`test_gpu_offload_validation_part3.py`
+already pins only a superseded BLOCKED disposition — part 3c landed the
+behaviour it described — so that file and its two suite registrations
+should go with the doc, in that commit).
 
 ## Dispositions (2026-11-13, kept)
 
@@ -129,13 +202,13 @@ with interpreter fallback. Each was wrapped:
 |---|---|---|---|---|---|
 | `compile_offload_unbound_param_error.mojo` | `not %mojo`: instantiating `param_fn[x, y]` as `param_fn[2]` must diagnose "failed to infer parameter 'y' …" (FileCheck). | ✅ **Fixed (parts 5-6):** under-supplied specialization now emits `failed to infer parameter 'y'` diagnostic on both interpreter and compiled paths. Pinned by `test_regress_gpu_offload_validation_modular_part5.py` and `part6.py`. | `feasible-without-gpu-backend` (parameter-arity validation is elaboration-side; no device involved). | Elaboration/comptime + diagnostics. Validate parameter arity at bracket application (2 declared, 1 given) and emit the MissingParameter diagnostic. | `part2` — closed by the parts 5-6 fixes (under-supplied is a diagnostic, not `None`). |
 | `compile_offload_missing_symbol_error.mojo` | `not %mojo`: slicing a kernel instantiated with a runtime function pointer (`get_fn[False]()`) must report "cannot slice out exported symbol … scale…n=3", not assert. | ✅ **Fixed (part 7):** `std.compile.compile_info` refuses unsliceable runtime-pointer kernel with `cannot slice out exported symbol`. Pinned by `test_regress_gpu_offload_validation_modular_part7.py`. | `feasible-without-gpu-backend` (export/symbol validation is front-end elaboration). | Elaboration/offload diagnostics. Implement `compile_info` and the exported-symbol check for a non-symbol callee value. | `part2` — closed by the part 7 fix (`compile_info` refuses an unsliceable kernel). |
-| `compile_offload_bundle_order.mojo` | `not %mojo`: `compile_info[kern, emission_kind="llvm", target=A100.target]` must compile each kernel for NVIDIA, so the `comptime assert not is_nvidia_gpu()` inside each kernel fails and `constraint failed: <kern> is not supported on NVIDIA GPU` appears in mangled-name order (`alpha_kern, bb, middle_kern, yy, zebra_kern`). | 🎯 **Modular-target-specific:** the `max.gpu.host` import now resolves (part 3a); nothing provides `max.gpu.host.info.A100`, the NVIDIA target model, or offload bundling. No test in this tree can prove it fixed. | `modular-target-specific` (A100 target metadata + device compilation/bundling). | GPU backend + target model. Provide the A100 target descriptor (`max.gpu.host.info.A100.target`), make `is_nvidia_gpu()`/`CompilationTarget` reflect the requested device target, and bundle offload ops sorted by mangled kernel symbol. | 🎯 out-of-scope (see `GPU_offload_validation_nvidia.md`) |
+| `compile_offload_bundle_order.mojo` | `not %mojo`: `compile_info[kern, emission_kind="llvm", target=A100.target]` must compile each kernel for NVIDIA, so the `comptime assert not is_nvidia_gpu()` inside each kernel fails and `constraint failed: <kern> is not supported on NVIDIA GPU` appears in mangled-name order (`alpha_kern, bb, middle_kern, yy, zebra_kern`). | ✅ **Diagnostic half fixed (nvidia part 2, 2026-12-09):** the A100-target refusals in mangled-name order (`alpha_kern, yy, zebra_kern` on the probe) on both paths, pinned by `test_gpu_offload_validation_nvidia_part2.py`, plus the compiled pre-pass in-process pin added to modular part 1 on 2026-12-13 (`test_bundle_order_prepass_refuses_in_mangled_order_in_process`). 🎯 **NVPTX half:** A100-target NVPTX emission and offload bundling sorted by mangled kernel symbol still have no device toolchain in this tree. | `feasible-without-gpu-backend` for the diagnostic half (landed); `modular-target-specific` for NVPTX emission/bundling. | GPU backend + target model. Diagnostic half landed (`mojo/backend_gimple/device_select.validate_nvidia_compile_info`, `mojo/middle/compile_info_target.py`, interpreter A100 descriptor in `myinterpreter.py`); remaining NVPTX emission/bundling is tracked in `GPU_offload_validation_nvidia.md`. | 🎯 out-of-scope (NVPTX half; see `GPU_offload_validation_nvidia.md`) |
 | `enqueue_function_device_passable_closure_arg_error.mojo` | At build time (`%mojo-build --target-accelerator=nvidia:sm_90a`) enqueueing a closure whose capture has an incompatible device type must report `constraint failed: argument #0 … is not encodable as the declared function argument type …`. | ✅ **Fixed on both paths (part 3c, interpreter 2026-12-08, compiled 2026-12-09):** the enqueue refuses the capture with that diagnostic -- before the launch on the interpreter, in the compiled backend's pre-pass on the compiled path -- pinned by `test_gpu_offload_validation_part3c.py`. | `feasible-without-gpu-backend` for the validation itself: it is a host/elaboration argument-encoding check. | Landed on both paths: compare the capture's device-encoding descriptor with the declared parameter type (one shared size model, `mojo/middle/device_encoding.py`). | `part3c` — done on both paths (doc deleted with the fix). |
 | `enqueue_function_device_passable_closure_arg_layout_error.mojo` | Build-time enqueue check for a `DevicePassable` whose device encoding is smaller than its host layout: `constraint failed: … encodes to 16 bytes but … is 32 bytes`, plus the `host_args=` hint. | ✅ **Fixed on both paths (part 3c, interpreter 2026-12-08, compiled 2026-12-09):** the enqueue compares `DeviceTypeEncoder.size_of` with `host_layout_size[T]()` and emits the diagnostic with the `host_args=` hint, pinned by `test_gpu_offload_validation_part3c.py`. | `feasible-without-gpu-backend` for the check (encoding-size comparison is elaboration-side). | Landed on both paths, sharing the part 3b size model (`mojo/middle/device_encoding.py`). | `part3c` — done on both paths (doc deleted with the fix). |
-| `sanitize_address.mojo` | `%mojo-build -O0 --sanitize address`, then the binary must be stopped by ASAN with a heap-buffer-overflow report (`WRITE of size 8`, frame at `sanitize_address.mojo`). | 🎯 **Modular-target-specific (part 4):** `fire`: exit 245 with no output and no ASAN report. Modular source itself is marked `UNSUPPORTED: asan`. | `modular-target-specific` (sanitizer toolchain integration). | Runtime/toolchain. Plumb `--sanitize address` through build/link/runtime, provide `alloc`, and produce/format the ASAN report — or record it as unsupported exactly as Modular does. | 🎯 out-of-scope (see `GPU_offload_validation_nvidia.md`) |
-| `sanitize_address_inlined.mojo` | Same ASAN case at O3, requiring the inlined `step_b` frame in the report (`atos -i`). | 🎯 **Modular-target-specific (part 4):** `fire`: exit 245, prints `argv: unavailable in compiled mode`, no ASAN report. Modular marks it `UNSUPPORTED: asan, system-linux`. | `modular-target-specific` (ASAN + debug-info/inlining/symbolizer specifics). | Runtime/toolchain + debug info. Depends on `sanitize_address`; then preserve and symbolize inlined frames. | 🎯 out-of-scope (see `GPU_offload_validation_nvidia.md`) |
-| `op_with_unsupported_type_error.mojo` | `kgen -emit=llvm` (host and `nvptx64 … sm_89`) must reject `float8_e3m4` conversions/ops: "conversion from 'f8e3m4' to 'f32' is not implemented" / "operation with a type 'f8e3m4' is not implemented". | ✅ **Fixed (part 8, host paths):** `fire run` and `fire`/`fire.py build` refuse conversion and operation with the two messages, exit 1, no traceback. Pinned by `test_regress_gpu_offload_validation_modular_part8.py`. 🎯 **NVPTX half:** the float8 refusal wording is pinned on both device emitters (PTX and MSL, one mixin, `mojo/backend_gimple/device_float8.py`) by `test_gpu_offload_validation_nvidia_part4.py`; the `--gpu-target nvidia` build still lowers kernels through the MSL emitter, see `bugs/hard/GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md`. | `feasible-without-gpu-backend` for the semantic/legality guard; landed on both host paths. | Codegen/type lowering + diagnostics. Landed: `mojo/middle/float8_dtype.py` is the one family/spelling table; refusals at `emit_resolve._safe_coerce_emit` and `emit_exprs._lower_binary_tail`. Remaining: gate NVPTX parity separately. | out-of-scope as `modular-target-specific` (NVPTX half); host half fixed via part 8. |
-| `end_to_end_thunk_with_direct_compile.mojo` | Cross-compile to NVPTX (`--emit asm --target-accelerator nvidia:sm_90a`): a kernel offloaded directly and through an `enqueue_function` thunk must not duplicate `kgen.offload.kernelid`, and must surface once in PTX with its mangled linkage name. | 🎯 **Modular-target-specific (part 4):** the `max` import now resolves (part 3a); no PTX/offload metadata path exists. | `modular-target-specific` (NVPTX emission + MAX GPU APIs + offload thunk/metadata machinery). | GPU backend/codegen. Implement the NVPTX emission path and kernel-id dedup/routing for thunked vs direct offloads. | 🎯 out-of-scope (see `GPU_offload_validation_nvidia.md`) |
+| `sanitize_address.mojo` | `%mojo-build -O0 --sanitize address`, then the binary must be stopped by ASAN with a heap-buffer-overflow report (`WRITE of size 8`, frame at `sanitize_address.mojo`). | ✅ **Fixed on the compiled path (2026-12-13, landed from the NVIDIA lane):** typed `alloc[Int]({length = 1})` lowers to a heap buffer (parser preserves the fields on `DictExpr.struct_fields` in `fire_compiler.py`; compiled lowering in `mojo/backend_gimple/emit_calls.py` `_alloc_typed_leak_parts`) and `--sanitize address -O0` stops the one-past-the-end write with the ASan report (`WRITE of size 8`, frame at `sanitize_address.mojo:28`; C name `_gimple_main`, not Modular's `sanitize_address::main()` spelling). Pinned by `test_gpu_offload_validation_nvidia_part6.py` (typed-spelling tests) and modular part 1's parser pin. Modular itself marks the case `UNSUPPORTED: asan`. | `feasible-without-gpu-backend` for the compiled CPU side (landed); sanitizer toolchain integration otherwise. | Landed as above. The only exact-file difference measured is the ASan frame-name spelling. | ✅ done (compiled CPU side); part2 |
+| `sanitize_address_inlined.mojo` | Same ASAN case at O3, requiring the inlined `step_b` frame in the report (`atos -i`). | 🎯 **Typed-alloc half fixed (2026-12-13, same landing as `sanitize_address`); exact file still open:** Modular drives the offset from `argv()[0].byte_length()` and requires the inlined `step_b` frame at `-O3`. NVIDIA part 7 pins the inlined frame with the `UnsafePointer.alloc` spelling (`test_gpu_offload_validation_nvidia_part7.py`); the exact-file `argv` path at `-O3` is unmeasured. | `modular-target-specific` (ASAN + debug-info/inlining/symbolizer specifics, plus the argv-driven exact file). | Runtime/toolchain + debug info. Depends on `sanitize_address` (landed); then the argv-driven exact file at `-O3` — loci in the Status section below. | 🎯 out-of-scope (see `GPU_offload_validation_nvidia.md`) |
+| `op_with_unsupported_type_error.mojo` | `kgen -emit=llvm` (host and `nvptx64 … sm_89`) must reject `float8_e3m4` conversions/ops: "conversion from 'f8e3m4' to 'f32' is not implemented" / "operation with a type 'f8e3m4' is not implemented". | ✅ **Fixed (part 8, host paths):** `fire run` and `fire`/`fire.py build` refuse conversion and operation with the two messages, exit 1, no traceback. Pinned by `test_regress_gpu_offload_validation_modular_part8.py`. 🎯 **NVPTX half:** the float8 refusal wording is pinned on both device emitters (PTX and MSL, one mixin, `mojo/backend_gimple/device_float8.py`) by `test_gpu_offload_validation_nvidia_part4.py`; the `--gpu-target nvidia` build lowers kernels through the PTX emitter (`module_gen`'s device loop selects `emit_nvidia.emit_kernel` for the `nvidia` target, landed 2026-12-09), and the float8 refusal is pinned on that build path by the same test. | `feasible-without-gpu-backend` for the semantic/legality guard; landed on both host paths. | Codegen/type lowering + diagnostics. Landed: `mojo/middle/float8_dtype.py` is the one family/spelling table; refusals at `emit_resolve._safe_coerce_emit` and `emit_exprs._lower_binary_tail`. Remaining: gate NVPTX parity separately. | out-of-scope as `modular-target-specific` (NVPTX half); host half fixed via part 8. |
+| `end_to_end_thunk_with_direct_compile.mojo` | Cross-compile to NVPTX (`--emit asm --target-accelerator nvidia:sm_90a`): a kernel offloaded directly and through an `enqueue_function` thunk must not duplicate `kgen.offload.kernelid`, and must surface once in PTX with its mangled linkage name. | ✅ **Dedup half fixed (nvidia part 5, 2026-12-09):** a kernel offloaded directly and through an `enqueue_function` thunk carries exactly one `.entry` in the NVIDIA sidecar — one definition of the introspection entry points per translation unit (`module_gen.finish_translation_unit`) — pinned by `test_gpu_offload_validation_nvidia_part5.py`; the thunk-only control also carries one. 🎯 **Exact-file half:** Modular's `with DeviceContext()`, `enqueue_fill`, `Pointer[...]` kernel parameter, `@__name__` linkage name and `.visible .entry shared_kernel_<hash>` FileCheck spelling are beyond the part-5 probe; real CUDA execution has no toolkit/device in this environment. | `feasible-without-gpu-backend` for the dedup half (landed); `modular-target-specific` for the exact-file MAX surface and device execution. | GPU backend/codegen. Dedup landed; remaining exact-file MAX surface is tracked in `GPU_offload_validation_nvidia.md` (loci in the Status section below). | 🎯 out-of-scope (exact-file half; see `GPU_offload_validation_nvidia.md`) |
 | `simd_bad_size_lowering.mojo` | `not %mojo`: reject `SIMD[.float32, N]` for N = 0, -1, 3 with `error: SIMD vector length must be a power of two between 1 and 2^15, found '!kgen.simd<N, f32>'`. | ✅ **Fixed (part 4):** compiled path rejects 0/-1/3 with `!kgen.simd<N, f32>` diagnostic; interpreter path rejects via `_mojo_simd_width_is_valid`. Both modes pinned by `test_regress_gpu_offload_validation_modular_part4.py`. | `feasible-without-gpu-backend`; width guards landed on both paths. | Codegen/type lowering. Landed: reject illegal concrete width before lowering and word diagnostic with lowered `!kgen.simd<N, dtype>` type. | ✅ done (part 4) |
 
 ### Done when (part 1)

@@ -187,6 +187,11 @@ def candidates():
     is applied here rather than in each walk so the prefixed, bare and
     stale-verdict walks cannot drift into different answers about which
     files are citers — one implementation, as with `SELF_PATH` above.
+
+    BOTH paths also drop every path under `PARKED_CITER_PREFIX`
+    (`bugs/xhard/`): parked cold-resume records are frozen snapshots, not
+    live citers — see the constant's comment for the measurement and for
+    why the exclusion cannot hide a live gain.
     """
     import subprocess
     try:
@@ -202,6 +207,8 @@ def candidates():
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
                     and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
+                    and not n.replace(os.sep, '/').startswith(
+                        PARKED_CITER_PREFIX)
                     and not any(checked_run.is_derived_dir(part)
                                 for part in n.replace(os.sep, '/').split('/'))]
         print(f'warning: `git ls-files` exited {ls.returncode}; walking the '
@@ -219,7 +226,8 @@ def candidates():
             if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 rel = rel.replace(os.sep, '/')
-                if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS:
+                if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS \
+                        and not rel.startswith(PARKED_CITER_PREFIX):
                     out.append(rel)
     return out
 
@@ -489,6 +497,37 @@ SELF_PATH = os.path.relpath(BASELINE_PATH, os.path.dirname(HERE)).replace(
 # halves (the exempt file is not counted, an identical line at any other
 # path is), so removing an entry here fails there rather than silently.
 FIXTURE_EXEMPTS = frozenset({'tools/test_swarm_rescue.py'})
+
+# Parked cold-resume records are not citers. `bugs/xhard/` holds snapshots
+# frozen at park time (owner directive 2026-12-13), not live bug docs: the
+# swarm feeder enumerates only `bugs/`, `bugs/mid/` and `bugs/hard/`, and
+# `tools/control.py`'s `doc_exists_for` prunes this same directory so a
+# claim whose only doc is parked does not hold sync/restart back. (The
+# rescue survey in `tools/swarm.py` deliberately still counts xhard via
+# `bug_docs()` so parked families are never re-rescued — that counting is
+# a different question from "which live files cite a deleted doc", and
+# this walk is the second question.)
+#
+# Measured, not assumed: the park commit e403c4f80 turned `--ratchet`
+# red by itself — 14 parked files over a 0 baseline (25 prefixed and 2
+# bare citations of docs deleted or moved since the snapshots were
+# written) — while its parent tree was green at 540 prefixed / 90 bare
+# and its own message claims the ratchet passed, which a `git ls-files`
+# walk cannot have seen for files not yet added. Retargeting frozen
+# snapshots citation by citation is whack-a-mole at every park: the
+# records cite the paths as of their branches by construction.
+#
+# The exclusion is path-based, so it cannot hide a live gain: a parked
+# doc resumes by moving back to a class directory (control.py's rule),
+# and at that moment it re-enters `candidates()` and its citations count
+# again, with a worker on it. Resolution is NOT excluded:
+# `existing_docs()` still lists `bugs/xhard/*.md`, so a live citation
+# OF a parked doc resolves (the `disabled=` pointers and dozens of live
+# files cite them), and `all_markdown_basenames()` still resolves a bare
+# citation of one. The planted-corpus test `ParkedXhardIsNotACiter` in
+# `test_dangling_doc_refs.py` pins both halves, so removing the prefix
+# fails there rather than silently re-reddening the ratchet.
+PARKED_CITER_PREFIX = 'bugs/xhard/'
 
 
 def load_baseline(key: str = 'BASELINE'):

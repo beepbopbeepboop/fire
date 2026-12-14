@@ -11,6 +11,7 @@ Needs the self-hosted binary: `SELFHOST_OUT=<dir>` must hold `mojo_selfhost`, bu
 `python3 tools/selfhost_probe.py build <dir>`. It FAILS when SELFHOST_OUT is unset or the
 binary is missing; it does not skip. Run under tools/memslot.py --gb 8.
 """
+import ast
 import os
 import re
 import shutil
@@ -85,6 +86,76 @@ def row_slot_guard() -> str:
     return ''
 
 
+def cpp_core_guard() -> str:
+    """Always-on structural guard for the parallel cpp-path consumer.
+
+    `cpp_core._cpp_string_literal_expr` (generator/coroutine bodies) unpacks the
+    same `(kind, text, spec, conv)` tuples from `gen._parse_fstring_parts` and
+    passes `conv`/`spec` to `_cpp_stringify_operand` / `_cpp_apply_fstring_spec`,
+    where `conv in ('r', 'a')` decides the `!a` arm. It had neither half of the
+    landed emit_exprs fix: `gen` was unannotated (part 1) and the loop did not
+    re-tag `spec`/`conv` with `_as_str` before reading them (part 2), and its
+    plain-literal loop concatenated `_pv2` unretagged. On the self-hosted path
+    the slots can be boxed words, so `!a`/`!r` would drop there exactly as on
+    the ordinary path. Returns '' on success, else a failure message.
+    """
+    src = os.path.join(HERE, 'mojo', 'backend_gimple', 'cpp_core.py')
+    with open(src, encoding='utf-8') as fh:
+        tree = ast.parse(fh.read(), filename=src)
+    fn = next((n for n in tree.body
+               if isinstance(n, ast.FunctionDef) and n.name == '_cpp_string_literal_expr'), None)
+    if fn is None:
+        return '_cpp_string_literal_expr not found in cpp_core.py'
+    gen_ann = ''
+    if fn.args.args and fn.args.args[0].annotation is not None:
+        gen_ann = ast.dump(fn.args.args[0].annotation)
+    if 'GimpleGen' not in gen_ann:
+        return '_cpp_string_literal_expr gen parameter is not annotated GimpleGen'
+
+    def targets(node):
+        if isinstance(node.target, ast.Tuple):
+            return [e.id for e in node.target.elts if isinstance(e, ast.Name)]
+        return []
+
+    def is_retag(st, name):
+        return (isinstance(st, ast.Assign) and len(st.targets) == 1
+                and isinstance(st.targets[0], ast.Name) and st.targets[0].id == name
+                and isinstance(st.value, ast.Call)
+                and isinstance(st.value.func, ast.Name) and st.value.func.id == '_as_str'
+                and len(st.value.args) == 1
+                and isinstance(st.value.args[0], ast.Name)
+                and st.value.args[0].id == name)
+
+    loop = next((n for n in ast.walk(fn)
+                 if isinstance(n, ast.For)
+                 and targets(n) == ['kind', 'part_text', 'spec', 'conv']), None)
+    if loop is None:
+        return 'cpp f-string loop `for kind, part_text, spec, conv in parts` not found'
+    for name in ('spec', 'conv'):
+        pos = next((i for i, st in enumerate(loop.body) if is_retag(st, name)), None)
+        if pos is None:
+            return 'cpp f-string loop does not re-tag %s with _as_str' % name
+        for st in loop.body[:pos]:
+            if any(isinstance(n, ast.Name) and n.id == name
+                   and isinstance(n.ctx, ast.Load) for n in ast.walk(st)):
+                return 'cpp f-string loop reads %s before re-tagging it' % name
+    plain = next((n for n in ast.walk(fn)
+                  if isinstance(n, ast.For)
+                  and targets(n) == ['_pk2', '_pv2', '_ps2', '_pc2']), None)
+    if plain is None:
+        return 'cpp plain-literal loop not found'
+    ok = any(isinstance(st, ast.AugAssign)
+             and isinstance(st.value, ast.Call)
+             and isinstance(st.value.func, ast.Name) and st.value.func.id == '_as_str'
+             and len(st.value.args) == 1
+             and isinstance(st.value.args[0], ast.Name)
+             and st.value.args[0].id == '_pv2'
+             for st in plain.body)
+    if not ok:
+        return 'cpp plain-literal loop does not re-tag _pv2 with _as_str'
+    return ''
+
+
 def main() -> int:
     ref_err = reference_guard()
     if ref_err:
@@ -93,6 +164,10 @@ def main() -> int:
     row_err = row_slot_guard()
     if row_err:
         print('FAIL: list[tuple] row slots: ' + row_err)
+        return 1
+    cpp_err = cpp_core_guard()
+    if cpp_err:
+        print('FAIL: cpp-core f-string slots: ' + cpp_err)
         return 1
     out_dir = os.environ.get('SELFHOST_OUT', '')
     if not out_dir:

@@ -10,13 +10,11 @@ deleted in the same commit, as for any bug.
 | `GPU_offload_validation_nvidia.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
-| `LAND-codegen-bignum-coercion-site-gaps.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | see doc | workers |
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
-| `GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |
 | `GIR_selfhost_worklist-part8.md` | see doc | workers |
 | `gate-native-dumpfull.md` | see doc | workers |
@@ -42,3 +40,4 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part7-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist.md` | see doc | workers |
 | `GIR_selfhost_worklist-part9-part3.md` | see doc | workers |
+| `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | see doc | workers |

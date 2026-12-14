@@ -1598,7 +1598,7 @@ def _cpp_stringify_operand(gen, operand, value, conv, ctype, what: str) -> Ex:
     return _cpp_call_ex('mojo_str_word', [_cpp_cast_ex('void *', _paren_ex(val))])
 
 
-def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
+def _cpp_string_literal_expr(gen: gimple_codegen.GimpleGen, val: str, is_interp: str) -> Ex:
     """`_cpp_expr`'s counterpart of the ordinary GIMPLE path's
     `_lower_StringLiteral` (gimple_gen_exprs.py) — decodes an f-string
     and interpolates its `{expr}` fields, with `is_interp` the AST's own
@@ -1647,12 +1647,24 @@ def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
     if not parts or _all_lit:
         plain = ''
         for _pk2, _pv2, _ps2, _pc2 in parts:
-            plain += _pv2
+            # `_as_str(_pv2)`: same re-tag as `_lower_StringLiteral`'s
+            # plain-literal loop -- the 4-tuple unpack can leave the value
+            # slot boxed to int64_t on the self-hosted path.
+            plain += _as_str(_pv2)
         _pesc = gimple_ctypes._c_escape(plain)
         _cpp_note_str_literal(gen, _pesc)
         return ex_text(f'"{_pesc}"')
     acc = None
     for kind, part_text, spec, conv in parts:
+        # `_as_str` on the conversion and spec slots, the same re-tag
+        # `_lower_StringLiteral` applies (GIR self-host worklist part 6,
+        # part 2): the 4-tuple unpack can leave these slots boxed to
+        # int64_t on the self-hosted path, so `conv in ('r', 'a')` in
+        # `_cpp_stringify_operand` never matched and a `!a` / `!r`
+        # conversion on a literal f-string in a generator/coroutine body
+        # was silently dropped to plain `str`.
+        spec = _as_str(spec)
+        conv = _as_str(conv)
         if kind == 'lit':
             if not part_text:
                 continue

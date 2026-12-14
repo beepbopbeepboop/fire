@@ -8,7 +8,11 @@ each element into its own argument pair. Two call shapes exercise it:
 
 The reference dump (`fire.py --dump-full`, no binary needed) already emits a call to `add3`
 with three arguments for each shape, and the reference run matches CPython. This check pins
-that, so a regression in the reference lowering is caught in the fast tier.
+both halves — the three-argument dump call and `fire.py run` stdout equal to CPython's on the
+same text (321 / 654) — so a regression in the reference lowering is caught in the fast tier.
+The run half mirrors `reference_check` in `test_gir_selfhost_worklist_part2_part2.py` (the
+parent part's test): the Mojo files do not call `main()` themselves, so the CPython copy gets
+a trailing `main()` call.
 
 What it does NOT show: whether the SELF-HOSTED binary emits the same calls. That needs a
 binary built by `tools/selfhost_probe.py build`, and it is the integrator's job. The
@@ -52,6 +56,24 @@ def dump_text(work: str, name: str, src: str) -> str:
         return f.read()
 
 
+def run_check(work: str, name: str, src: str) -> list:
+    """`fire.py run` on the shape must print what CPython prints on the same text."""
+    mojo = os.path.join(work, name + '.mojo')
+    py = os.path.join(work, name + '_cpython.py')
+    with open(py, 'w') as f:
+        f.write(src + '\nmain()\n')
+    mine = subprocess.run([PY, os.path.join(HERE, 'fire.py'), 'run', mojo],
+                          cwd=work, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    ref = subprocess.run([PY, py], cwd=work, capture_output=True, text=True,
+                         timeout=COMPILE_TIMEOUT_S)
+    if mine.returncode != 0:
+        return ['%s: fire.py run exited %d\n%s' % (name, mine.returncode, mine.stderr[-1500:])]
+    if mine.stdout != ref.stdout or ref.returncode != 0:
+        return ['%s: fire.py run stdout %r != CPython %r (cpython exit %d)'
+                % (name, mine.stdout, ref.stdout, ref.returncode)]
+    return []
+
+
 def main() -> int:
     scratch = os.path.join(HERE, '.tmp')
     os.makedirs(scratch, exist_ok=True)
@@ -62,10 +84,12 @@ def main() -> int:
             calls = [c for c in CALL_RE.findall(text) if c.count(',') == 2]
             if not calls:
                 failures.append('%s: no add3 call with 3 arguments in the reference dump' % name)
+            failures += run_check(work, name, src)
     if failures:
         print('FAIL:\n' + '\n'.join(failures))
         return 1
-    print('PASS: reference dump calls add3 with 3 arguments for %d shapes' % len(SHAPES))
+    print('PASS: reference dump calls add3 with 3 arguments and fire.py run matches '
+          'CPython for %d shapes' % len(SHAPES))
     return 0
 
 

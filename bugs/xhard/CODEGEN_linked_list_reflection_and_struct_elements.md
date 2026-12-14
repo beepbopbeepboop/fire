@@ -276,7 +276,7 @@ passes post-fix. Adjacent pins pass via the suite runner
 `build_stdlib_dylib.py --no-cache` rc 0, skip count 0 (the
 `stdlib-dylib` suite job is disabled under `bugs/gate-stdlib-dylib.md`;
 `stdlib-syntax` passed via the suite). `test_gimple.py` (its suite job
-is disabled under `bugs/gate-gimple.md`): 486 passed, 10 failed both
+is disabled under `bugs/xhard/gate-gimple.md`): 486 passed, 10 failed both
 ways, failure sets identical before/after (stash-verified).
 
 **Remaining:** a direct `l.__reversed__()` call is still broken (the

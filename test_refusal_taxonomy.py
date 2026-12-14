@@ -453,6 +453,32 @@ def _export_rule_message():
 _EXPORT_RULE_REFUSAL = _export_rule_message()
 
 
+def _no_home_message():
+    """The unplaced-name refusal, BUILT from its producer for the same
+    reason `_export_rule_message` is: `formal/model/module.py::
+    unresolved_name_refusal` words it, and a hand-copy would keep matching
+    a sentence nothing emits after a reword. The `why` clause is the one
+    `formal/build.py::_why_unplaced` gives a name the reading function
+    declares no local or parameter by — step-22 row 27's shape
+    (`std/algorithm/backend/tile.mojo`'s `tile_size_list`), which is the
+    first file the sweep's LOUD finding fired on for this shape having a
+    cause row and no family row (2026-12-13)."""
+    msg = FM.unresolved_name_refusal(
+        "tile_size_list", "tile",
+        "this module declares no module-level name by that spelling, and "
+        "the reading function declares no local or parameter by it either")
+    if "has no home" not in msg:
+        raise AssertionError(
+            "formal/model/module.py no longer words the unplaced-name "
+            "refusal (`unresolved_name_refusal`), so the family's marker "
+            "and its sample have nothing to match; the row goes with the "
+            "refusal rather than outliving it.")
+    return msg
+
+
+_NO_HOME_REFUSAL = _no_home_message()
+
+
 # The planner's spelling of the SAME cause as `OWN_METHOD_FAMILY` above, and it
 # is spelled here independently of `tools/formal_sweep_causes.py::CAUSES` for
 # the reason `STRING_COMPOSITION_CAUSE` is: the two tables are keyed on
@@ -777,6 +803,13 @@ SAMPLES = [
     # correct Mojo — and a marker keyed on it would have taken 148 files
     # silently back to `other refusal` the day that branch landed.
     (EXPORT_RULE_FAMILY, _EXPORT_RULE_REFUSAL),
+    # The unplaced-name refusal (step-22 row 27, `tile.mojo`): a CAUSE row
+    # in `formal_sweep_causes.py` keyed on "has no home" since 2026-09-30,
+    # and no FAMILY row here until 2026-12-13, so the sweep filed it as
+    # "other refusal" and raised its LOUD finding on the shape. BUILT from
+    # `unresolved_name_refusal` above, so a reword of the producer empties
+    # the sample and this row fails instead of quietly going dead.
+    ("a name has no home on this path", _NO_HOME_REFUSAL),
 ]
 
 # ── the SECOND table: `tools/formal_sweep_causes.py` ────────────────────────

@@ -10,7 +10,7 @@ Reproduce on master (`python3 tools/suite.py gimple`), then fix the cause.
 - **Last known working:** `128bc1eb82` integrate fix-proof-fix-gate-type-string-ratchet
 - **First known not working:** `8bc7bb14af` integrate bug-codegen-per-file-from-import-calls-m
 - **Seen red in the full gate at:** `6c7a854115` (log `verify-6c7a8541.log`)
-- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/gate-gimple.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
+- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/xhard/gate-gimple.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
 
 ## PARKED 2026-12-13 (owner directive: stop, checkpoint, resume later from this writeup)
 
@@ -18,8 +18,8 @@ Reproduce on master (`python3 tools/suite.py gimple`), then fix the cause.
 branch `work/a20-gate-gimple` (created at master `cf4aa5a36`), claim name
 `a20-gate-gimple` (registered by the parent for 24h; original task said do not
 release/renew it — the park directive did not say to release it either).
-This doc was moved `bugs/gate-gimple.md` → `bugs/xhard/gate-gimple.md` by the
-park commit only; the `disabled='bugs/gate-gimple.md'` marker in
+This doc was moved `bugs/xhard/gate-gimple.md` → `bugs/xhard/gate-gimple.md` by the
+park commit only; the `disabled='bugs/xhard/gate-gimple.md'` marker in
 `tools/suite.py` (~line 1848) is therefore now dangling by design of the park
 (the landing stack regenerates the registry/index; do not treat the dangling
 marker as a new finding). Machine was under ~20-worker load throughout: full
@@ -153,10 +153,10 @@ chase that as a mismatch again.
    monomorphize) and watch its two verdicts (skip count, unexpected-failure
    count must not increase). Do not run `make gate` (owner's call).
 4. **Finish the original doc contract:** remove
-   `disabled='bugs/gate-gimple.md'` from the `gimple` registration in
+   `disabled='bugs/xhard/gate-gimple.md'` from the `gimple` registration in
    `tools/suite.py`, delete this doc, fix every citation (known one:
    `bugs/COMPILE_FAIL_Tools_gdb_libpython.md` lines 30–33 cites
-   `bugs/gate-gimple.md`; `test_suite.py`/`tools/test_gate_doc.py` mentions
+   `bugs/xhard/gate-gimple.md`; `test_suite.py`/`tools/test_gate_doc.py` mentions
    are synthetic fixtures, not citations), run
    `python3 tools/dangling_doc_refs.py --ratchet` until clean — all in the
    fix commit. (Park directive forbade touching these this round.)

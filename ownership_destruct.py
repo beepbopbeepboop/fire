@@ -227,6 +227,60 @@ def _is_fresh_string_expr(node) -> bool:
     return _is_string_percent_expr(node)
 
 
+def _provably_str_expr(node, str_params) -> bool:
+    """True iff `node`'s value is certainly a string, proved syntactically:
+    a parameter annotated `str`/`char *`, a plain string literal, a slice or
+    `+` of provably-string operands (both sides), or an f-string. A local
+    merely ASSIGNED a string is not tracked -- declining it only leaks."""
+    if isinstance(node, N.IdentExpr):
+        return _as_str(node.name) in str_params
+    if isinstance(node, N.StringLiteral):
+        return not getattr(node, 'is_bytes', False)
+    if isinstance(node, N.SliceExpr):
+        return _provably_str_expr(node.obj, str_params)
+    if isinstance(node, N.BinaryOp) and node.op == '+':
+        return (_provably_str_expr(node.left, str_params)
+                and _provably_str_expr(node.right, str_params))
+    return is_fstring_literal(node)
+
+
+def _is_fresh_bytes_expr(node, str_params, funcs) -> bool:
+    """True iff `node`'s value is a brand-new MojoBytes allocation by
+    construction, so a callee returning it hands the caller sole ownership:
+
+      - `bytes(...)` / `bytearray(...)` -- every lowering arm of
+        `_lc_bytes_ctor`/`_lc_bytearray_ctor` allocates (`mojo_bytes_empty`/
+        `_zeros` are fresh `mojo_bytes_alloc` calls; copy/from_str/from_list/
+        memoryview_tobytes likewise; bytearray then marks that allocation).
+        Declined when the module defines its own `bytes`/`bytearray`
+        (`funcs` knows it), where the call may be the user's function.
+      - `<provably-str>.encode(...)` -- the char* lowering is
+        `mojo_bytes_from_str`, always an allocation. The receiver bound is
+        load-bearing: on a bytes receiver the lowering returns the receiver
+        itself (measured: `b.encode()` -> `return b;`), and on a user struct
+        it is the struct's own method, which may return stored storage --
+        both would make a caller's free a use-after-free.
+      - a `b"..."` literal -- its one lowering builds `mojo_bytes_new_lit`
+        at the literal site, a fresh allocation per evaluation (unlike a
+        plain string literal, which is pooled and never credited here).
+    """
+    if isinstance(node, N.StringLiteral):
+        return bool(getattr(node, 'is_bytes', False))
+    if not isinstance(node, N.CallExpr):
+        return False
+    if isinstance(node.func, N.IdentExpr):
+        _nm = _as_str(node.func.name)
+        if _nm in ('bytes', 'bytearray'):
+            if funcs and _nm in funcs:
+                return False
+            return True
+        return False
+    if (isinstance(node.func, N.MemberExpr)
+            and _as_str(node.func.member) == 'encode'):
+        return _provably_str_expr(node.func.obj, str_params)
+    return False
+
+
 def _is_maybe_fresh_expr(node) -> bool:
     """A right-hand side that MAY build a brand-new container the assigned name
     would solely own: a call (a runtime function such as `.split()`/`.keys()`,
@@ -288,6 +342,10 @@ class _FuncFacts:
         # ONLY by container displays, not merely by "maybe fresh" calls.
         self.allow_return = False
         self.all_display: dict[str, bool] = {}       # name -> bool: every assignment a display
+        # Str-annotated parameter names of the function under analysis
+        # (analyze_returns_fresh only; empty for every other scan, which
+        # leaves `_is_fresh_bytes_expr` declining encode() receivers).
+        self.str_params = set()
         # Struct instances. `structs` maps a struct name to {method name:
         # FunctionDef} for the module's structs whose constructor the caller has
         # vetted (see infra_infer._build_analysis_structs); `struct_bound` maps
@@ -818,7 +876,8 @@ def _scan_stmt(stmt, facts: _FuncFacts, funcs, methods):
                 # constructor, x now holds the same pointer.
                 facts.disqualify(value.name)
             facts.note_assign(name, is_ctor,
-                               _is_constructor_expr(value) or _is_fresh_string_expr(value))
+                               _is_constructor_expr(value) or _is_fresh_string_expr(value)
+                               or _is_fresh_bytes_expr(value, facts.str_params, funcs))
             _scan_expr(value, facts, funcs, methods)
         else:
             # Non-identifier target (subscript/member): its RHS is now
@@ -1488,8 +1547,11 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
         `return` is bare. A path that falls off the end or returns None hands
         the caller a NULL pointer, and freeing that crashes;
       - each returned value is a container DISPLAY (`return []`,
-        `return [a, b]`), or a bare local that (i) is assigned exactly once,
-        from a display, (ii) is definitely assigned on every path to every
+        `return [a, b]`) or a fresh-bytes expression (`_is_fresh_bytes_expr`:
+        a `bytes()`/`bytearray()` call, a provably-string receiver's
+        `encode()`, a `b"..."` literal), or a bare local that (i) is assigned
+        exactly once, from a display, (ii) is definitely assigned on every
+        path to every
         exit (else the return reads an uninitialised pointer) and (iii) never
         escapes any way OTHER than this return — the module docstring's
         rules, with `return name` recorded instead of disqualifying. A
@@ -1510,6 +1572,12 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
     _prescan_struct_binds(fn.body, facts)
     for pname, _ in fn.params:
         facts.disqualify(pname.lstrip('*'))
+    # Parameters annotated as strings: the only `.encode()` receivers
+    # `_is_fresh_bytes_expr` may credit (see its docstring for why a bytes
+    # or struct receiver must not be).
+    for _pn, _pa in fn.params:
+        if _pa in ('str', 'char *'):
+            facts.str_params.add(_pn.lstrip('*'))
     for stmt in fn.body:
         _scan_stmt(stmt, facts, funcs, methods)
     names = set()
@@ -1517,7 +1585,8 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
         v = r.value
         if v is None:
             return False
-        if _is_constructor_expr(v) or _is_fresh_string_expr(v):
+        if (_is_constructor_expr(v) or _is_fresh_string_expr(v)
+                or _is_fresh_bytes_expr(v, facts.str_params, funcs)):
             continue
         nm = _moved_name(v)
         if nm == '':
