@@ -22401,7 +22401,13 @@ def gen_module_impl(self, stmts: list):
     _own_struct_names = {_as_str(_as_structdef_node(_s).name)
                          for _s in _own_struct_stmts
                          if isinstance(_s, StructDef)}
-    _merge_struct_inheritance(all_struct_defs, _own_struct_names)
+    _base_pool: list = []
+    if self.do_imports or self.link_imports:
+        for _bpm in self._module_stmts:
+            for _bps in self._module_stmts[_bpm]:
+                if isinstance(_bps, StructDef):
+                    _base_pool.append(_bps)
+    _merge_struct_inheritance(all_struct_defs, _own_struct_names, _base_pool)
     # Cross-module half of the global-callable proof (contextlib inner
     # part11): `_prepare_analysis_funcs` ran pre-merge over THIS module's
     # stmts only, so a decorator factory inherited from an imported base

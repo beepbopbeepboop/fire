@@ -810,7 +810,8 @@ STRING_POOL_BASE = 10000
 # ---------------------------------------------------------------------------
 
 def _merge_struct_inheritance(all_struct_defs: list,
-                              local_struct_names: set = None) -> None:
+                              local_struct_names: set = None,
+                              base_pool: list = None) -> None:
     """`struct Child(Base1, Base2):` — Python-style class inheritance.
     Mutates each StructDef with `.bases` in place so `.fields`/`.methods`
     become the fully-merged view (base fields/methods first, in declaration
@@ -833,6 +834,21 @@ def _merge_struct_inheritance(all_struct_defs: list,
         if isinstance(_s0, StructDef):
             _sd0 = _as_structdef_node(_s0)
             by_name[_as_str(_sd0.name)] = _sd0
+    # `base_pool`: StructDefs of modules compiled EARLIER in this closure that
+    # `all_struct_defs` no longer carries. A module is compiled once per
+    # closure, and a module imported by two siblings (a mixin base used by
+    # `ma.EA` and `mb.EB`) contributes its StructDefs only to the importer
+    # that compiled it first; the second sibling's merge then found no `Mix`
+    # in `by_name` and silently dropped every inherited member
+    # (`mb_EB__f8_init` undeclared, gcc "implicit declaration"). A pool entry
+    # only ANSWERS a base lookup the module's own view cannot, and never
+    # shadows a name `all_struct_defs` defines.
+    for _sp0 in (base_pool or []):
+        if isinstance(_sp0, StructDef):
+            _spd0 = _as_structdef_node(_sp0)
+            _spn0 = _as_str(_spd0.name)
+            if _spn0 not in by_name:
+                by_name[_spn0] = _spd0
     resolved = set()
 
     # NOT named `s`: the compiled path types a parameter/local per bare NAME
