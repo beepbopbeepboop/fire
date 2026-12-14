@@ -1236,3 +1236,60 @@ Counts: mojoc113 266, mojoc120 268, mojoc121 278 (funcs/39 flaky), mojoc122 279 
 Evidence: gir-artifacts/prog/res113/120/121/122.txt, patches/reg.md, reg/fix.diff, reg/fix_runtime.diff.
 Next step: whole-fire `--dump-full` by the compiled compiler remains blocked (memory/time and three open module errors; see
 bugs/hard/GIR_selfhost_worklist.md Status 2026-12-13); master's own self-host build is broken at fire_compiler.py:11169.
+
+## Status 2026-12-13 (a20n93 resume slice: round-1/2 verification on current master; no code change)
+
+Resume of the PARKED section + ADDENDUM above, on branch `work/a20n93-gir-selfhost-compiled-output-d`
+(move commit `ed2df77e5`, xhard -> hard; base master `a6a0b8395`). Ancestry first: `daf668522`
+(round 1), `36610b9c4` (round-2 checkpoint) and `4c2fc656c` (park record) are all ancestors of
+current master HEAD (landed via merge `d5242cf75`), so the round-1/2 code is already on master and
+this slice is the owed verification: PARKED items 3-4 discharged at reference level, items 1-2
+(build + probes on current master) still owed. No code changed.
+
+Pins re-run on current master (which includes the cmp-result `_Bool` era, `9690b16bf`): the four
+round-1/2 pins 44 passed under pytest (`test_scalar_conv_frees_fresh_operand` 14,
+`test_returns_fresh_bytes_credit` 17, `test_bytes_subscript_concat_frees` 13;
+`test_async_gen_runtime_include` is script-style and also passes as a script: 3 PASS / ALL PASSED),
+plus 76 adjacent free-pin pytest cases (sum/sorted/minmax/slice/repeat-string/repeat-list/in/join/
+repr/subscript-of-slice/subscript-fresh-receiver/bytes-cstr-intermediate), all green.
+
+`test_gimple.py` via its own runner (`python3 test_gimple.py`, the suite `gimple` driver; plain
+pytest on the file collects only 50 with 9 fixture errors and is not the driver):
+- baseline `b02161c90` (detached temp worktree): 486 passed / 10 failed, identical names to the
+  round-1 record.
+- round-2 checkpoint `36610b9c4` (detached temp worktree): 486/10, same 10 names;
+  `handwritten_selfhost_signature_tables_match_the_source` PASS -- the jit 7-slot sig row PARKED
+  item 3 waited on is confirmed.
+- current master `a6a0b8395`: 498 passed / 1 failed. Sole failure
+  `flagged_re_compile_is_not_lowered_as_the_bare_pattern` (built binary prints nothing, want
+  `a\na\n`): PASS at both `b02161c90` and `36610b9c4`, so it was introduced by post-`36610b9c4`
+  master commits (438 commits separate the checkpoint from base `a6a0b8395`; the cmp-result `_Bool`
+  fix `9690b16bf` is in that window but is a candidate only, not proven cause), NOT by round 1/2.
+  The other 9 baseline failures are gone on current master. This one needs an owner/bisect; it is
+  not this doc's round-1/2 scope.
+
+Stdlib: `compile_stdlib.py` direct on current master: exit 0, PASSED 610, `FAILED: 0 (0 expected,
+0 unexpected)` -- U unchanged vs round 1. `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`: exit 0
+(1 passed stdlib-syntax, 1 disabled stdlib-dylib behind `bugs/gate-stdlib-dylib.md`; suite wall
+1.8 s on CAS warmed by the direct run just before -- the direct run is the cold evidence).
+`stdlib-dylib` skip count still owed when its doc closes.
+
+Build/probes (PARKED items 1-2) NOT re-run this slice: the memslot ledger at slice time showed
+12 queued tickets / 270 GB ahead (tickets 2506-3002, including four other gb30 self-host builds);
+a gb30 build would not admit within the slice, so no ticket was taken and NO probe verdict is
+claimed. Build #3 LINKED on `36610b9c4` (ADDENDUM) stands. Integrator steps, in order: (1) when
+the queue admits gb30, build with an absolute out_dir (`tools/memslot.py --gb 30 --minutes 240
+--label a20n93-gir-selfhost -- python3 tools/selfhost_probe.py build <build_dir>`; fresh tree =
+cold CAS, sibling binaries are not proof) and probe the five pin-shape programs
+(`p_hash_int_slice`, `p_len_encode`, `p_mk_encode_len`, `p_bytes_ops`, `p_float_base`, recreated
+from the pin-test sources) expecting `identical` -- any DIFFERENT localizes a compiled-compiler
+divergence in `emit_calls.py`/`emit_exprs.py`/`ownership_destruct.py`; (2) bisect/own the
+`flagged_re_compile` failure above; (3) `stdlib-dylib` skip count when `bugs/gate-stdlib-dylib.md`
+closes.
+
+Doc disposition: stays in `bugs/hard/`. Whole-document scope (`native-dumpfull`/bootstrap
+byte-identity) remains the owner's gate; what this slice discharges is reference-level verification
+of round 1/2 on current master plus the item-3/4 failure-set and stdlib verdicts. Still open beyond
+round 2 unchanged (see PARKED): subscript-of-slice remaining receivers, raise path (b),
+cross-module methods, `analyze_returns_fresh` transitivity, member/local-derived `encode()`
+receivers.
