@@ -5676,6 +5676,7 @@ UNREGISTERED = {
     'test_import_try_except_arm_alternation.py': _STANDALONE_TEST_REASON,
     'test_in_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
     'test_inline_module_qualifier_empty_key.py': _STANDALONE_TEST_REASON,
+    'test_instance_module_object_links_sidecar.py': _STANDALONE_TEST_REASON,
     'test_interp_double_star_spread_binding.py': _STANDALONE_TEST_REASON,
     'test_join_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
     'test_minmax_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
