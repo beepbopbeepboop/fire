@@ -620,6 +620,59 @@ def main():
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
+def test_ss_call_bound_await_eligibility_generation():
+    # (a20n117) The SS eligibility pre-pass refused every call-bound
+    # callee (`f = make(); await f(...)`) in its first loop, before
+    # `_dyn_value_call_ok` could admit it -- the capture-free variadic
+    # nested closure build-refused under stack-switch while the dyn arm
+    # existed all along. Generation pin (dirt-cheap, no link): the SS
+    # generation carries the dyn-value drive arm and the MojoVarargFn
+    # wrap, with no unavailable stub; a star-spread call-bound await
+    # stays refused loudly (the dyn arm packs positionally only).
+    src = '''
+import asyncio
+def make():
+    async def inner(*args, **kwds):
+        return len(args) + len(kwds)
+    return inner
+async def main_async():
+    f = make()
+    r = await f(1, 2, k=3)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    try:
+        with coro.pinned('stackswitch'):
+            _ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(
+                src, do_imports=False, filename='ss_call_bound.mojo')
+        gen = (_ci or '') + '\n' + (cpp or '')
+        check('SS call-bound variadic await generates dyn-value arm',
+              '__mojo_async_run_dyn_value' in gen
+              and 'mojo_vararg_fn_new' in gen
+              and 'unavailable' not in gen,
+              f'gen_len={len(gen)}')
+    except Exception as e:
+        check('SS call-bound variadic await generates dyn-value arm',
+              False, f'exception: {str(e)[:300]}')
+    src_star = '''
+import asyncio
+def make():
+    async def inner(*args):
+        return len(args)
+    return inner
+async def main_async():
+    f = make()
+    a = (1, 2)
+    r = await f(*a)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    _expect_refused('SS call-bound star-spread await refused loudly',
+                    src_star, 'stackswitch', 'Unsupported shape')
+
+
 def test_capturing_nested_read_from_cpp_body_stays_loud():
     # (a20n99 round) A capturing nested def bound/read as a value from
     # inside an ASYNC (coroutine) body: `f = inner; await f(1)` and
@@ -720,6 +773,7 @@ def run_all():
     test_param_callee_mixed_mode()
     test_capturing_nested_closure_composition()
     test_variadic_nested_closure_cpp_value()
+    test_ss_call_bound_await_eligibility_generation()
     test_capturing_nested_read_from_cpp_body_stays_loud()
     test_cross_scheduler_parking_stays_loud()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
