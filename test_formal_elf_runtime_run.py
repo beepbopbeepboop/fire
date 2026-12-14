@@ -25,12 +25,14 @@ consumes such an image and EXECUTES it, and pins these things per case:
 4. The image's exit code equals the value the case's Python twin PRINTS.
 
 `PT_INTERP` (the loader path read back with `elf.elf_interp_name`) and the
-startup stub's exit (an `exit` extern call below `func_offset`) are the two
-load-bearing companions of the `DT_NEEDED`/`DT_RUNPATH` pair: without a
-`PT_INTERP` the kernel treats the image as static and ld.so never runs, and
-ld.so JUMPS to the entry (no return address), so the stub must leave via
-`exit(main's value)` rather than `ret`. Both are pinned host-independently in
-`test_elf_image_carries_runpath_for_linked_library`.
+startup stub's exit tail are the two load-bearing companions of the
+`DT_NEEDED`/`DT_RUNPATH` pair: without a `PT_INTERP` the kernel treats the
+image as static and ld.so never runs, and ld.so JUMPS to the entry (no return
+address), so the stub must leave by feeding `main`'s return register to the
+Linux `exit_group` syscall rather than `ret`. Both are pinned
+host-independently in `test_elf_image_carries_runpath_for_linked_library`;
+the full tail chain (park, flush, status register, syscall number) is pinned
+for the `_make_codegen` seam in `test_formal_elf_exit_status.py`.
 
 The expected value is PRINTED by the case's Python twin and read by the test,
 never hardcoded. The twin has the same shape as the Mojo program with Python's
@@ -63,8 +65,15 @@ import traceback
 
 import formal.build as B
 from formal import elf
+from formal import x86_64_decode as DEC
 from target_arch import normalize_arch
 from test_formal_elf_runtime_bind import PROGRAM as LITERAL_PROGRAM
+
+# Linux `__NR_exit_group` on x86-64 and RAX's register number: the two facts
+# the startup stub's exit tail is decoded against below (the same pair
+# `test_formal_elf_exit_status.py` pins for the `_make_codegen` seam).
+X86_EXIT_GROUP = 231
+RAX = 0
 
 RUNTIME_LIB = 'libmojostdlib'
 # The loader's exit status when it cannot map a DT_NEEDED library.
@@ -161,6 +170,41 @@ def write_case(work, name, program):
     return src, os.path.join(work, f'elfrun_{name}.x86_64.elf')
 
 
+def _stub_exit_tail(code, info):
+    """`(ok, detail)`: this image's ELF startup stub leaves via `exit_group`.
+
+    Decodes the stub in the `compile_formal` result's code linearly to
+    `main`, and checks the tail after the stub's call to `main`: it ends in
+    a syscall, the word before it loads RAX with `exit_group` (231), and no
+    `ret` survives in the tail. The value fed to the syscall is `main`'s
+    return register (parked in RBX across the fflush, per the fuller chain
+    `test_formal_elf_exit_status.py` pins for the `_make_codegen` seam);
+    the computed case is what makes that load-bearing here. (The bare seam
+    alone refuses these programs -- `mojo_strlen` needs the linked
+    library's symbols -- which is why the tail is decoded from the linked
+    result, not a recompilation.)
+    """
+    main_off = info["labels"]["main"] - info["base_addr"]
+    try:
+        insns = DEC.decode_all(code, 0, main_off)
+    except DEC.DecodeError as e:
+        return False, f'stub does not decode linearly: {e}'
+    call_idx = next(
+        (i for i, ins in enumerate(insns)
+         if ins.form == "call_rel32"
+         and ins.offset + ins.length + ins.imm == main_off),
+        None)
+    if call_idx is None:
+        return False, 'stub never calls main'
+    tail = insns[call_idx + 1:]
+    ok = (bool(tail) and tail[-1].form == "syscall"
+          and len(tail) >= 2 and tail[-2].form == "mov_rm64_imm32"
+          and tail[-2].rm == RAX and tail[-2].imm == X86_EXIT_GROUP
+          and all(ins.form != "ret" for ins in tail))
+    return ok, repr([(i.form, getattr(i, "rm", None), getattr(i, "imm", None))
+                     for i in tail[-3:]])
+
+
 def test_elf_image_carries_runpath_for_linked_library(work):
     """Host-independent: an x86_64 ELF image carries DT_RUNPATH for its libs.
 
@@ -222,13 +266,13 @@ def test_elf_image_carries_runpath_for_linked_library(work):
         # ET_EXEC with no PT_INTERP is static to the kernel, which jumps
         # straight to the startup stub with the GOT still zero. And the stub
         # ld.so jumps to (it does not CALL it, so there is no return address to
-        # return to) must leave via exit(main's value), not `ret` — a `ret`
-        # there pops argc as the return address. Both are properties of the
-        # produced artifact/code, so both are pinned here on any host:
-        # PT_INTERP read back from the file, and an `exit` extern call site in
-        # the stub (below `func_offset`, where the stub's `getrlimit` call
-        # already lives and where `x86_64_proof_gen._program_externs` does not
-        # count it as a program call).
+        # return to) must leave by feeding main's return register to the
+        # `exit_group` syscall, not `ret` — a `ret` there pops argc as the
+        # return address. Both are properties of the produced artifact/code,
+        # so both are pinned here on any host: PT_INTERP read back from the
+        # file, and the stub's exit tail decoded per case (`_stub_exit_tail`;
+        # the fuller park/flush/status chain is pinned in
+        # `test_formal_elf_exit_status.py`).
         interp = interp_name(r["path"])
         check(interp == elf.DEFAULT_INTERP,
               f'{name}: PT_INTERP names the dynamic loader, so executing the '
@@ -237,17 +281,12 @@ def test_elf_image_carries_runpath_for_linked_library(work):
               'the kernel ignores them)',
               repr(interp))
 
-        info = r.get("info") or {}
-        func_offset = info.get("func_offset")
-        stub_exits = [e for e in (info.get("extern_calls") or [])
-                      if e.get("sym") == "exit" and func_offset is not None
-                      and e.get("addr") is not None and e["addr"] < func_offset]
-        check(bool(stub_exits),
-              f"{name}: the ELF startup stub exits via exit(main's return "
-              "value) rather than ret, because ld.so jumps to the entry with "
-              "argc on the stack and no return address",
-              f'extern_calls {info.get("extern_calls")!r}, '
-              f'func_offset {func_offset!r}')
+        tail_ok, tail_detail = _stub_exit_tail(r["code"], r["info"])
+        check(tail_ok,
+              f"{name}: the ELF startup stub exits via exit_group(main's "
+              "return value) rather than ret, because ld.so jumps to the "
+              "entry with argc on the stack and no return address",
+              tail_detail)
 
 
 def test_elf_word_call_runs_and_exits_with_value(work):
