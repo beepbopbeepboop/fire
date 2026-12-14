@@ -42,6 +42,16 @@ Two halves, as the doc's acceptance asks:
   `--emit asm` (and in the embedded sidecar) joined with the shared
   `.version`/`.target` preamble emitted once -- a second `.version`
   directive mid-module is not a compilable PTX unit.
+* Declared locals (round 12, modular lane a20n357): ``var x = ...`` /
+  ``var x: T = ...`` in a device kernel. Before, a `VarDecl` hit the
+  emitters' generic "statement VarDecl has no lowering yet" refusal on
+  both backends, so the ordinary declared-local kernel shape did not
+  lower at all; a plain first assignment to the same name did. Now a
+  declared local is a first assignment (annotation-resolved type,
+  initializer widened to it on PTX), while tuple unpacking, a local
+  shadowing a parameter, a pointer-annotated local, an annotation-less
+  uninitialized local and float8 locals/uses refuse with their own
+  messages on both emitters.
 
 Quick test: this file only (the emitter half is instant; the build half is one
 `fire.py build` that stops at the device lowering, ~2 s).
@@ -90,6 +100,61 @@ UNUSED_KERNEL = '''def kern(x: Float8_e3m4, out: UnsafePointer[Float32, MutAnyOr
 
 FLOAT32_KERNEL = '''def kern(out: UnsafePointer[Float32, MutAnyOrigin]):
     out[0] = 1.0
+'''
+
+# Round 12: declared locals -- inferred, annotated, int-narrowed, widened
+# from an int literal, and annotated-but-uninitialized then assigned.
+VARDECL_KERNEL = '''def kern(a: UnsafePointer[Float32, MutAnyOrigin], b: UnsafePointer[Float32, MutAnyOrigin], out: UnsafePointer[Float32, MutAnyOrigin]):
+    var x = a[0]
+    var acc: Float32 = x + b[0]
+    var n: Int = 3
+    var f: Float32 = 1
+    var u: Int
+    u = n
+    out[0] = acc + f
+'''
+
+VARDECL_TUPLE_KERNEL = '''def kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    var x, y = 1.0, 2.0
+    out[0] = x
+'''
+
+VARDECL_SHADOW_KERNEL = '''def kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    var out2 = 1.0
+    var out = out2
+    out[0] = out
+'''
+
+VARDECL_POINTER_KERNEL = '''def kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    var p: UnsafePointer[Float32, MutAnyOrigin] = out
+    p[0] = 1.0
+'''
+
+VARDECL_UNANNOTATED_UNINIT_KERNEL = '''def kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    var n
+    out[0] = 1.0
+'''
+
+VARDECL_F8_CONVERSION_KERNEL = '''def kern(x: Float8_e3m4, out: UnsafePointer[Float32, MutAnyOrigin]):
+    var y: Float32 = x
+    out[0] = y
+'''
+
+VARDECL_F8_TYPED_KERNEL = '''def kern(out: UnsafePointer[Float32, MutAnyOrigin]):
+    var y: Float8_e3m4 = 1.0
+    out[0] = 1.0
+'''
+
+VARDECL_F8_UNANNOTATED_KERNEL = '''def kern(x: Float8_e3m4, out: UnsafePointer[Float32, MutAnyOrigin]):
+    var y = x
+    out[0] = 1.0
+'''
+
+VARDECL_GPU_KERNEL = '''@gpu
+def kern(a: UnsafePointer[Float32, MutAnyOrigin], out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
+    var x = a[0]
+    var acc: Float32 = x + 1.0
+    out[0] = acc
 '''
 
 # The exact exported shapes in Modular's
@@ -472,6 +537,94 @@ class TestJoinModulePreambleOnce(unittest.TestCase):
         # No leading block (no blank line early): plain concatenation.
         self.assertEqual(glue_common.join_module(["a b", "c d"]), "a b\n\nc d")
         self.assertEqual(glue_common.join_module([]), "")
+
+
+class TestDeviceEmitterVarDecl(unittest.TestCase):
+    """Declared locals (`VarDecl`) on both device emitters (round 12).
+
+    Before: both emitters refused every `VarDecl` with the generic
+    "statement VarDecl has no PTX/MSL lowering yet", while the same body
+    spelled with plain first assignments lowered -- so the ordinary
+    `var acc = a[tid] + b[tid]` kernel shape was refused for its spelling
+    alone. Now a declared local lowers as a first assignment: inferred
+    type from the initializer, annotated type through the parameter
+    scalar rules (Int -> .b32/int, Float32 -> .f32/float), the PTX
+    initializer widened to the annotated type, and an annotated local
+    with no initializer bound and assigned later.
+    """
+
+    def test_ptx_declared_locals_bind_and_move(self) -> None:
+        ptx = emit_nvidia.emit_kernel(_parse(VARDECL_KERNEL)[0])
+        for decl in (".reg .f32 x;", ".reg .f32 acc;", ".reg .b32 n;",
+                     ".reg .f32 f;", ".reg .b32 u;"):
+            self.assertIn(decl, ptx, msg=ptx)
+            self.assertEqual(ptx.count(decl), 1, msg=ptx)
+        self.assertIn("mov.f32 x,", ptx, msg=ptx)
+        self.assertIn("mov.f32 acc,", ptx, msg=ptx)
+        self.assertIn("mov.b32 n, 3;", ptx, msg=ptx)
+        # `var f: Float32 = 1`: the int literal is widened to the
+        # annotated type, not moved into the .f32 register as-is.
+        self.assertIn("cvt.f32.s32", ptx, msg=ptx)
+        self.assertIn("mov.f32 f,", ptx, msg=ptx)
+        # `var u: Int` binds without a move; the later assignment is the
+        # only write to it.
+        self.assertEqual(ptx.count("mov.b32 u,"), 1, msg=ptx)
+        self.assertIn("st.global.f32", ptx, msg=ptx)
+
+    def test_msl_declared_locals_bind_and_assign(self) -> None:
+        msl = emit_metal.emit_kernel(_parse(VARDECL_KERNEL)[0])
+        for decl in ("float x;", "float acc;", "int n;", "float f;", "int u;"):
+            self.assertIn(decl, msl, msg=msl)
+            self.assertEqual(msl.count(decl), 1, msg=msl)
+        self.assertIn("x = a[0];", msl, msg=msl)
+        self.assertIn("acc = (x + b[0]);", msl, msg=msl)
+        self.assertIn("n = 3;", msl, msg=msl)
+        self.assertIn("u = n;", msl, msg=msl)
+
+    def test_guarded_shapes_refuse_on_both_emitters(self) -> None:
+        cases = [
+            (VARDECL_TUPLE_KERNEL, "tuple unpacking"),
+            (VARDECL_SHADOW_KERNEL, "shadows a kernel parameter"),
+            (VARDECL_POINTER_KERNEL, "a pointer"),
+            (VARDECL_UNANNOTATED_UNINIT_KERNEL, "no initializer"),
+        ]
+        for src, needle in cases:
+            for em in (emit_nvidia, emit_metal):
+                with self.subTest(emitter=em.__name__, needle=needle):
+                    self.assertIn(needle, _refusal(em, src))
+
+    def test_float8_local_shapes_refuse_with_modular_wording(self) -> None:
+        for em in (emit_nvidia, emit_metal):
+            with self.subTest(emitter=em.__name__):
+                # Annotated Float32 local from a float8 parameter: the
+                # conversion refuses with Modular's own message.
+                msg = _refusal(em, VARDECL_F8_CONVERSION_KERNEL)
+                self.assertIn(CONVERSION_MESSAGE, msg, msg=msg)
+                # A float8-ANNOTATED local has no device storage type.
+                msg = _refusal(em, VARDECL_F8_TYPED_KERNEL)
+                self.assertIn("local 'y' is 'Float8_e3m4'", msg, msg=msg)
+                self.assertIn("has no storage type for it", msg, msg=msg)
+                # An unannotated local from a float8 parameter refuses as
+                # a conversion, exactly as a plain first assignment to a
+                # fresh local does.
+                msg = _refusal(em, VARDECL_F8_UNANNOTATED_KERNEL)
+                self.assertIn("conversion from 'f8e3m4'", msg, msg=msg)
+                for bad in INTERNAL_SPELLINGS:
+                    self.assertNotIn(bad, msg, msg=msg)
+
+
+class TestNvidiaEmitAsmVarDecl(unittest.TestCase):
+    """`--emit asm` of a `@gpu` kernel with declared locals (round 12)."""
+
+    def test_vardecl_kernel_emits_an_entry(self) -> None:
+        r = _run_emit_asm(VARDECL_GPU_KERNEL, "gpu-part4-vardecl")
+        combined = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, msg=combined)
+        self.assertRegex(r.stdout, r"\.visible \.entry shared_kernel_[0-9a-f]{8}\(")
+        self.assertIn(".reg .f32 x;", r.stdout, msg=combined)
+        self.assertIn(".reg .f32 acc;", r.stdout, msg=combined)
+        self.assertIn("mov.f32 acc,", r.stdout, msg=combined)
+        self.assertNotIn("Traceback (most recent call last)", combined, msg=combined)
 
 
 if __name__ == "__main__":

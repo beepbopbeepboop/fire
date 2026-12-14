@@ -158,6 +158,27 @@ class Float8DeviceRefusals:
             f"conversion from '{sp}' to '{dst}' has no {self._f8_backend} "
             'lowering yet')
 
+    def _f8_check_local(self, name, ann, c_type, value) -> None:
+        """Refuse a float8-ANNOTATED local declaration (``var y: Float8_e3m4``):
+        the device has no storage type for the value, annotated or not. A
+        conversion INTO another dtype from a float8 initializer refuses first
+        with its own Modular message (the store check below, on the annotated
+        C type); an identity or literal initializer then refuses naming the
+        local, in `_f8_finish`'s wording but for a local, not a parameter.
+        A non-float8 annotation (or none) is not this mixin's business."""
+        sp = _f8.float8_spelling(ann)
+        if sp is None and c_type:
+            _ct = str(c_type).strip()
+            if _ct.endswith('*'):
+                _ct = _ct[:-1].strip()
+            sp = _f8.float8_spelling_of_ctype(_ct)
+        if sp is None:
+            return
+        self._f8_check_store(c_type, value)
+        self._f8_refuse(
+            f'local {name!r} is {ann!r}, a float8 value; the '
+            f'{self._f8_backend} backend has no storage type for it')
+
     def _f8_target_ctype(self, tgt):
         """The C type a store to ``tgt`` writes: the element type of a pointer
         parameter for a subscript, the parameter's own type for a name. None
