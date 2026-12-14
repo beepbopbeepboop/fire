@@ -228,3 +228,116 @@ stage1 redump + `make stage2/mojo` relink, then stage2-dumps items;
 green, remove stage2-dumps `disabled=`, delete
 `bugs/gate-bootstrap-stage2-dumps.md` (it stays at that path until
 then; not moved by this park), sync censuses, run the ratchet.
+
+## Status 2026-12-13 round 3 (a20n80, branch work/a20n80-gate-red-recover-land-2026-11: reference measurements + pins landed; stage2 locus not yet isolated — admission)
+
+Doc moved xhard->hard in `71afaa84e`. Pins landed in `ebb18d349`
+(`test_gimple_runner.py::test_genexp_over_range_next_shapes_match_cpython`,
+3 cases vs CPython, PASS 3/3 compiled-twin here; interpreter twin
+verified on the list-param shape). No compiler code changed this round:
+the genexp locus was NOT isolated, and landing a guessed fix was
+rejected — four candidate loci were eliminated with evidence instead
+(below), which is the measurement this round contributes. A manual
+stage1 dump (memslot gb30) was queued behind 5 tickets at
+115.3/120 GB system use and never admitted within the slice; the
+ticket was withdrawn so it does not hold the queue. Stage2
+re-measurement therefore remains the integrator's first step.
+
+Reference-level measurements (this round, minimal shapes regenerated
+from the PARKED record):
+
+- Interpreter (`fire.py run`) and CPython agree on all six shapes
+  (list-param capture, scalar capture, no-capture over `range(3)`,
+  local-list genexp, hand-written generator, plain for-loop): all
+  print `2`.
+- Reference `--dump`: the three desugared shapes (list capture,
+  scalar capture, no capture) exit 0 with `__mgco___genexp_0_*` in the
+  `.ci` (stack-switch claimed); the local-list genexp is not desugared
+  (no `__genexp_`); the hand-written generator carries no
+  `__genexp_` either. So at reference level every shape works; the
+  refusal is compiled-binary-only, as parked.
+- The exact `_first_input_index` structure
+  (`next((i for i in range(1, len(argv)) if argv[i].endswith('.py')),
+  len(argv))`) prints identically under CPython and the interpreter
+  (`2`, `1`).
+
+Hypotheses eliminated (each checked in the reference-compiled C or by
+a reference-compiled probe binary, not by reading alone):
+
+1. Sparse-kwargs misalignment of the synthesized `FunctionDef(...)`
+   in `_GenexpDesugarer.desugar` — DEAD. The reference lowering of
+   that call is alloc + by-name field stores
+   (`->is_generator = ...` at the desugar site in the dumped
+   `fire_compiler.py` C), and a reference-compiled probe constructing
+   a dataclass with skipped `default_factory` fields binds every
+   kwarg to its named field, compiled output identical to CPython.
+2. NULL `default_factory` fields on the synthesized node — DEAD.
+   `_init_FunctionDef` in the generated C initializes every
+   default_factory field (empty list/dict) and scalar defaults;
+   the probe above appends to a skipped field's list/dict compiled
+   and gets distinct per-instance containers, CPython-identical.
+3. `_verify_desugared_genexps` false-negative in compiled execution
+   (the `_as_str`/f-string needle path) — DEAD as written. Its
+   compiled form unwraps the boxed string element via
+   `mojo_box_int` to the `char *`, builds both needles by
+   `mojo_str_cat`, and tests with `mojo_str_contains`; the stage2
+   error itself prints `__genexp_0` correctly, so `_vname` is right
+   and the needles are found absent because they ARE absent: neither
+   backend emitted the symbols.
+4. `genexp_body` node construction — DEAD. Its compiled form stores
+   `ForStmt.target/iterable/body/is_async`, `IfStmt.condition/
+   then_body`, `YieldExpr.value` by name, all fields passed.
+
+Remaining suspects, ranked (all in compiled execution of the
+desugar->coro hand-off; the integrator's instrumentation below
+separates them):
+
+- (a) `desugar_genexps`' insertion of the hoisted def into `stmts`
+  (`stmts.insert(ins, hfn)`, compiled list insert): `_verify`'s name
+  list proves the hoisted list was populated; insertion into the
+  module list is unproven compiled. If the insert is lost, coro
+  never sees `__genexp_0` and both backends decline by absence.
+- (b) A coro pre-pass in compiled execution dropping/rewriting the
+  synthesized def before the main lowering loop:
+  `_lower_escaping_generators`, `_specialize_mixed_generator_callers`,
+  `_lift_capture_free_nested_scopes` all run before eligibility.
+- (c) `_eligible`/`_generator_value_kind`/`_static_env` compiled:
+  `_walk(fn)` over the synthesized body (ForStmt->IfStmt->ExprStmt->
+  YieldExpr via `_ast_field_names`/`_mojo_dispatch_fields`) failing
+  to bind the loop target's kind, returning `(None, why)` — shared
+  by the stack-switch and C++ eligibility reads, matching the
+  both-decline symptom.
+- (d) `_lower_one` compiled on the synthesized body
+  (`_deep_copy_stmt`/`_rewrite_stmts`).
+
+Exact integrator steps, in order:
+
+1. Admit one manual stage1 dump + relink (recipe used here:
+   from `stage1/`, `PYTHONPATH=..` memslot gb30 + memcap 30 around
+   `python3 ../fire.py --dump-full ../fire.py`, then
+   `make stage2/mojo`). Confirm stage2 `--dump` of the no-capture
+   shape still raises the `_verify` refusal.
+2. Instrument temporarily (scratch copy or revert after): print
+   statement names+`is_generator` after `desugar_genexps` inserts;
+   again at `coro.lower` entry and after each pre-pass; and the
+   `_eligible` `(ok, why)` verdict plus the C++ unit's refusal
+   reason for `__genexp_0`. One stage1+stage2 rebuild with prints
+   separates (a)/(b)/(c)/(d) in a single run of the three pin shapes.
+3. Fix at the locus the prints name; keep the three `ebb18d349` pins
+   green reference-side, and require the same shapes under stage2
+   `--dump` to exit 0 with `__mgco___genexp_0_` in the `.ci`
+   (or `_mojogen___genexp_0_` in the companion on dump-full).
+4. Then the PARKED remainder unchanged: bisect fire.py defs 20-39
+   (`object is not subscriptable`) and myinterpreter.py past def 40
+   (`object is not an iterator`) by def-prefix dumps on the rebuilt
+   stage2, fix each locus the same way, per-fix-batch redump+relink,
+   and finally the Done-when command. On green: remove stage2-dumps
+   `disabled=`, delete `bugs/gate-bootstrap-stage2-dumps.md`, sync
+   censuses, run the ratchet.
+
+Verified this round: the 3 new pins PASS (compiled vs CPython,
+3/3, 0 timeouts); `test_regress_desugared_genexp_names_stale.py`
+PASS; interpreter twin on the list-param shape matches CPython.
+No compiler-source file was touched, so no stdlib-compile verdict
+is claimed; the suite stdlib steps are unaffected by a test-only
+change and were not run (memslot queue full — see above).
