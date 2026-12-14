@@ -140,3 +140,64 @@ Exact remaining plan (integrator, in order):
 Blockers: the self-host build's memslot queue and ~30 GB reservation under
 sibling-lane contention (item 1); no code blocker is known on the reference
 path. This doc must not be deleted on the reference-path results above alone.
+
+## Status (2026-12-14, lane `a20n259-gir-selfhost-worklist-part4-pa` — reference half re-run fresh; gb30 build attempt launched, verdict in follow-up commit)
+
+Verdict so far: **partial**. This commit lands the fresh reference half plus a
+census refresh only — no codegen change, because the census and every pinned
+reference test below are green, so no owed pin/fix on the reference path was
+found, and per the Notes a residual shape belongs on its owning part's doc.
+The Done-when remains the built-binary probe, which this doc's own terms
+forbid closing on reference results alone; the doc therefore stays open.
+Branch `work/a20n259-gir-selfhost-worklist-part4-pa`, base `219e404a4`.
+
+Census refreshed at `219e404a4` (AST walk of `mojo/backend_gimple/*.py`):
+still exactly 4 `_RuntimeKinded(` constructor sites — the
+`mark_runtime_kinded_container` helper body (`emit_infra.py:9554`, class at
+`:9533`) and the three paired open-coded triples in
+`emit_exprs._lower_tuple_literal` (`emit_exprs.py:14063/14074/14091`) — and
+still 17 `mark_runtime_kinded_container` calls elsewhere; zero unpaired
+writers, pinned by `test_gir_selfhost_worklist_part4_part4.py` (PASS below).
+Reader anchors drifted since the 2026-12-13 census: `_list_repr_fn` is now
+`emit_infra.py:9350`, `_STRUCT_KIND_BYTE` (`emit_infra.py:9496`) still has
+`'none': 'n'` and no `bool`, `_LITERAL_SLOT_KIND_LONG`
+(`emit_exprs.py:13550`) still has no `b`/`n` entries,
+`_list_literal_slot_kind` is `emit_exprs.py:13228`, and the one
+`is_none_literal_expr` predicate is `mojo/middle/exprtypes.py:1013`
+(`is_python_bool_expr` at `:1026`). Ancestry re-verified with
+`git merge-base --is-ancestor`: `8dd4fdad5`, `d6c9a9042`, `c07ef39f6` (the
+CODEGEN build round-4 partial fix) are all ancestors of `219e404a4` — the
+reference fixes this part integrates are upstream, not re-landed here.
+
+Measured fresh this round at `219e404a4`:
+
+- Pinned tests named in this doc's Acceptance: `test_gimple_list_repr_precedence.py`
+  PASS; `test_rowless_list_repr.py` PASS; `test_ptr_registry.py --group
+  kinds_table` PASS (4 passed); `test_mixed_kind_name_representation.py` PASS
+  (all 20 cases — the test the 2026-12-13 round could not complete was
+  queued in memslot, not failing).
+- Writer/reader pins: `test_gir_selfhost_worklist_part4_part1.py --pins` PASS
+  (3/3); `test_gir_selfhost_worklist_part4_part4.py` all PASS (including
+  `test_every_runtime_kinded_writer_is_paired`);
+  `test_gir_selfhost_worklist_part4_part3_part2.py` PASS (`ipnb`/`n`/`bb`/`ii`);
+  `test_gir_selfhost_worklist_part4_part3_part1.py` PASS (the corrected
+  agreement pin from the a20n42 round — the two identity FAILs recorded on
+  2026-12-13 no longer occur).
+- Reference vs CPython: `tools/pydiff.py` over strings/17, 19, 20 under
+  `tools/memslot.py --gb 8` — `3 programs: OK 3`, peak 0.6 GB, exit 0.
+- Done-when test as designed: `env -u SELFHOST_OUT python3
+  test_gir_selfhost_worklist_part4.py` FAILS (exit 1, "SELFHOST_OUT is
+  unset") — it cannot pass by accident and has not been run against a built
+  binary.
+
+Build attempt: one gb30 memslot attempt (`tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`) was
+launched this round from this tree; its verbatim first gcc errors (expected
+still gcc-red per `bugs/CODEGEN_selfhost_build_gcc_failures.md` round 4:
+the `ClosureLoader.gen` field/param typing, the `myinterpreter.py`
+`(void *)` double-conversion lines, and the link-inline cpp
+`__mgco_contextlib__run_word_Awaiter` declaration) are recorded in the
+follow-up Status entry/commit on this branch. No sibling/CAS binary is
+counted as evidence either way. If the attempt unexpectedly produces
+`mojo_selfhost`, the next step is plan step 2 of the entry above against
+that binary; the doc is deleted only on a full `identical` pass there.
