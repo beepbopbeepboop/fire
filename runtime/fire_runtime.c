@@ -2014,74 +2014,6 @@ int64_t mojo_struct_alloc_by_tag(int64_t tag)
     return 0;
 }
 
-/* Dataclass-construct-by-tag registry: the sibling of the alloc-by-tag
- * table above, for CALLS through a compiled class value. A classmethod's
- * `cls` parameter (and `type(obj)`) carries the bare type-tag word, not a
- * function pointer and not a MojoClassObj handle, so `cls(**state)` in
- * Lib/_colorize.py's `ThemeSection.no_colors` reached `mojo_dyn_call`
- * with fn == the tag and called the tag value as a function pointer
- * (signal addr == tag). The home TU of a `@dataclass` struct registers a
- * builder that allocates the tagged struct (defaults from `_init_<S>`)
- * and stores the positional/keyword arguments into its fields;
- * `mojo_dyn_call` consults this table for tag-range words before the
- * function-pointer dispatch. Unregistered tags keep the prior behaviour
- * exactly. Load-time registration only, one home per struct name. */
-typedef int64_t (*_MojoDcConstructFn)(MojoList *, MojoDict *);
-static struct { int64_t tag; _MojoDcConstructFn fn; } *_dc_construct_tab;
-static int _n_dc_construct, _cap_dc_construct;
-
-void mojo_register_dc_construct(int64_t tag, void *fn)
-{
-    if (tag <= 0 || !fn) return;
-    for (int i = 0; i < _n_dc_construct; i++)
-        if (_dc_construct_tab[i].tag == tag) { _dc_construct_tab[i].fn = (_MojoDcConstructFn)fn; return; }
-    if (_n_dc_construct == _cap_dc_construct) {
-        _cap_dc_construct = _cap_dc_construct ? _cap_dc_construct * 2 : 64;
-        _dc_construct_tab = realloc(_dc_construct_tab,
-            (size_t)_cap_dc_construct * sizeof *_dc_construct_tab);
-    }
-    _dc_construct_tab[_n_dc_construct].tag = tag;
-    _dc_construct_tab[_n_dc_construct].fn = (_MojoDcConstructFn)fn;
-    _n_dc_construct++;
-}
-static _MojoDcConstructFn _dc_builder_for_tag(int64_t tag)
-{
-    for (int i = 0; i < _n_dc_construct; i++)
-        if (_dc_construct_tab[i].tag == tag)
-            return _dc_construct_tab[i].fn;
-    return 0;
-}
-static int64_t _dc_construct_by_tag(int64_t tag, MojoList *args, MojoDict *kw)
-{
-    _MojoDcConstructFn fn = _dc_builder_for_tag(tag);
-    return fn ? fn(args, kw) : 0;
-}
-int mojo_dc_construct_registered(int64_t tag)
-{
-    return _dc_builder_for_tag(tag) != 0;
-}
-/* The header-inline call helpers (`mojo_fnptr_call_N` /
- * `mojo_fnptr_call_kw_N`) reach this shape with scalar words only (their
- * declarations precede the MojoList/MojoDict typedefs in the header):
- * pack the positional words into the args list the registered builder
- * consumes. `n` bounds the valid words among a0..a7. */
-int64_t mojo_dc_construct_words(int64_t tag, int64_t n,
-                                int64_t a0, int64_t a1, int64_t a2, int64_t a3,
-                                int64_t a4, int64_t a5, int64_t a6, int64_t a7,
-                                void *kw)
-{
-    _MojoDcConstructFn fn = _dc_builder_for_tag(tag);
-    MojoList *l;
-    int64_t words[8];
-    int i;
-    if (!fn) return 0;
-    words[0] = a0; words[1] = a1; words[2] = a2; words[3] = a3;
-    words[4] = a4; words[5] = a5; words[6] = a6; words[7] = a7;
-    l = mojo_list_new();
-    for (i = 0; i < n && i < 8; i++) mojo_list_append_int(l, words[i]);
-    return fn(l, (MojoDict *)kw);
-}
-
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
  * each capitalized global cell in its `_<mod>_globals` struct at load
  * (classes chiefly -- `argparse.ArgumentParser`), under its full module
@@ -5916,16 +5848,6 @@ int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw
  * TypeError rather than silently dropped. Arities 0..5. */
 int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 {
-    /* A compiled class VALUE called through a variable: the word is the
-     * bare type tag (`cls` in a classmethod, `type(obj)`), never a
-     * function pointer. Tags are small (< 2^31); code addresses on this
-     * platform are not. Route tag-range words with a registered
-     * dataclass builder to construction (`cls(**state)`); anything else
-     * keeps the dispatch below unchanged. */
-    if (fn > 0 && fn < (1LL << 31)) {
-        int64_t _dc = _dc_construct_by_tag(fn, args, kw);
-        if (_dc) return _dc;
-    }
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
     { MojoGenSig *_sg = _gen_sig_lookup(fp); if (_sg) return _gen_sig_call(_sg, args, kw); }
@@ -10446,54 +10368,6 @@ MojoDict *mojo_environ_dict(void) {
     }
     return _mojo_environ_dict;
 }
-
-/* The `sys.modules` mapping: one process-wide dict, the os.environ
- * singleton's sibling. Compiled modules are not runtime module objects
- * in this runtime (there is no module-object heap), so the entries for
- * the monolithic dylib's CPython-Lib members are seeded with the null
- * word -- the measured reader (Lib/warnings.py's top-level
- * `_set_module(sys.modules[__name__])`, whose callee is an
- * unavailable-in-compiled-mode stub that ignores its argument) needs
- * the KEY PRESENT, not a real module object. User stores
- * (`sys.modules[name] = m`) land in this same dict, so identity and
- * mutation semantics hold for compiled code; a module object read back
- * is the seeded null word, a recorded residual. */
-static MojoDict *_mojo_sys_modules = NULL;
-
-MojoDict *mojo_sys_modules(void) {
-    if (_mojo_sys_modules) return _mojo_sys_modules;
-    _mojo_sys_modules = mojo_dict_new();
-    mojo_dict_set_int(_mojo_sys_modules, "warnings", 0);
-    mojo_dict_set_int(_mojo_sys_modules, "_colorize", 0);
-    mojo_dict_set_int(_mojo_sys_modules, "argparse", 0);
-    return _mojo_sys_modules;
-}
-
-/* `sys.warnoptions`: the process-wide list CPython populates from -W
- * options (empty by default). Same singleton pattern as sys.modules;
- * Lib/warnings.py's top level passes it to `_processoptions`. */
-static MojoList *_mojo_sys_warnoptions = NULL;
-
-MojoList *mojo_sys_warnoptions(void) {
-    if (_mojo_sys_warnoptions) return _mojo_sys_warnoptions;
-    _mojo_sys_warnoptions = mojo_list_new();
-    return _mojo_sys_warnoptions;
-}
-
-/* Weak definitions for the three `_py_warnings` entry points
- * Lib/warnings.py's top level calls DIRECTLY (`_set_module`,
- * `_processoptions`, `_setup_defaults`). `_py_warnings` is CPython's C
- * accelerator module -- there is no Python source for it -- so the
- * monolithic dylib compiles warnings.py with these three as dangling
- * externs, and the top level's direct calls jumped to the null lazy
- * symbol at load. Weak, returning 0 (the unavailable-stub answer), so a
- * real compiled `_py_warnings` definition overrides them when one
- * exists; the same named-dummy pattern as `PythonObject` in
- * fire_runtime. (The remaining _py_warnings names warnings.py
- * re-exports are never called from the compiled TU.) */
-__attribute__((weak)) int64_t _py_warnings__set_module_9f63a2(int64_t a) { (void)a; return 0; }
-__attribute__((weak)) int64_t _py_warnings__processoptions_9f63a2(int64_t a) { (void)a; return 0; }
-__attribute__((weak)) int64_t _py_warnings__setup_defaults(void) { return 0; }
 
 /* Python str truthiness: "" is falsy, NULL is falsy, anything else truthy.
  * Used by _ensure_bool_cond so `if some_char_star:` matches Python semantics

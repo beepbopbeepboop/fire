@@ -221,9 +221,9 @@ above (`test_default_literal_param_ctype_erased.py`,
 
 What is left after the four landed parts, decomposed:
 
-- **gate-ab-native-part1** (easy, LANDED on `work/bug-gate-ab-native-part1`): the `ab-native` registration narrative in
-  `tools/suite.py` now describes the enabled job, and the blank-evidence citation names the fix commit. Pinned by
-  `python3 test_ab_native_registration.py`, which was red at `0c2b1cb1b` and is green after the part1 commit.
+- **gate-ab-native-part1** (`bugs/gate-ab-native-part1.md`, easy): the `ab-native` registration narrative in
+  `tools/suite.py` still says the job is disabled, and `test_signature_ctypes_blank_evidence.py` cites a deleted part doc.
+  Pinned by `python3 test_ab_native_registration.py`, committed red at `0c2b1cb1b`.
 - **Closure (not a part):** `python3 tools/suite.py ab-native` green on master. Its `test_ab_native.py` runs the
   python-vs-native byte comparison over the corpus, with `mem=program` (55 GB), `excl`, `deps=['mojoc']`. That is a
   heavy run, not a cheap test, so it cannot be a part under the easy-class rule. It stays the integrator's step, with

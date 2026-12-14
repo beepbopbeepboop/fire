@@ -97,3 +97,52 @@ today; the remaining step is exactly one build + probe run, owned by the integra
   records `identical`, delete this doc in that commit and fix the only two citations of it (the
   `bugs/hard/README.md` table row and the part-3 doc's prose path) to name the bug — keyword-name
   erasure on the self-hosted compiled path — instead of the deleted path; re-run the ratchet to 0.
+
+## Status 2026-12-13 (a20n143 lane, round 2 — build admitted, build fails at HEAD; probe NOT run)
+
+Branch `work/a20n143-gir-selfhost-worklist-part7-pa` at base `c8f7cd102` (round 1 planning
+landing `671d3f0c6` is an ancestor). No code change this round; the only edit is this Status.
+The `_gen_print` normalisation, corpus program and probe test named above are unchanged and
+present on this tree — what failed is the integrator-owned self-host build the probe needs,
+with the corrected non-nested command form exactly as recorded above (memslot `--gb 24
+--minutes 240` direct to `tools/selfhost_probe.py build`, absolute out_dir in a temp probe
+directory; no inner `memcap.py` wrapper).
+
+Queue and build facts, measured today (all times PST):
+
+- 19:25 queued in memslot as ticket 3113 at the head of the line (`0 ahead`): 24.0 GB wanted,
+  92.0 of the 96.0 GB budget already reserved, system used 94.0 GB against the 120 GB cap.
+- Admitted about 19:28 (~3–4 min wait; the small holders ahead of it released first).
+- Ran until about 19:55 (~27 min under the 24 GB ceiling): `memcap: done, peak 18.7 GB`,
+  child exit 1, `build failed`, `BUILD_EXIT:1`. The out_dir is empty — no `mojo_selfhost`
+  binary was produced, so the probe was not run and **no probe verdict is claimed**.
+
+The failure is in the C compile of the generated `.ci` for the whole compiler closure, not
+in this bug's locus: 37 `error:` diagnostics, the load-bearing families being
+`expected expression before '(' token` at `return self.<method>(...)` sites
+(`fire_compiler.py:10841`, `:10843`, `:10967`, `:11104` in `_parse_stmt`;
+`myinterpreter.py:9019`, `:9028`, `:9407`, `:9417`, `:9418`, `:9420`, `:11984`), the paired
+`invalid argument to gimple call` / `<<< error >>>` diagnostics (`fire_compiler.py:11241` ×4;
+`myinterpreter.py:9021`, `:9030`, `:9344` ×4, `:11985`), `_clscell` member errors
+(`myinterpreter.py:1504`–`1507`, `:2608`, `:2634`), and `gimple_codegen.py:5696`/`5697`.
+Two sibling self-host builds run the same evening under other lane labels (peaks 17.6 GB and
+18.6 GB) failed with the same error set — the sole difference being a +109 line shift in
+`myinterpreter.py`, exactly the a20n96 land (`23bf69e86`) between their bases and this one.
+So the self-host build is broken HEAD-wide at `c8f7cd102` independent of this doc's fix;
+bisecting it is not bounded inside this doc's scope.
+
+Cheap halves re-measured on this tree today, unchanged:
+
+- `python3 test_gir_selfhost_worklist_part7_part2.py` with `SELFHOST_OUT` unset (19:25):
+  structural half PASS (1 `kw_name` normalisation via `ggc._ggc_as_str` before the `'file'`
+  comparison; funcs/42 registered), probe half FAIL naming `SELFHOST_OUT`, exit 1 by design.
+- `python3 tools/pydiff.py tools/pydiff_corpus/funcs/42_print_file_stderr.py` under an 8 GB
+  memslot (20:01): `1 programs: OK 1`, peak 0.2 GB.
+
+Next step, unchanged and still exactly one build + probe once the upstream build is green
+again (fix owned outside this doc): rebuild with the corrected command above, then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py` under an 8 GB memslot
+requiring `42_print_file_stderr identical`. Only on that observed verdict: delete this doc in
+the same commit, fix the hard-README table row and the part-3 doc's prose citation to name
+the bug (keyword-name erasure on the self-hosted compiled path), and re-run
+`python3 tools/dangling_doc_refs.py --ratchet` to 0.
