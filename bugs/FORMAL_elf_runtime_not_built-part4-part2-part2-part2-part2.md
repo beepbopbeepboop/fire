@@ -161,3 +161,73 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   do not regen `bugs/OPEN_WORK.md` by hand (the landing index regenerates it).
 - Next step: route part1 to a Linux x86_64 runner; this part acts only on its
   recorded verdict, per cases A-C above.
+- 2026-12-14 (branch `work/bug-formal-elf-runtime-not-built-part4-p-6`;
+  measurement + one host-independent pin landed, doc stays open): HEAD
+  `614b88c68`, master `edb1789d8`; every commit this part names is still an
+  ancestor of both (`612a70bd3`, `6f3f0f0af`, `e78b63a2a`, `182972f06`,
+  `a1b165325`, `610178111`, `1d9182cb0`, `2d541bef3`, `70f644689` -- all
+  YES/YES). Host rechecked: `Darwin 27.2.0 arm64`, no
+  `docker`/`podman`/`colima`/`lima`/`qemu`/`readelf`, no `~/.lima`, and no
+  GNU ld (Apple `ld` only: `ld -V` -> "unknown options: -V") -- still no
+  Linux avenue.
+- Measured this round under `tools/memslot.py --gb 8` (all exit 0):
+  `test_formal_elf_runtime_run.py` -> the execution-half SKIP line then
+  `10/10 checks passed`, peak 0.1 GB (host-independent half only, never this
+  part done); `test_formal_elf_needed_roundtrip.py` `142/142` (93 of those
+  are the new pin below; it was `49/49`); `test_formal_elf_exit_status.py`
+  `47/47`; `test_formal_elf_dylink_command.py` `33/33`.
+- LANDED, host-independent:
+  `test_formal_elf_needed_roundtrip.py::test_every_image_is_one_the_kernel_will_load`,
+  beside the existing PT_LOAD congruence pin and over the SAME shape list
+  (hoisted to `_kernel_images()` so the two cannot drift). It asserts the
+  rest of `fs/binfmt_elf.c`'s refusal set that a `readelf -l` reading is
+  checked against: e_ident class/data/version, e_type, e_machine,
+  e_ehsize/e_phentsize/e_phnum, the program-header table inside the FILE,
+  `p_filesz <= p_memsz` per PT_LOAD, every segment's bytes inside the file,
+  `e_entry` inside an EXECUTABLE PT_LOAD, PT_INTERP (<= PATH_MAX,
+  NUL-terminated, absolute), PT_DYNAMIC (whole 16-byte entries, inside a
+  PT_LOAD), and every `.rela.dyn` r_offset inside a WRITABLE PT_LOAD. All 93
+  pass on today's tree, so the kernel-refusal class THIS part exists for is
+  now excluded mechanically on darwin too, not only by a Linux run: a
+  refusal of this file at exec can only come from the loader/environment
+  side (the PT_INTERP path absent on the runner, or a musl host with no
+  `libc.so.6`), never from the segment table the pin covers.
+- BLOCKER FOUND this round, NOT this part's to fix: the Linux arm of the
+  runtime-dylib link cannot succeed on any Linux host today, so the
+  Done-when command would fail in the harness's FIRST check
+  (`compile_formal(fmt="elf")` on a Linux host) and never reach exec.
+  `build_stdlib_dylib.py::_dylink` appends `-Wl,-U,<sym>` outside its
+  `platform.system()` branch (lines 2698-2700) and `runtime_dylib` always
+  passes `force_undefined=['malloc']` (line 2836); GNU ld has no `-U`
+  (binutils `ld/lexsup.c` `ld_options[]`: `u` and `Ur` only; an unknown
+  option is `fatal`), and lld's ELF driver has only `-u`. The measured
+  argv, the source evidence, the exact fix and the pin that must be added
+  are in `bugs/FORMAL_elf_dylink_darwin_only_undefined_flag.md`, filed
+  rather than edited because `build_stdlib_dylib.py` and the umbrella
+  (`bugs/hard/FORMAL_elf_runtime_not_built.md`) are held by the live
+  external claim `a20n195-formal-elf-runtime-not-built`
+  (`bug:FORMAL_elf_runtime_not_built`), i.e. worker rule 5.
+- Verdict unchanged, and now with a measured reason in each direction: this
+  contingency is still neither ACTIVATED (no exec-refusal evidence exists
+  anywhere) nor VOID (void needs part1's green Linux run). Deleting it now
+  or inventing a segment fix now would both be false -- and a segment fix is
+  now also excluded by the pin above: the file the harness produces is one
+  the kernel will load.
+- Exact next steps, in order (Linux x86_64 only; do not target arm64):
+  1. Fix the Stage-A link flag per
+     `bugs/FORMAL_elf_dylink_darwin_only_undefined_flag.md` (its owner's
+     lane) and land its pin in `test_formal_elf_dylink_command.py`.
+  2. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+     -> `5/5`; that is part4-part1-part3-part3's leaf, not this one.
+  3. `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
+     -> exit 0, no execution-half SKIP line, the `computed:` checks counted
+     and passing. If the image is refused at exec, the pin above has
+     already excluded the segment table: check the PT_INTERP path
+     (`ls -l /lib64/ld-linux-x86-64.so.2`) and that the host provides
+     `libc.so.6` (a musl host provides neither), and paste `file` /
+     `readelf -l` plus that reading into this Status. If it runs and exits
+     with a wrong value, that is part3's case C.
+  4. Case A green, or case B after its own fix passes a re-run: delete this
+     doc in that same commit with the cascade already written above (ratchet
+     clean, `formal_doc_index.py --write` if a deleted doc is indexed).
+
