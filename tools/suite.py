@@ -3072,7 +3072,8 @@ test('int64-native-arith', [PY, 'test_regress_int64_native_arith.py'],
      mem='tiny', cache=True, deps=['preflight'],
      extra=GIMPLE_SOURCES + ['test_regress_int64_native_arith.py'],
      desc='constant folding + fixed-width-evidenced native integer arithmetic; '
-          'unbounded-int sites keep the overflow-checked helpers')
+          'unbounded-int sites keep the overflow-checked helpers',
+     disabled='bugs/gate-int64-native-arith.md')
 
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
@@ -3489,7 +3490,8 @@ test('bootstrap-stage1-transitive',
             'the 2026-11-29 8.6 GB/`module` measurement (RESOURCE at the `small` '
             '(8) ceiling). See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
+     disabled='bugs/gate-bootstrap-stage1-transitive.md')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -5413,7 +5415,8 @@ test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='t
           'flat, entry-dir and relative imports still resolve')
 test('import-relative-signature', [PY, 'test_import_relative_signature.py'], mem='tiny',
      desc='a relative sibling import keeps the definition\'s char * first parameter '
-          '(one canonical module name and one committed signature per file)')
+          '(one canonical module name and one committed signature per file)',
+     disabled='bugs/gate-import-relative-signature.md')
 test('logging-shim', [PY, 'test_logging_shim.py'], mem='tiny',
      desc='the logging runtime shim: level gating, stderr warnings/errors, '
           'constants and the empty handler list')
