@@ -114,3 +114,47 @@ above; rows 8/9 are the `print()` typing and tuple-index refusals). Rows
 5 and 6 are settled by design. Rows 1, 2, 3, 10 are resolved or moot
 upstream. Rows 7 and 11 are parse-fixed; their remaining refusals are
 target facts (host/unresolved imports), not Mojo-source defects.
+
+## 2026-12-13: row 4 fixed (branch `work/a20n193-step-22-verdicts-a`, commit `ca963f2b4`)
+
+`returns_on_every_path` in `formal/model/frames.py` no longer answers
+`False` at the first `IfStmt` whose branches do not all return. The
+sibling walk continues past an `if` that does not guarantee a return
+(no `else`, or a then/`elif`/`else` arm that falls through): the paths
+it lets through reach the following statements, and it is the end of
+the list, not the first non-returning `if`, that falls off the end. An
+`else` that falls off the end with no later return still answers
+`False`. Pins in `test_returned_frame_layout.py` (28 passed): the row-4
+shape (`if mod == 3: return ...; <more work>; return ...`), a nested
+fall-through inside a branch, all-branches-return, early-return-then-
+trailing-`raise` (`decode_one`'s shape), and else-falls-off-the-end.
+
+Blast radius, measured: the predicate's two callers are the
+returned-frame decision (`formal/build.py`) and the returned-container
+blob sizing (`formal/model/values.py`); both now admit exactly the
+functions whose every path reaches a `return`/`raise`, which is the
+correct strict answer in both places. Baseline-vs-fix sweep check on
+`formal/x86_64_decode.py` (`fire.py build --formal --no-prove
+--backend=arm64`): at the unmodified HEAD it refuses "`_modrm_fields`
+returns a frame address on one path and falls off the end of its body
+on another"; with this change that refusal is gone and the build
+advances to the next, unrelated refusal behind it (`insn.next_offset`
+named in value position is a bound method, not a word). The file still
+does not build end-to-end; that bound-method gap is not row 4.
+
+Verification (this lane, all under `tools/memslot.py --gb 8`):
+`test_returned_frame_layout.py` 28/28; `test_formal_run.py`
+PASS=1408 FAIL=0; `test_formal_returned_frame.py` 48 passed (including
+"a callee that does not return on every path is still refused" via
+`test_formal_frame_return_overloads.py`, 8/8 groups);
+`test_formal_frame_len.py` 10/10; `test_x86_64_decode.py` ok;
+`test_formal_sweep.py` 143 tests OK; `test_formal_returnless_census.py`
+18 tests OK. No gate/bootstrap/native/full-check run (lane rules).
+
+### What remains
+
+Rows 8 and 9 unchanged: row 8 is the formal `print()` subscript typing
+(`formal/model/builtins.py`), row 9 the tuple-index representation
+(`formal/model/layout.py`). Row 4's locus is closed; the file's next
+refusal (`insn.next_offset` as a value) is a separate bound-method gap
+for whoever re-sweeps this chunk.

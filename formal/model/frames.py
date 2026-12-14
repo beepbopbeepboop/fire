@@ -124,8 +124,9 @@ def struct_returned_frame_sites(fn, structs_by_name, returns_frame) -> dict:
 def returns_on_every_path(stmts) -> bool:
     """Whether every path through `stmts` ends in a `return`.
 
-    Deliberately the STRICT answer — the last statement of the list must be a
-    return, and an `if` counts only when every branch ends in one — because the
+    Deliberately the STRICT answer — an `if` guarantees a return only when
+    every branch (and an `else`) ends in one, and a sibling list only when
+    every fall-through path reaches one — because the
     question it decides is "may a caller treat this function's result as a
     frame?".  A function that returns a frame on one path and falls off the end
     on another leaves the caller's block holding whatever the scratch had, and
@@ -136,6 +137,15 @@ def returns_on_every_path(stmts) -> bool:
     ANYWHERE in the list, arm64's walks to the end); this one is the only one
     consulted for the returned-frame decision, and it is the stricter of the
     two on purpose.
+
+    A sibling `if` that does not guarantee a return does NOT end the walk:
+    the paths that fall through it continue to the following statements, and
+    a later `return` covers them.  Answering `False` at that first `if`
+    refused `if mod == 3: return ...; <more work>; return ...`
+    (`formal/x86_64_decode.py::_modrm_fields`, step-22 row 4) although every
+    path returns: it is the end of the list, not the first non-returning
+    `if`, that falls off.  The "last statement must be a return" shorthand
+    above is the common case of that rule, not a separate one.
 
     Iterative over the sibling stream and recursive only into an `if`'s
     branches, for the reason `formal/arm64_codegen.py`'s `_always_returns`
@@ -152,14 +162,17 @@ def returns_on_every_path(stmts) -> bool:
         if isinstance(st, (F.ReturnStmt, F.RaiseStmt)):
             return True
         if isinstance(st, F.IfStmt):
-            if not returns_on_every_path(st.then_body):
-                return False
-            for _cond, body in (st.elifs or []):
-                if not returns_on_every_path(body):
-                    return False
             if st.else_body is None:
-                return False
-            return returns_on_every_path(st.else_body)
+                continue
+            if not returns_on_every_path(st.then_body):
+                continue
+            if any(not returns_on_every_path(body)
+                   for _cond, body in (st.elifs or [])):
+                continue
+            if returns_on_every_path(st.else_body):
+                return True
+            # The `else` branch may fall through: the paths reaching the
+            # end of this `if` continue to the following statements.
     return False
 
 
