@@ -126,7 +126,7 @@ report PARTIAL with this exact command.
    (`test_gir_selfhost_worklist_part2_part4_part2_part1.py`): the parent's remaining question is
    answered. Close `bugs/hard/GIR_selfhost_worklist-part2-part4-part2.md` in that commit (delete it,
    rewrite its citers — the SPLIT line of
-   `bugs/xhard/GIR_selfhost_worklist-part2-part4.md`, and
+   `bugs/hard/GIR_selfhost_worklist-part2-part4.md`, and
    `bugs/hard/GIR_selfhost_worklist-part4-part2.md:134` — the way that doc's own closing step
    describes) and run `python3 tools/dangling_doc_refs.py --ratchet` clean.
 

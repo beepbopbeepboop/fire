@@ -2519,6 +2519,28 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fix, and the round is pinned in
 # test_gate_doc_refs_847f30dc_gain_is_retargeted.
 #
+# Turned back on again after the b11f1eed69 full gate went red on both this
+# job and the regress pins' job (ledger: last good 52c275088e, first bad
+# c7fd5a36ac -- a merge -- and red alone on master, exiting 1 naming 38
+# files, so it is not load). The gains are the unpark move artefact one
+# round later, plus four citations of docs deleted with their fixes:
+#   * thirty-four files cited a doc at its parked xhard/ path after the
+#     unpark moves took the docs to bugs/hard/ (one to the bugs/ root);
+#     those citations now name the class directory the doc lives in;
+#   * the QA postcheckin doc named the formal-doc-truth filing by path
+#     in the commit that deleted it (562070486, landing b2e7e65a3);
+#   * the contextlib doc named the coro star-args str/double doc by path
+#     after 10ee514eb deleted it with its fix;
+#   * the recover-land part-2 doc named its parent part-1 doc by path
+#     after 8d17f3461 deleted it with its fix; and
+#   * the instance-module sidecar pin named the gate-gimple doc by path
+#     after 513acde30 deleted it when it re-enabled that job.
+# The last four now name the bug and its fix commit instead of the deleted
+# path. Both filing docs (gate-doc-refs and
+# gate-doc-refs-ratchet-regress) leave with the fix and both jobs come back
+# enabled, their markers removed in the same commit; the round is pinned in
+# test_gate_doc_refs_b11f1eed_gains_are_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2528,8 +2550,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
@@ -2574,14 +2595,23 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # class directory follow it to the parked directory. This commit takes
 # the marker off and the filing doc leaves with it; the round is pinned
 # in test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers.
+# The b11f1eed69 full gate re-filed this job's side on the same red as
+# doc-refs above (the unpark move artefacts plus the four deleted-doc
+# citations); the two pins that read the arm64 coverage doc in the parked
+# directory now follow it to bugs/hard/, where cdf00545d resumed it, and
+# the cf4aa5a3 pin's parked-record example (the gate-gimple record) resumed
+# to bugs/hard/ in d52a74bb6 and left with its fix in 513acde30, so that
+# pin now asserts the exclusion mechanism and the deletion instead of a
+# parked file on disk. This commit takes the marker off and the filing doc
+# leaves with it; the round is pinned in
+# test_gate_doc_refs_b11f1eed_gains_are_retargeted.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered

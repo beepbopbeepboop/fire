@@ -19,7 +19,7 @@ different modules under one name in one function scope.
 Fixtures are written to a fresh temp directory, so the sibling modules are
 resolved next to the compiled source exactly as a real program would see them.
 
-Umbrella: bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md (the
+Umbrella: bugs/CODEGEN_python_stdlib_closure_compilation.md (the
 `warn` try/except alternation measured in its 158-refusal log).
 """
 
