@@ -42,7 +42,7 @@ import mlir
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set, _ann_absent
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
+from mojo.middle.types import _elem_name, _elem_put
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1928,7 +1928,8 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # the module-scope path uses. The bare no-signature import registration
     # no longer emits for such an alias, so the only thing standing between
     # `A` used as a value and the class-value lowering below is this map.
-    _class_as_value = _struct_import_alias(gen, _as_str(name))
+    _class_as_value = (getattr(gen, '_struct_import_aliases', None)
+                       or {}).get(name, name)
     if _class_as_value in gen._struct_bases and name not in gen.var_types and name not in gen._global_var_types:
         # A static class named as a VALUE is its type tag -- the word the run-time class table
         # files it under (`type('C', (A, B), ns)` / `bases = (A, B)` hand it to
@@ -1936,21 +1937,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         # zero placeholder below, which every class would share.
         t = gen._new_temp('int64_t')
         build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_class_as_value)}LL', f'  /* class {_class_as_value} as value */')
-        return 'int64_t', t
-    # A builtin EXCEPTION class used as a value (`category=DeprecationWarning`,
-    # `chk(Warning)`, a `filterwarnings` default): the same `_struct_type_id`
-    # tag word the arm above gives a declared class. The runtime files every
-    # builtin exception in its class table under this tag (with its CPython
-    # parent edges), which is what makes `isinstance(c, type)` and
-    # `issubclass(c, Warning)` answer for the word — the placeholder 0 below
-    # made `_py_warnings.filterwarnings`' validation raise for every compiled
-    # call. Gates mirror the arms around this one: a local binding shadows,
-    # and a module global this module owns (`bare_global_read_plan` wins)
-    # shadows the builtin; a sibling module's same-named global does not.
-    if (name in gen._KNOWN_EXCEPTION_NAMES and name not in gen.var_types
-            and not bare_global_read_plan(gen, name)[0]):
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(name))}LL', f'  /* builtin exception class {name} as value */')
         return 'int64_t', t
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES)
             and name not in gen.var_types and name not in gen._global_var_types):
@@ -4232,7 +4218,8 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # `_KIND.TYPEDEF` and every `Tools/c-analyzer` consumer of an imported
         # enum class. Same resolution `_lower_IdentExpr`'s class-as-value
         # branch already applies to the bare name.
-        _cls_name = _struct_import_alias(gen, _as_str(module_name))
+        _cls_name = ((getattr(gen, '_struct_import_aliases', None) or {})
+                     .get(module_name, module_name))
         if _cls_name in gen.struct_field_types and module_name not in gen.var_types:
             # `comptime NAME: Type = value` struct member (e.g. IfStmt.KIND)
             # accessed directly on the type name, not through an instance —
@@ -12757,7 +12744,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             if gimple_ctypes.TypeLattice.is_list(et) and ev in gen._elem_types:
                 # Don't overwrite _elem_types[t] - it correctly says t contains MojoList*
                 # Instead, track what those lists contain in _nested_elem_types
-                gen._nested_elem_types[t] = _elem_name(gen._elem_types[ev])
+                gen._nested_elem_types[t] = gen._elem_types[ev]
             continue
         # A BOX-HOLDING word (a mixed-kind local, a tagged value, or a
         # PARAMETER whose annotation the body contradicts) is appended under
@@ -12972,21 +12959,12 @@ def none_bound_locals(gen) -> set:
     return out
 
 
-def _ex_target_names(target) -> set:
+def _target_names(target) -> set:
     """Every identifier a binding target names. A target may be a bare name,
     a str (a `for`/comprehension/comptime target), or a tuple/list/member/
     subscript/starred expression; for the last group every identifier inside
     it is taken, which over-approximates (`obj.x = ...` names `obj`) and so
-    only ever makes a name LESS trusted.
-
-    Named uniquely on purpose (gate-ab-native class B): `fire_compiler`
-    and `mojo/middle/literal_bindings` each define a TWO-argument
-    `_target_names(target, out)`, and in the compiled closure a one-arg
-    call to this function reached one of those definitions (`_target_names()
-    missing 1 required positional argument: 'out'` on the native side of
-    the A/B corpus). A bare name shared across the closure is a collision
-    the compiled compiler resolves by name alone, so this one-arg helper
-    carries a name no other definition in the closure shares."""
+    only ever makes a name LESS trusted."""
     if target is None:
         return set()
     if isinstance(target, str):
@@ -13015,19 +12993,19 @@ def _names_bound_by(node: object) -> set:
     if isinstance(node, AssignStmt):
         if _is_none_literal(node.value) and isinstance(node.target, IdentExpr):
             return out
-        out |= _ex_target_names(node.target)
+        out |= _target_names(node.target)
     elif isinstance(node, AugAssignStmt):
-        out |= _ex_target_names(node.target)
+        out |= _target_names(node.target)
     elif isinstance(node, MultiAssignStmt):
         for t in node.targets:
-            out |= _ex_target_names(t)
+            out |= _target_names(t)
     elif isinstance(node, VarDecl):
         if node.value is None or not _is_none_literal(node.value):
             out.add(_as_str(node.name))
     elif isinstance(node, (ForStmt, Generator, ComptimeForStmt)):
-        out |= _ex_target_names(node.target)
+        out |= _target_names(node.target)
     elif isinstance(node, WithItem):
-        out |= _ex_target_names(node.alias)
+        out |= _target_names(node.alias)
     elif isinstance(node, ExceptHandler):
         if node.name:
             out.add(_as_str(node.name))
@@ -13055,7 +13033,7 @@ def _names_bound_by(node: object) -> set:
         out |= {_as_str(n) for n in node.names}
     elif isinstance(node, DelStmt):
         for t in node.targets:
-            out |= _ex_target_names(t)
+            out |= _target_names(t)
     return out
 
 
@@ -13235,7 +13213,7 @@ def refs_only_locals(gen) -> set:
                             if isinstance(_e, gimple_ctypes.IdentExpr):
                                 note(_e.name, n.value.elements[_i])
                             else:
-                                bad |= _ex_target_names(_e)
+                                bad |= _target_names(_e)
                     else:
                         bad |= _names_bound_by(n)
                 elif isinstance(n, MultiAssignStmt):
@@ -13243,7 +13221,7 @@ def refs_only_locals(gen) -> set:
                         if isinstance(_t, gimple_ctypes.IdentExpr):
                             note(_t.name, n.value)
                         else:
-                            bad |= _ex_target_names(_t)
+                            bad |= _target_names(_t)
                 elif isinstance(n, VarDecl):
                     if (isinstance(n.name, str) and ',' not in n.name
                             and getattr(n, 'type_ann', None) is None

@@ -1,6 +1,6 @@
 # Plan: contextlib async/coroutine codegen
 
-Source bug: bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+Source bug: bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
 
 ## Decomposition
 

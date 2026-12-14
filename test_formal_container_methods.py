@@ -773,73 +773,10 @@ TUPLE_CASES = [
      "written as a refusal on the reasoning that a tuple is a blob with no hash "
      "value, and that reasoning was wrong — the comparison is structural, not "
      "by hash, and the measurement said so"),
-    ("t_key_literal_insert", ["d = {}", "d[(1, 2)] = 7"], "d[(1, 2)]",
-     "a canonical literal tuple key STORE that MISSES: the needle blob "
-     "is materialised and pushed, so the insert writes its pointer as "
-     "the key word and the read compares element-wise at run time, "
-     "answering CPython's 7 on both architectures (this pin was "
-     "`t_key_literal_r`, a build-and-stop NO_ANSWER, before the "
-     "materialised insert landed)"),
-    ("t_key_literal_insert_twice", ["d = {}", "d[(1, 2)] = 7", "d[(3, 4)] = 9"],
-     ("v=%d %d %d\\n", ["d[(1, 2)]", "d[(3, 4)]", "len(d)"]),
-     "two literal-tuple inserts into one empty dict: both pairs land, "
-     "each reads back through the element-wise compare, and the count "
-     "is the two insertions"),
-    ("t_key_literal_read", ['d = {("a",): 7}'], 'd[("a",)]',
-     "a canonical literal tuple key READ on a known dict: placement "
-     "admits it (known-dict evidence plus canonical elements) and both "
-     "backends compare element-wise, answering CPython's value"),
-    ("t_key_literal_store_hit", ['d = {("a",): 7}', 'd[("a",)] = 9'],
-     'd[("a",)]',
-     "a canonical literal tuple key STORE that hits the existing pair: "
-     "the element-wise scan finds it and stores through it on both "
-     "architectures"),
-    ("t_key_literal_2tuple_read", ["d = {(1, 2): 7}"], "d[(1, 2)]",
-     "the two-element canonical spelling, answered element-wise (count, "
-     "then each element word) on both architectures"),
-    ("t_key_computed_name", ["d = {}", "x = 1", "d[(x, 2)] = 7"], "d[(1, 2)]",
-     "a tuple key with a COMPUTED element (a name): the needle blob is "
-     "materialised with the name's word in it and compared element-wise "
-     "at run time, so the literal spelling reads the pair the name "
-     "spelling inserted — cross-spelling, both architectures (this pin "
-     "was `t_key_computed_r`, a placement refusal, before the run-time "
-     "compare landed)"),
-    ("t_key_computed_binop", ["d = {}", "d[(1 + 1, 2)] = 7"], "d[(2, 2)]",
-     "a computed arithmetic element, read back through the literal "
-     "spelling of its value: run-time element-wise compare, both "
-     "architectures"),
-    ("t_key_computed_str_name", ["d = {}", 's = "a"', "d[(s,)] = 7"],
-     'd[("a",)]',
-     "a computed STRING element held in a name (the interned literal's "
-     "word): the literal spelling reads the pair the name inserted, "
-     "both architectures"),
-    ("t_key_literal_del", ["d = {(1, 2): 7, (3, 4): 9}", "del d[(1, 2)]"],
-     ("v=%d len=%d\\n", ["d[(3, 4)]", "len(d)"]),
-     "`del` with a canonical tuple key: the dict-known answer admits it, "
-     "the del scan compares element-wise at run time, the RIGHT pair is "
-     "removed (the other still reads back), both architectures"),
-    ("t_key_computed_del", ["x = 1", "d = {(1, 2): 7}", "del d[(x, 2)]"],
-     "len(d)",
-     "`del` with a computed element: the name spelling removes the pair "
-     "the literal spelling inserted, both architectures"),
-    ("t_key_name_reverse_stop",
-     ["d = {}", "t = (1, 2)", "d[(1, 2)] = 7", "v = d[t]"],
-     NO_ANSWER,
-     "the REVERSE cross-spelling still stops: a NAME-bound tuple needle "
-     "`d[t]` compares raw blob pointers (the `t_hash_r` same-name model), "
-     "so it misses the pair the literal spelling inserted and stops with "
-     "the KeyError diagnostic where CPython answers — a measured stop, "
-     "pinned so the divergence is a row and not a silence; the "
-     "literal-needle spellings above compare element-wise at run time"),
-    ("t_key_nested_r", ["d = {}", "d[((1, 2),)] = 7"], None,
-     "a NESTED container element is still refused at placement "
-     "(`model.container_key_is_admissible`): its word is a blob address, "
-     "and two equal nested tuples are two addresses, so the word "
-     "compare would miss a key that is there"),
-    ("t_key_float_r", ["d = {}", "d[(1.5,)] = 7"], None,
-     "a FLOAT element is still refused at placement: a float's bit "
-     "pattern is not its equality (`-0.0 == 0.0`, `nan != nan`), so the "
-     "word compare cannot be trusted with it"),
+    ("t_key_literal_r", ["d = {}", "d[(1, 2)] = 7"], None,
+     "the same key spelled as a LITERAL is refused by "
+     "`model.multi_index_refusal_for` — a different gate from the name case "
+     "above, and the pair of rows is what says which spelling is which"),
 ]
 
 ALIAS_CASES = [

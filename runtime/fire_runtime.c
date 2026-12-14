@@ -2083,28 +2083,21 @@ int64_t mojo_dc_construct_words(int64_t tag, int64_t n,
 }
 
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
- * each word-sized global cell in its `_<mod>_globals` struct at load
- * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
- * since the warnings re-export slice, every non-double global, because a
- * re-exporting module's `sys.modules` accessor delegates its from-imported
- * VARIABLE names here: `warnings.filters` is `_py_warnings.filters`' cell),
- * under its full module name and its last component. An importing TU
- * whose mirror struct has no field for the name reads the cell here
- * instead of dispatching on the bare module marker (0), which no
- * dispatcher can answer. Lookup tries the exact module name, then any
- * dotted component of a registered name (`collections` finds
- * `std.collections.counter`'s Counter cell); absent everywhere get
- * answers 0 and set answers 0, and the caller raises the AttributeError
- * CPython raises. `width` is the cell's C width: 4 for a 32-bit `int`
- * field (read sign-extended, written truncated -- a plain `void **`
- * dereference would fold the following field's padding into the value),
- * 8 for every word/pointer/int64 cell (the common case: a plain
- * dereference). Double fields are never registered. */
-typedef struct { const char *mod; const char *name; void **cell; int width; } _ModGlobalReg;
+ * each capitalized global cell in its `_<mod>_globals` struct at load
+ * (classes chiefly -- `argparse.ArgumentParser`), under its full module
+ * name and its last component. An importing TU whose mirror struct has
+ * no field for the name reads the cell here instead of dispatching on
+ * the bare module marker (0), which no dispatcher can answer. Lookup
+ * tries the exact module name, then any dotted component of a
+ * registered name (`collections` finds `std.collections.counter`'s
+ * Counter cell); absent everywhere it answers 0 and the caller raises
+ * the AttributeError CPython raises. Cells are word-sized in this
+ * codegen's representation, so the read is a plain dereference. */
+typedef struct { const char *mod; const char *name; void **cell; } _ModGlobalReg;
 static _ModGlobalReg *_mod_global_tab;
 static int _n_mod_global, _cap_mod_global;
 
-void mojo_register_module_global(const char *mod, const char *name, void *cell, int64_t width)
+void mojo_register_module_global(const char *mod, const char *name, void *cell)
 {
     if (!mod || !name || !cell) return;
     if (_n_mod_global == _cap_mod_global) {
@@ -2115,19 +2108,7 @@ void mojo_register_module_global(const char *mod, const char *name, void *cell, 
     _mod_global_tab[_n_mod_global].mod = mod;
     _mod_global_tab[_n_mod_global].name = name;
     _mod_global_tab[_n_mod_global].cell = (void **)cell;
-    _mod_global_tab[_n_mod_global].width = width == 4 ? 4 : 8;
     _n_mod_global++;
-}
-static int64_t _mod_global_cell_get(_ModGlobalReg *r)
-{
-    if (r->width == 4) return (int64_t)*(int *)r->cell;
-    return (int64_t)(intptr_t)*r->cell;
-}
-static int _mod_global_cell_set(_ModGlobalReg *r, int64_t v)
-{
-    if (r->width == 4) *(int *)r->cell = (int)v;
-    else *r->cell = (void *)(intptr_t)v;
-    return 1;
 }
 static int _mod_name_matches(const char *reg, const char *want)
 {
@@ -2146,23 +2127,11 @@ int64_t mojo_module_global_try_get(const char *mod, const char *name)
     for (int i = 0; i < _n_mod_global; i++)
         if (strcmp(_mod_global_tab[i].mod, mod) == 0
                 && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_get(&_mod_global_tab[i]);
+            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
     for (int i = 0; i < _n_mod_global; i++)
         if (_mod_name_matches(_mod_global_tab[i].mod, mod)
                 && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_get(&_mod_global_tab[i]);
-    return 0;
-}
-int64_t mojo_module_global_try_set(const char *mod, const char *name, int64_t v)
-{
-    for (int i = 0; i < _n_mod_global; i++)
-        if (strcmp(_mod_global_tab[i].mod, mod) == 0
-                && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_set(&_mod_global_tab[i], v);
-    for (int i = 0; i < _n_mod_global; i++)
-        if (_mod_name_matches(_mod_global_tab[i].mod, mod)
-                && strcmp(_mod_global_tab[i].name, name) == 0)
-            return _mod_global_cell_set(&_mod_global_tab[i], v);
+            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
     return 0;
 }
 
@@ -3787,16 +3756,6 @@ static char _slot_kind_derive(int64_t w, char prior)
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
     if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) return MOJO_KIND_LIST;
     if ((uint64_t)w <= 0x10000) return 'i';
-    /* A STRUCT INSTANCE is never a str, whatever the list's static element
-     * kind guessed: a `prior` of 'p' (the codegen inferred `xs` as a list of
-     * `char *`, as it did for the compiled compiler's own `part_nodes` in
-     * `gen_print`) would otherwise stamp the first struct slot 'p' when the
-     * second append creates the row. `mojo_list_get_boxed` then handed back a
-     * str BOX for that slot, `isinstance(node, CallExpr)` read the box's
-     * header, and every multi-argument `print(len(x), ...)` took the wrong
-     * lowering arm. A struct pointer appends under 'i' (the bare word), so it
-     * derives as 'i'. */
-    if (prior == 'p' && _mojo_is_struct_word(w)) return 'i';
     return prior;
 }
 
@@ -10753,20 +10712,6 @@ MojoList *mojo_sys_warnoptions(void) {
 __attribute__((weak)) int64_t _py_warnings__set_module_9f63a2(int64_t a) { (void)a; return 0; }
 __attribute__((weak)) int64_t _py_warnings__processoptions_9f63a2(int64_t a) { (void)a; return 0; }
 __attribute__((weak)) int64_t _py_warnings__setup_defaults(void) { return 0; }
-
-/* The `_warnings` C accelerator's lock primitives, which Lib/warnings.py's
- * `_Lock` wrapper (`_lock = _Lock()` in its try-import of `_warnings`) calls
- * from `__enter__`/`__exit__`. There is no `_warnings` C module in the
- * compiled world, so without these the calls took the codegen's weak
- * "unavailable in compiled mode" auto-stubs and PRINTED on every
- * `with _wm._lock:` — `_py_warnings`' filter machinery deadlocks on that lock
- * around every mutation. The runtime is single-threaded and cooperative and
- * its compiled locks (`mojo_lock_new`) are uncontended handles, so the
- * faithful primitive is a no-op pair, defined STRONG here so it overrides
- * the per-TU weak auto-stubs (the same named-dummy pattern as the three
- * entry points above, inverted: these must win, not yield). */
-int64_t _acquire_lock(void) { return 0; }
-int64_t _release_lock(void) { return 0; }
 
 /* Python str truthiness: "" is falsy, NULL is falsy, anything else truthy.
  * Used by _ensure_bool_cond so `if some_char_star:` matches Python semantics
@@ -27092,197 +27037,6 @@ char mojo_fnptr_retkind_of(void *fp)
     return 0;
 }
 
-/* Trailing-default rows for plain function pointers (see fire_runtime.h).
- * The helpers below consult this on EVERY plain indirect call, so the
- * table is a small open-addressing hash keyed by the code address rather
- * than the retkind table's linear scan (`mojo_fpret` already pays one of
- * those per call; a second linear scan over a table that grows with every
- * compiled module's defaulted functions would not stay free). Rows are
- * only ever inserted or replaced at load -- never deleted -- so lookup
- * stops at the first empty slot. */
-typedef struct { void *fn; int64_t n_total; int64_t first; int64_t n_words; int64_t words[8]; } _FnDefaults;
-static _FnDefaults *_fp_defaults_tab = 0;
-static int64_t _fp_defaults_cap = 0;
-static int64_t _fp_defaults_n = 0;
-
-static _FnDefaults *_fp_defaults_slot(void *fp, int64_t cap, _FnDefaults *tab)
-{
-    uintptr_t h = (uintptr_t)fp >> 4;
-    h *= (uintptr_t)0x9E3779B97F4A7C15ULL;
-    int64_t i = (int64_t)(h & (uintptr_t)(cap - 1));
-    while (tab[i].fn && tab[i].fn != fp) i = (i + 1) & (cap - 1);
-    return &tab[i];
-}
-
-static int64_t _fp_defaults_grow(void)
-{
-    int64_t ncap = _fp_defaults_cap ? _fp_defaults_cap * 2 : 1024;
-    _FnDefaults *nt = (_FnDefaults *)calloc((size_t)ncap, sizeof(_FnDefaults));
-    if (!nt) return 0;
-    for (int64_t i = 0; i < _fp_defaults_cap; i++) {
-        if (_fp_defaults_tab[i].fn)
-            *_fp_defaults_slot(_fp_defaults_tab[i].fn, ncap, nt) = _fp_defaults_tab[i];
-    }
-    free(_fp_defaults_tab);
-    _fp_defaults_tab = nt;
-    _fp_defaults_cap = ncap;
-    return 1;
-}
-
-void mojo_fnptr_defaults_register(void *fp, int64_t n_total, int64_t *words, int64_t n_words)
-{
-    if (!fp || n_total <= 0 || n_total > 8 || !words || n_words <= 0) return;
-    if (n_words > 8) n_words = 8;
-    if (!_fp_defaults_tab || (_fp_defaults_n + 1) * 10 > _fp_defaults_cap * 7) {
-        if (!_fp_defaults_grow()) return;
-    }
-    _FnDefaults *e = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
-    if (!e->fn) _fp_defaults_n++;
-    e->fn = fp;
-    e->n_total = n_total;
-    e->n_words = n_words;
-    e->first = n_total - n_words;
-    for (int64_t i = 0; i < n_words; i++) e->words[i] = words[i];
-}
-
-int64_t mojo_fnptr_call_padded(void *fp, int64_t n, int64_t *args)
-{
-    _FnDefaults *e = 0;
-    if (fp && _fp_defaults_tab) {
-        _FnDefaults *s = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
-        if (s->fn == fp) e = s;
-    }
-    int64_t total = n;
-    if (e && e->n_total > total) total = e->n_total;
-    if (total > 8) total = 8;
-    int64_t v[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    for (int64_t i = 0; i < total; i++) {
-        if (i < n) v[i] = args[i];
-        else if (e && i >= e->first && i < e->first + e->n_words) v[i] = e->words[i - e->first];
-    }
-    switch (total) {
-    case 0: return ((int64_t (*)(void))fp)();
-    case 1: return ((int64_t (*)(int64_t))fp)(v[0]);
-    case 2: return ((int64_t (*)(int64_t, int64_t))fp)(v[0], v[1]);
-    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2]);
-    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3]);
-    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4]);
-    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5]);
-    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fp)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-    }
-}
-
-/* Bound-method signatures by keyword (see fire_runtime.h): parameter names
- * and default words keyed by the method's C symbol, registered by the
- * defining module at load. Mirrors the _FnDefaults table above (open
- * addressing, rows only inserted/replaced at load, lookup stops at the
- * first empty slot), sized for up to 24 parameters excluding the receiver.
- * The names are COPIED in (the emission spells them as a constructor-local
- * array, whose stack storage dies when the constructor returns); the
- * default words are copied in too. The copies live for the process. */
-typedef struct { void *fn; int64_t n_params; const char **names;
-                 int64_t defaults[24]; int64_t has_default[24]; } _MethodSig;
-static _MethodSig *_method_sig_tab = 0;
-static int64_t _method_sig_cap = 0;
-static int64_t _method_sig_n = 0;
-
-static _MethodSig *_method_sig_slot(void *fn, int64_t cap, _MethodSig *tab)
-{
-    uintptr_t h = (uintptr_t)fn >> 4;
-    h *= (uintptr_t)0x9E3779B97F4A7C15ULL;
-    int64_t i = (int64_t)(h & (uintptr_t)(cap - 1));
-    while (tab[i].fn && tab[i].fn != fn) i = (i + 1) & (cap - 1);
-    return &tab[i];
-}
-
-static int64_t _method_sig_grow(void)
-{
-    int64_t ncap = _method_sig_cap ? _method_sig_cap * 2 : 1024;
-    _MethodSig *nt = (_MethodSig *)calloc((size_t)ncap, sizeof(_MethodSig));
-    if (!nt) return 0;
-    for (int64_t i = 0; i < _method_sig_cap; i++) {
-        if (_method_sig_tab[i].fn)
-            *_method_sig_slot(_method_sig_tab[i].fn, ncap, nt) = _method_sig_tab[i];
-    }
-    free(_method_sig_tab);
-    _method_sig_tab = nt;
-    _method_sig_cap = ncap;
-    return 1;
-}
-
-void mojo_method_sig_register(void *fn, int64_t n_params, const char **names,
-                              int64_t *defaults, int64_t *has_default)
-{
-    if (!fn || n_params <= 0 || n_params > 24 || !names) return;
-    if (!_method_sig_tab || (_method_sig_n + 1) * 10 > _method_sig_cap * 7) {
-        if (!_method_sig_grow()) return;
-    }
-    const char **copy = (const char **)malloc((size_t)n_params * sizeof(const char *));
-    if (!copy) return;
-    for (int64_t i = 0; i < n_params; i++) copy[i] = names[i] ? strdup(names[i]) : 0;
-    _MethodSig *e = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
-    if (!e->fn) _method_sig_n++;
-    e->fn = fn;
-    e->n_params = n_params;
-    e->names = copy;
-    for (int64_t i = 0; i < 24; i++) { e->defaults[i] = 0; e->has_default[i] = 0; }
-    for (int64_t i = 0; i < n_params; i++) {
-        if (defaults) e->defaults[i] = defaults[i];
-        if (has_default) e->has_default[i] = has_default[i];
-    }
-}
-
-int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)
-{
-    void *fn = bm->fn;
-    _MethodSig *e = 0;
-    if (fn && _method_sig_tab) {
-        _MethodSig *s = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
-        if (s->fn == fn) e = s;
-    }
-    int64_t n_params = e ? e->n_params : 0;
-    int64_t total = n_pos > n_params ? n_pos : n_params;
-    if (total > 24) total = 24;
-    int64_t v[25];
-    v[0] = (int64_t)(intptr_t)bm->self;
-    for (int64_t i = 0; i < total; i++) {
-        if (i < n_pos) v[i + 1] = pos[i];
-        else if (e && i < n_params && kw && e->names[i]
-                 && mojo_dict_contains((MojoDict *)kw, (char *)e->names[i]))
-            v[i + 1] = mojo_dict_get_boxed((MojoDict *)kw, (char *)e->names[i]);
-        else if (e && i < n_params && e->has_default[i]) v[i + 1] = e->defaults[i];
-        else v[i + 1] = 0;
-    }
-    switch (total + 1) {
-    case 1: return ((int64_t (*)(int64_t))fn)(v[0]);
-    case 2: return ((int64_t (*)(int64_t, int64_t))fn)(v[0], v[1]);
-    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2]);
-    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3]);
-    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4]);
-    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5]);
-    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-    case 8: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-    case 9: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
-    case 10: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
-    case 11: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
-    case 12: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
-    case 13: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]);
-    case 14: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]);
-    case 15: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14]);
-    case 16: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
-    case 17: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]);
-    case 18: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17]);
-    case 19: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18]);
-    case 20: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19]);
-    case 21: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20]);
-    case 22: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21]);
-    case 23: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22]);
-    case 24: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23]);
-    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23], v[24]);
-    }
-}
-
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;
@@ -29137,114 +28891,6 @@ void mojo_class_setattr(int64_t tag, char *name, int64_t word)
 {
     mojo_dict_set_int(_class_get(tag)->attrs, name, word);
 }
-/* ── Builtin exception classes in the class table ──────────────────────
- * A builtin exception name read as a VALUE lowers to its `_struct_type_id`
- * tag word (the codegen's `builtin exception class ... as value` arm) — the
- * same word a declared class of that name lower to. No generated code
- * registers those tags (there is no declaring module), so the hierarchy is
- * filed here, lazily, on the first class-word question: `mojo_is_classword`,
- * `mojo_issubclass_rtclass` and `mojo_isinstance_type` all ensure it before
- * answering, which is what makes `isinstance(category, type)` and
- * `issubclass(category, Warning)` — `_py_warnings.filterwarnings`' own
- * validation, with `category` arriving through a parameter — answer True
- * for a warning category instead of raising for every compiled call.
- *
- * The tag hash MUST stay `_struct_type_id`'s (h*31 + ord, masked to 31 bits
- * per step; mojo/middle/exprtypes.py): the compiler stamps that value into
- * the word and this table is keyed by it, across separately compiled
- * modules. The rows mirror `_BUILTIN_EXC_PARENT` (mojo/middle/types.py)
- * plus the two edges that table leaves out: `BaseException` under `object`
- * (so a runtime `issubclass(word, object-tag)` derives through the table
- * like every other pair) and the `IOError` alias under `OSError` (the
- * alias's reverse edge, `issubclass(OSError, IOError)`, is not modelled —
- * one tag per name, as everywhere else in this runtime). */
-static int64_t _builtin_exc_class_tag(const char *name)
-{
-    uint64_t h = 0;
-    for (const unsigned char *p = (const unsigned char *)name; *p; p++)
-        h = (h * 31 + *p) & 0x7fffffffULL;
-    return (int64_t)h;
-}
-static const char *_builtin_exc_rows[][2] = {
-    {"object", 0},
-    {"BaseException", "object"},
-    {"Exception", "BaseException"},
-    {"SystemExit", "BaseException"},
-    {"KeyboardInterrupt", "BaseException"},
-    {"GeneratorExit", "BaseException"},
-    {"StopIteration", "Exception"},
-    {"StopAsyncIteration", "Exception"},
-    {"ArithmeticError", "Exception"},
-    {"AssertionError", "Exception"},
-    {"AttributeError", "Exception"},
-    {"BufferError", "Exception"},
-    {"EOFError", "Exception"},
-    {"ImportError", "Exception"},
-    {"LookupError", "Exception"},
-    {"MemoryError", "Exception"},
-    {"NameError", "Exception"},
-    {"OSError", "Exception"},
-    {"ReferenceError", "Exception"},
-    {"RuntimeError", "Exception"},
-    {"SyntaxError", "Exception"},
-    {"TypeError", "Exception"},
-    {"ValueError", "Exception"},
-    {"Warning", "Exception"},
-    {"FileNotFoundError", "OSError"},
-    {"PermissionError", "OSError"},
-    {"FileExistsError", "OSError"},
-    {"NotADirectoryError", "OSError"},
-    {"IsADirectoryError", "OSError"},
-    {"TimeoutError", "OSError"},
-    {"BlockingIOError", "OSError"},
-    {"InterruptedError", "OSError"},
-    {"ChildProcessError", "OSError"},
-    {"ProcessLookupError", "OSError"},
-    {"ConnectionError", "OSError"},
-    {"IOError", "OSError"},
-    {"BrokenPipeError", "ConnectionError"},
-    {"ConnectionAbortedError", "ConnectionError"},
-    {"ConnectionRefusedError", "ConnectionError"},
-    {"ConnectionResetError", "ConnectionError"},
-    {"KeyError", "LookupError"},
-    {"IndexError", "LookupError"},
-    {"ModuleNotFoundError", "ImportError"},
-    {"UnboundLocalError", "NameError"},
-    {"NotImplementedError", "RuntimeError"},
-    {"RecursionError", "RuntimeError"},
-    {"IndentationError", "SyntaxError"},
-    {"TabError", "IndentationError"},
-    {"UnicodeError", "ValueError"},
-    {"UnicodeEncodeError", "UnicodeError"},
-    {"UnicodeDecodeError", "UnicodeError"},
-    {"UnicodeTranslateError", "UnicodeError"},
-    {"ZeroDivisionError", "ArithmeticError"},
-    {"OverflowError", "ArithmeticError"},
-    {"FloatingPointError", "ArithmeticError"},
-    {"DeprecationWarning", "Warning"},
-    {"PendingDeprecationWarning", "Warning"},
-    {"SyntaxWarning", "Warning"},
-    {"RuntimeWarning", "Warning"},
-    {"UserWarning", "Warning"},
-    {"FutureWarning", "Warning"},
-    {"ImportWarning", "Warning"},
-    {"UnicodeWarning", "Warning"},
-    {"BytesWarning", "Warning"},
-    {"ResourceWarning", "Warning"},
-};
-static int _builtin_exc_ready = 0;
-static void _ensure_builtin_exc_classes(void)
-{
-    if (_builtin_exc_ready) return;
-    _builtin_exc_ready = 1;
-    for (size_t i = 0; i < sizeof _builtin_exc_rows / sizeof *_builtin_exc_rows; i++) {
-        const char *child = _builtin_exc_rows[i][0];
-        const char *parent = _builtin_exc_rows[i][1];
-        mojo_class_register(_builtin_exc_class_tag(child),
-                            parent ? _builtin_exc_class_tag(parent) : 0,
-                            (char *)child);
-    }
-}
 static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 {
     MojoClassRec *c = _class_find(tag);
@@ -29530,29 +29176,17 @@ int mojo_isinstance_rtclass(int64_t obj, int64_t cls)
     if (!mojo_is_instobj(obj)) return 0;
     return _class_derives(((MojoInstObj *)(intptr_t)obj)->tag, mojo_classobj_tag(cls), 0);
 }
-/* `isinstance(x, type)`: every class is one — a class made at run time
- * (a class-object handle), a builtin type (`int`, `str`, ...: the
- * registered builtin-type handles, whose words are constructor addresses),
- * or a static class's type tag filed in the class table (which includes
- * the builtin exception classes, ensured above). Anything else — an
- * instance pointer, a plain integer, a container — is not a class: the
- * tags are 31-bit values or carry bit 62, so no heap pointer or function
- * address in the table's population can read as one. */
+/* `isinstance(x, type)`: every class made at run time is one */
 int mojo_isinstance_type(int64_t w)
 {
-    if (mojo_is_classobj(w)) return 1;
-    if (mojo_is_builtin_type(w)) return 1;
-    _ensure_builtin_exc_classes();
-    return _class_find(w) != 0;
+    return mojo_is_classobj(w);
 }
 /* 1 when `w` names a class: a run-time class handle, or a static class's type
  * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind
  * `issubclass(<word>, object)`, which is True for exactly those words. */
 int mojo_is_classword(int64_t w)
 {
-    if (mojo_is_classobj(w)) return 1;
-    _ensure_builtin_exc_classes();
-    return _class_find(w) != 0;
+    return mojo_is_classobj(w) || _class_find(w) != 0;
 }
 /* `issubclass(a, b)` over the run-time class table. Both operands are class
  * words: a class handle from `mojo_type_new`, or a static class's type tag.
@@ -29565,7 +29199,6 @@ int mojo_is_classword(int64_t w)
 int mojo_issubclass_rtclass(int64_t a, int64_t b)
 {
     int64_t atag, btag;
-    _ensure_builtin_exc_classes();
     if (mojo_is_classobj(a)) atag = ((MojoClassObj *)(intptr_t)a)->tag;
     else if (_class_find(a)) atag = a;
     else return 0;

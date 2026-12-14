@@ -40,19 +40,8 @@ import mlir
 from fire_compiler import (for_target_is_tuple, for_target_single_name,
                            for_target_tree, target_slots)
 import mojo.middle.types as gimple_ctypes
-# Top-level, not function-local: the match lowering below reads
-# `formal_model.match_pattern_kind` etc. through this alias, and in the
-# compiled self-host closure a function-local `from formal import
-# diagnostics` binds a module object that does not carry the classifier
-# (`compile_to_gimple failed: match_pattern_kind`, gate-ab-native class
-# D) -- the same qualified top-level pattern every other cross-module
-# call in this tier uses. `formal.diagnostics` imports nothing at module
-# level (its fire_compiler read is lazy), so this is not the circular
-# import the old function-local form was defending against; that cycle
-# was with `formal.model`, which diagnostics was extracted to avoid.
-from formal import diagnostics as formal_model
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 
@@ -718,19 +707,13 @@ def _gen_stmt_VarDecl(gen, node):
         # A `var`-declared name bound to more than one scalar kind in this
         # function is the int64_t box, exactly as its plain-assignment twin
         # (`ginf.mixed_scalar_locals`): box the initializer by its kind.
-        # `_ann_absent`, not `type_ann is None`: on the compiled path an
-        # unannotated VarDecl's annotation slot reaches this lowering as
-        # the erased word 0, which `is None` reads as annotated -- every
-        # unannotated container/string local then declared `int64_t`
-        # where the reference declares `MojoList *`/`char *` from the
-        # initializer's own type (gate-ab-native class E).
-        _mixed_box = (_ann_absent(node.type_ann) and isinstance(node.name, str)
+        _mixed_box = (node.type_ann is None and isinstance(node.name, str)
                       and ',' not in node.name
                       and ginf.mixed_box_name(gen, node.name))
         if _mixed_box:
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, node.name)
         # Type inference: if no annotation, use the value's type instead of 'int'
-        if _ann_absent(node.type_ann):
+        if node.type_ann is None:
             ctype = vtype
             # An unannotated integer local is Int (64-bit), not the C
             # `int` an int32-range literal lowers to: the pre-pass
@@ -746,15 +729,6 @@ def _gen_stmt_VarDecl(gen, node):
             ctype = gen._resolve_type(node.type_ann)
             if isinstance(ctype, str) and ctype.startswith('MojoTuple_'):
                 gen._ensure_tuple_struct(node.type_ann)
-        # MOJO_DEBUG diagnostic (gate-ab-native class E): the chosen
-        # ctype vs the initializer's own vtype, with the annotation slot
-        # as read on THIS path -- the erased-absent shape the compiled
-        # binary hands this gate is what the note exists to record.
-        if os.environ.get('MOJO_DEBUG'):
-            gimple_ctypes._debug_note(
-                'VarDecl ctype',
-                f'name={node.name!r} type_ann={node.type_ann!r} '
-                f'vtype={vtype!r} ctype={ctype!r}')
         if not _gbanner:
             ginf._bind_local_decl(gen, node.name, ctype)
         # Use the actual declared type (may differ if variable was already declared
@@ -818,7 +792,7 @@ def _gen_stmt_VarDecl(gen, node):
                 if v in gen._dict_nested_val_types:
                     gen._dict_nested_val_types[node.name] = gen._dict_nested_val_types[v]
         # If value has element type tracking (e.g. split result), propagate to inferred var
-        if _ann_absent(node.type_ann) and v in gen._elem_types:
+        if node.type_ann is None and v in gen._elem_types:
             _elem_put(gen, node.name, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
@@ -829,20 +803,20 @@ def _gen_stmt_VarDecl(gen, node):
         # the local-variable spelling (only a bare
         # `struct.unpack(...)[1]` would see it). Mirrors _elem_types
         # exactly, including the `type_ann is None` guard.
-        if _ann_absent(node.type_ann) and v in gen._struct_slot_kinds:
+        if node.type_ann is None and v in gen._struct_slot_kinds:
             gen._struct_slot_kinds[node.name] = gen._struct_slot_kinds[v]
         # And the companion marker for the reads the per-slot kinds cannot
         # answer — iteration and a computed subscript — which need the
         # runtime's own record on the value. Same guard, same reason: it is
         # the local name the read is keyed on, not the unpack temp.
-        if _ann_absent(node.type_ann) and gen._word_has_slot_kinds(v):
+        if node.type_ann is None and gen._word_has_slot_kinds(v):
             gen._word_mark_slot_kinds(node.name)
         # Same propagation for a `struct.Struct(...)` handle's format string,
         # which is what lets `var s = struct.Struct('<if')` then
         # `s.unpack(buf)` recover the per-slot kinds. Same shape, same
         # `type_ann is None` guard, same reason: without it only the inline
         # `struct.Struct('<if').unpack(buf)` spelling would know its format.
-        if _ann_absent(node.type_ann) and v in gen._struct_formats:
+        if node.type_ann is None and v in gen._struct_formats:
             gen._struct_formats[node.name] = gen._struct_formats[v]
         # `var g = counter(3)` / `var task = create_task(f())` — the
         # `var`-keyword spelling of a declaration lowers through THIS
@@ -2102,7 +2076,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
     if (isinstance(node.target, gimple_ctypes.MemberExpr)
             and isinstance(node.target.obj, gimple_ctypes.IdentExpr)
             and getattr(node, 'value', None) is not None):
-        _sp_t = _var_spelling(gen, node.target.obj.name, '')
+        _sp_t = _elem_name(gen.var_types.get(node.target.obj.name, ''))
         if not gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
             _sp_t = gen.lower_expr(node.target.obj)[0]
         if gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
@@ -3025,7 +2999,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # per-slot record instead (see the `_maybe_kinds_vals` check in
         # `_lower_Subscript`'s list branch and in `_gen_for_list`).
         #
-        # Same absent-annotation guard as the VarDecl path: an ANNOTATED
+        # Same `type_ann is None` guard as the VarDecl path: an ANNOTATED
         # local is declared as some other container on purpose, so the
         # initializer's own side tables describe a value it is not.
         if getattr(node, 'type_ann', None) is None:
@@ -5122,13 +5096,7 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
                 or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
-            # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
-            # `dict[str, str]` of SPELLINGS. Storing the `Type` object itself
-            # put a non-str into a str-valued table, which the self-hosted
-            # binary read back as a box, so every call site recorded a
-            # garbage element type for the call result and `print(f(0))`
-            # took the generic `_mojo_repr_list` (containers/01).
-            gen._return_elem_types[gen.current_func_name] = _elem_name(gen._elem_types[v])
+            gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]
             # A list of CONTAINERS (a list of tuples, `[(k, v) for ...]`, or a
             # generator expression materialised as one) also has its inner
             # element type recorded on the returned value. Carry it with the
@@ -6469,6 +6437,7 @@ def _extract_match_args_from_structdef(gen, sd, n_given, cname):
 
 def _resolve_class_match_args(gen, func, args, line):
     """Return list of attribute names to bind for positional class subpatterns."""
+    from formal import diagnostics as formal_model
     n = len(args)
     cname = _pattern_class_struct_name(gen, func)
     sd = _structdef_for_name(gen, cname) if cname else None
@@ -6488,6 +6457,7 @@ def _resolve_class_match_args(gen, func, args, line):
 
 
 def _mapping_pattern_refuse(gen, top_pattern, match_case):
+    from formal import diagnostics as formal_model
     raise formal_model.CodegenError(formal_model.match_pattern_refusal(
         "mapping pattern", formal_model.spelled(top_pattern),
         getattr(gen, 'function_name', '<module>'),
@@ -6513,6 +6483,7 @@ def _mapping_pattern_bind(gen, bindings, seen, name, ctype, cval,
     if name == '_':
         return
     if name in seen:
+        from formal import diagnostics as formal_model
         raise formal_model.CodegenError(
             f"multiple assignments to name '{name}' in pattern")
     seen.add(_as_str(name))
@@ -6679,9 +6650,10 @@ def _gen_stmt_MatchStmt(gen, node):
         pass
 
     # The pattern classifier and its refusal sentences come from
-    # `formal.diagnostics` (the module-level `formal_model` import at the
-    # top of this file), NOT `formal.model`: importing the 50,000-line
-    # model here put all of it in the self-host closure.
+    # `formal.diagnostics`, NOT `formal.model`: importing the 50,000-line
+    # model here put all of it in the self-host closure. Imported here, not at
+    # the top, to avoid circular imports.
+    from formal import diagnostics as formal_model
 
     subj_type, subj_v = gen.lower_expr(node.subject)
     subj_ref = gimple_ctypes.IdentExpr(name=subj_v)
@@ -7707,7 +7679,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # never actually invoking the captured function at all. See
         # _lower_call's own identical guard a few hundred lines up for
         # the same fix already proven correct there.
-        _var_ctype = _var_spelling(gen, raw_name, '')
+        _var_ctype = _elem_name(gen.var_types.get(raw_name, ''))
         # Statement-level twin of _lower_named_call's builtin-container
         # bound-method guard (`append = l.append; append(x)` with the
         # value discarded) — must precede the fnptr guard below for the
@@ -9053,66 +9025,6 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     gen._emit_label(bb_ok)
 
 
-def _absent_from_import_module(gen, stmt) -> str:
-    """The absent-accelerator module name a try-body `from X import ...`
-    names, or '' when X resolves to a real home in this compile.
-
-    Only a RELAXED compile asks (the dylib driver's real-Lib rule in
-    `build_stdlib_dylib.compile_module_to_c`): a Lib translator has no
-    interpreter fallback, so a from-import of a CPython builtin C
-    accelerator the compiled world does not carry (`_warnings` in
-    Lib/warnings.py) previously fake-succeeded -- it emitted no C at
-    all, the try body ran its success path, and the source's own
-    pure-Python fallback (`except ImportError: _setup_defaults()`)
-    never ran. Resolvable means any source home this compiler can
-    already find for the name: `_parsed_import`'s candidate paths
-    (which include the host Lib roots for a dylib member, the
-    emit_resolve round-6 rule) or a local sibling's exports. Relative
-    imports and the runtime-provided `sys`/`builtins` never qualify.
-    """
-    if not getattr(gen, 'relaxed_imports', False):
-        return ''
-    _mod = _as_str(stmt.module)
-    if not _mod or _mod.startswith('.'):
-        return ''
-    if _mod == 'sys' or _mod == 'builtins':
-        return ''
-    if _mod in getattr(gen, '_compiled_modules', {}):
-        return ''
-    try:
-        _pi = gen._parsed_import(_mod)
-    except Exception:
-        return ''
-    if _pi and _as_str(_pi[0]):
-        return ''
-    try:
-        _exp = gen._local_sibling_module_exports(_mod)
-    except Exception:
-        _exp = None
-    if _exp and _exp[0]:
-        return ''
-    return _mod
-
-
-def _try_catches_import_error(gen, node) -> bool:
-    """True when some handler of this TryStmt would catch the
-    ModuleNotFoundError an absent from-import raises: a bare handler,
-    `except ImportError`/`ModuleNotFoundError` (the descendant-tag
-    dispatch matches the subclass), or the universal Exception /
-    BaseException catch-alls."""
-    for _h in (node.handlers or []):
-        if _h.exc_type is None:
-            return True
-        if gen._handler_exc_name(_h) is None:
-            return True
-        for _nm in _handler_exc_all_names(gen, _h):
-            _n = _as_str(_nm)
-            if (_n == 'ImportError' or _n == 'ModuleNotFoundError'
-                    or _n == 'Exception' or _n == 'BaseException'):
-                return True
-    return False
-
-
 def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
     # See _reset_func's own comment on `_func_used_setjmp` -- this
     # function's body is about to emit a real `setjmp`, so whichever
@@ -9193,28 +9105,8 @@ def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
         _frame.bb_finally = bb_finally
     ginf.push_emit_frame(gen, _frame)
     _bscope = ginf._open_block_scope(gen)
-    # An absent-accelerator from-import directly in the try body (see
-    # `_absent_from_import_module`) raises ModuleNotFoundError here --
-    # the failure CPython would deliver for the missing C module --
-    # instead of the no-C fake success that used to run the try body's
-    # success path. Only when a handler actually catches ImportError:
-    # the source already wrote the fallback, this makes it reachable.
-    _imp_catch = _try_catches_import_error(gen, node)
     for s in node.body:
-        _absent_mod = ''
-        if _imp_catch and isinstance(s, FromImportStmt):
-            _absent_mod = _absent_from_import_module(gen, s)
-        if _absent_mod:
-            gen.gen_stmt(RaiseStmt(CallExpr(
-                IdentExpr('ModuleNotFoundError'),
-                [StringLiteral(_as_str("No module named '" + _absent_mod + "'"))])))
-            # The RaiseStmt dispatch sets no terminal flag, so the try
-            # body's remaining success-path statements would still emit
-            # after `mojo_raise ()` (unreachable, but dead C the handler
-            # never needed): stop the body here.
-            gen._last_was_terminal = True
-        else:
-            gen.gen_stmt(s)
+        gen.gen_stmt(s)
         if gen._last_was_terminal:
             _had_terminal = True
             break

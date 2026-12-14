@@ -2,7 +2,7 @@
 
 `count(s[1:4])` lowers the slice to a fresh temp, passes it to `count`, and
 then never names the temp again -- but nothing freed it, so every call leaked
-one string. `bugs/focus/GIR_selfhost_compiled_output_diverges.md` design (1)'s
+one string. `bugs/hard/GIR_selfhost_compiled_output_diverges.md` design (1)'s
 next increment: wire `ownership_destruct._summarize_params` (the escape
 summary the ownership analysis already computes for a callee's parameters)
 into the call lowering, so a fresh argument whose parameter does not escape

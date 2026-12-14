@@ -575,7 +575,7 @@ def _excluded_platform(fname: str) -> bool:
 # `import argparse` in a compiled program otherwise binds a module marker
 # no dylib can answer (the marker raise at construction), because the
 # inline-closure route explodes across the whole CPython Lib graph
-# (bugs/focus/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
+# (bugs/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
 # the dylib, its structs register allocators (round-6 alloc-by-tag) and
 # its methods dispatch through the home TU like any stdlib struct.
 # Companions, not decoration: argparse's TU references `_colorize` entry
@@ -3078,7 +3078,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1114
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1109
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

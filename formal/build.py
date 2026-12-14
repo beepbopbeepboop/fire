@@ -16641,46 +16641,6 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 call.args[0], dialect_ctx, unit_fields, struct_names))
             if isinstance(call.func, F.SubscriptExpr):
                 dialect_brackets.setdefault(id(root), call.func)
-        # Whether a subscript's base is a KNOWN DICT, for the tuple-index
-        # question in the loop below (built lazily, on the first subscript
-        # that asks, so a function with no tuple-key subscript never pays for
-        # the scan). This pass runs before emission, so the emitters'
-        # flow-sensitive `_dict_vars` is not available here; the evidence is
-        # the whole-function one `ValueKinds` already carries, read two ways
-        # because the two binding arms record differently: `is_dict_value`
-        # (a dict literal or comprehension base, a `var`-declared dict, a
-        # `Dict[…]`-annotated parameter) UNION the `dict_inits()` tombstone
-        # names — a plain `d = {}` ASSIGNMENT never reaches `_dict_names`
-        # (measured: `is_dict_value(d)` answers None for row 9's `d = {}`,
-        # while `dict_inits()` holds `d`), and the tombstone drops a name
-        # the moment any binding disagrees, so unanimity holds either way.
-        # No `slot_key`/`declared_is_dict`/`callee_is_dict` hooks are
-        # supplied: member and call-result bases answer None/False here and
-        # keep their refusal, which is conservative — the emitters' declared-
-        # field evidence needs frame-candidate resolution this pass does not
-        # own. The element conjunct is the emitters' contract, not an
-        # invention: both now materialise a container-literal key and compare
-        # it element-wise at RUN time against the candidate blob, so a
-        # computed element (a name, an arithmetic expression, a call) whose
-        # value is one word compares by that word — the same model scalar
-        # dict keys use. What keeps a spelling refused is an element that
-        # builds a container (or a float) anywhere in its subtree, whose
-        # word is a blob address or a bit pattern rather than its equality
-        # (`model.container_key_is_admissible` is the one rule both emitters
-        # and this pass ask).
-        _dict_scan = []
-
-        def _known_dict_tuple_key(s):
-            if not M.container_key_is_admissible(s.index):
-                return False
-            if not _dict_scan:
-                _vk = M.ValueKinds(fn)
-                _dict_scan.append((_vk, frozenset(_vk.dict_inits())))
-            _vk, _inits = _dict_scan[0]
-            if _vk.is_dict_value(s.obj) is True:
-                return True
-            return isinstance(s.obj, F.IdentExpr) and s.obj.name in _inits
-
         for sub in M.iter_nodes(fn.body):
             if isinstance(sub, F.IdentExpr):
                 # `exempt_roots` is the OTHER half of the rule the arm below
@@ -16769,10 +16729,10 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                     and not type_application and not value_callee \
                     and id(sub) not in type_positions \
                     and M.mlir_dialect_op_name(sub) is None:
-                why = M.multi_index_refusal_for(
-                    sub, _known_dict_tuple_key(sub),
-                    _callee_defs(functions), structs_by_name,
-                    own_template_structs)
+                why = M.multi_index_refusal_for(sub, False,
+                                                _callee_defs(functions),
+                                                structs_by_name,
+                                                own_template_structs)
                 if why is None and M.is_external_call_template(sub) \
                         and id(sub) not in xc_callees:
                     # A well-formed template that is not a call's callee: a
@@ -16795,8 +16755,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         why = M.mlir_template_refusal(outer)
                         if why is None and M.mlir_dialect_op_name(outer) is None:
                             why = M.multi_index_refusal_for(
-                                outer, _known_dict_tuple_key(outer),
-                                _callee_defs(functions), structs_by_name)
+                                outer, False, _callee_defs(functions),
+                                structs_by_name)
                         break
             if why is None and isinstance(sub, F.SubscriptExpr) \
                     and id(root_ident) in bracket_callee_roots:
@@ -22677,7 +22637,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1234 entry points, 605 of them word-shaped,
+    §3.1 for the word-shaped surface (1229 entry points, 604 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

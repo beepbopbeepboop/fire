@@ -4845,7 +4845,7 @@ def _materialize(work, key):
 
 # ── the entry point ────────────────────────────────────────────────────────
 
-def run(gen, stmts: list) -> list:
+def run(gen, stmts: list):
     """Materialize in-TU instantiations for `stmts`; returns the extra
     top-level statements to append to them, and fills `gen._intu_funcs` /
     `_intu_structs` (what this compile DEFINES) and `gen._intu_func_args` /

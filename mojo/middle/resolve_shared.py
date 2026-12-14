@@ -35,7 +35,7 @@ from mojo.middle.types import (  # underscore names: `import *` won't carry thes
     _body_builds_struct_tuple, _BUILTIN_SCALAR_RET_CTYPES,
 )
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name, _var_spelling
+from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -261,7 +261,7 @@ def _module_attr_call_return_type(gen, node):
     (`q = a.Queue()`) was DECLARED `int64_t`: every later `q.add(...)` read a
     word receiver and the int-word method dispatch coerced it to `MojoSet *`
     by the method NAME, freeing a word that was never a set (exit 134; see
-    the S3-methods Status entry in bugs/focus/GIR_type_solver.md). The class test is
+    the S3-methods Status entry in bugs/hard/GIR_type_solver.md). The class test is
     the same one the lowering's constructor arm uses, so the two agree by
     construction; the C name is the lowering's own spelling, so a class that
     collided with a same-named one in another module still matches.
@@ -982,7 +982,7 @@ def _quick_type_raw(gen, node) -> str:
         # answered, not only plain identifiers already in var_types.
         _sot = ''
         if isinstance(node.func.obj, gimple_ctypes.IdentExpr):
-            _sot = _var_spelling(gen, node.func.obj.name, '')
+            _sot = _elem_name(gen.var_types.get(node.func.obj.name, ''))
         if not (_sot and gimple_ctypes.TypeLattice.ends_in_star(_sot)):
             _sot = gen._quick_type(node.func.obj)
         if (not (isinstance(_sot, str) and gimple_ctypes.TypeLattice.ends_in_star(_sot))

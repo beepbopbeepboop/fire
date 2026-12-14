@@ -8,7 +8,7 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent, _as_list
+from fire_compiler import _ann_absent
 import os
 import re
 
@@ -35,7 +35,7 @@ import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias, _struct_c_rename
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -8939,7 +8939,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     # Struct constructors. Map a C-keyword struct name (`auto()`) to its
     # renamed registration (`_kw_auto`) so the constructor resolves.
-    _fname_ctor: str = _struct_c_rename(gen, _as_str(fname_raw))
+    _fname_ctor = gen._c_kw_struct_renames.get(fname_raw, fname_raw)
     # ...and an IMPORT ALIAS to the struct's own bare name (`from M import
     # Dialog as ADialog; ADialog(...)`). `struct_field_types` is keyed by
     # the name as written in the DEFINING module, so without this the alias
@@ -8949,10 +8949,10 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # (“OPEN: `from mod import Class as Alias”).
     # Applied AFTER the keyword rename because `_struct_import_aliases`
     # already records the renamed name (see `_note_struct_import_alias`).
-    _aliases_ctor: dict = gen._struct_import_aliases
+    _aliases_ctor = getattr(gen, '_struct_import_aliases', None) or {}
     _ctor_was_aliased = _fname_ctor in _aliases_ctor
     if _ctor_was_aliased:
-        _fname_ctor = _as_str(_aliases_ctor[_fname_ctor])
+        _fname_ctor = _aliases_ctor[_fname_ctor]
     # ...and a class declared INSIDE a function body, which is hoisted to
     # module scope so the struct pipeline will give it a layout at all. A
     # hoisted name that collided with an existing struct is renamed, and the
@@ -9523,17 +9523,12 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
                            [('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw)])
         return gen._cast('_Bool', r)
     if type_name == 'type':
-        # Always the runtime question, never a compile-time constant: a
-        # word can name a class this module never made — a builtin
-        # exception class tag (`isinstance(category, type)` in
-        # `_py_warnings.filterwarnings`, where the tag arrived through a
-        # parameter), a builtin type handle, or a class made at run time
-        # in another module. `mojo_isinstance_type` answers all three
-        # (class-object registry, builtin-type registry, class-table
-        # membership) and 0 for every other word, instances included.
-        r = gen._call_expr('int', 'mojo_isinstance_type',
-                           [('int64_t', gen._to_int64(obj_type, obj_val))])
-        return gen._cast('_Bool', r)
+        if gen._rt_classes_made:
+            # a class made at run time is an instance of `type`
+            r = gen._call_expr('int', 'mojo_isinstance_type',
+                               [('int64_t', gen._to_int64(obj_type, obj_val))])
+            return gen._cast('_Bool', r)
+        return gen._new_val('_Bool', '0')  # no run-time class in this module: nothing is a `type`
     if type_name == '_MojoFloat8Value':
         # A float8 scalar is a float8 box in the tagged word (mojo_box_from_f8).
         r = gen._call_expr('int', 'mojo_is_f8_box',
@@ -9875,9 +9870,6 @@ def _issubclass_class_name(gen, node) -> str:
 
     * a class declared in the source this gen has collected (`Base`, an
       import alias, a module-qualified `m.Derived`) -> its bare name;
-    * a builtin exception class (`Warning`, `DeprecationWarning`, ...) ->
-      its bare name: `_struct_type_id` tags it and the runtime class
-      table carries the CPython hierarchy (see `_issubclass_one`);
     * `object` -> 'object': the top of every hierarchy, which is not in
       `_struct_bases` because it is never declared;
     * a variable/parameter/literal/expression -> '' (a word whose class-ness,
@@ -9897,16 +9889,8 @@ def _issubclass_class_name(gen, node) -> str:
             return ''
         # `from M import Class as Alias`: the alias's identity is the class's
         # defining name (the same map emit_exprs' class-as-value arm uses).
-        tn = _struct_import_alias(gen, _as_str(tn))
+        tn = (getattr(gen, '_struct_import_aliases', None) or {}).get(tn, tn)
         if tn in (getattr(gen, '_struct_bases', None) or {}):
-            return tn
-        # A builtin exception class: not declared in any source this gen
-        # collected, but its name IS its identity — the tag word
-        # `_struct_type_id` hands out is filed in the runtime class table
-        # under the CPython hierarchy, so `_issubclass_one`'s runtime arm
-        # (neither name is in `_struct_bases`, so no constant) answers
-        # `issubclass(DeprecationWarning, Warning)` from the table.
-        if tn in (getattr(gen, '_KNOWN_EXCEPTION_NAMES', None) or ()):
             return tn
         return ''
     # Module-qualified (`m.Derived`): the trailing name IS the class's name.
@@ -10087,7 +10071,7 @@ def _bare_list_is_single_pass(gen, name) -> bool:
     (the `KeyError: cursor` the stage-2 dump of myinterpreter.py hit)."""
     if name not in itc.single_pass_names(getattr(gen, '_cur_func_body', None)):
         return False
-    _at = gen._get_actual_type(_var_spelling(gen, name, 'int64_t'),
+    _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')),
                                gen._cname(name))
     return gimple_ctypes.TypeLattice.is_list(_at)
 
@@ -11457,7 +11441,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             # struct FIELD lives in _field_dict_val_types, not the local
             # _dict_val_types map keyed by var/temp name.
             _fsn = gimple_exprtypes._struct_name_of(
-                _var_spelling(gen, arg0.func.obj.obj.name, ''))
+                _elem_name(gen.var_types.get(arg0.func.obj.obj.name, '')))
             if _fsn:
                 _siv = gen._field_dict_val_types.get(_fsn, {}).get(arg0.func.obj.member)
         # 'mixed' is the store-side join of a dict whose values disagree: it is
@@ -13451,11 +13435,11 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
     if _call_has_double_star_spread(node):
         _spread_pairs = _try_lower_closure_spread(gen, ci, fname_raw, node)
     if _spread_pairs is not None:
-        arg_pairs = _as_list(_spread_pairs)
+        arg_pairs = _spread_pairs
     else:
         _star_pairs = _try_expand_closure_star_args(gen, ci, fname_raw, node)
         if _star_pairs is not None:
-            arg_pairs = _as_list(_star_pairs)
+            arg_pairs = _star_pairs
         else:
             arg_pairs = [gen.lower_expr(a) for a in node.args]
         # Keyword arguments and omitted-with-default parameters bind here too,
@@ -13468,10 +13452,7 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
     if ci.env_struct:
         full_arg_pairs = [(f'{ci.env_struct} *', _build_outer_closure_env(gen, ci))] + arg_pairs
     else:
-        # A fresh container, not `= arg_pairs`: `arg_pairs` can be a tagged
-        # word in the compiled compiler, and one name cannot hold both a
-        # container and a tagged word (the module is refused otherwise).
-        full_arg_pairs = [] + arg_pairs
+        full_arg_pairs = arg_pairs
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gen._void_call(fname_c, full_arg_pairs)
     return ret_type, gen._call_expr(ret_type, fname_c, full_arg_pairs)
@@ -13676,13 +13657,13 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     if _ci_here is not None and _call_has_double_star_spread(node):
         _spread_pairs = _try_lower_closure_spread(gen, _ci_here, fname_raw, node)
     if _spread_pairs is not None:
-        arg_pairs = _as_list(_spread_pairs)
+        arg_pairs = _spread_pairs
     else:
         _star_pairs = None
         if _ci_here is not None:
             _star_pairs = _try_expand_closure_star_args(gen, _ci_here, fname_raw, node)
         if _star_pairs is not None:
-            arg_pairs = _as_list(_star_pairs)
+            arg_pairs = _star_pairs
         else:
             arg_pairs = [gen.lower_expr(a) for a in node.args]
     # Pad missing positional args with the closure's own declared
@@ -13969,13 +13950,13 @@ def _env_field_value(gen, name: str, field_ctype: str,
         _boxed = _boxed_capture_source(gen, name, _ft)
         return gen._coerce_to_type(_boxed[0], _ft, _boxed[1])
     if gimple_ctypes.TypeLattice.ends_in_star(_ft):
-        _local_t = _as_str(_var_spelling(gen, name, 'int64_t'))
+        _local_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
         if gimple_ctypes.TypeLattice.ends_in_star(_local_t):
             return gen._coerce_to_type(_local_t, _ft, name)
         box = gen._new_temp(_ft)
         build.assign(gen, f'{box}', f'({_ft}) &{name}')
         return box
-    _src_t = _as_str(_var_spelling(gen, name, 'int64_t'))
+    _src_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
     if _src_t == _ft:
         return name
     return gen._coerce_to_type(_src_t, _ft, name)
@@ -14455,7 +14436,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # builder.
     _capture_types = []
     for _cn in _captured:
-        _ct = _var_spelling(gen, _cn, 'int64_t')
+        _ct = _elem_name(gen.var_types.get(_cn, 'int64_t'))
         if (gimple_ctypes.TypeLattice.is_number_scalar(_ct)
                 or gimple_ctypes.TypeLattice.is_char(_ct)
                 or gimple_ctypes.TypeLattice.ends_in_star(_ct)):
@@ -18594,11 +18575,7 @@ def _free_fresh_args_of_local_call(gen, fname_raw: str, fname, node, arg_pairs) 
     _nodes = (getattr(gen, '_local_def_overloads', None) or {}).get(fname_raw)
     if not _nodes:
         return
-    # Every parameter passed: a module-attribute call in the self-hosted
-    # binary does not pad omitted defaults, so `methods` and `callee_in_unit`
-    # held whatever the registers carried, `methods` read as a non-None
-    # method table, and the fresh list argument was never freed (flow/09).
-    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs, {}, False, True)
+    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs)
 
 
 def _imported_overload_home_module(gen, fname_raw: str) -> str:

@@ -20394,7 +20394,7 @@ def test_genexp_over_range_next_shapes_match_cpython():
     """`next((i for i in range(...) if ...), default)` — the exact shapes
     the self-hosted stage2 binary refuses with `generator expression could
     not be compiled into a generator: __genexp_0`
-    (bugs/focus/GATE_red_recover-land_2026-11-02-part5-part2.md, fire.py
+    (bugs/hard/GATE_red_recover-land_2026-11-02-part5-part2.md, fire.py
     defs 8-19, `_first_input_index`). Three shapes, one per capture class:
     no capture (pure-iter outer inlined), a list parameter captured both
     by the outer `range(1, len(argv))` and by the condition (the

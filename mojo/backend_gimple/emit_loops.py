@@ -39,7 +39,7 @@ from fire_compiler import for_target_is_tuple, for_target_names, target_slots
 import mojo.middle.iter_factory as iter_factory
 import mojo.middle.coro as coro_mod
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name, _var_spelling
+from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_put
 import mojo.ir.build as build
@@ -250,7 +250,7 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     if var in gen._boxed_mut_locals:
         _loop_var_ctype = gen._boxed_mut_locals[var]
     else:
-        _loop_var_ctype = _var_spelling(gen, var, 'int64_t')
+        _loop_var_ctype = _elem_name(gen.var_types.get(var, 'int64_t'))
     if '*' in _loop_var_ctype:
         # The loop variable is already declared with a POINTER type by an
         # unrelated earlier statement — the `_ = run(...)` / `for _ in
@@ -4244,7 +4244,7 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 gen._emit_label(_bb_done_dc)
     else:
         cvar = gen._cname(var)
-        vt = _var_spelling(gen, var, 'char *')
+        vt = _elem_name(gen.var_types.get(var, 'char *'))
         if (gimple_ctypes.TypeLattice.is_word(vt) or gimple_ctypes.TypeLattice.is_c_int(vt) or gimple_ctypes.TypeLattice.is_i32(vt)):
             vp = gen._cast('void *', f"{key_tmp}")
             box = gen._cast('int64_t', vp)

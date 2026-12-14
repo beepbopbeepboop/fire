@@ -213,49 +213,6 @@ def _elem_name(elem) -> str:
     return _as_str(elem)
 
 
-def _struct_import_alias(gen, name: str) -> str:
-    """`name` resolved through `gen._struct_import_aliases` (`from m import C as D`
-    makes `D` denote `C`), or `name` itself when it is no alias.
-
-    A membership test and an index on the DECLARED table, not
-    `(getattr(gen, '_struct_import_aliases', None) or {}).get(name, name)`: the
-    compiled compiler lowers that expression to untyped boxed-dict calls whose
-    miss answer is the box sentinel (`"\\x01"`), so a constructor call's name was
-    replaced by it and the lookup crashed inside the dict (every program that
-    builds a class instance)."""
-    aliases: dict = gen._struct_import_aliases
-    if name in aliases:
-        return _as_str(aliases[name])
-    return name
-
-
-def _struct_c_rename(gen, name: str) -> str:
-    """`name` through `gen._c_kw_struct_renames` (a class whose name is a C
-    keyword was renamed), or itself. Same typed-read reasoning as
-    `_struct_import_alias`."""
-    renames: dict = gen._c_kw_struct_renames
-    if name in renames:
-        return _as_str(renames[name])
-    return name
-
-
-def _var_spelling(gen, name: str, default: str) -> str:
-    """The C spelling of `gen.var_types[name]`, or `default` when `name` has no
-    entry.
-
-    Written as a membership test and an index, never as
-    `_elem_name(gen.var_types.get(name, default))`: `var_types` holds `Type`
-    objects and `default` is a `str`, so the compiled compiler gives the `.get`
-    expression a tagged-word type, a recorded `Type` comes back inside a box,
-    `_elem_name`'s `Type` test fails on the box, and the spelling is the box's
-    bytes (an empty cast `()x` on `for i in range(-2, 4): d[i] = i * i`,
-    containers/15). The index of a name known to be present keeps the table's
-    own value type."""
-    if name in gen.var_types:
-        return _elem_name(gen.var_types[name])
-    return default
-
-
 def _declared_as_other(gen, name: str, ctype) -> bool:
     """True iff `name` is already declared in `gen.var_types` as a C type other
     than `ctype` -- a rebind that needs a fresh C variable (`force=`).
@@ -3874,17 +3831,8 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     # lists so no reader has to know insertion order. The b27 rewrite to
     # _exc_desc_add dropped this step; `sorted(<list>)` on a descendant list
     # lowers to mojo_sorted_kind over a MojoList, never mojo_set_sorted.
-    # Typed `str` keys and a typed list read: the untyped `for key in
-    # descendants: descendants[key]` lowered the subscript to
-    # mojo_dict_subscript_int in the compiled compiler and raised
-    # `KeyError: None` on every program that defines a class.
-    _dkeys: list[str] = []
-    for _dk in descendants:
-        _dkeys.append(_as_str(_dk))
-    for _ki in range(len(_dkeys)):
-        _dkey: str = _dkeys[_ki]
-        _dlist: list[str] = descendants[_dkey]
-        descendants[_dkey] = sorted(_dlist)
+    for key in descendants:
+        descendants[key] = sorted(descendants[key])
     return descendants
 
 
@@ -3894,55 +3842,23 @@ def _exc_name_listed(names: list[str], name: str) -> bool:
             return True
     return False
 
-# child -> parent for the builtin exceptions: CPython's full builtin
-# hierarchy (`BaseException` is the root; `object` above it is not an
-# exception and stays out). Two consumers: `_compute_exc_descendants`
-# above (compiled `except` matching) and, mirrored row for row, the
-# runtime class-table registration in runtime/fire_runtime.c
-# (`_builtin_exc_rows`, which also files `BaseException` under `object`
-# and the `IOError` alias under `OSError`) — builtin exception classes
-# read as VALUES carry their `_struct_type_id` tag, and the runtime
-# table is what answers `isinstance(c, type)` / `issubclass(c, Warning)`
-# for such a word, so the two tables must not drift.
+# child -> parent for the builtin exceptions whose parent a compiled `except`
+# is likely to name.
 _BUILTIN_EXC_PARENT = {
-    'Exception': 'BaseException',
-    'SystemExit': 'BaseException', 'KeyboardInterrupt': 'BaseException',
-    'GeneratorExit': 'BaseException',
-    'StopIteration': 'Exception', 'StopAsyncIteration': 'Exception',
-    'ArithmeticError': 'Exception', 'AssertionError': 'Exception',
-    'AttributeError': 'Exception', 'BufferError': 'Exception',
-    'EOFError': 'Exception', 'ImportError': 'Exception',
-    'LookupError': 'Exception', 'MemoryError': 'Exception',
-    'NameError': 'Exception', 'OSError': 'Exception',
-    'ReferenceError': 'Exception', 'RuntimeError': 'Exception',
-    'SyntaxError': 'Exception', 'TypeError': 'Exception',
-    'ValueError': 'Exception', 'Warning': 'Exception',
     'FileNotFoundError': 'OSError', 'PermissionError': 'OSError',
     'FileExistsError': 'OSError', 'NotADirectoryError': 'OSError',
     'IsADirectoryError': 'OSError', 'TimeoutError': 'OSError',
     'BlockingIOError': 'OSError', 'InterruptedError': 'OSError',
     'ChildProcessError': 'OSError', 'ProcessLookupError': 'OSError',
-    'ConnectionError': 'OSError', 'IOError': 'OSError',
-    'BrokenPipeError': 'ConnectionError',
+    'ConnectionError': 'OSError', 'BrokenPipeError': 'ConnectionError',
     'ConnectionAbortedError': 'ConnectionError',
     'ConnectionRefusedError': 'ConnectionError',
     'ConnectionResetError': 'ConnectionError',
     'KeyError': 'LookupError', 'IndexError': 'LookupError',
-    'ModuleNotFoundError': 'ImportError',
-    'UnboundLocalError': 'NameError',
-    'NotImplementedError': 'RuntimeError', 'RecursionError': 'RuntimeError',
-    'IndentationError': 'SyntaxError', 'TabError': 'IndentationError',
     'UnicodeError': 'ValueError', 'UnicodeEncodeError': 'UnicodeError',
     'UnicodeDecodeError': 'UnicodeError',
-    'UnicodeTranslateError': 'UnicodeError',
     'ZeroDivisionError': 'ArithmeticError', 'OverflowError': 'ArithmeticError',
     'FloatingPointError': 'ArithmeticError',
-    'DeprecationWarning': 'Warning',
-    'PendingDeprecationWarning': 'Warning', 'SyntaxWarning': 'Warning',
-    'RuntimeWarning': 'Warning', 'UserWarning': 'Warning',
-    'FutureWarning': 'Warning', 'ImportWarning': 'Warning',
-    'UnicodeWarning': 'Warning', 'BytesWarning': 'Warning',
-    'ResourceWarning': 'Warning',
 }
 # A dict keyed by name (membership by hash of the text), not a set of strings.
 _BUILTIN_EXC_PARENT_OR_ROOT = {'OSError': 1, 'LookupError': 1, 'ArithmeticError': 1}

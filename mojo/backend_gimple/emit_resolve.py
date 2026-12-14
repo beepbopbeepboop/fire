@@ -301,29 +301,6 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         gimple_ctypes._debug_note(f'CPython Lib/ detection failed for {importer_dir!r}', e)
     if _cpython_lib:
         search_dirs.append(_cpython_lib)
-    # A dylib-member module (`warnings`/`_py_warnings`/`argparse`/
-    # `_colorize`, `build_stdlib_dylib.CPYTHON_DYLIB_MODULES`) reached from
-    # a CLIENT compile whose importer sits nowhere near a CPython Lib:
-    # the walk above can only find a checkout's `Lib/` from inside that
-    # checkout, so a client in /tmp resolved `import warnings` to no
-    # source at all -- `_find_symbol_home_pair` then could not walk
-    # `warnings`' re-export to `_py_warnings`, and `warnings.simplefilter`
-    # fell to the module-not-compiled marker stub although the dylib
-    # defines it. Append the HOST Lib roots (the sysconfig anchor
-    # `build_stdlib_dylib._cpython_lib_roots` uses, plus checkout anchors)
-    # LAST, and only for a member name: any other module's resolution is
-    # unchanged, so a project's own `os.py` (or the compiler's own
-    # `import os`) can never be shadowed into inlining the host Lib.
-    # Inlining is still refused for a member by
-    # `_is_cpython_dylib_member_path` at the bare-import site; this only
-    # makes the member's SOURCE readable for home resolution.
-    try:
-        _host_roots = _dylib_member_host_roots(gen, module_name)
-    except Exception:
-        _host_roots = []
-    for _hr in _host_roots:
-        if _hr and _hr not in search_dirs:
-            search_dirs.append(_hr)
     mojo_paths = []
     _seen_dirs: list = []
     for d in search_dirs:
@@ -537,7 +514,7 @@ def _module_missing(gen, module_name: str) -> bool:
     # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
     # guard at all, so a platform-neutral `Lib/` checkout names both sides of
     # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
+    # other platform (bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
     # 2026-12-02). At this point membership means "the name is real; this
     # host's build just does not carry it", so the failure belongs to run time
     # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
@@ -847,15 +824,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
         if os.path.exists(path):
-            # A dylib-member module's HOST Lib source is on the candidate list so
-            # symbol-home resolution can READ it (`_dylib_member_host_roots`), but it
-            # must never be COMPILED here: the dylib already defines its symbols, and
-            # inlining it drags in the whole CPython Lib graph (`types`, `re`,
-            # `email.*`, `pydoc`, ...), each refusing with `# ERROR: compiling imported
-            # module` and re-compiled at every import site. A `fire.py build fire.py`
-            # that ran ~25 min before the host roots were added then ran past 90 min.
-            if _is_cpython_dylib_member_path(_as_str(module_name), _as_str(path)):
-                continue
             if isinstance(path, str) and path.endswith('.mojoc'):
                 # A precompiled signature artifact: read the signatures, no
                 # statements to inline (there is no code in the artifact).
@@ -2096,57 +2064,6 @@ def _module_marker_attribute_reads(stmts: list) -> dict:
     return out
 
 
-def _dylib_member_host_roots(gen, module_name: str) -> list:
-    """The host CPython Lib roots to search for `module_name` when it is a
-    monolithic-dylib member (`build_stdlib_dylib.CPYTHON_DYLIB_MODULES`),
-    else an empty list. The membership tuple and the roots are computed
-    once per gen and cached on it (`_dylib_members_cache` /
-    `_dylib_host_roots_cache`, flat lists -- the self-host tuple trap
-    `_bare_import_bindings` documents), because `_module_candidate_paths`
-    asks per imported name and a live `import build_stdlib_dylib` per
-    ask is a filesystem-free sys.modules hit in the interpreted compiler
-    but a raise-and-catch per ask in the compiled one. Local imports
-    only, same discipline as `_is_cpython_dylib_member_path` below (this
-    runs inside the self-hosted compiler too)."""
-    _members = getattr(gen, '_dylib_members_cache', None)
-    if _members is None:
-        _members = []
-        try:
-            import build_stdlib_dylib as _bsdm_hr
-            for _mbr in _bsdm_hr.CPYTHON_DYLIB_MODULES:
-                _members.append(_as_str(_mbr))
-        except Exception:
-            pass
-        _roots = []
-        try:
-            import sysconfig as _sysconfig_hr
-            _std = _sysconfig_hr.get_path('stdlib')
-            if _std:
-                _roots.append(_as_str(_std))
-        except Exception:
-            pass
-        try:
-            import imports as _imp_hr
-            _sd = os.path.dirname(os.path.abspath(__file__))
-            for _anchor in (_sd, os.getcwd()):
-                _r = _imp_hr.cpython_lib_root(_anchor)
-                if _r and _as_str(_r) not in _roots:
-                    _roots.append(_as_str(_r))
-        except Exception:
-            pass
-        try:
-            gen._dylib_members_cache = _members
-            gen._dylib_host_roots_cache = _roots
-        except Exception:
-            pass
-        _roots_out = _roots
-    else:
-        _roots_out = getattr(gen, '_dylib_host_roots_cache', None) or []
-    if _as_str(module_name) not in _members:
-        return []
-    return list(_roots_out)
-
-
 def _is_cpython_dylib_member_path(mod: str, path: str) -> bool:
     """True when `path` is the host CPython Lib file for a module compiled
     into the monolithic stdlib dylib (`build_stdlib_dylib.
@@ -2289,7 +2206,7 @@ def _import_scan_cond_state(gen, cond) -> int:
     reported as `error: unable to locate module '_winapi'` while the emitted
     C contained no trace of the branch (measured: the same file builds, links
     and runs correctly once that diagnostic is suppressed; see
-    bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
+    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
     A condition this compiler cannot fold answers `-1` and everything is
     scanned exactly as before, so an unprovable arm keeps its diagnostic.
 
@@ -4490,7 +4407,7 @@ def _bare_name_target_names(target) -> set:
     """The names a store target REBINDS (as opposed to mutates in place): a
     bare name, or the bare names of a tuple/list target (`a, b = ...`). A
     subscript or member target (`p[0] = 3`, `p.x = y`) names the object being
-    mutated, not a rebinding of it — `_ex_target_names`' deliberate
+    mutated, not a rebinding of it — `_target_names`' deliberate
     over-approximation would count it as a binding of `p`, which is exactly
     what a `List` local's element-type proof must not do (`sort(p)` after
     `p[0] = 3` must still see `p`'s element type)."""
@@ -4498,7 +4415,7 @@ def _bare_name_target_names(target) -> set:
         return set()
     if isinstance(target, (gimple_ctypes.IdentExpr, gimple_ctypes.TupleExpr,
                            gimple_ctypes.ListExpr)):
-        return gex._ex_target_names(target)
+        return gex._target_names(target)
     if isinstance(target, str):
         return {target}
     return set()

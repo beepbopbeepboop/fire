@@ -3383,7 +3383,7 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
         # module that is sitting in the tree (`mojo/middle/__init__.py`,
         # `exec_budget.py`), while this one names the exclusion that refused
         # it. Measured on the step-22 rows in
-        # `bugs/focus/step-22-verdicts-b.md`: `mojo.middle` and
+        # `bugs/sweeps/step-22-verdicts-b.md`: `mojo.middle` and
         # `mojo.backend_gimple` (SKIP_DIRS) and `exec_budget` (SKIP_FILES)
         # all drew the plain sentence before this arm existed.
         skipped = _skipped_import_candidate(source_path, module_name)

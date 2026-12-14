@@ -42,7 +42,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.middle.lambdareduce as gimple_lambdareduce
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -2804,14 +2804,14 @@ def imported_struct_method_table(gen, sn: str):
     return struct_method_table(sd)
 
 
-def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict,
-                                     is_method: bool, callee_in_unit: bool) -> None:
+def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None,
+                                     callee_in_unit: bool = True) -> None:
     """Free the fresh container/string arguments of a call to ONE local
     definition whose matching parameter provably does not escape the callee.
 
     `callee` is the unit's single top-level `FunctionDef` the call resolves to
     (the caller checks that; anything else passes None and frees nothing).
-    `is_method` is False for a plain function call (`methods` is then an empty dict, ignored). For a METHOD call
+    `methods` is None for a plain function call. For a METHOD call
     (`obj.m(s[1:4])`) the caller passes `callee` = the method's `FunctionDef`
     and `methods` = the module's `_analysis_structs` row for the receiver's
     struct; the receiver is `callee.params[0]`, so argument `i` maps to
@@ -2845,7 +2845,7 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict
     if len(node.kwargs) != 0 or len(callee.kwonly) != 0 or len(callee.comptime_params) != 0:
         return
     # `self` is parameter 0 of a method; argument i is parameter i + offset.
-    offset = 1 if is_method else 0
+    offset = 0 if methods is None else 1
     if len(arg_pairs) != len(node.args) or len(arg_pairs) + offset > len(callee.params):
         return
     if offset == 1 and len(callee.params) == 0:
@@ -2862,7 +2862,7 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods: dict
         funcs, structs = gen._analysis_funcs, gen._analysis_structs
     else:
         funcs, structs = {}, None
-    if not is_method:
+    if methods is None:
         names = ownership_destruct._summarize_params(
             callee, funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
     else:
@@ -11378,7 +11378,7 @@ def _compr_dict_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     gen._emit_label(bb_body)
     key_tmp = gen._rt_call('const char *', 'mojo_dict_iter_key', [iter_t])
     tgt = gen0.target
-    vt = _var_spelling(gen, tgt, 'char *')
+    vt = _elem_name(gen.var_types.get(tgt, 'char *'))
     tgt_c = gen._cname(tgt)
     if (gimple_ctypes.TypeLattice.is_word(vt) or gimple_ctypes.TypeLattice.is_c_int(vt) or gimple_ctypes.TypeLattice.is_i32(vt)):
         vp = gen._cast('void *', key_tmp)
@@ -13497,17 +13497,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                     _bv = gen._call_expr('int64_t', 'mojo_box_none', [])
                     _bt = 'int64_t'
                 else:
-                    # A kind-tested integer default (`param_default_int_tested_names`:
-                    # `lineno=0` validated by `isinstance(lineno, int)`) pads a
-                    # kind-'v' box, not `mojo_box_int`'s bare word: box_int hands
-                    # the 0 back unchanged, and the bare 0 is the None word the
-                    # body's kind test must not read it as. The explicit-argument
-                    # arm below already kind-boxes by the same `_param_kind_names`
-                    # membership; the pad was the one arm that did not.
-                    _kind_names = (getattr(gen, '_param_kind_names', None) or {}).get(
-                        _as_str(callee)) or ()
-                    _bv, _bt = box_word_value(gen, _pdef, _at, _av,
-                                              kind_word=(_pn in _kind_names))
+                    _bv, _bt = box_word_value(gen, _pdef, _at, _av)
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
@@ -16139,7 +16129,8 @@ def _vetted_struct_ctor_name(gen, value) -> str:
     (`expected ';' before '_owned_storage2_node'`)."""
     if not (isinstance(value, CallExpr) and isinstance(value.func, IdentExpr)):
         return ''
-    sname = _struct_import_alias(gen, _as_str(value.func.name))
+    sname = (getattr(gen, '_struct_import_aliases', None) or {}).get(
+        _as_str(value.func.name), _as_str(value.func.name))
     if sname in gen._analysis_structs and sname in gen.struct_field_types \
             and sname not in gen._dict_subclass_structs:
         return sname
