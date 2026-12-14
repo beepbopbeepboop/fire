@@ -672,13 +672,12 @@ funcs/26, funcs/41 or funcs/42 — so the three docs stay and nothing is deleted
 
 ### Filed (not fixed here — measured in this round, separate mechanism)
 
-- `bugs/CODEGEN_match_comptime_propagated_subject_capture.md` — a bare capture is DROPPED
-  when the `match` subject is a plain local with a foldable literal: the compiled fast path
-  resolves the subject through `gen._comptime_vals` (where `_gen_stmt_AssignStmt` caches
-  runtime locals, marked `_comptime_propagated`) and its fallback emits the wildcard arm.
-  The interpreter prints the capture; the compiled path prints `rest`. Found while probing
-  this round's capture shape; it does not affect the shapes pinned here (a lone capture case
-  falls through to the runtime lowering).
+- The comptime-subject match bug (a bare capture DROPPED when the `match` subject is a plain
+  local with a foldable literal: the compiled fast path resolved the subject through
+  `gen._comptime_vals`, where `_gen_stmt_AssignStmt` caches runtime locals marked
+  `_comptime_propagated`, and its fallback emitted the wildcard arm; the interpreter prints
+  the capture, the compiled path printed `rest`) — found while probing this round's capture
+  shape, and FIXED in the ninth round below (its doc deleted with the fix).
 
 ### Still open
 
@@ -692,5 +691,98 @@ funcs/26, funcs/41 or funcs/42 — so the three docs stay and nothing is deleted
    match captures are all measured; the redirect mark gap found here is fixed. The only
    remaining capture-shape defect is the filed comptime-subject bug above (a dispatch bug,
    not a binding one).
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
+   `identical`.
+
+## Status (2026-12-13, ninth round): the filed comptime-subject match bug FIXED — the fast path proves its arm or declines; a literal-subject runtime bug unmasked and fixed
+
+Round output: a real fix — the eighth round's only remaining capture-shape defect (the filed
+comptime-subject bug, its doc deleted with this fix) fixed at its root, plus the runtime
+lowering defect the fix unmasked. The closure precondition is unchanged — no `identical`
+verdict exists for funcs/26, funcs/41 or funcs/42 — so the three docs stay and nothing is
+deleted.
+
+### Measured (reference-compiled vs the interpreter, this worktree, 2026-12-13)
+
+- **Capture over ANY constant subject**: `case v:` in front of `case _:` printed `rest` for a
+  constant-propagated local subject (`n = 7`), a literal subject (`match 7:`) and a true
+  comptime subject (`comptime N = 7`) alike — broader than the filed doc's propagated-local
+  framing: the fast path skipped whatever it could not classify and its no-match fallback
+  emitted the wildcard arm.
+- **Capture as a later or-alternative** (`case 1, other:` over 5): printed `rest`.
+- **Bound-name value pattern** (`case limit:` over a parameter, subject `n = 7`): printed
+  `rest` for both argument values — the pattern does not fold, so the case was skipped.
+- **Undecidable guard on a proven pattern** (`match 7: case 7 if x > 0:`): printed `rest` for
+  both guard values (the guard break fell into the same wildcard fallback).
+- **Dotted patterns over a dtype subject**: `match DType.float32: case .float16:` first
+  printed `f16` — dotted/member patterns matched permissively, first case wins.
+
+### Landed (this branch)
+
+- **`_match_stmt_const_arm`** (`mojo/backend_gimple/emit_stmts.py`, replacing the fast path
+  inline in `_gen_stmt_MatchStmt`): a proof procedure. It resolves the subject against the
+  comptime bindings MINUS `_comptime_propagated` (the BUG-2026-035 record — a propagated
+  name's cached value is a runtime local's, and a non-constant rebind never deletes it, so
+  neither subject nor pattern/guard folds may read it; the same conservative decline
+  `_eval_const_int_fold` makes), walks the cases in order, and returns the matched case only
+  when proven (earlier cases proven non-matching, this pattern proven matching with no
+  binding to make, guard proven true), None only when every case is proven non-matching, and
+  False — decline to the runtime lowering — for captures, class patterns, undecidable
+  patterns/guards, refused kinds and dotted patterns over a non-dtype subject (whose refusal
+  or struct resolution is the runtime lowering's, not a guess to silence). Value patterns are
+  decided by the folder's own `subject == pattern` fold over the subject spelling, the arm
+  that compares DType spellings by name, so `.float16` against `DType.float32` folds False
+  where the raw markers merely differed and first-wins matched wrongly.
+- **`_match_bound_names(gen)`**: the capture-vs-value bound set, one implementation shared by
+  the fast path's capture test and the runtime classifier call (was built inline twice over).
+- **Literal-subject materialization** (the defect declining unmasked):
+  `match 7: case 7 if x > 0:` declined to the runtime lowering still printed `rest` for both
+  guard values — `lower_expr` hands back literal TEXT (`7`) for a literal subject and the
+  synthetic `IdentExpr` subject reference re-read it as an undeclared variable (`(int64_t)0
+  /* ct param or undeclared: 7 */`, comparing 0 == 7). The lowered subject is now
+  materialized into a temp when it is not a declared name (`gen._new_val`), once, as any
+  multiply-read operand is; a declared temp/local subject keeps its name, so the dict
+  read-source record the bare-capture arm propagates stays keyed by that word (test 16
+  below).
+- Pins: `test_match_comptime_fastpath.py` tests 1-8 (captures over propagated / literal /
+  comptime subjects, or-alternative capture, bound-name pattern, undecidable guard, dtype
+  identity, controls) — measured: tests 1-7 FAIL pre-fix with the answers above, test 8
+  passes before and after; all 8 pass after. New `match_comptime_subject_capture` case in
+  `test_runtime_diff.py` (interpreter vs JIT parity; not CPython-comparable — CPython
+  rejects a capture before more patterns). `test_gimple_match_regression.py` (the in-tree
+  record) now compiles to the interpreter's `cap 7` / `low 5` (was `rest` / `rest`).
+- Reference identity (the behavior-preserving standard, `cmp`): generated C is
+  BYTE-IDENTICAL before vs after for a fast-path-proven literal match and a runtime
+  parameter-subject match; a propagated-local literal match's C differs intentionally (the
+  fast path used to prune it to the proven arm off the propagated record; it now declines
+  to the runtime chain — same printed answer, and the record it trusted could be stale
+  after a non-constant rebind).
+- Verified: `test_match_comptime_fastpath.py` 8/8; `test_runtime_diff.py --case
+  match_comptime_subject_capture match_stmt` PASS/PASS;
+  `test_match_class_pattern_positional.py` 4/4; `test_dict_read_source_propagation.py`
+  18/18 (tests 15-16 are the match captures this round's materialization touches);
+  `test_gir_selfhost_worklist_part7_part3.py` all 6 PASS. Edge probes measured after the
+  fix: string/float/int literal-subject captures, single-evaluation call subject, stale
+  propagated subject (`n = 7; n = m` answers off `m`), guard over a propagated name,
+  bound comptime and bound runtime patterns, `DType.x` member patterns, empty match, and
+  dotted-over-int refusing by name through the runtime lowering.
+
+### Filed (not fixed here — measured in this round, separate mechanism)
+
+- `bugs/CODEGEN_match_bool_literal_subject_prints_int.md` — a captured bool-LITERAL subject
+  prints `1`, not `True` (the capture is declared with the subject's lowered `int` type
+  evidence; parameter/local bool subjects print correctly). Pre-existing (the lone-capture
+  spelling printed `1` before this round too); the fast path merely masked literal subjects.
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry: build, then both
+   probe tests; funcs/26, funcs/41 and funcs/42 each `identical`). This round's fixes ride
+   along in the same binary.
+2. The binary's OWN compiled resolution of the rebind, match-capture, redirect and
+   comptime-match shapes — same probe.
+3. Binding shapes: none remain unmeasured, and the last capture-shape dispatch defect (the
+   comptime-subject bug) is fixed above. The bool-literal-subject repr is the filed doc
+   above.
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
    `identical`.
