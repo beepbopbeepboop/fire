@@ -4029,9 +4029,9 @@ _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
 def _closure_candidate_paths(gen, ref: str, importer_path: str) -> list:
     """`gen._module_candidate_paths_from(ref, importer_path)`, called from a
-    module-level function so `ClosureLoader` keeps `self.gen` an opaque word.
-    A member call on `self.gen` inside the class made the compiled field scan
-    type the FIELD `GimpleGen *` while `__init__`'s unannotated parameter and
+    module-level function so `ClosureLoader`'s field stays an opaque word. The
+    field is NOT named `gen`: a field named `gen` (or a member call on it)
+    made the compiled field scan type it `GimpleGen *` while `__init__`'s unannotated parameter and
     temps stayed `int64_t`: gcc `non-trivial conversion` in `var_decl` /
     `component_ref` (funcs_shared.py:4050/4066) once the closure's
     `GimpleGen` was visible (a20n237 locus 1b)."""
@@ -4049,7 +4049,7 @@ class ClosureLoader:
     one tree per module."""
 
     def __init__(self, gen):
-        self.gen: object = gen
+        self.owner: object = gen
         # path -> the statements first parsed for it. The solver asks once per import STATEMENT of
         # every module in the closure and keeps only the first tree it gets for a path (a later answer
         # for a path it has seen is read for `.path` and dropped), so every repeat ask used to parse
@@ -4068,7 +4068,7 @@ class ClosureLoader:
 
     def resolve(self, ref: str, importer_path: str):
         """A ModuleFile for `ref` as the compile would load it, or None (external)."""
-        for path in _closure_candidate_paths(self.gen, ref, importer_path):
+        for path in _closure_candidate_paths(self.owner, ref, importer_path):
             if os.path.exists(path):
                 if path.endswith('.mojoc'):
                     return None
