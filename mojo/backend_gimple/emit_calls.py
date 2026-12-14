@@ -1023,13 +1023,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         # merge explicit extra kwargs (kw_pairs now only has extras)
         for _k, (_vt, _vv) in kw_pairs.items():
             # best-effort set by type
+            # `_rt_void` takes VALUES, not `(ctype, value)` pairs (see
+            # `_rt_args`): `_repr_fix_args` re-types each from the temps'
+            # declared types, exactly as the `_dv` loop further down does.
             if gimple_ctypes.TypeLattice.is_cstr(_vt):
-                gen._rt_void('mojo_dict_set_str', [('MojoDict *', _kwdict), ('char *', f'"{_k}"'), ('char *', _vv)])
+                gen._rt_void('mojo_dict_set_str', [f"{_kwdict}", f'"{_k}"', _vv])
             elif gimple_ctypes.TypeLattice.is_double(_vt):
-                gen._rt_void('mojo_dict_set_double', [('MojoDict *', _kwdict), ('char *', f'"{_k}"'), ('double', _vv)])
+                gen._rt_void('mojo_dict_set_double', [f"{_kwdict}", f'"{_k}"', _vv])
             else:
                 _wv = _vv if gimple_ctypes.TypeLattice.is_word(_vt) else gen._cast('int64_t', _vv)
-                gen._rt_void('mojo_dict_set_int', [('MojoDict *', _kwdict), ('char *', f'"{_k}"'), ('int64_t', _wv)])
+                gen._rt_void('mojo_dict_set_int', [f"{_kwdict}", f'"{_k}"', _wv])
         bound[kwslot] = ('MojoDict *', _kwdict)
         kw_pairs = {}
     else:

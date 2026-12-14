@@ -5640,6 +5640,7 @@ UNREGISTERED = {
     'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_explicit_kw_beside_spread.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
