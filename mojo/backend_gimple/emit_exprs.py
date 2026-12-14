@@ -7212,6 +7212,29 @@ def _fw_global_read(gen, name) -> bool:
     return (_owner, _n) in _fwg
 
 
+def _fwg_is_scalar(node: object) -> bool:
+    """Is `node` a scalar field value (an int/str/float/bool/bytes) rather
+    than an AST node or a container of nodes? The fw census walkers below
+    (`_fwg_walk`, `_fwg_pattern_names`, `_fwl_collect`, `_fwl_cand_escape`,
+    `_fwl_list_qualified`'s walk) recurse over `_fwg_children` AND over the
+    elements of list/tuple fields, and list fields can hold scalars
+    (`GlobalStmt.names` is a list of str; a FunctionDef's params are tuples
+    of str) -- `_fwg_children`'s own scalar filter cannot stop those, so
+    each walker stops them at its entry instead. At reference level a
+    scalar entry is already a no-op in every walker (no node-type arm
+    matches it and `_fwg_children(scalar)` is empty); compiled, handing a
+    scalar word dressed in a `MojoList *` slot to the walkers'
+    `isinstance(node, (list, tuple))` prologue is the measured
+    `mojo_is_tuple` segfault locus. `type(...) is` identity tests are
+    deref-safe on a raw word (see `_fwg_children`'s filter comment), and
+    compiled they lower to the runtime type-name arm, which reads a
+    struct tag before any box kind -- a real AST node answers its struct
+    name, never a scalar name."""
+    _nt = type(node)
+    return (_nt is int or _nt is str or _nt is float or _nt is bool
+            or _nt is bytes)
+
+
 def _fwg_children(node: object):
     """The child values of a dataclass AST node, or an empty tuple for a
     non-dataclass (scalar / type / plain class). Mirrors
@@ -7235,7 +7258,8 @@ def _fwg_children(node: object):
         if _child is node:
             continue
         # Scalar field values (name/member/op strings, line/col ints, a
-        # FloatLiteral's float) never need descending into: every caller
+        # FloatLiteral's float, a BytesLiteral's bytes) never need
+        # descending into: every caller
         # below is a node walker whose first act on a scalar is to reject
         # it. They must not be handed down anyway -- measured: the
         # compiled binary segfaulted in `mojo_is_tuple` (addr 0x2a, a raw
@@ -7248,8 +7272,7 @@ def _fwg_children(node: object):
         # note), and a tuple test on a scalar is the crash itself.
         if _child is None:
             continue
-        _ct = type(_child)
-        if _ct is int or _ct is str or _ct is float or _ct is bool:
+        if _fwg_is_scalar(_child):
             continue
         _out.append(_child)
     return _out
@@ -7360,6 +7383,8 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
     shadow that never lands on the field can only cost the qualification,
     never forge it."""
     if bad[0] or node is None or depth > 200:
+        return
+    if _fwg_is_scalar(node):
         return
     if isinstance(node, (list, tuple)):
         for _item in node:
@@ -7510,6 +7535,8 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
 def _fwg_pattern_names(node: object, out, depth=0) -> None:
     if node is None or depth > 50:
         return
+    if _fwg_is_scalar(node):
+        return
     if isinstance(node, IdentExpr):
         out.append(_as_str(node.name))
         return
@@ -7648,6 +7675,8 @@ def _fwl_collect(node: object, decls, comptimes, depth, listdecls) -> None:
     carries, for the list census (`_fw_annotated_locals`)."""
     if node is None or depth > 200:
         return
+    if _fwg_is_scalar(node):
+        return
     if isinstance(node, (list, tuple)):
         for _item in node:
             _fwl_collect(_item, decls, comptimes, depth + 1, listdecls)
@@ -7727,6 +7756,8 @@ def _fwl_cand_escape(node, cand, depth=0, in_obj=False) -> bool:
     element can later be appended -- so it disqualifies the name."""
     if node is None or depth > 200:
         return False
+    if _fwg_is_scalar(node):
+        return False
     if isinstance(node, (list, tuple)):
         return any(_fwl_cand_escape(_it, cand, depth + 1, in_obj)
                    for _it in node)
@@ -7777,6 +7808,8 @@ def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
 
     def walk(node, depth) -> None:
         if _bad[0] or node is None or depth > 200:
+            return
+        if _fwg_is_scalar(node):
             return
         if isinstance(node, (list, tuple)):
             for _item in node:

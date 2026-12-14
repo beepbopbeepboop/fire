@@ -279,3 +279,87 @@ equality `digits(10, []) == digits(10, [])` in `main`, recursion
    doc/test stay until part 3 also lands. If the segfault proves to need
    a programme beyond the round, land only the proven locus fix with
    ladder pins and append a dated Status here instead of forcing it.
+
+## Status (2026-12-13, xhard-resume a20n84): scalar-filter hole closed at walker entries; binary proof still admission-blocked
+
+Verdict: partial. Branch `work/a20n84-gir-selfhost-worklist-part9-pa`;
+move commit `526e766ae`, fix commit `133ac4b3b`. The PARKED resume steps
+1-2 were executed as far as admission allows: step 1's premise (the
+`_fwg_children` filter) is verified present and correct for direct
+fields, and the one hole it leaves is now closed in code; step 2's
+rebuild did not run (admission facts below), so the segfault locus fix
+remains binary-unverified and this doc is NOT deleted.
+
+### Verified on current master before the fix
+
+- `_fwg_children` scalar filter present (`emit_exprs.py`, `type() is
+  int/str/float/bool` skip) and, with the later guarded-isinstance
+  emission (`a935a3282`) and the now-total runtime `mojo_is_tuple`
+  (registry/address guards in `fire_runtime.c`), three layers cover the
+  direct-field path. Reference instrumentation of `_fwl_collect` over
+  `n % 10`, `n // 10`, `acc.append(n % 10)` and funcs/32: no scalar
+  entries, `BinaryOp` children are `[IdentExpr, IntLiteral]` only.
+- Reference ladder: all three divmod shapes dump rc=0 (interpreter
+  values 3 / 12 / `[3]`); funcs/32 dumps rc=0 and the reference
+  `PARAM-CHAIN` lines match the PARKED record for `digits:acc`,
+  `flatten:acc`, `flatten:items`, `sum_to:acc`.
+- Hole found and measured: the filter stops scalar FIELDS, but the
+  walkers also recurse over list/tuple ELEMENTS. A body containing
+  `global g` reaches `_fwl_collect('g')` through `GlobalStmt.names`
+  (list of str) at reference level; `FunctionDef` params are likewise
+  `(name, type)` tuples. Those entries are no-ops at reference but land
+  on the walkers' `isinstance(node, (list, tuple))` prologue compiled --
+  the PARKED crash locus.
+
+### Fix landed (`133ac4b3b`)
+
+`_fwg_is_scalar` (`type(...) is int/str/float/bool/bytes`, deref-safe on
+a raw word) in `mojo/backend_gimple/emit_exprs.py`, entry guards in
+`_fwg_walk`, `_fwg_pattern_names`, `_fwl_collect`, `_fwl_cand_escape`
+and `_fwl_list_qualified`'s `walk`; `_fwg_children` now uses the helper
+(bytes added). Generated-C evidence for the mechanism: `type(x) is int`
+on an untyped word lowers to the runtime `_mojo_type_name_word` arm,
+which reads a struct tag before any box kind, so a real AST node never
+answers a scalar name. New pin `test_fw_walker_scalar_entries.py`.
+
+### Verification (this slice)
+
+- `test_fw_walker_scalar_entries.py`: ok. part1 + part2 + part3 +
+  part3_regression + chain: 29/29 OK. `test_unknown_decl_check.py`: ok.
+  `test_selfhost_sig_types_declared.py`: PASS. Done-when funcs32 test
+  with `SELFHOST_OUT` unset fails naming the variable (designed).
+- Reference funcs/32 `.ci` byte-identical pre/post fix (`cmp`, same
+  absolute-path spelling; a relative-spelling diff is `#line` only).
+- `test_regress_int64_native_arith.py` dump-shape half replicated over
+  all 92 cases: 0 failures. Its build+run half fails on a pre-existing
+  broken stdlib-dylib initializer (`_colorize` / `__dataclass_fields__`;
+  the argparse module is skipped in the dylib build) -- reproduced with
+  a trivial compiled `print(1)`, unrelated to this change; the compiled
+  `type()` probe run died the same way, so compiled-run evidence for
+  the guard mechanism is the generated C above, not a run.
+- `test_gimple_arms_extracted.py`: 6/8 both at the move commit
+  (temp-worktree baseline) and post-fix -- pre-existing, untouched here.
+- Doc ratchet: identical pre/post (one pre-existing `OPEN_WORK.md`
+  citation from an earlier doc move, measured at the move-commit
+  baseline) -- zero new citations from this slice.
+- NOT RUN, admission: `suite.py stdlib` (one 8 GB job; dylib disabled)
+  waited the full bounded 240 s attempt unadmitted ("6 ahead in line;
+  system used 106.0 GB (cap 120.0)"). A gb30 self-host build was not
+  attempted for the same reason: system used 113-117 GB during the
+  slice (30 GB does not fit under the 120 GB cap), and the FIFO queue
+  ahead held a 30 GB ticket waiting >4 h plus 24 GB x3 and 30 GB x2
+  build/gate tickets. No sibling binary was used as proof.
+
+### Exact next step (integrator)
+
+1. `MEMLIMIT_GB=8 python3 tools/suite.py stdlib` exit 0 when admitted
+   (the owed compiled-path check for `133ac4b3b`).
+2. gb30 build (absolute out_dir): `python3 tools/memslot.py --gb 30
+   --minutes 120 --label <label> -- python3 tools/selfhost_probe.py
+   build <abs-dir>`; ladder the divmod shapes twice (must rc=0; a truly
+   missing name still rc=1); `chain` on the four pairs identical;
+   `probe` funcs/32 `identical`; Done-when `..._funcs32` passes.
+3. On `identical`: delete this doc in that commit, ratchet clean;
+   parent doc/test stay until part 3's binary probe passes too. If a
+   segfault survives the guards, bisect funcs/32 by construct (PARKED
+   list) at the new locus -- do not reopen chain steps 1-4.
