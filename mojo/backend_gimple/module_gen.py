@@ -2279,7 +2279,11 @@ def _emit_reflection_fwd_decls(self, parts):
     # The repr cluster's five declarations, from the ONE table the gate reads
     # (`REPR_CLUSTER_DECLS`) — spelling them again here is how the gate and the
     # emission would come to disagree.
-    parts.extend(REPR_CLUSTER_DECLS)
+    # One typed append per declaration, not `extend(REPR_CLUSTER_DECLS)`: the global list's slots are
+    # boxed words in the compiled compiler and `extend` copied them into `parts` unchanged, so the
+    # exact-text match in `_kind_seen` never held and the cluster looked reachable (67 corpus DIFFs).
+    for _rdi in range(len(REPR_CLUSTER_DECLS)):
+        parts.append(_as_str(REPR_CLUSTER_DECLS[_rdi]))
     # The polymorphic-receiver dispatches a method call on a polymorphic slot
     # lowers to (`poly_dispatch_plan`). Declared here, ahead of the imported
     # modules' bodies that call them; defined by `_emit_reflection_dispatch`.
@@ -30185,7 +30189,11 @@ def gen_module_impl(self, stmts: list):
     # forward declaration earlier in the TU a use can cause GCC to implicitly
     # declare it as `int()` leading to conflicting types. Emit all cluster
     # declarations in every module to ensure ordering is safe.
-    parts.extend(REPR_CLUSTER_DECLS)
+    # One typed append per declaration, not `extend(REPR_CLUSTER_DECLS)`: the global list's slots are
+    # boxed words in the compiled compiler and `extend` copied them into `parts` unchanged, so the
+    # exact-text match in `_kind_seen` never held and the cluster looked reachable (67 corpus DIFFs).
+    for _rdi in range(len(REPR_CLUSTER_DECLS)):
+        parts.append(_as_str(REPR_CLUSTER_DECLS[_rdi]))
     if 'type_name_table' in self._emitted_singletons:
         parts.append("static char * _mojo_type_name (int64_t);")
         parts.append("static char * _mojo_type_name_word (int64_t);")
