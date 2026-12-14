@@ -220,7 +220,7 @@ was never admitted: after 55 minutes queued its log held only
 so the lane terminated its own wrapper tree by exact pid (bash + memslot,
 identified by a `ps` tree walk) and no binary was produced; no probe ran
 and none is `identical`. A sibling/CAS binary is never proof, and the
-known fleet blocker `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+known fleet blocker (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)
 (implicit-declaration family) remains the expected build wall once
 admitted. Next round: once that blocker lands, build once under a gb30
 memslot, run the Done-when test with `SELFHOST_OUT` set; on `identical`,
