@@ -1107,9 +1107,7 @@ def _list_literal_slot_kinds(gen, node, param_kinds=None) -> list:
     for _el in node.elements:
         if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
             return []
-        if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
-                isinstance(_el, gimple_ctypes.IdentExpr)
-                and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
+        if gimple_exprtypes.is_none_literal_expr(_el):
             # The slot holds the shared None box (stage 5c): a 'none' kind
             # keeps it distinguishable from the integer 0, which folding to
             # 'int' did not (`(None, 1)` destructured/printed as `(0, 1)`).
@@ -1213,9 +1211,7 @@ wrong-static-answer failure the whole table exists to avoid.
         for _el in (node.elements or []):
             if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
                 return False
-            if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
-                    isinstance(_el, gimple_ctypes.IdentExpr)
-                    and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
+            if gimple_exprtypes.is_none_literal_expr(_el):
                 _kind_add(_kinds, 'n')
                 _saw_typed = True
                 continue
@@ -7747,7 +7743,17 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             # and destroys the callee frame -- this awaiter owns the
             # stored handle's lifetime from here on, exactly like the
             # typed awaiter owns a direct composition call's.
-            cpp_parts.append('struct _mojoasync_DynAwaiter {')
+            # Templated on the result kinds admitted at run time: the
+            # plain alias (`false`) keeps the stored-handle discipline
+            # below (int/void only -- the handle's kind is not known at
+            # the await site), while the Word alias (`true`, used by the
+            # compile-time-admitted cross-module/protocol sites in
+            # cpp_core) also admits bool/pointer results, whose words
+            # round-trip through the caller's cast to the registered
+            # value type exactly as `_cpp_xmod_async_await_ex` admits
+            # them. A floating result is refused by both (its bit
+            # pattern would need a bitcast no caller spells).
+            cpp_parts.append('template <bool _AllowWord> struct _mojoasync_DynAwaiterImpl {')
             cpp_parts.append('    void *handle;')
             cpp_parts.append('    bool await_ready() const {')
             cpp_parts.append('        if (!handle) return true;')
@@ -7804,9 +7810,17 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('        }')
             # Result kinds this word cannot carry faithfully (the same
             # discipline as the SS-side helper): refuse by name
-            # instead of reinterpreting float/pointer bits as an int
-            # (measured: a double result printed its bit pattern).
-            cpp_parts.append("        if (ops.value_kind && ops.value_kind != 'i' && ops.value_kind != 'v') {")
+            # instead of reinterpreting a float result's bit pattern
+            # as an int (measured: a double result printed its bit
+            # pattern). The Word instantiation additionally admits
+            # bool/pointer kinds: their words are the value itself
+            # (numeric / pointer bits) and every caller of that
+            # instantiation casts the word to a compile-time-known
+            # value type (`_cpp_xmod_async_await_ex`, `_cpw_async_with`'s
+            # protocol arms) -- admitting them here is what lets a
+            # cross-module `__aenter__` (returns the manager pointer)
+            # or `__aexit__` (returns a bool) complete at all.
+            cpp_parts.append("        if (ops.value_kind && ops.value_kind != 'i' && ops.value_kind != 'v' && (!_AllowWord || (ops.value_kind != 'p' && ops.value_kind != 'b'))) {")
             cpp_parts.append('            mojo_dyn_async_unregister(handle);')
             cpp_parts.append('            ops.destroy(handle);')
             cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
@@ -7819,6 +7833,8 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('        return _v;')
             cpp_parts.append('    }')
             cpp_parts.append('};')
+            cpp_parts.append('using _mojoasync_DynAwaiter = _mojoasync_DynAwaiterImpl<false>;')
+            cpp_parts.append('using _mojoasync_DynAwaiterWord = _mojoasync_DynAwaiterImpl<true>;')
             cpp_parts.append('')
         # Track enum class names emitted as __enum_ns_<cls_name> by
         # _gmi_transform_enum_classes, so the C++ preamble can declare them
@@ -9631,7 +9647,7 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                                 else:
                                     if rv is None or isinstance(rv, NoneLiteral):
                                         continue
-                                    if isinstance(rv, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(rv.name):
+                                    if gimple_exprtypes.is_none_literal_expr(rv):
                                         continue
                                     bad = True
                                     break
@@ -26512,9 +26528,36 @@ def gen_module_impl(self, stmts: list):
     # the C++ emitter refuses keeps no entry (the refusal is recorded and
     # the tag dispatch simply has no arm for its class, exactly as a
     # pass-2 refusal behaves today) -- never a guessed pick.
+    # The bridge exists for ONE consumer shape (the comment above): an
+    # `async with` in a C++-backend body, which resolves by bare name
+    # over `_async_api`. When no such body remains in this TU -- every
+    # async-with already stack-switch-lowered, its manager driven by
+    # the `__mgco_*` units -- bridging anyway registers `_mojoasync_*`
+    # entries whose externs then pollute this TU's C prelude for units
+    # nothing in it references (measured: a same-module CM pair claimed
+    # by stack-switch together with its async-with caller still emitted
+    # `_mojoasync_CM` externs + C++ units). So bridge only when a
+    # still-unclaimed (hence C++-bound) async function in this TU
+    # contains an `async with`. An imported temp gen
+    # (`emit_struct_defs` False) keeps the unconditional bridge: its
+    # consumer may live in the importing module, which this TU cannot
+    # see, and a missing arm there is a loud refusal of a shape that
+    # compiles today.
+    _bridge_needed = not getattr(self, 'emit_struct_defs', True)
+    if not _bridge_needed:
+        for _bcand in list(_async_fns.values()):
+            for _bnode in _walk_ast(getattr(_bcand, 'body', None) or []):
+                if isinstance(_bnode, WithStmt) \
+                        and getattr(_bnode, 'is_async', False):
+                    _bridge_needed = True
+                    break
+            if _bridge_needed:
+                break
     _bridge_groups: dict = {}
     _bridge_group_owners: dict = {}
     for _bk in list(self._generator_method_api.keys()):
+        if not _bridge_needed:
+            continue
         _bstruct = _as_str(_bk[0])
         _bname = _as_str(_bk[1])
         if _bname != '__aenter__' and _bname != '__aexit__':

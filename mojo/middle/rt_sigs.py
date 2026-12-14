@@ -327,6 +327,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_dict_get_or_tagged_kw': ['int64_t', 'MojoDict *', 'int64_t', 'int64_t'],
     'mojo_dict_get_str': ['char *', 'MojoDict *', 'char *'],
     'mojo_dict_get_str_kw': ['char *', 'MojoDict *', 'int64_t'],
+    'mojo_dict_has_non_str_key': ['int', 'MojoDict *'],
     'mojo_dict_init': ['void', 'MojoDict *'],
     'mojo_dict_items': ['MojoList *', 'MojoDict *'],
     'mojo_dict_items_int': ['MojoList *', 'MojoDict *'],

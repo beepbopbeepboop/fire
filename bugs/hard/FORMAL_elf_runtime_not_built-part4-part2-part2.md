@@ -110,3 +110,52 @@ The controller must route this part to a Linux runner.
      `runtime_manifest`, `elf_dylib_exports`, `build_elf`, `elf_needed`, `dt_needed_names`);
      missing-library loader failure -> `DT_NEEDED`/`DT_RUNPATH` read back from the file
      first. The expected value stays the Python twin's printed output.
+- 2026-12-13 (branch `work/a20n239-formal-elf-runtime-not-built-p`; planning round, doc stays
+  open, nothing code-changed): sole remainder re-confirmed as the Linux execution run only;
+  a darwin SKIP is never claimed as the Done-when pass. HEAD `42e3e1ac2` equals `master` at
+  check time (`git merge-base --is-ancestor` both ways), and every prerequisite below is an
+  ancestor of HEAD, hence of master: `c74d0e1ce`, `704e9d578`, `f240fbe91`, `37647af49`,
+  `0407006ea`, `e2263d592`, `1eb6ebdf7`, `549142359`, `6f3f0f0af`, `612a70bd3`, `e78b63a2a`,
+  `cf71ff758`, `182972f06`, `f27e9f7cd` (plus `08b2b553b`/`964904cf3` cited by the prior entry).
+  All five suite registrations are present (`formal-elf-runtime-bind-wiring`,
+  `formal-elf-exit-status`, `formal-elf-needed-roundtrip`, `formal-elf-runtime-bind`,
+  `formal-elf-runtime-run`). Measured this round (darwin/arm64, `tools/memslot.py --gb 8`;
+  no docker/podman/colima/lima/qemu binary on PATH, no `~/.lima`):
+  `test_formal_elf_runtime_run.py` `10/10` exit 0 (execution half SKIP);
+  `test_formal_elf_runtime_bind.py` SKIP `0/0` exit 0;
+  `test_formal_elf_needed_roundtrip.py` `49/49`; `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`; `test_formal_runtime_manifest_elf.py` 8/8.
+  Identical counts to the prior entry; no compiled-path files touched, so no stdlib compile owed.
+  Cascade position, verified present this round, deletion order: literal leaf
+  `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`; computed parent
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` with its split under
+  `bugs/` (not `bugs/hard/`): `...-part2-part2-part2-part1.md` (computed Linux run),
+  `...-part2-part2-part2-part2.md` (contingency: exec refusal at the segment table),
+  `...-part2-part2-part2-part3.md` (contingency: wrong exit value); then this doc; then
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md`; then
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` only once its part1 subtree is also gone;
+  umbrella `bugs/hard/FORMAL_elf_runtime_not_built.md` last overall.
+  Exact Linux steps (Linux x86_64 host with working `gcc`/`g++`, not arm64):
+  1. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+     must exit 0 printing `5/5 checks passed` (also closes the sibling bind leaf under the
+     part4-part1 subtree; coordinate that deletion with this run, do not pre-delete here).
+  2. `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
+     must exit 0 with its printed `N/N checks passed` including the execution checks (no
+     execution-half SKIP line; literal exits 5, computed exits 11; loader does not fail;
+     `DT_NEEDED`/`DT_RUNPATH`/`PT_INTERP` read back from the file). Record host
+     (`uname -srm`), exact command and the full output tail in the landing commit.
+  3. Only then, same commit: delete the leaves above (the two contingency docs are void and
+     are deleted, not worked, if the first Linux run is green; if red they activate per their
+     own Acceptance), then each parent as it empties (this doc included), run
+     `python3 tools/dangling_doc_refs.py --ratchet` until clean, and
+     `python3 tools/formal_doc_index.py --write` if any deleted doc is indexed. Do not
+     regenerate `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
+  4. If red, fix the stage the evidence names, never the audit or the oracle: exec refusal ->
+     `readelf -l` on the produced image, then `formal/elf.py::_layout`/`_assemble`, then
+     `formal/build.py` runpath threading (`_elf_runpath_dirs`); wrong exit value -> the
+     startup-stub exit tail against `test_formal_elf_exit_status.py`'s pin
+     (`formal/x86_64_codegen.py`), then the `mojo_strlen` call ABI/GOT binding in
+     `formal/build.py`/`formal/elf.py` (`runtime_library`, `_runtime_library_for`,
+     `runtime_manifest`, `elf_dylib_exports`, `build_elf`, `elf_needed`, `dt_needed_names`);
+     missing-library loader failure -> `DT_NEEDED`/`DT_RUNPATH` read back from the file
+     first. The expected value stays the Python twin's printed output (literal 5, computed 11).

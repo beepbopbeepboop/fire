@@ -335,6 +335,50 @@ class TestRegistrationVerdict(unittest.TestCase):
         self.assertIn('PROOF_MEMORY_MB["small_proof"] = 6144',
                       self._line("small_proof", 1))
 
+    def _refused_line(self, stem, peak, error="maximum heartbeats exceeded"):
+        rec = dict(_fixture_record(stem), returncode=1,
+                   peak_rss_mb=peak, error=error)
+        return M.registration_line(stem, rec)
+
+    def test_a_refused_record_backs_no_entry_whatever_its_peak(self):
+        """Regression: the measurement line must not out-vote the entry rule.
+
+        `formal.lean.entry_ceiling_mb` is the ONE reading of a record for
+        an entry decision, and it returns `None` for a refused run whatever
+        its peak: a refused peak is how far Lean got before it died, not
+        what the proof costs. This line used to read
+        `proof_ceiling_mb(peak)` itself, so a refused `wide_expr` record
+        that died at 5000 MB printed `PROOF_MEMORY_MB["wide_expr"] = 6656
+        ... register the record` -- the exact entry the part-2 decision
+        (2026-12-11) removed `list_literal_index`'s 6656 for, and one the
+        strict per-stem policy test forbids. The next fresh `wide_expr`
+        run may be refused, so this is the line the operator would be
+        reading at that moment.
+
+        Fails before the fix: the entry is named. Pure Python; no Lean.
+        """
+        line = self._refused_line("wide_expr", 5000)
+        self.assertIn("stays out of PROOF_MEMORY_MB", line)
+        self.assertNotIn('PROOF_MEMORY_MB["wide_expr"] =', line)
+        # The refusal is named with the reason, so the next step is the
+        # parent gap cost reduction rather than an entry.
+        self.assertIn("returncode 1", line)
+        self.assertIn("maximum heartbeats exceeded", line)
+
+    def test_a_refused_record_leaves_a_grandfathered_entry_unchanged(self):
+        """A refused record neither backs nor silently rewrites an old entry.
+
+        `wide_recv`'s 8192 predates the refused-record rule and its own
+        record is refused too. The line must say the entry is not
+        re-derived from this peak, not claim this record supports 8192 and
+        not imply the table has no entry.
+        """
+        line = self._refused_line("wide_recv", 6349)
+        self.assertIn("stays out of PROOF_MEMORY_MB", line)
+        self.assertIn('PROOF_MEMORY_MB["wide_recv"] = 8192', line)
+        self.assertIn("unchanged", line)
+        self.assertNotIn("currently has", line)
+
 
 class TestTheRunOwnsItsReservation(unittest.TestCase):
     """The harness books what its run actually does, and only once.

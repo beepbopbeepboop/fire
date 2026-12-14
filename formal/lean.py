@@ -379,11 +379,14 @@ LEAN_MEMORY_MB = 6144          # one generated proof
 LIBRARY_MEMORY_MB = 12288      # one lib/*.olean build
 LEAN_HEARTBEATS = 200000
 #: Per-proof ceiling overrides: example stem -> `-M` in MB.
-#: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
+#: `proof_memory_mb()` (a proof FILE) and `proof_memory_mb_for_stem()` (the
+#: stem alone, for a caller holding proof TEXT -- the x86 end-to-end corpus)
+#: consult it; everything else keeps `LEAN_MEMORY_MB`.
 #: Policy (2026-12-11, the part-2 decision): an entry is derived from a
 #: record of a run that elaborated the file (`returncode` 0), at exactly
-#: `proof_ceiling_mb(peak_rss_mb)` -- pinned by
-#: `test_formal_lean_proof_memory_ceiling.py`. A refused run's peak is how
+#: `proof_ceiling_mb(peak_rss_mb)` -- read through `entry_ceiling_mb`
+#: below and pinned by `test_formal_lean_proof_memory_ceiling.py`. A
+#: refused run's peak is how
 #: far Lean got before it died, not what the proof costs, so a refused
 #: record backs no entry: `list_literal_index`'s 6656 -- derived from a
 #: refused record's peak -- was removed with that rule, and its fresh
@@ -392,6 +395,13 @@ LEAN_HEARTBEATS = 200000
 #: `wide_recv`'s 8192 predates the rule (its record is refused too); it is
 #: left as-is -- re-deriving it is a behavior change for that stem, owned
 #: by its own measurement line, and flagged in the heartbeat doc's Status.
+#: The entry is PINNED, not merely left: `test_wide_recv_ceiling_matches_policy`
+#: asserts it at exactly 8192 while the record is refused (and that it
+#: equals `proof_ceiling_mb` of the refused peak), and
+#: `test_wide_recv_record_is_fresh` pins the fingerprint the re-measurement
+#: must carry. A clean record switches the ceiling test to the generic
+#: policy above, where a derived value other than 8192 fails by design --
+#: the re-derivation must then land deliberately, with this comment.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
     # Derived from the harness record (tools/measure_proof_peaks.py
@@ -432,6 +442,39 @@ def proof_ceiling_mb(peak_rss_mb: float | int) -> int | None:
     if ceiling > CEILING_MAX_MB:
         return None
     return ceiling
+
+
+def entry_ceiling_mb(rec: dict) -> int | None:
+    """The `-M` ceiling a measurement RECORD backs for its stem's entry.
+
+    The ONE reading of a `formal/proof_memory_peaks.json` record for an entry
+    decision, so a strict per-stem policy test and the measurement harness's
+    printed registration line cannot decide an entry by different rules.
+    `None` always means "the stem must stay out of `PROOF_MEMORY_MB`"; the
+    caller is what keeps the two ways of getting there apart:
+
+      * an ELABORATED record (`returncode` 0) whose `proof_ceiling_mb(peak)`
+        is not `None` backs that ceiling -- the stem belongs in the table at
+        exactly it;
+      * an elaborated record whose peak needs more than `CEILING_MAX_MB`
+        backs none (the GAP outcome: the proof is too expensive);
+      * a REFUSED record (`returncode` != 0) backs none WHATEVER its peak.
+        Its `peak_rss_mb` is how far Lean got before it died, not what the
+        proof costs, so reading it as a fit is exactly the mistake the
+        part-2 decision (2026-12-11) removed `list_literal_index`'s 6656
+        entry for. A refused run that dies at a low peak is still refused.
+
+    NOT the rule for entries that predate that decision: `wide_recv`'s 8192
+    is grandfathered (its record is refused too) and its own measurement
+    line (`tools/measure_proof_peaks.py::registration_line`) states it
+    unchanged rather than re-deriving it from a refused peak. This is the
+    rule for a stem whose entry is decided by a fresh record.
+    """
+    if rec.get("returncode") != 0:
+        return None
+    return proof_ceiling_mb(rec["peak_rss_mb"])
+
+
 # How often each bound is checked. The wall clock is free, so it is read often;
 # the CPU walk costs one `ps` (~50-100 ms on this platform), so it is not.
 _WALL_POLL_S = 0.25
@@ -458,16 +501,34 @@ def lean_flags(mem_mb: int | None = None, heartbeats: int | None = None,
 
 
 def proof_memory_mb(proof_path: str) -> int:
-    """The `-M` ceiling for ONE generated proof, by its stem.
+    """The `-M` ceiling for ONE generated proof, by its FILE.
 
-    `PROOF_MEMORY_MB[stem]` when the stem has an entry (a proof that measured
-    over the corpus default), else `LEAN_MEMORY_MB`.  This is the ONE place a
-    proof file is mapped to its `-M`: every `mem_mb is None` caller goes
-    through here, so a raised value cannot be replayed under an old ceiling
-    (`proof_verdict_key` folds it in) and an explicit `mem_mb` still wins
-    because callers resolve it themselves and never reach here.
+    The table is keyed by the stem (`proof_memory_mb_for_stem`), so a proof
+    path is reduced to its basename's stem and looked up there.  This is the
+    ONE place a proof file is mapped to its `-M`: every `mem_mb is None`
+    caller goes through here, so a raised value cannot be replayed under an
+    old ceiling (`proof_verdict_key` folds it in) and an explicit `mem_mb`
+    still wins because callers resolve it themselves and never reach here.
     """
     stem = os.path.splitext(os.path.basename(proof_path))[0]
+    return proof_memory_mb_for_stem(stem)
+
+
+def proof_memory_mb_for_stem(stem: str) -> int:
+    """The `-M` ceiling for ONE generated proof, by its STEM.
+
+    `PROOF_MEMORY_MB[stem]` when the stem has an entry (a proof that measured
+    over the corpus default), else `LEAN_MEMORY_MB`.  The stem is the key the
+    peak harness records (`tools/measure_proof_peaks.py`): an example's name,
+    or the bridge lane's `<name>_proof`.
+
+    A caller that holds the proof TEXT rather than a file on disk has no path
+    to hand `proof_memory_mb`, and the x86 end-to-end corpus is exactly that
+    caller (`formal/x86_64_endtoend_test.py::_run_lean` writes the text to a
+    temp file, whose name is not the example's): it passes the example's stem
+    here instead.  Both entry points are this one dict lookup -- there is no
+    second policy.
+    """
     return int(PROOF_MEMORY_MB.get(stem, LEAN_MEMORY_MB))
 
 

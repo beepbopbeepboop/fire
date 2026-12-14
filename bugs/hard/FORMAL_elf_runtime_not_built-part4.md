@@ -79,3 +79,101 @@ It must exit 0 on a Linux host.
   those landing commits. What is left is only the Linux-host blocker: this
   part's Done-when test must run an x86_64 ELF image, which this darwin/arm64
   host cannot do.
+- 2026-12-13 (branch `work/a20n220-formal-elf-runtime-not-built-p`;
+  planning-grade reconciliation, doc stays open, nothing code-changed):
+  the part2/part3 blockers above are gone and, with the umbrella
+  (`FORMAL_elf_runtime_not_built.md`, reconciled 2026-12-13), the sole
+  family remainder is Linux execution of two tests already landed.
+  No darwin run closes any of it; a SKIP below is never a pass.
+
+  ### Landed on this branch's HEAD (ancestor-checked this round)
+
+  `git merge-base --is-ancestor <h> HEAD` is YES for part1 `c74d0e1ce`,
+  part2 `704e9d578`, part3 `f240fbe91`, the build-and-bind test
+  `37647af49` (`test_formal_elf_runtime_bind.py`), the `DT_NEEDED`
+  fixes `0407006ea`/`e2263d592`, the gnu-hash manifest read `1eb6ebdf7`,
+  the exit-status convention `549142359`, and the lane-B
+  loader/execution consolidation `6f3f0f0af`, `612a70bd3`, `e78b63a2a`,
+  `cf71ff758`, `182972f06`. The toolchain decision is therefore taken,
+  as the umbrella records: host toolchain, host container, no cross
+  compile (`runtime_library`, `formal/build.py:22433`, gate
+  `fmt != default_format(arch)` at `:22472`; `_runtime_library_for`,
+  `:22635`, same gate at `:22660`; no `DEBUG _runtime_library_for:`
+  lines remain). The Done-when file itself has landed, but split in
+  two: `test_formal_elf_runtime_bind.py` proves only build/bind/
+  `DT_NEEDED` (5 checks on Linux), and execution lives in
+  `test_formal_elf_runtime_run.py`. Its oracle is the Python twin
+  printing its value (literal `len("hello")` = 5, computed
+  `scale("hello")` = 11), not `fire.py run` — measured in that
+  harness: `fire.py run` rejects `mojo_strlen` and its exit code never
+  carries `main`'s return value, so this doc's original
+  "interpreter's exit code" wording is superseded by the landed
+  harness. Do not "fix" the oracle back.
+
+  ### Measured this round (darwin/arm64, no Linux avenue)
+
+  Host rechecked: `Darwin arm64`; no docker/podman/colima/lima/
+  qemu-x86_64/`ld.lld`/x86_64 ELF cross-gcc on PATH and no lima home.
+  Under `tools/memslot.py --gb 8` (peaks 0.0–0.1 GB, all exit 0):
+  `test_formal_elf_runtime_bind.py` SKIP `0/0`;
+  `test_formal_elf_runtime_run.py` `10/10` (execution half SKIP);
+  `test_formal_elf_needed_roundtrip.py` `49/49`;
+  `test_formal_elf_exit_status.py` `47/47`;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+  `test_formal_runtime_manifest_elf.py` 8/8. All five ELF suite
+  registrations are present (`tools/suite.py:4542-4561`). No
+  compiled-path files were touched, so no stdlib compile was owed.
+
+  ### Exact remaining steps (Linux runner, in order)
+
+  1. Bind (any Linux host with working `gcc`/`g++`; the test asks for
+     the host's normalized arch, so it is arch-agnostic):
+     `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+     must exit 0 printing `5/5 checks passed`. Then delete leaf
+     `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md`
+     and each parent as it empties (`...-part4-part1-part3`,
+     `...-part4-part1`) in that commit, with
+     `python3 tools/dangling_doc_refs.py --ratchet` clean (zero new).
+  2. Execution (prefer an x86_64 Linux host; umbrella arm64 caveat:
+     the arm64 entry-returns-to-kernel draft is unmerged at
+     `2229b73b5` with a competing draft at `2c4363577` — dedupe, do
+     not merge both, and do not target arm64 for this step):
+     `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
+     must exit 0 with its printed `N/N checks passed` *including* the
+     execution checks: no loader load-error and no exit 127, literal
+     image exits 5, computed image exits 11, and `DT_NEEDED` already
+     read back from the file. Then delete the discharged leaves
+     (`bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`
+     literal, `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md`
+     computed) and, if the passing run triggered neither contingency,
+     its siblings `...-part2-part2-part2-part2.md` (exec refusal) and
+     `...-part3.md` (wrong value); then each intermediate parent as
+     it empties (`...-part4-part2-part2-part2`, `...-part2-part2`,
+     `...-part4-part2`) — and this part4 doc — in
+     that same commit, ratchet clean,
+     `python3 tools/formal_doc_index.py --write` if any deleted doc
+     is indexed.
+  3. Deletion-cascade position of this doc: last-but-one. It is
+     deleted in the step-2 commit, only once the part1 chain has
+     emptied in step 1 and the part2 chain in step 2; the umbrella is
+     deleted only when no descendant survives anywhere (the same
+     commit if this cascade was the last of it, otherwise after the
+     last survivor), never before. Do not regen `bugs/OPEN_WORK.md`
+     by hand.
+  4. If a run fails, fix the named stage, never the audit or the
+     oracle: A — runtime build: `runtime_library`
+     (`formal/build.py:22433`) -> `runtime_dylib`
+     (`build_stdlib_dylib.py:2710`), `_dylink` (`:2644`);
+     B — manifest: `runtime_manifest` (`formal/build.py:22384`) ->
+     `elf_dylib_exports` (`formal/elf.py:849`);
+     C — selection/audit: `_runtime_library_for`
+     (`formal/build.py:22635`) fed by `_runtime_word_calls` (`:22481`);
+     `_audit_link_line_containers` (`:1300`) refuses a wrong-container
+     library — fix the stage that handed it over; D — `DT_NEEDED` in
+     the file: `build_elf` (`formal/elf.py:622`), `elf_needed`
+     (`:1087`), read back by `dt_needed_names` (`:1133`); on loader
+     refusal, `readelf -l` the produced file first (segment table),
+     then the x86-64 stub in `formal/x86_64_codegen.py`. A step-2
+     exec refusal activates the `...-part2-part2-part2-part2`
+     contingency doc; a run reaching `main` with a wrong value
+     activates `...-part3` — do not work them speculatively.

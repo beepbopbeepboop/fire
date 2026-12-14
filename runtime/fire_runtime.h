@@ -2362,6 +2362,10 @@ int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int(MojoDict *d, char *key, int64_t dflt);
 char       *mojo_dict_setdefault_str(MojoDict *d, char *key, char *dflt);
 MojoList   *mojo_dict_keys(MojoDict *d);
+/* 1 when any key of `d` is not a str key (an int/bool/bytes/None/tuple key
+ * domain slot), the `**`-spread key-kind validation the call binders emit
+ * before binding anything. See fire_runtime.c. */
+int         mojo_dict_has_non_str_key(MojoDict *d);
 MojoList   *mojo_dict_values(MojoDict *d);
 MojoList   *mojo_dict_items(MojoDict *d);
 MojoList   *mojo_dict_items_int(MojoDict *d);
@@ -2511,6 +2515,12 @@ void        mojo_raise_unexpected_keyword(char *fname, MojoDict *left);
  * raises `TypeError: <fname>() takes <expected> positional argument(s) but
  * <given> was/were given`, CPython's wording. See fire_runtime.c. */
 void        mojo_raise_too_many_positional(char *fname, int64_t expected, int64_t given);
+/* A `**dict` spread call that left required parameters unbound: raises
+ * `TypeError: <fname>() missing N required <kind> argument(s): ...` naming
+ * every entry of `required` (a MojoList of name strings) that `d` does not
+ * carry, with CPython's joining. `kind` is "positional" or "keyword-only".
+ * The caller tests presence first and calls only on a miss. See fire_runtime.c. */
+void        mojo_raise_missing_required(char *fname, char *kind, MojoList *required, MojoDict *d);
 /* Raises a real, catchable ValueError for `detail` — the same mechanism and
  * the same tag derivation (crc32("ValueError") & 0x7fffffff) as
  * mojo_raise_attribute_error / mojo_raise_key_error / mojo_raise_type_error

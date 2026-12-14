@@ -39,7 +39,7 @@ from mojo.middle.types import _elem_name
 from mojo.middle.types import _elem_put
 from mojo.middle.module_shared import bare_global_read_plan
 import mojo.ir.build as build
-from mojo.middle.exprtypes import _walk_ast
+from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.itcursor as itc
@@ -12383,7 +12383,19 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             'cases': cases,
             'default_callee': base_csym,
         }
-    return [helper, base_ret]
+        # Store the helper's return type in func_return_types so call sites
+        # can look it up. For boxed word types (MojoBoundMethod *, etc.),
+        # the ABI uses int64_t (the erased word), so store int64_t there.
+        _boxed_word_types = {
+            'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+            'MojoTStrTemplate *', 'MojoExc *',
+        }
+        _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
+        gen.func_return_types[helper] = _helper_ret
+    # Return the helper's ACTUAL return type (int64_t for boxed word types)
+    # so call sites use the correct type. The plan stores base_ret in 'ret'
+    # for the definition emission.
+    return [helper, _helper_ret]
 
 
 def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, arg_pairs) -> None:
@@ -12513,11 +12525,13 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     _shim_args_s.append(gimple_ctypes.UnaryOp('**', _dummy_op_s))
     node.args = _shim_args_s
     node.kwargs = []
+    _walk_ast_invalidate(node)
     _bound_s = _expand_method_unknown_spread(
         gen, node, mangled, struct_name, method, _pairs_s,
         _kinds_s, full_param_list, has_receiver, cand)
     node.args = _saved_args_s
     node.kwargs = _saved_kwargs_s
+    _walk_ast_invalidate(node)
     _declined_s: int = 1
     if _bound_s is not None and _bound_s is not _pairs_s:
         _declined_s = 0

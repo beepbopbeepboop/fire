@@ -398,6 +398,24 @@ def _spread_operand_type_name(ctype: str) -> str:
     return 'object'
 
 
+def _emit_spread_str_key_check(gen, dvar):
+    """Emit CPython's `**`-operand key-kind validation on the dict `dvar`:
+    when any key is not a str, raise `TypeError: keywords must be strings`
+    (no callee name in the text) BEFORE the binder binds, pops or reports a
+    missing/unexpected argument, so no binding message can win over it.
+    The walk itself is the runtime's (`mojo_dict_has_non_str_key`, over the
+    dict's per-slot key domains); the codegen only branches on its answer,
+    exactly like the missing-required contains test in the fill loop."""
+    _bad = gen._rt_call('int', 'mojo_dict_has_non_str_key', [f"{dvar}"])
+    _is_bad = gen._cmp(_bad, '!=', gen._new_val('int', '0'))
+    _bb_bad = gen._new_bb()
+    _bb_ok = gen._new_bb()
+    gen._cond_goto(_is_bad, _bb_bad, _bb_ok)
+    gen._emit_label(_bb_bad)
+    _emit_binding_type_error(gen, 'keywords must be strings')
+    gen._emit_label(_bb_ok)
+
+
 def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw,
                       tagged=False):
     """Bind ONE parameter from a `**` spread's working dict by name: pop the
@@ -869,6 +887,17 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     gen, 'Value after ** must be a mapping')
                 gen._emit_label(_bb_isd)
                 _spr_v = gen._cast('MojoDict *', _spr_v)
+        # CPython validates this operand's KEYS before it binds anything
+        # ("keywords must be strings"): an int key is otherwise invisible to
+        # the by-name pops below (a miss), so `f(**{1: 2})` raised CPython's
+        # missing-argument TypeError for the first parameter and
+        # `g(**{1: 2})` on a `**kwargs` callee merged the int key silently.
+        # The check runs on the ORIGINAL operand here, after its mapping
+        # test above (so "Value after ** must be a mapping" still fires
+        # first for a non-dict) and before the copy/union, so a bad key in
+        # an earlier spread wins over a later spread's duplicate-key or
+        # non-mapping error, as CPython's left-to-right merge does.
+        _emit_spread_str_key_check(gen, _spr_v)
         if not _have_dvar:
             _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
             _have_dvar = True
@@ -941,6 +970,37 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         for _bn2 in _spread_box_defaults:
             _spread_box_names.add(_as_str(_bn2))
 
+    # Missing-required pre-pass, before anything is popped: CPython names
+    # EVERY required parameter the call left out (`f(**{})` against
+    # `def f(a, b)` is "missing 2 required positional arguments: 'a' and
+    # 'b'"), in declaration order, positional group first -- with both
+    # kinds missing it reports the positional group only. The groups are
+    # the still-unbound named parameters with no default (positionals and
+    # explicit keywords already bound above are not missing, and neither is
+    # a parameter carrying a default); which of them the mapping actually
+    # carries is decided at run time by `_emit_spread_missing_group_check`,
+    # against the un-popped copy. The fill loop below no longer raises per
+    # parameter: its contains test could only ever name the first miss.
+    _req_pos: list = []
+    _req_kwonly: list = []
+    for _ni_pre in range(len(param_names)):
+        _slot_pre = _name_slots[_ni_pre]
+        if bound[_slot_pre] is not None:
+            continue
+        _name_pre = _as_str(param_names[_ni_pre])
+        if dflt_by_name.get(_name_pre) is not None:
+            continue
+        if _name_pre.startswith('*'):
+            continue
+        if _name_pre in _spread_kwonly:
+            _req_kwonly.append(_name_pre)
+        else:
+            _req_pos.append(_name_pre)
+    _emit_spread_missing_group_check(gen, _dvar, fname_raw,
+                                     'positional', _req_pos)
+    _emit_spread_missing_group_check(gen, _dvar, fname_raw,
+                                     'keyword-only', _req_kwonly)
+
     # Fill remaining slots by name from spread dict or defaults.
     # For kwslot, build a kwargs dict: start with copy? easier to merge remaining
     # explicit extras (none expected now except if kwslot exists) and any unconsumed
@@ -986,25 +1046,13 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         # Support int64_t and char* directly; other pointer/scalar types best-effort.
         _key = f'"{_name_s}"'
         _has = gen._call_expr('int', 'mojo_dict_contains', [('MojoDict *', _dvar), ('char *', _key)])
-        if (_dflt_expr is None and not _name_s.startswith('*')
-                and (_var_slot < 0 or _i != _var_slot)):
-            # Required parameter, no default: absent from the dict is a
-            # TypeError, exactly as the `C(**kw)` binder above phrases it.
-            # A `*args` pack is never a required named argument (its slot is
-            # `_var_slot`, and its name carries the star), and a parameter
-            # WITH a default may miss the dict and take that default.
-            _bb_bad = gen._new_bb()
-            _bb_ok = gen._new_bb()
-            gen._cond_goto(_has, _bb_ok, _bb_bad)
-            gen._emit_label(_bb_bad)
-            if _name_s in _spread_kwonly:
-                _miss_msg = ("%s() missing 1 required keyword-only "
-                             "argument: '%s'" % (_as_str(fname_raw), _name_s))
-            else:
-                _miss_msg = ("%s() missing 1 required positional "
-                             "argument: '%s'" % (_as_str(fname_raw), _name_s))
-            _emit_binding_type_error(gen, _miss_msg)
-            gen._emit_label(_bb_ok)
+        # No per-parameter missing raise here any more: the pre-pass above
+        # already refused the call (against the un-popped copy) when any
+        # required parameter is absent, naming every missing name of the
+        # positional-first group. A required parameter with a default may
+        # miss the dict and take that default; a `*args` pack is never a
+        # required named argument. `_has` is still computed for the pop
+        # below.
         if (_dflt_expr is None and not gimple_ctypes.TypeLattice.is_cstr(_pct)
                 and not gimple_ctypes.TypeLattice.is_double(_pct)):
             # No static default: the pad is the typed zero that
@@ -1023,13 +1071,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         # merge explicit extra kwargs (kw_pairs now only has extras)
         for _k, (_vt, _vv) in kw_pairs.items():
             # best-effort set by type
+            # `_rt_void` takes VALUES, not `(ctype, value)` pairs (see
+            # `_rt_args`): `_repr_fix_args` re-types each from the temps'
+            # declared types, exactly as the `_dv` loop further down does.
             if gimple_ctypes.TypeLattice.is_cstr(_vt):
-                gen._rt_void('mojo_dict_set_str', [('MojoDict *', _kwdict), ('char *', f'"{_k}"'), ('char *', _vv)])
+                gen._rt_void('mojo_dict_set_str', [f"{_kwdict}", f'"{_k}"', _vv])
             elif gimple_ctypes.TypeLattice.is_double(_vt):
-                gen._rt_void('mojo_dict_set_double', [('MojoDict *', _kwdict), ('char *', f'"{_k}"'), ('double', _vv)])
+                gen._rt_void('mojo_dict_set_double', [f"{_kwdict}", f'"{_k}"', _vv])
             else:
                 _wv = _vv if gimple_ctypes.TypeLattice.is_word(_vt) else gen._cast('int64_t', _vv)
-                gen._rt_void('mojo_dict_set_int', [('MojoDict *', _kwdict), ('char *', f'"{_k}"'), ('int64_t', _wv)])
+                gen._rt_void('mojo_dict_set_int', [f"{_kwdict}", f'"{_k}"', _wv])
         bound[kwslot] = ('MojoDict *', _kwdict)
         kw_pairs = {}
     else:
@@ -1150,6 +1201,10 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
     # check on the second). The function-level `**` binder copies for exactly
     # this reason; this one did not.
     _dv = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_dv}"])
+    # CPython validates the spread's keys before binding (the by-name
+    # binder's identical rule): a non-str key must raise "keywords must be
+    # strings" here, not read as a missing required argument below.
+    _emit_spread_str_key_check(gen, _dv)
     _n = len(pnames)
     _p = len(prefix)
     if _p > _n:
@@ -1205,25 +1260,30 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
                         'int64_t', _raw_gimple_operand(gen, _kvt, _kvv)))
             gen._rt_void('mojo_dict_set_int',
                          [f"{_dv}", f'"{_kns}"', _kwv])
+    # Missing-required pre-pass (the function-level binder's rule): CPython
+    # names EVERY required parameter the call left out, so collect the
+    # still-unbound required names -- past the positional prefix, with no
+    # default -- and let the one group check name the still-missing subset
+    # at run time. Explicit keywords were merged into `_dv` above, so
+    # presence there is the merged presence CPython binds against; the
+    # checks run before any pop below empties the copy.
+    _req_cls: list = []
+    for _i in range(_p, _n):
+        _pn_pre = _as_str(pnames[_i])
+        if (defaults or {}).get(_pn_pre) is None:
+            _req_cls.append(_pn_pre)
+    _emit_spread_missing_group_check(gen, _dv, what, 'positional', _req_cls)
     _bound = [None] * _n
     for _i in range(_p):
         _bound[_i] = gen.lower_expr(prefix[_i])
     for _i in range(_p, _n):
         _pn = _as_str(pnames[_i])
         _pct = _as_str(pctypes[_i])
-        # Presence first: a required parameter the dict lacks must raise, not
-        # receive the null default (`_null_default_pair`) silently.
-        if (defaults or {}).get(_pn) is None:
-            _has = gen._call_expr('int', 'mojo_dict_contains',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"')])
-            _bb_bad = gen._new_bb()
-            _bb_ok = gen._new_bb()
-            gen._cond_goto(_has, _bb_ok, _bb_bad)
-            gen._emit_label(_bb_bad)
-            _emit_binding_type_error(
-                gen, "%s() missing 1 required positional argument: '%s'" % (
-                    what, _pn))
-            gen._emit_label(_bb_ok)
+        # No per-parameter missing raise here: the pre-pass above refused
+        # the call when any required parameter is absent from the merged
+        # mapping, naming every missing name. (The pop's typed-zero
+        # fallback below is then only the present/absent-with-default
+        # word, never a silently bound required parameter.)
         if gimple_ctypes.TypeLattice.is_cstr(_pct):
             _dv2 = gen._call_expr('char *', 'mojo_dict_pop_str',
                                   [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
@@ -1397,10 +1457,18 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
         else:
             _missing.append(_dn)
     if _missing:
+        # CPython's joining, not a plain ', ' join: two names with ' and ',
+        # three or more with the Oxford comma (`_missing_required_message`,
+        # the one formatter the plain-call binder already uses). The missing
+        # set is a compile-time fact on this literal arm, so the message is
+        # built here; the `**` arm above defers the same wording to
+        # `mojo_raise_missing_required` because its subset is run-time.
+        _quoted_missing: list = []
+        for _m in _missing:
+            _quoted_missing.append("'%s'" % _as_str(_m))
         _emit_binding_type_error(
-            gen, '%s() missing %d required positional argument%s: %s' % (
-                what, len(_missing), '' if len(_missing) == 1 else 's',
-                ', '.join(repr(_m) for _m in _missing)))
+            gen, _missing_required_message(what, 'positional',
+                                           _quoted_missing))
         for _i in range(_n):
             if _bound[_i] is None:
                 _bound[_i] = _null_default_pair(_as_str(pctypes[_i]))
@@ -15386,6 +15454,48 @@ def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
                                     arg_kinds)
 
 
+def _emit_spread_missing_group_check(gen, dvar, fname_raw, kind, required_names):
+    """Emit the run-time missing-required check for ONE group (positional or
+    keyword-only) of a `**dict` spread call: when the (copied) mapping does
+    not carry any of `required_names` -- the group's required parameters the
+    call bound neither positionally nor by explicit keyword -- raise
+    CPython's TypeError naming EVERY still-missing name of the group.
+
+    The missing subset is a run-time fact (the mapping's keys), so the
+    wording is built by `mojo_raise_missing_required` from the name list
+    this emits, exactly as `mojo_raise_too_many_positional` owns the surplus
+    wording on the `*` arm: one runtime helper, no per-call-site subset
+    enumeration, and no message built at compile time from names the call
+    may in fact have supplied. Callers emit the positional group first:
+    CPython reports that group only when both kinds are missing."""
+    if not required_names:
+        return
+    _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
+    for _rn in required_names:
+        gen._void_call('mojo_list_append_str',
+                       [('MojoList *', _lst),
+                        ('char *', gen._intern_string(_as_str(_rn)))])
+    _bb_bad = gen._new_bb()
+    _bb_done = gen._new_bb()
+    for _rn in required_names:
+        _has = gen._call_expr('int', 'mojo_dict_contains',
+                              [('MojoDict *', dvar),
+                               ('char *', f'"{_as_str(_rn)}"')])
+        _bb_next = gen._new_bb()
+        gen._cond_goto(_has, _bb_next, _bb_bad)
+        gen._emit_label(_bb_next)
+    gen._goto(_bb_done)
+    gen._emit_label(_bb_bad)
+    gen._emit_call('void', '', 'mojo_raise_missing_required',
+                   [('char *', gen._intern_string(
+                       gimple_ctypes._c_escape(_as_str(fname_raw)))),
+                    ('char *', gen._intern_string(
+                        gimple_ctypes._c_escape(_as_str(kind)))),
+                    ('MojoList *', _lst),
+                    ('MojoDict *', dvar)])
+    gen._emit_label(_bb_done)
+
+
 def _spread_missing_message(fname_raw, names) -> str:
     """CPython's missing-required text for the `names` a spread call did
     not supply: `f() missing 1 required positional argument: 'c'`, `...
@@ -16394,6 +16504,10 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             return arg_pairs, kwarg_dict
         arg_pairs, _spread_dict = _split
         _have_spread_dict = True
+        # The trailing slots are bound from this dict by name below, so its
+        # keys take the binder's key-kind rule ("keywords must be strings")
+        # before any pop or missing-required check can fire.
+        _emit_spread_str_key_check(gen, _spread_dict[1])
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
     _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
     # Every C slot by its parameter name (`_callee_slot_layout`, the same

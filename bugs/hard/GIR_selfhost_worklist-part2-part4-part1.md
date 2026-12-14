@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part1-part1, GIR_selfhost_worklist-part2-part4-part1-part2, GIR_selfhost_worklist-part2-part4-part1-part3, GIR_selfhost_worklist-part2-part4-part1-part4, GIR_selfhost_worklist-part2-part4-part1-part5
+SPLIT: GIR_selfhost_worklist-part2-part4-part1-part1, GIR_selfhost_worklist-part2-part4-part1-part2, GIR_selfhost_worklist-part2-part4-part1-part3, GIR_selfhost_worklist-part2-part4-part1-part4 (part 5 closed by the multi-missing grouping fix, a20n231)
 
 # GIR self-host worklist part 2 part 4 part 1: binder core by-name binding for `**dict` spreads
 
@@ -192,7 +192,8 @@ Measured this continuation round (all on this branch/tree unless noted):
 - Neighbours re-verified after the enabling fixes: tagged-default test 24/24,
   zero-param test 24/24, missing-required 15/15, `test_selfhost_sig_types_declared.py`
   PASS, `test_gimple.py` direct run 486 passed / 10 failed (all in unrelated areas;
-  the suite `gimple` job is DISABLED on this tree (the gate-gimple docs' reason), and the
+  the suite `gimple` job is DISABLED on this tree (the compiled-dataclass
+  `__dataclass_fields__` defect, fixed by `fbd90085e`), and the
   handwritten-signature test PASSes including the new subject), `tools/suite.py stdlib`
   exit 0 on rerun (first attempt RESOURCE-capped at the 4 GB ceiling under load — not
   a verdict; rerun PASS peak 1.8 GB; stdlib-dylib DISABLED/not run).
