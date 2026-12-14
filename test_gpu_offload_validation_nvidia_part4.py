@@ -264,14 +264,16 @@ def main():
     print(compile_info[good_kern, emission_kind="llvm", target=A100.target]())
 '''
 
-# A `VarDecl` body: the device emitter refuses it, so an explicit
+# A parameter-shadowing `VarDecl` body: the device emitter refuses it
+# (declared locals otherwise lower since a20n357), so an explicit
 # `compile_info[target=A100]` request must refuse the BUILD, not fall back.
 CI_VARDECL_KERNEL = '''from std.compile import compile_info
 from max.gpu.host.info import A100
 
 
 def bad_kern(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):
-    var x: Int = 3
+    var out2: Int = 3
+    var out: Int = out2
     out[0] = 1.0
 
 
@@ -651,7 +653,7 @@ class TestNvidiaBuildPathRouting(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             _generate_build(CI_VARDECL_KERNEL, 'nvidia')
         self.assertIn("did not lower to PTX", str(cm.exception))
-        self.assertIn("VarDecl has no PTX lowering", str(cm.exception))
+        self.assertIn("shadows a kernel parameter", str(cm.exception))
 
     def test_direct_call_to_a_no_len_compile_info_kernel_is_refused(self) -> None:
         with self.assertRaises(RuntimeError) as cm:
