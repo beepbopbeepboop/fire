@@ -355,3 +355,30 @@ verdicts and programmes A–D remain, all recorded above with their loci. This
 round lands no code, so no stdlib/test_gimple verdict is owed (docs-only);
 the dangling-refs ratchet is kept at zero NEW citations (fixes named by hash,
 never by a deleted doc's path).
+
+### Status 2026-12-14 (lane gir-fix): self-host build works again; corpus 225/293 (mojoc153)
+
+Measured: master could not self-host-build (gcc `invalid argument to gimple call`, `ClosureLoader`
+`non-trivial conversion`, `emit_calls` dual-use-name refusals). `gir-fix` builds again (`mojoc153`,
+peak 14.6 GB, ~25 min) and matches **225 of 293** corpus programs (67 DIFF, 1 CRASH = params/41);
+the previous good build `mojoc122` matched 279, so 55 programs are still lost (list:
+`gir-artifacts/prog/s153.txt` vs `same122.txt`).
+
+Fixed this round (each confirmed by a built binary): `ClosureLoader.owner` held in a list (field was
+typed `GimpleGen *` while `__init__` stayed `int64_t`); `emit_calls` `full_arg_pairs`/`_as_list` dual-use
+names; `tsolve.summarize` `_target_names` -> `_ts_target_names` and `_Mod.names` -> `top_names`
+(compiled attribute typing and bare-name dispatch are per bare name: another class in the same file has
+`names: list`, and `fire_compiler`/`literal_bindings` define a two-arg `_target_names`);
+`emit_exprs._target_names` -> `_ex_target_names`; bare `except:` capture, pairs repr, box-cache growth
+(gir-reg); typed `exc_descendants`, struct-word slot kind, one-arg `MOJO_HOME` getenv (gir-fix).
+
+Open, next step: the 55 lost programs share one visible divergence. Example `containers/01`:
+`print(fill(0))` where `fill` returns a list of ints. The reference emits `mojo_repr_list_ints (_t32)`;
+the compiled compiler emits the generic `_mojo_repr_list (_t32)`: it loses the element type of a
+function's list RETURN, so every `print`/repr of such a value takes the generic path (and keeps the repr
+cluster alive, which is why the cluster is also present). Find where the return element type of a list
+function is recorded/read (return-type inference tables read untyped in the binary: the `.get()`/`is None`
+quirks in `infra_infer`/`emit_resolve`) and compare the two outputs of `containers/01`, `classes/02`,
+`flow/09` with `diff s/*.ci p/*.ci` under `gir-artifacts/build/cmp/<prog>/`. Two attempted fixes in
+`module_gen` (typed repr-cluster gate constants; typed append of the cluster declarations) were measured
+and changed nothing: the gate was a symptom, not the cause.
