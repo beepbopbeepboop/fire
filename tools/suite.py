@@ -5415,8 +5415,7 @@ test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='t
           'flat, entry-dir and relative imports still resolve')
 test('import-relative-signature', [PY, 'test_import_relative_signature.py'], mem='tiny',
      desc='a relative sibling import keeps the definition\'s char * first parameter '
-          '(one canonical module name and one committed signature per file)',
-     disabled='bugs/gate-import-relative-signature.md')
+          '(one canonical module name and one committed signature per file)')
 test('logging-shim', [PY, 'test_logging_shim.py'], mem='tiny',
      desc='the logging runtime shim: level gating, stderr warnings/errors, '
           'constants and the empty handler list')
