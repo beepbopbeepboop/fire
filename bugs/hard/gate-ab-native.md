@@ -433,3 +433,130 @@ ab-native` green on master, delete this doc and its
 fix the stale CLAUDE.md EXPECTED-table row for `ab-native`, and
 `--apply-peaks` from the PASSED closure run (including the `mojoc`
 17.0 GB measurement above if still current).
+
+## Status 2026-12-14 (round 3, branch work/a20n383-gate-ab-native, base ee89b3397) — classes C and the VarDecl arm of E fixed in ONE rebuild: 13/30 -> 21 passed, 9 failed (direct inner loop); D-diagnosed, F/G/H sequenced below
+
+Step 1 of the round-2 sequence was executed and batched with the class-E
+VarDecl conversion (one change set, one rebuild): mojoc rebuilt through
+the suite `mojoc` dep from this tree (PASS, 2116 s, peak 15.0 GB measured,
+0 replayed from cache) and measured with the direct
+`python3 test_ab_native.py` loop. Result: **21 passed, 9 failed** (round 2
+was 13 passed, 17 failed; test_simple is informational and uncounted in
+both). The `ab-native` suite job itself was not run: the direct loop is
+still red on the classes below, so its Done-when run belongs to closure.
+
+Class C — fixed (all 4 cases now produce a native `.ci`). Two sites in
+`mojo/middle/funcs_shared.py`: (1) `_selfhost_parsed_source` called
+`os.path.getmtime(_f)` OUTSIDE its try, so the corrupted-directory path
+(`<tree>/\x01/fire_compiler.py`) raised FileNotFoundError out of the whole
+compile instead of the `[]`-on-unreadable its docstring promises; the
+probe is now inside the try (parse-failure caching preserved), with a
+`MOJO_DEBUG`-gated note naming the unreadable path. (2)
+`_parser_node_class_names` trusted the qualified
+`gimple_codegen._SELFHOST_DIR` read blindly; it now validates the read
+against the compiler-tree marker (`fire_compiler.py` beside it) and, on
+rejection, recomputes the directory through
+`module_loader.compiler_source_dir('<bootstrap>')` — the one function
+both module gates answer from — keeping the original read if that cannot
+answer either. The reference path never takes the fallback (its read is
+valid by construction, so reference output is unchanged). Pins:
+`test_selfhost_parsed_source_missing_file_returns_empty` (red before:
+FileNotFoundError; green after). The corrupted-read *origin* is still
+unexplained (same unreliable compiled object-graph read as class A's
+`_extra_no_mangle`); it is no longer divergence-causing here.
+
+Class E (VarDecl arm) — fixed: 8 of the 12 gated E cases are now
+byte-identical (`dict_ops`, `fstring`, `tuple_ops`, `comprehension`,
+`closure`, `list_of_strings`, `list_append`, `dict_iterate`). The 2026-12-09
+round deliberately left the `VarDecl.type_ann` guards unconverted for
+lack of measured erasure evidence; that measurement is this round's E
+first-diff (unannotated container/string locals `int64_t` native vs
+`MojoList *`/`char *` reference). Every `VarDecl`/`AssignStmt`
+`.type_ann is None`/`is not None` gate on the GIMPLE path now uses
+`_ann_absent` (the parameter-annotation conversion): `emit_stmts` (the
+`_gen_stmt_VarDecl` ctype choice, the mixed-box gate, and the four
+elem/slot-kind/format propagations), `emit_funcs` (generator-arg scan,
+fixed-array field annotation, two imported-struct field loops),
+`module_gen` (two typed-assign field tests), `closures` (two typed-local
+seeds), and `infra_infer`'s container-elem scan (two gates). The C++
+companion backends (`cpp_core`, `cpp_async`) carry the same-shaped gates
+and were deliberately NOT converted — not on the GIMPLE corpus path, same
+as prior rounds. A `MOJO_DEBUG`-gated `VarDecl ctype` note at the ctype
+decision (kept, `_ctor_sym` precedent) measures the mechanism closed: on
+a `list_ops`-shaped probe the compiled binary now answers
+`type_ann=None vtype='MojoList *' ctype='MojoList *'`, identical to the
+reference. Pin:
+`test_vardecl_erased_absent_annotation_takes_the_initializer_type`
+(drives the erased empty-string shape through a full reference compile —
+red before: `int64_t items`; green after).
+
+Class D — NOT fixed; diagnosed further, next fix sequenced. Binding
+`formal.diagnostics` at emit_stmts' top level (from-import of the module
+alias, locals removed) did not cure it: `match_stmt` still fails
+`compile_to_gimple failed: match_pattern_kind`, native `.ci` missing.
+Binary evidence this round: the classifier IS compiled into mojoc
+(`_formal_diagnostics_match_pattern_kind_2dbb98` present, diagnostics
+toplevel/globals registered), so closure absence is eliminated — the
+failure is the module-alias call dispatch
+(`formal_model.match_pattern_kind(...)`) at the emit_stmts call site,
+the same surface class B took. Next experiment (one rebuild, batched
+with F instrumentation below): bind the needed diagnostics names by
+DIRECT from-import at emit_stmts top level
+(`from formal.diagnostics import match_pattern_kind as _diag_match_pattern_kind`,
+likewise the refusal/`spelled`/`MATCH_REFUSED_KINDS`/`CodegenError`
+names the match path reads), turning the call into a direct-function
+call like every other cross-module call this tier makes, plus a
+`MOJO_DEBUG` probe at match entry logging the bound objects, so a
+continued failure names the exact binding that is wrong. Pin already
+landed: `test_emit_stmts_match_classifier_is_the_diagnostics_one`
+(red before: no module-level `formal_model`).
+
+Class F — new first-diff (3 cases: `list_ops`, `break_continue`,
+`nested_loops`; equal line counts, single-site): the for-loop variable
+binding emits a corrupt cast in the native `.ci` — `i = (\x01)_t10;` vs
+reference `i = _t10;`. The cast's type text is a single 0x01 byte, the
+same garbage shape as classes A/C (a tagged word read as text), in the
+range-iterator element-type/coercion evidence for the loop target. The
+round-3 `VarDecl ctype` note does not cover loop targets (not VarDecls).
+Next: instrument the loop-variable declare/coerce site (where the
+iterator element ctype is read and the cast is formatted) behind
+`MOJO_DEBUG`, same rebuild as D.
+
+Class G — decl ordering (2 cases: `struct_def`, `class_methods`): the
+native `.ci` emits `int64_t _classattr_<Struct>__<field>;` globals where
+the reference has the element-repr forward-declaration block
+(`/* Forward decls for generic repr() ... */` + `_mojo_repr_<Struct>`);
+`class_methods` additionally runs +188 lines native (1577 vs 1765),
+unexplained beyond the first diff. Unchanged from round 2's E note for
+`struct_def`; now also the first-diff for `class_methods` once C cleared.
+
+Class H — dump-full ordering (3 sibling cases): reference emits
+`#ifndef _MOJO_STUB_<leaf_fn>` forward declarations for imported leaf
+functions; native has the generic-reflection block at that position
+instead (native +75/+75/+150 lines). The stub-decl pass for
+`--dump-full` imported modules either does not fire or fires after the
+reflection block on the compiled path.
+
+Verification this round: `test_gimple.py` changed tree 504 passed /
+0 failed vs detached-temp-worktree baseline at ee89b3397 501 passed /
+0 failed (failure-set identical, +3 the new pins), both under
+`tools/memslot.py --gb 8`; the three new pins verified red-before on the
+base tree (each FAIL named its locus) and green after;
+`python3 tools/suite.py stdlib-syntax` PASS (exit 0, 65 s, peak 4.4 GB,
+0 replayed); the four regression pins
+(`test_default_literal_param_ctype_erased.py`,
+`test_erased_param_annotation_gates.py`,
+`test_signature_ctypes_blank_evidence.py`,
+`test_ab_native_registration.py`) all PASS under `--gb 8`. Peak
+bookkeeping again deferred to closure (`--apply-peaks` from the PASSED
+closure run only).
+
+Exact sequence for the next round (one rebuild per hypothesis batch,
+direct loop as inner loop — never the gate): (1) class D direct
+from-import binding + match-entry probe; (2) class F loop-target
+ctype/cast instrumentation, batched into the same rebuild;
+(3) re-measure G/H from the fresh first-diffs; (4) closure unchanged —
+`python3 tools/suite.py ab-native` green on master, delete this doc and
+its `bugs/hard/README.md` index line in the same commit, ratchet clean,
+fix the stale CLAUDE.md EXPECTED-table row for `ab-native`, and
+`--apply-peaks` from the PASSED closure run.

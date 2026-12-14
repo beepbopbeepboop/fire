@@ -587,6 +587,135 @@ def test_ex_target_names_unique_and_wired():
     _PASS += 1
 
 
+def test_vardecl_erased_absent_annotation_takes_the_initializer_type():
+    """An unannotated `var items = [...]` declares the initializer's own
+    container type, including when the annotation slot arrives in an
+    erased-absent shape the `is None` gate reads as annotated.
+
+    `_gen_stmt_VarDecl` gated the initializer-type arm on
+    `node.type_ann is None`; on the self-hosted path an absent VarDecl
+    annotation reaches the lowering as an erased word, the gate read it
+    as annotated, and every unannotated container/string local declared
+    `int64_t` where the reference declares `MojoList *`/`char *`
+    (gate-ab-native class E: list_ops/dict_ops/tuple_ops/fstring
+    first-diffs). The gates now use `_ann_absent`, the conversion the
+    parameter-annotation class already carries. The erased shape driven
+    here is the empty string -- the falsy non-None shape reachable
+    through a full reference compile (the compiled binary's word 0
+    crashes the reference's own container scan before it ever reaches
+    this gate, which is itself evidence the slot needs the converted
+    predicate at every gate). Red before: type_ann='' declared
+    `int64_t items`."""
+    global _PASS, _FAIL
+    name = 'vardecl_erased_absent_annotation_takes_the_initializer_type'
+    problems = []
+
+    def _decl_for(type_ann):
+        src = ('def main() -> Int:\n'
+               '    var items = [1, 2, 3]\n'
+               '    return len(items)\n')
+        mod = fire_compiler.Parser(fire_compiler.py_tokenize(src)).parse_module()
+        vd = mod[0].body[0]
+        vd.type_ann = type_ann
+        gen = gimple_codegen.GimpleGen()
+        return gen.gen_module(mod)
+
+    for type_ann, shape in ((None, 'None'), ('', 'erased empty string')):
+        c_src = _decl_for(type_ann)
+        if 'MojoList * items;' not in c_src:
+            problems.append(
+                f'type_ann={shape}: no `MojoList * items;` declaration')
+        if 'int64_t items;' in c_src:
+            problems.append(f'type_ann={shape}: declared `int64_t items;`')
+    # Control: an annotated local still takes its annotation's type.
+    src = ('def main() -> Int:\n'
+           '    var items: Int = 3\n'
+           '    return items\n')
+    if 'int64_t items;' not in gimple_codegen.compile_to_gimple(src):
+        problems.append('annotated `var items: Int` lost its int64_t decl')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_selfhost_parsed_source_missing_file_returns_empty():
+    """`_selfhost_parsed_source` contributes nothing for an unreadable
+    file, its own docstring's contract -- including the getmtime probe.
+
+    The probe sat OUTSIDE the try, so a path in a directory the compiled
+    binary had corrupted (`<tree>/\\x01/fire_compiler.py`,
+    gate-ab-native class C) raised FileNotFoundError out of the whole
+    compile instead of returning []. Red before: the call raised."""
+    global _PASS, _FAIL
+    name = 'selfhost_parsed_source_missing_file_returns_empty'
+    import mojo.middle.funcs_shared as fs
+    problems = []
+    ghost = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         '.tmp', 'no-such-dir-xyz', 'fire_compiler.py')
+    try:
+        got = fs._selfhost_parsed_source(ghost)
+        if got != []:
+            problems.append(f'missing file -> {got!r}, want []')
+    except Exception as e:
+        problems.append(f'missing file raised {type(e).__name__}: {e}')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_emit_stmts_match_classifier_is_the_diagnostics_one():
+    """emit_stmts' match lowering classifies patterns through
+    `formal.diagnostics.match_pattern_kind`, bound at module level.
+
+    The binding was function-local (`from formal import diagnostics`
+    inside the match helpers); in the compiled self-host closure that
+    local import bound a module object without the classifier
+    (`compile_to_gimple failed: match_pattern_kind`, gate-ab-native
+    class D, match_stmt the only corpus case). Top-level binding is the
+    pattern every other cross-module call in the tier uses. Red before:
+    `emit_stmts.formal_model` did not exist."""
+    global _PASS, _FAIL
+    name = 'emit_stmts_match_classifier_is_the_diagnostics_one'
+    import formal.diagnostics as fm
+    import mojo.backend_gimple.emit_stmts as es
+    problems = []
+
+    def want(cond, what, detail=''):
+        if not cond:
+            problems.append(f'{what}: {detail}' if detail else what)
+
+    want(getattr(es, 'formal_model', None) is fm,
+         'emit_stmts.formal_model is formal.diagnostics at module level')
+    if getattr(es, 'formal_model', None) is fm:
+        want(fm.match_pattern_kind(fire_compiler.IntLiteral(1)) == 'value',
+             'literal pattern kind', repr(fm.match_pattern_kind(
+                 fire_compiler.IntLiteral(1))))
+        want(fm.match_pattern_kind(
+            fire_compiler.IdentExpr(name='_')) == 'wildcard',
+            'wildcard pattern kind')
+        want(fm.match_pattern_kind(
+            fire_compiler.IdentExpr(name='y'), {'x'}) == 'capture',
+            'capture pattern kind')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
 def test_scalar_fill_list_element_type_is_proven():
     """A `List(length=n, fill=Scalar[X](...))` local's element type is
     provable from its own bracket (`List[Scalar[DType.int8]]`), so a
@@ -18885,6 +19014,12 @@ main()
                   'ctor_sym_suffix_falls_through_past_empty_candidates')
     _run_isolated(test_ex_target_names_unique_and_wired,
                   'exprs_bound_target_names_unique_and_wired')
+    _run_isolated(test_vardecl_erased_absent_annotation_takes_the_initializer_type,
+                  'vardecl_erased_absent_annotation_takes_the_initializer_type')
+    _run_isolated(test_selfhost_parsed_source_missing_file_returns_empty,
+                  'selfhost_parsed_source_missing_file_returns_empty')
+    _run_isolated(test_emit_stmts_match_classifier_is_the_diagnostics_one,
+                  'emit_stmts_match_classifier_is_the_diagnostics_one')
     _run_isolated(test_scalar_fill_list_element_type_is_proven,
                   'scalar_fill_list_element_type_is_proven')
     _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,

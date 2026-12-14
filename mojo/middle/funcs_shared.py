@@ -3739,7 +3739,34 @@ def _parser_node_class_names() -> dict:
     if _hit is not None:
         return _hit
     import gimple_codegen
-    _sd = gimple_codegen._SELFHOST_DIR
+    _sd = _as_str(gimple_codegen._SELFHOST_DIR)
+    # Validate the directory this module-global read handed back: on the
+    # compiled path it can arrive corrupted (`<tree>/\x01`, gate-ab-native
+    # class C -- the same unreliable object-graph read class A's
+    # `_extra_no_mangle` took), and the join below then named a file in a
+    # directory that does not exist. A compiler tree is recognised by
+    # `fire_compiler.py` beside it (the `_is_compiler_root` marker);
+    # when the read fails that test, recompute the directory through
+    # `module_loader.compiler_source_dir` -- the ONE function both
+    # `_SELFHOST_DIR` and module_loader's own gate answer from -- and
+    # keep the original read if even that cannot answer. The reference
+    # path never takes the fallback (its read is valid by construction).
+    if not os.path.isfile(os.path.join(_sd, 'fire_compiler.py')):
+        _sd_fb = ''
+        try:
+            import module_loader
+            _sd_fb = _as_str(module_loader.compiler_source_dir('<bootstrap>'))
+        except Exception:
+            _sd_fb = ''
+        if os.environ.get('MOJO_DEBUG'):
+            gimple_ctypes._debug_note(
+                '_parser_node_class_names _SELFHOST_DIR rejected',
+                f'read={_sd!r} fallback={_sd_fb!r}')
+        if _sd_fb and os.path.isfile(os.path.join(_sd_fb, 'fire_compiler.py')):
+            _sd = _sd_fb
+    elif os.environ.get('MOJO_DEBUG'):
+        gimple_ctypes._debug_note(
+            '_parser_node_class_names _SELFHOST_DIR', f'read={_sd!r}')
     _fc_classes: dict = {}
     for _st in _selfhost_parsed_source(os.path.join(_sd, 'fire_compiler.py')):
         if isinstance(_st, StructDef):
@@ -3995,19 +4022,30 @@ def _selfhost_parsed_source(_f: str) -> list:
     parsed and rewritten exactly once per (path, mtime). `[]` when the file
     is unreadable or does not parse: every caller treats a failed file as
     contributing nothing, and an empty statement list contributes nothing."""
-    _mtime = os.path.getmtime(_f)
-    _ck = _f + '@' + str(_mtime)
-    if _ck in _SELFHOST_PARSE_CACHE:
-        _entry = _SELFHOST_PARSE_CACHE[_ck]
-    else:
-        _entry = _PARSE_FAILED
-        try:
+    # `getmtime` INSIDE the try: it raised FileNotFoundError for a path
+    # whose directory component the compiled binary had corrupted
+    # (`<tree>/\x01/fire_compiler.py`, gate-ab-native class C), escaping
+    # the `[]`-on-unreadable contract this docstring promises and
+    # killing the whole compile instead of contributing nothing.
+    _entry = _PARSE_FAILED
+    _ck = ''
+    try:
+        _mtime = os.path.getmtime(_f)
+        _ck = _f + '@' + str(_mtime)
+        if _ck in _SELFHOST_PARSE_CACHE:
+            _entry = _SELFHOST_PARSE_CACHE[_ck]
+        else:
             with open(_f) as _fh:
                 _src = _fh.read()
             _entry = parse_module_source(_src, _f)
-        except Exception:
-            _entry = _PARSE_FAILED
-        _SELFHOST_PARSE_CACHE[_ck] = _entry
+            _SELFHOST_PARSE_CACHE[_ck] = _entry
+    except Exception:
+        _entry = _PARSE_FAILED
+        if _ck:
+            _SELFHOST_PARSE_CACHE[_ck] = _entry
+        if os.environ.get('MOJO_DEBUG'):
+            gimple_ctypes._debug_note(
+                'selfhost parsed source unreadable', _f)
     if _entry is _PARSE_FAILED:
         return []
     return _entry
