@@ -2,7 +2,7 @@ SPLIT: FORMAL_elf_runtime_not_built-part4-part1, FORMAL_elf_runtime_not_built-pa
 
 # FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image
 
-Part 4 of bugs/hard/FORMAL_elf_runtime_not_built.md (see its SPLIT line).
+Part 4 of bugs/x86/FORMAL_elf_runtime_not_built.md (see its SPLIT line).
 Depends on the ELF arch check in `arches_of` (test_elf_arches.py), part2 and part3.
 
 ## Goal
@@ -130,7 +130,7 @@ It must exit 0 on a Linux host.
      the host's normalized arch, so it is arch-agnostic):
      `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
      must exit 0 printing `5/5 checks passed`. Then delete leaf
-     `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md`
+     `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md`
      and each parent as it empties (`...-part4-part1-part3`,
      `...-part4-part1`) in that commit, with
      `python3 tools/dangling_doc_refs.py --ratchet` clean (zero new).
@@ -143,7 +143,7 @@ It must exit 0 on a Linux host.
      execution checks: no loader load-error and no exit 127, literal
      image exits 5, computed image exits 11, and `DT_NEEDED` already
      read back from the file. Then delete the discharged leaves
-     (`bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`
+     (`bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`
      literal, `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md`
      computed) and, if the passing run triggered neither contingency,
      its siblings `...-part2-part2-part2-part2.md` (exec refusal) and

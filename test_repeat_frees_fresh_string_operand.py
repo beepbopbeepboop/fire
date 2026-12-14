@@ -4,7 +4,7 @@
 `mojo_cstr_repeat` copies its receiver into a new string and keeps neither the
 receiver nor its owner, so the slice temp was dead once the repeat returned and
 leaked on every evaluation (the containers-and-strings live set of the
-2026-12-08c census, design (1) of bugs/hard/GIR_selfhost_compiled_output_diverges.md,
+2026-12-08c census, design (1) of bugs/focus/GIR_selfhost_compiled_output_diverges.md,
 consumer class `<fresh> * n`).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate

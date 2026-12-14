@@ -5,7 +5,7 @@ list temp for ONE membership test. The test reads both operands and keeps
 neither, but only a display operand (`x in [1, 2]`) was ever released, so a
 slice, a call result or a split as either side leaked on every evaluation --
 the containers-and-strings live set of the 2026-12-08c census
-(`bugs/hard/GIR_selfhost_compiled_output_diverges.md`, design (1)).
+(`bugs/focus/GIR_selfhost_compiled_output_diverges.md`, design (1)).
 
 The free is emitted after the membership call that reads the operand
 (`free_fresh_read_operand`, the same predicate every consumer uses:

@@ -1,6 +1,6 @@
 # GIR self-host worklist part 7 part 1 part 2: the by-name padding loop's DEFAULT lookup still uses the imported `_as_str`
 
-Split from `bugs/hard/GIR_selfhost_worklist-part7-part1.md`. Part 1 of that split moved the padding
+Split from `bugs/focus/GIR_selfhost_worklist-part7-part1.md`. Part 1 of that split moved the padding
 loop's LOOKUP name to `ggc._ggc_as_str`. Three more `_as_str` reads in the same loop are untouched, and
 nothing has measured whether they need the same view:
 

@@ -1037,7 +1037,7 @@ def test_p13a_module_object_handle_shares_live_cells_in_mojo():
 
 
 # part 13a (first slice of the `_typing_Literal` bug's p13 load chain,
-# bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md): the
+# bugs/focus/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md): the
 # `_py_warnings` module-scope needs that do not depend on the module-object
 # registry -- `_thread.RLock()`/`Lock()` (and `threading.Lock()`) lower to
 # `mojo_lock_new`, `_contextvars.ContextVar(name)` to `mojo_contextvar_new`,

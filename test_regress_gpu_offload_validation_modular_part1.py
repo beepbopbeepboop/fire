@@ -1,7 +1,7 @@
 """Pins the GPU offload validation triage (part 1).
 
 Part 1 was a documentation-only triage of the 10 Modular cases in
-`bugs/hard/GPU_offload_validation_modular.md`.  Its doc was deleted when the
+`bugs/x86/GPU_offload_validation_modular.md`.  Its doc was deleted when the
 matrix was folded into that parent (`## Triage (part 1)`), which is now where
 the live parts (5-7) are told to look.  This test keeps the matrix from rotting
 and pins the two classifications that are checkable from the tree:

@@ -12,7 +12,7 @@ This stem is now ALSO claimed by lane `a20n398-land-codegen-stdlib-dylib-typi`
 (branch `work/a20n398-land-codegen-stdlib-dylib-typi`, 24 h), the lane that
 holds the LAND typing-literal docs whose step 7 this construction gates.
 No code landed this round; the full closing sequence is recorded in the
-LAND doc's round-12 Status (`bugs/LAND-codegen-stdlib-dylib-typing-literal.md`)
+LAND doc's round-12 Status (`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`)
 and is summarized here so this doc stands alone.
 
 Fresh measurement (memslot gb8, linked binary, existing pin
@@ -96,7 +96,7 @@ and `py_tokenize`.
 Landed this round (each measured at its locus):
 
 - **`__dataclass_fields__` registration** (the `_typing_Literal`
-  successor defect in `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`):
+  successor defect in `bugs/focus/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`):
   per-dataclass builder `_mojo_dataclass_fields_<S>` (cached dict,
   name→name-string values per the existing `dataclasses.fields()`
   fake-Field precedent), seeded into the minted slot by `_init_<S>`,

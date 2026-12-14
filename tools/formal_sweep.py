@@ -669,7 +669,7 @@ _STDLIB_UNCLASSIFIED_MARK = "a CPython standard-library module"
 # resolver deliberately does not compile, because it sits in this file's
 # SKIP_DIRS or SKIP_FILES (`formal/imports.py::_skipped_import_candidate`
 # re-asks the resolver's own candidate question and names the exclusion).
-# Measured on the step-22 rows (`bugs/sweeps/step-22-verdicts-b.md`):
+# Measured on the step-22 rows (`bugs/focus/step-22-verdicts-b.md`):
 # `test_regress_callable_ctype_param.py` (`mojo.middle`),
 # `test_regress_split_coro.py` (`mojo.backend_gimple`) and five root drivers
 # stopped on `exec_budget` all used to read "not a stdlib or sibling module,

@@ -2,7 +2,7 @@ SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1
 
 # FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record
 
-Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`
+Part 1 of `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`
 (see its SPLIT line).
 
 ## Goal
@@ -46,7 +46,7 @@ carries the split text's fingerprint.
 ## Status
 
 - Filed 2026-12-10 by the replan of
-  `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`.
+  `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`.
   Stale baseline: peak 7987 MB from a run that measured the pre-split text.
   Needed for the fit: peak <= 6554 MB.
 - 2026-12-13 (branch `work/a20n204-formal-x86-endtoend-memory-cei`,

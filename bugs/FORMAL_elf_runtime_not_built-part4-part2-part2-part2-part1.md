@@ -1,6 +1,6 @@
 # FORMAL ELF: the computed-value case runs on Linux and exits with the oracle's value (Linux x86_64 runner)
 
-Part 1 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md (see its SPLIT line).
+Part 1 of the replan of bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md (see its SPLIT line).
 Prerequisite already on master: the table-driven harness `test_formal_elf_runtime_run.py` with both cases
 (`literal`, and `computed` = `scale("hello")` where `scale(s) = mojo_strlen(s) * 2 + 1`), built by the
 2026-12-13 consolidation recorded in the original doc's Status. Measured on darwin/arm64 2026-12-13:
@@ -29,7 +29,7 @@ return-value handling or the runtime call ABI cannot hide behind the literal cas
   (exit status, stderr, and `readelf -l` output on the produced image if exec is refused), commit that
   evidence, and leave the fix to part2 (exec refusal) or part3 (wrong exit value) of this replan.
 - Closure, same commit as the green Linux run (per CLAUDE.md `## Bug docs`): `git rm` the original hard
-  doc `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` and this part's doc, delete any
+  doc `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` and this part's doc, delete any
   still-open sibling contingency part of this replan that the green run made void, run
   `python3 tools/dangling_doc_refs.py --ratchet` until clean (rewrite citations to name the bug/fix, do
   not re-add the deleted path), and `python3 tools/formal_doc_index.py --write` if the original doc is
@@ -55,7 +55,7 @@ an arm64 Linux host (the arm64 exit-stub half is a separate open problem, per th
 - Next step: run the Done-when command on Linux x86_64 and record the verdict as above.
 - 2026-12-13 (branch `work/a20n206-formal-elf-runtime-not-built-p`; planning-grade
   reconciliation, doc stays open, nothing code-changed — sole remainder is Linux
-  execution, consistent with the umbrella `bugs/hard/FORMAL_elf_runtime_not_built.md`
+  execution, consistent with the umbrella `bugs/x86/FORMAL_elf_runtime_not_built.md`
   step 2 wording added the same day): HEAD is `8d5e43b18`, identical to `master`
   (`HEAD ancestor of master YES`, `master ancestor of HEAD YES`). Every landed part
   the umbrella names is an ancestor of HEAD this round: `c74d0e1ce`, `704e9d578`,
@@ -89,14 +89,14 @@ an arm64 Linux host (the arm64 exit-stub half is a separate open problem, per th
   refusal) or part3 (wrong exit value) of this replan; never edit the oracle.
 - Deletion-cascade position (only in the green-Linux-run commit, never on a darwin
   SKIP): delete this doc together with the original hard doc
-  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md`, voiding the
+  `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md`, voiding the
   contingency siblings `...-part2-part2-part2-part2.md` (exec refusal) and
   `...-part2-part2-part2-part3.md` (wrong exit value) of this replan if the green run
   made them void; the same single harness run also executes the literal row, so per
-  umbrella step 2 the literal leaf `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`
+  umbrella step 2 the literal leaf `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`
   (a sibling lane's doc, not edited here) is deleted in that same landing, each
   intermediate parent (`...-part2-part2`, `...-part2`, `...-part4`) deleted as it
-  empties, and the umbrella `bugs/hard/FORMAL_elf_runtime_not_built.md` deleted last,
+  empties, and the umbrella `bugs/x86/FORMAL_elf_runtime_not_built.md` deleted last,
   only when no descendant survives. That commit also runs
   `python3 tools/dangling_doc_refs.py --ratchet` clean (rewrite citations to name the
   bug/fix, do not re-add deleted paths) and
@@ -137,15 +137,15 @@ an arm64 Linux host (the arm64 exit-stub half is a separate open problem, per th
   exit value) of this replan; never edit the oracle.
 - Deletion-cascade position (only in the green-Linux-run commit, never on a
   darwin SKIP): delete this doc together with the original hard doc
-  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md`, voiding
+  `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md`, voiding
   the contingency siblings `...-part2-part2-part2-part2.md` (exec refusal) and
   `...-part2-part2-part2-part3.md` (wrong exit value) if the green run made
   them void; the literal leaf
-  `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` is deleted in
+  `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` is deleted in
   that same landing (the single harness run also executes the literal row),
   each intermediate parent (`...-part2-part2`, `...-part2`, `...-part4`)
   deleted as it empties, and the umbrella
-  `bugs/hard/FORMAL_elf_runtime_not_built.md` deleted last, only when no
+  `bugs/x86/FORMAL_elf_runtime_not_built.md` deleted last, only when no
   descendant survives. That commit also runs
   `python3 tools/dangling_doc_refs.py --ratchet` clean (rewrite citations to
   name the bug/fix, do not re-add deleted paths) and
