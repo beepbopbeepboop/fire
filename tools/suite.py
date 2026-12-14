@@ -619,6 +619,7 @@ MEASURED_PEAK_GB = {
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
     'formal-elf-runtime-bind': (0.05, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 45 MB), ~1.4 s, SKIP 0/0 on darwin by design, exit 0
+    'formal-elf-runtime-run': (0.1, 'measured'),  # 2026-12-13 first registration measurement under `tools/memslot.py --gb 8`: memcap peak 0.1 GB, 10/10 host-independent checks passed (execution SKIP on darwin by design), exit 0
     # The eleven `expect=`-marked tests that were registered and in NO BUCKET,
     # so no run ever executed them and no `expect=` anti-rot could fire on any
     # of them (that bug's doc, deleted with its fix). Same
@@ -4554,6 +4555,12 @@ test('formal-elf-runtime-bind', [PY, 'test_formal_elf_runtime_bind.py'],
      extra=['test_formal_elf_runtime_bind.py', 'formal',
             'target_arch.py'] + FORMAL_BUILD_INPUTS,
      desc='ELF runtime bind: a word-shaped mojo_* call builds, binds and lands in DT_NEEDED (SKIPs 0/0 on darwin by design, Linux-only)')
+test('formal-elf-runtime-run', [PY, 'test_formal_elf_runtime_run.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_runtime_run.py', 'test_formal_elf_runtime_bind.py',
+            'formal/elf.py', 'formal/build.py', 'formal/x86_64_decode.py',
+            'target_arch.py'] + FORMAL_BUILD_INPUTS,
+     desc='ELF runtime execution harness, table-driven (literal + computed scale cases): DT_NEEDED/DT_RUNPATH/PT_INTERP read back from the produced image plus the stub exit_group tail; execution half Linux-only (SKIPs on darwin)')
 
 # ── the two the estate check caught on master, 2026-10-02 ──────────────────
 # The same check, the same hole, one landing later: `formal/model.py`'s CFG
@@ -6457,13 +6464,15 @@ BUCKETS['check'].append('mojoc-synthetic-signature-default')
 BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('gir-builder')
-# The four ELF pins registered beside formal-x86-dylib above; `check`
+# The ELF pins registered beside formal-x86-dylib above; `check`
 # because each runs in seconds, in-process, with no Lean and no toolchain
-# build (the bind pin SKIPs 0/0 on darwin by design, exit 0).
+# build (the bind pin SKIPs 0/0 on darwin by design, exit 0; the runtime-run
+# pin's execution half likewise SKIPs on darwin and runs on a Linux host).
 BUCKETS['check'].append('formal-elf-runtime-bind-wiring')
 BUCKETS['check'].append('formal-elf-exit-status')
 BUCKETS['check'].append('formal-elf-needed-roundtrip')
 BUCKETS['check'].append('formal-elf-runtime-bind')
+BUCKETS['check'].append('formal-elf-runtime-run')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')

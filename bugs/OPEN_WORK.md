@@ -63,7 +63,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` | `a20-formal-elf-runtime-not-built-part4`, `a20-formal-elf-runtime-not-built-part4 [opencode-a20]` | FORMAL ELF: a literal-returning word-shaped helper ELF image runs and exits with the interpreter's value (Linux runner) |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | `a20bc-formal-elf-runtime-not`, `a20bc-formal-elf-runtime-not [opencode-a20]` | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md` | `a20be-formal-elf-runtime-not`, `a20be-formal-elf-runtime-not [opencode-a20]` | FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only) |
-| `bugs/xhard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
 
 ### `formal/lean` — 11 documents, 11 claimed
 
