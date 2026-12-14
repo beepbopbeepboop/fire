@@ -6,6 +6,99 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-13 resume (a20n97, branch work/a20n97-codegen-linked-list-reflection): CopyCounter narrowed to the IMPORTED struct; new local-shape pin; Item 2 locus pinpointed; link-mode runs blocked upstream
+
+Doc moved back `bugs/xhard/` -> `bugs/` (`0873d9797`, alone). No
+compiled-path files touched this round (pin + suite registration + this
+doc only), so no stdlib/test_gimple re-measure is owed.
+
+**CopyCounter (item 1) -- misdiagnosed locus corrected, local half pinned.**
+Measured on master `a13c39616`: a FAITHFUL LOCAL CopyCounter (generic,
+`T = NoneType` + `*trivial_copy: Bool = False` defaults, three `__init__`
+overloads incl. the comptime assert over
+`Self.T.__copy_ctor_is_trivial`) with BARE `CopyCounter(1)` constructions
+in `LinkedList[CopyCounter]` materializes as the plain `CopyCounter`
+struct (`_alloc_CopyCounter()` + value overload, no bare extern) and
+RUNS correctly single-TU (`10`, copy-count `1`, forward `1,2`, len `2`).
+So the bare inferred ctor is NOT the gap for a struct the TU can see --
+the comptime assert and overload set do not decline it. The failing
+spelling is the IMPORTED one, and there the import itself is wrong/lost:
+`from std.datatypes import CopyCounter` (both existing pins) names a
+module that does not exist in the current stdlib checkout (the real
+definition is `test_utils/types.mojo`, re-exported by
+`test/test_utils/__init__.mojo`); that spelling lowers to
+`extern int64_t CopyCounter(...)` + `_t1 = CopyCounter (10);` and erases
+the element to `int64_t`. `from test_utils import CopyCounter` compiled
+from outside the stdlib tree likewise erases (`_t1 = (int64_t)10;`,
+`Node` value field `int64_t`): `_resolve_test_relative_module`
+(`mojo/middle/funcs_shared.py`) only walks up <=6 dirs from the compiled
+file, so `test_utils` is locatable only in-tree. Next step, exact: probe
+`LinkedList[CopyCounter]` bare from a file compiled IN the stdlib test
+tree (the `compile_stdlib.py` context, where test_utils resolves) and
+measure whether imported-generic materialization + `_d2_ctor_args`
+inference then fire; `compile_stdlib.py` (product entry, ~(D)) already
+records the sibling bare-`CopyCounter(1)` list-literal refusal there.
+**Pin:** `test_linked_list_copycounter_element.py` (suite
+`linked-list-copycounter-element`, `tiny`, measured 0.2 GB, `check`
+bucket), single-TU harness like `linked-list-hash-values`; asserts no
+bare extern in the C plus exact stdout. PASS direct and via suite.
+
+**Link-mode run blocker (new, pre-existing on master, not this lane):**
+every `driver.compile_program` binary dies at load in the stdlib dylib:
+`_colorize_Argparse_no_colors -> _mojo_dispatch_getattr ->
+AttributeError: __dataclass_fields__` (dyld toplevel ctor). Verified
+identical on unmodified master for `linked-list-bracketed-iter` (direct
+and via suite) and `linked-list-iteration`; this is the a20n58 partial
+landing (`9d908eda8`, landed `5df4a257a`, "_colorize init unmasked two
+defects deeper"). All link-mode run pins are therefore currently
+unverifiable end-to-end; TU-only pins still pass
+(`test_generic_struct_local_linked_list.py` PASS,
+`test_linked_list_hash_values.py` PASS, new copycounter pin PASS).
+Re-running the link battery belongs after the `_colorize` lane lands.
+
+**Item 2 (`write_to` dispatch) -- locus pinpointed, still unbounded.**
+`print(x)` on a struct: `emit_infra` tries `__str__`/`__repr__` dunders,
+else the reflection dump `_mojo_repr_<S>`; `module_gen.
+_emit_reflection_dispatch` honours only a user `__repr__` override and
+otherwise emits `<module.Name object at 0x...>` for a plain struct --
+measured for both `LinkedList[Int]` and a local `Ctr` with only
+`write_to`. Mojo `Writable` structs define `write_to`/`write_repr_to`,
+never `__repr__`, and this backend has no `write_to` arm at all: a
+`write_to` body dispatches `writer.write(...)` through the boxed-object
+getattr protocol on the erased writer word, and there is no runtime
+string-builder writer to hand it. Even then, `LinkedList.write_to`'s own
+body stubs (`_write_self_to`/`params`/`fields`, the `std.format`
+`FormatStruct` reflection builder) sit underneath. Needs, in order:
+(1) a string-accumulating writer word the boxed dispatch can call;
+(2) `_mojo_repr_<S>` rendering via `write_repr_to`/`write_to` when no
+`__repr__` exists (`module_gen._emit_reflection_dispatch`, `_erep` gate);
+(3) the `FormatStruct` builder lowering for `LinkedList.write_to`.
+Not attempted (programme-sized, recorded here as the next round's plan).
+
+**Other remainder, re-measured:** erased-Optional carrier -- design
+stands from round 4, not attempted (unbounded; do not special-case
+print). True `Some[Hasher]` -- round-4 measurement stands (`finish()` 0
+for a custom hasher; no concretization landed on master since).
+Interpreter -- `fire.py run` on `for x in LinkedList[Int](1,2,3)` still
+does not terminate (15 s wall backstop kill, no advancing output).
+
+**Verification this round:** new pin PASS (direct under memslot gb8 and
+as suite job `linked-list-copycounter-element`, peak 0.2 GB);
+`test_linked_list_hash_values.py` PASS; `test_generic_struct_local_linked_list.py`
+PASS; `linked-list-bracketed-iter` FAIL (dylib `_colorize` load crash,
+identical on master -- blocker above); `test_suite.py` 593 passed /
+10 failed, all pre-existing categories (disabled-marker census, estate
+undeclared-12 not including the new file, budget literals, dangling
+refs, formal doc index) -- the new registration is recognized
+(`a registered test file with tests has a __main__` PASS, file absent
+from the undeclared list).
+
+**Remaining:** imported `CopyCounter` (in-tree probe next, above);
+erased-Optional carrier (round-4 design); true `Some[Hasher]`
+monomorphization; Item 2 reflection (3-step plan above); interpreter
+iteration. Plus, upstream: the dylib `_colorize` load crash gating all
+link-mode run pins.
+
 ### 2026-12-13 partial fix (struct elements link; prelude-lane re-measure; Optional carrier assessed)
 
 **Current-master re-measure** (temp worktree at master `768a778d6` +
