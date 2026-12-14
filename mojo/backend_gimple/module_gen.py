@@ -18575,34 +18575,19 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
         # decimal of the literal's own address. See `_reg_str` in
         # fire_runtime.c. `static` keeps each link-mode TU's copy local, so
         # every module registers its own pool at process start.
-        parts.append(
-            '/* Register the string-literal pool with the runtime '
-            '(mojo_boxed_is_str); runs at startup, before main. */')
-        parts.append(
-            f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) __attribute__((constructor, used));\n'
-            f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) {{')
+        # Don't emit str_pool registration for generic instances (which have no_mangle set)
+        # The template module already emits it
+        if not self._extra_no_mangle:
+            parts.append(
+                '/* Register the string-literal pool with the runtime '
+                '(mojo_boxed_is_str); runs at startup, before main. */')
+            parts.append(
+                f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) __attribute__((constructor, used));\n'
+                f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) {{'
+            )
+            parts.append('}')
+            parts.append('')
         # Sort the FORMATTED lines, not `sorted(items, key=lambda kv: kv[1])`:
-        # the compiled `sorted` ignores a `key=` and orders by the dict KEY
-        # (the escaped text), so stage2 registered `_slit_10001` before
-        # `_slit_10000` where CPython emits them in `_slit_N` order (a
-        # byte-different .ci). The line is `    mojo_str_register(<name>);`, so a
-        # lexical sort of the lines orders by name exactly as CPython's
-        # sort-by-name does (a name that prefixes another sorts first: `)` < a
-        # digit), the same device `_gmp_emit_str_pool_globals` uses.
-        _reg_lines = [f'    mojo_str_register({_sname});'
-                      for _escaped, _sname in self._str_pool.items()]
-        for _reg_line in sorted(_reg_lines):
-            parts.append(_reg_line)
-        parts.append('}')
-        parts.append('')
-
-
-def _gmp_emit_str_pool_globals(self, parts: list[str]) -> None:
-    """Emit the string-literal global declarations into the module.
-
-    One pass of gen_module_impl, which calls this once."""
-    if hasattr(self, '_str_pool') and self._str_pool:
-        parts.append("/* String literal globals — array form so address is a compile-time r-value (required by GIMPLE strict mode) */")
         # Sort the FORMATTED lines, not `sorted(items, key=lambda x: x[1])`:
         # the compiled `mojo_dict_items_sorted` ignores a `key=` and orders
         # by the dict KEY (the escaped text), diverging from CPython's
@@ -18983,7 +18968,8 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append(f"__attribute__((constructor)) static void {sub_fn}_ctor (void)")
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
-                    and self.emit_str_pool):
+                    and self.emit_str_pool
+                    and not self._extra_no_mangle):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
             if _emit_reg:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
@@ -20073,7 +20059,8 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     One pass of gen_module_impl, which calls this once."""
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
-            and self.emit_str_pool):
+            and self.emit_str_pool
+            and not self._extra_no_mangle):
         parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
@@ -30054,14 +30041,18 @@ def gen_module_impl(self, stmts: list):
         parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
-        # Don't emit registration functions for generic instances (which have no_mangle set)
-        _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
-        if _emit_reg:
-            _emit_reflection_dispatch(self, parts)
+    # Don't emit registration functions for generic instances (which have no_mangle set)
+    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    if _emit_reg:
+        _emit_reflection_dispatch(self, parts)
 
-        if _emit_reg:
-            parts.append("static void _mojo_classattr_init (void);")
-            parts.append('')
+    # _mojo_classattr_init is called from the toplevel function when emit_struct_defs is True
+    # (see emit_funcs.py). It must be defined for any module that emits struct defs, not just
+    # those that emit registration functions. Generic instances have emit_struct_defs=True but
+    # emit_registration_functions=False, so we need a separate condition here.
+    if self.emit_struct_defs:
+        parts.append("static void _mojo_classattr_init (void);")
+        parts.append('')
 
     hardcoded = {
         'mojo_print', 'gimple_codegen_compile_to_gimple', 'compile_to_gimple',
@@ -30277,7 +30268,6 @@ def gen_module_impl(self, stmts: list):
                     self._emitted_dispatch_tables.add(dispatch_table.name)
         parts.append('')
 
-    _gmp_emit_str_pool_globals(self, parts)
     _regex_new = {p: i for p, i in self._regex_progs.items() if p not in self._regex_progs_defined}
     if _regex_new:
         parts.append("/* Compile-time-compiled regex programs (finditer support) */")
@@ -30319,7 +30309,11 @@ def gen_module_impl(self, stmts: list):
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)
     _gmp_emit_classattr_reader(self, parts, _method_entries)
 
-    if _emit_reg:
+    # _mojo_classattr_init is called from the toplevel function when emit_struct_defs is True
+    # (see emit_funcs.py). It must be defined for any module that emits struct defs, not just
+    # those that emit registration functions. Generic instances have emit_struct_defs=True but
+    # emit_registration_functions=False, so we need a separate condition here.
+    if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
         parts.append("static void _mojo_classattr_init (void)")
         parts.append("{")
