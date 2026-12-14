@@ -572,6 +572,51 @@ def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
         check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
 
 
+def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
+    """Step-22 row 31, the message half. The generic-template refusal ended
+    "Spelling it `name[<a type>](...)` will carry the instantiation, and is a
+    workaround for this gap" -- unqualified, a promise the isnan shape cannot
+    keep: `isnan[DType.float32, 1](x)` across a module boundary is refused
+    (measured: a tuple index here; `widen[3](5)` gets the brackets' own
+    sentence in `test_formal_specialization.py`), because the
+    comptime-specialization machinery answers a value bracket only where the
+    template is defined. So the bare-call refusal for an imported
+    VALUE-parameter function template must say the bracket carries only when
+    it names types, and must not promise it for values. The TYPE-parameter
+    half of the promise is unchanged and is pinned by every bracketed case
+    in this file (`Pair[Int]`, `widen[Int32]`)."""
+    lib = ("def probe_nan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+    prog = ("from nanlib import probe_nan\n"
+            "\n"
+            "def main():\n"
+            "    var x: Scalar[DType.float32] = 1.0\n"
+            "    var y = probe_nan(x)\n"
+            "    print(7 if y else 0)\n")
+    cpython = ("def probe_nan(v):\n"
+               "    return True\n"
+               "\n"
+               "def main():\n"
+               "    x = 1.0\n"
+               "    y = True\n"
+               "    print(7 if y else 0)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_bracket_qual", lib, prog,
+                             cpython, expect_ok=False, libname="nanlib.mojo")
+        check("will carry the instantiation when the bracket names types"
+              in text,
+              f"[{arch}] the bracket promise is no longer qualified to types: "
+              f"{text.strip()[-400:]}")
+        check("a bracket naming values of an imported function template is "
+              "refused on this path" in text,
+              f"[{arch}] the refusal does not say a value bracket is refused "
+              f"across a module boundary: {text.strip()[-400:]}")
+        check("will carry the instantiation, and is a workaround" not in text,
+              f"[{arch}] the unqualified bracket promise is back: "
+              f"{text.strip()[-400:]}")
+
+
 def test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct(tmpdir):
     """16e (Q2, B2 for a concrete declared struct): `greet_it(d)` with
     `d: Dog` binds `T := Dog` and `Dog` conforms to `T: Greet`."""
@@ -4923,6 +4968,8 @@ TESTS = [
      test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
     ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
      test_a_bare_simd_template_call_builds_and_runs),
+    ("the bracket workaround is qualified to types (step-22 row 31)",
+     test_the_bracket_workaround_is_qualified_to_types),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
