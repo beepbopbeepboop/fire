@@ -2134,6 +2134,97 @@ int64_t mojo_module_global_try_get(const char *mod, const char *name)
             return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
     return 0;
 }
+
+/* ── `_thread` locks ──────────────────────────────────────────────────
+ *
+ * The compiled runtime runs one thread: there is no preemption, so a lock
+ * is real when it is USED (a `with lock:` body is entered and left) and
+ * uncontended by construction. `_thread.RLock()` / `Lock()` /
+ * `allocate_lock()` answer a registered handle, and its methods are bound
+ * by `_mojo_builtin_method_attr` exactly like a list's `append`: `acquire`
+ * answers True, `release` None, `locked` False, `__enter__` the lock and
+ * `__exit__` None. This is what makes Lib/_py_warnings.py's module scope
+ * (`_lock = _thread.RLock()`) initialize: without it every dylib-linked
+ * binary aborted at load with `module '_thread' is not compiled`.
+ *
+ * A handle is registered (`_reg_lock`) so it can never be mistaken for a
+ * string or a struct instance, the same discipline as the other handles
+ * above. The magic is > 0x7fffffff so `mojo_read_type_tag_safe` answers 0. */
+typedef struct { int64_t magic; } MojoLock;
+#define MOJO_LOCK_MAGIC 0x4d4c4f434b31LL         /* "MLOCK1" */
+static _PtrReg _reg_lock;
+
+int64_t mojo_lock_new(void)
+{
+    MojoLock *lk = (MojoLock *)malloc(sizeof *lk);
+    if (!lk) return 0;
+    lk->magic = MOJO_LOCK_MAGIC;
+    _pr_add(&_reg_lock, (uint64_t)(uintptr_t)lk);
+    return (int64_t)(intptr_t)lk;
+}
+
+int mojo_is_lock(int64_t w)
+{
+    if ((uint64_t)w <= 65536) return 0;
+    return _pr_has(&_reg_lock, (uint64_t)w);
+}
+
+int64_t mojo_lock_acquire(void *self) { (void)self; return 1; }
+int64_t mojo_lock_release(void *self) { (void)self; return 0; }
+int64_t mojo_lock_locked(void *self) { (void)self; return 0; }
+int64_t mojo_lock_enter(void *self) { return (int64_t)(intptr_t)self; }
+int64_t mojo_lock_exit(void *self) { (void)self; return 0; }
+
+/* ── `_contextvars.ContextVar` ────────────────────────────────────────
+ *
+ * One thread and no async tasks here, so a context variable is one live
+ * value: `get()` answers it (None/0 before the first `set`), `set(v)`
+ * stores it and answers the PREVIOUS value as the reset token, and
+ * `reset(token)` stores the token back. That is CPython's observable
+ * behaviour for a variable never observed across tasks, which is the only
+ * shape a compiled binary can have. Lib/_py_warnings.py constructs
+ * `_contextvars.ContextVar('warnings_context')` at module scope, so
+ * without this the module (and every dylib-linked binary) aborted at load. */
+typedef struct { int64_t magic; char *name; int64_t value; } MojoContextVar;
+#define MOJO_CONTEXTVAR_MAGIC 0x4d4356415231LL   /* "MCVAR1" */
+static _PtrReg _reg_contextvar;
+
+int64_t mojo_contextvar_new(char *name)
+{
+    MojoContextVar *cv = (MojoContextVar *)calloc(1, sizeof *cv);
+    if (!cv) return 0;
+    cv->magic = MOJO_CONTEXTVAR_MAGIC;
+    cv->name = name ? strdup(name) : 0;
+    _pr_add(&_reg_contextvar, (uint64_t)(uintptr_t)cv);
+    return (int64_t)(intptr_t)cv;
+}
+
+int mojo_is_contextvar(int64_t w)
+{
+    if ((uint64_t)w <= 65536) return 0;
+    return _pr_has(&_reg_contextvar, (uint64_t)w);
+}
+
+int64_t mojo_contextvar_get(void *self)
+{
+    MojoContextVar *cv = (MojoContextVar *)self;
+    return cv ? cv->value : 0;
+}
+
+int64_t mojo_contextvar_set(void *self, int64_t v)
+{
+    MojoContextVar *cv = (MojoContextVar *)self;
+    int64_t old = cv ? cv->value : 0;
+    if (cv) cv->value = v;
+    return old;
+}
+
+int64_t mojo_contextvar_reset(void *self, int64_t token)
+{
+    MojoContextVar *cv = (MojoContextVar *)self;
+    if (cv) cv->value = token;
+    return 0;
+}
 /* Store a backing dict into a by-tag-allocated struct at a word offset --
  * the importing TU's `Counter({...})` construction, whose home `__init__`
  * overload selection is not visible cross-TU (the dispatcher's `__init__`
@@ -5278,6 +5369,10 @@ int mojo_boxed_is_str(int64_t v) {
         /* A module object (`sys.modules[name]`) names itself too; it is a
          * registered handle, not text. */
         || mojo_is_module_object(v)) return 0;
+    /* `_thread` lock handles are registered live blocks; same rule. */
+    if (mojo_is_lock(v)) return 0;
+    /* `_contextvars` handles too. */
+    if (mojo_is_contextvar(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`
@@ -20018,6 +20113,61 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
     int64_t w = (int64_t)(intptr_t)obj;
     if (!attr || w == 0) return 0;
     w = mojo_box_word(w);
+    if (mojo_is_lock(w)) {
+        /* `_thread` locks are uncontended in this single-threaded runtime;
+         * the methods exist so `with lock:` / `lock.acquire()` are real
+         * calls, not AttributeErrors. See `mojo_lock_new`. */
+        void *recv = (void *)(intptr_t)w;
+        if (strcmp(attr, "acquire") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_lock_acquire, recv);
+            return 1;
+        }
+        if (strcmp(attr, "release") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_lock_release, recv);
+            return 1;
+        }
+        if (strcmp(attr, "locked") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_lock_locked, recv);
+            return 1;
+        }
+        if (strcmp(attr, "__enter__") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_lock_enter, recv);
+            return 1;
+        }
+        if (strcmp(attr, "__exit__") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_lock_exit, recv);
+            return 1;
+        }
+        return 0;
+    }
+    if (mojo_is_contextvar(w)) {
+        /* `ContextVar.get/set/reset`; one live value (see
+         * `mojo_contextvar_new`). Extra arguments (a `get(default)` or a
+         * `set(v, ...)`) are ignored by the C ABI, which is the same
+         * tolerance `mojo_unavailable_callable` documents. */
+        void *recv = (void *)(intptr_t)w;
+        if (strcmp(attr, "get") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_contextvar_get, recv);
+            return 1;
+        }
+        if (strcmp(attr, "set") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_contextvar_set, recv);
+            return 1;
+        }
+        if (strcmp(attr, "reset") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_contextvar_reset, recv);
+            return 1;
+        }
+        return 0;
+    }
     if (mojo_is_registered_list(w) && !mojo_is_tuple((MojoList *)(intptr_t)w)) {
         void *recv = (void *)(intptr_t)w;
         if (strcmp(attr, "append") == 0) {

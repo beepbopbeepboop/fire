@@ -178,3 +178,60 @@ passes (the four ErasedAdoption/ErasedGetitem tests that aborted at load).
 `argparse` does not compile, so the compiled `_colorize` top level (the `__dataclass_fields__`
 defect recorded above) is not reached. That is a workaround for the load abort, NOT the fix
 for the dataclass-fields defect: the done-when above is unchanged, so this doc stays.
+- 2026-12-14 (lane a20n354-codegen-stdlib-dylib-typing-li, branch
+  `work/a20n354-codegen-stdlib-dylib-typing-li`): PARTIAL fix landed in this
+  commit — the first bounded slice (p13a) of the remaining sequence
+  recorded in the sibling LAND doc's a20n348 Status; the doc stays open.
+  Landed, adapted to current master (not cherry-picked from the subject
+  branch, whose p13 predates master's dyn-word split):
+  1. `runtime/fire_runtime.c` + `.h`: `_thread` lock handles
+     (`mojo_lock_new`/`mojo_is_lock`, `acquire`/`release`/`locked`/
+     `__enter__`/`__exit__` bound methods) and `_contextvars.ContextVar`
+     handles (`mojo_contextvar_new`/`mojo_is_contextvar`, `get`/`set`/
+     `reset` over one live value), registered-handle discipline with
+     magics above the struct-tag range; bound in
+     `_mojo_builtin_method_attr`, excluded in `mojo_boxed_is_str`.
+     `mojo/middle/rt_sigs.py` regenerated (+4 signatures); header-scan
+     census re-synced via the sanctioned `--fix` (fire_runtime.h
+     1103 -> 1107 declarations; the five census-owned files).
+  2. `mojo/backend_gimple/emit_methods.py`: in `_lmc_scalar_receiver`'s
+     marker-module section (site re-checked after the class-ref dyn-split
+     exclusion landed), `_thread`/`threading`
+     `RLock`/`Lock`/`allocate_lock` -> `mojo_lock_new()` and
+     `_contextvars.ContextVar(name)` -> `mojo_contextvar_new(name)`.
+     Plus the adaptation master's split forces: a handle arm in
+     `_lmc_dyn_word_container_split` (run-time `mojo_is_lock`/
+     `mojo_is_contextvar` test -> `_lmc_dyn_object_call`). Measured
+     need: `with lock:` already dispatched and worked, but direct calls
+     (`lock.locked()`, `cv.set(7)`) took the container arm's scalar echo
+     and answered the receiver/0 in a built binary, although the same
+     shapes dispatched correctly in a single-TU compile. Non-handle
+     words fall through every existing arm unchanged.
+  3. `mojo/backend_gimple/emit_exprs.py`: `sys.flags.<flag>` arm in
+     `_lower_MemberExpr` (int fields -> 0, subject table verbatim, plus a
+     locally-binds guard); master's `sys.modules`/`sys.warnoptions` arms
+     kept as-is.
+  4. Pin: `test_p13a_lock_contextvar_sysflags_lowering` in
+     `test_stdlib_dylib_lazy_undefined_refs_probes.py` (construction
+     lowering, no `mojo_module_not_compiled`, and the handle-arm
+     dispatch shapes for direct method calls).
+  Measured: p13-shape repro fails on the branch base (all three shapes
+  missing, 2 `mojo_module_not_compiled`) and passes after; a built
+  program exercising `sys.flags`, `locked`/`acquire`/`release`, `with
+  lock:`, and ContextVar `set`/`get`/`reset` prints `0 0 0 42 7 0` and
+  exits 0 (before items 2's split arm it printed the lock handle's
+  address for `locked()` and 0 for the post-`set(7)` `get()`); the
+  runtime handles in isolation against the built dylib answer
+  correctly including across a forced GC. Verification: p13a pin pass,
+  p10 probe pass, `test_runtime_header_scan.py` 102 passed / 0 failed
+  after `--fix`, `python3 tools/suite.py stdlib-syntax` exit 0,
+  runtimediff job pass; dylib skip count unchanged — a driver build of
+  the same program in a fresh detached worktree at the branch base and
+  with this slice both skip exactly `_colorize` and `argparse` (2
+  modules, 1 companion left out), so the slice adds no skip.
+  Remaining for the full fix: the module-object registry (steps 1-rest
+  and 2 of the a20n348 sequence: `mojo_register_module_object`,
+  per-module accessors over live globals, replacing the seeded-null
+  `sys.modules` stub), `_py_warnings` dylib membership with the
+  path-anchored Lib-relaxed rule (step 5), and the full p13 pin; the
+  done-when above and the LAND doc both stay until those land.
