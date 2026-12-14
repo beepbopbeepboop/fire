@@ -177,3 +177,35 @@ the part being done; the run must happen on a Linux runner.
     entry points), with no line drift. No compiled-path files were
     touched by this round, so no stdlib compile was owed.
   - Linux step and deletion cascade unchanged from the entries above.
+- 2026-12-14 (branch `work/a20n310-formal-elf-runtime-not-built-p`, HEAD =
+  master `a5d20eb1b`, 0 ahead / 0 behind; round-4 refresh, doc stays open,
+  no code changed): the Linux Stage-A `-Wl,-U` blocker is fixed on master,
+  so Linux execution of `test_formal_elf_runtime_bind.py` is the sole
+  remainder.
+  - Ancestors re-verified vs master: `704e9d578`, `f240fbe91`, `37647af49`,
+    `cb29f79e2`, `48e0f4552`, and the a20n263 fix `aa4223885` (landed by
+    `d62b10b67`) are all ancestors of HEAD/master. `_dylink` now feeds GNU
+    ld `-Wl,--undefined=<sym>` off Darwin and keeps ld64 `-Wl,-U,<sym>`
+    Darwin-only; that pin passes host-independently (below).
+  - Re-measured at HEAD under `python3 tools/memslot.py --gb 8` on this
+    darwin/arm64 worker (no docker/podman/colima/lima/qemu on PATH, no
+    `~/.lima`): bind prints `SKIP host container is 'macho', not ELF`,
+    `0/0 checks passed`, exit 0 -- not done and not claimed as a pass.
+    Neighbours, all exit 0: `test_formal_elf_runtime_run.py` 11/11
+    (execution half SKIP), `test_formal_elf_needed_roundtrip.py` 142/142
+    (was 49/49 in round 3), `test_formal_elf_exit_status.py` 47/47,
+    `test_formal_elf_runtime_bind_wiring.py` 9/9,
+    `test_formal_runtime_manifest_elf.py` 8/8, and the a20n263 pin
+    `test_formal_elf_dylink_command.py` 38/38.
+  - Line drift at HEAD: Stage lines in `formal/build.py`
+    (`:1300,22384,22433,22481,22635`) and `formal/elf.py`
+    (`:622,849,1087,1133`) are unchanged; in `build_stdlib_dylib.py`
+    `_dylink` is now `:2656` (was `:2644`) and `runtime_dylib` `:2732`
+    (was `:2710`). Suite registrations moved to wiring `:4591`,
+    exit-status `:4596`, needed-roundtrip `:4600`, bind `:4605`, run
+    `:4610`, with the `check` bucket appends at `:6533-6537` (bind still
+    `tiny`, darwin 0/0 SKIP noted). No compiled-path files were touched
+    by this round, so no stdlib compile was owed.
+  - Linux step and deletion cascade unchanged from the entries above:
+    on a Linux host the bind command must exit 0 printing
+    `5/5 checks passed`; the darwin SKIP here does not count as done.
