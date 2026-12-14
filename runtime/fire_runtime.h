@@ -2139,17 +2139,18 @@ void        mojo_register_module_object(const char *name,
 int         mojo_is_module_object(int64_t w);
 int         _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out);
 int         _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val);
-/* `sys.warnoptions` as a VALUE (the list): empty singleton (no -W
- * options are parsed by this launcher). */
-MojoList   *mojo_sys_warnoptions(void);
 /* `_thread` locks (see mojo_lock_new in fire_runtime.c): the
- * single-threaded runtime's uncontended lock handle and its method
- * targets. */
+ * single-threaded runtime's uncontended lock handle. Its method targets
+ * (`mojo_lock_acquire` &c.) are reached only through bound methods, so
+ * they are deliberately not declared here. */
 int64_t     mojo_lock_new(void);
 int         mojo_is_lock(int64_t w);
 /* `_contextvars.ContextVar` (see mojo_contextvar_new): one live value. */
 int64_t     mojo_contextvar_new(char *name);
 int         mojo_is_contextvar(int64_t w);
+/* `sys.warnoptions` as a VALUE (the list): empty singleton (no -W
+ * options are parsed by this launcher). */
+MojoList   *mojo_sys_warnoptions(void);
 int64_t    *mojo_dict_order_indices(MojoDict *d);
 void        mojo_dict_free(MojoDict *d);
 /* mojo_dict_init/mojo_dict_destroy: see mojo_list_init/mojo_list_destroy's
