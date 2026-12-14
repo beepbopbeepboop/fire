@@ -196,3 +196,24 @@ part of the chain.
   -> `5/5`, then paste the verbatim output here, delete this doc in that
   same commit, and run `python3 tools/dangling_doc_refs.py --ratchet` and
   `python3 tools/formal_doc_index.py --write` in that commit.
+- 2026-12-14 (branch `work/a20n321-formal-elf-dylink-darwin-only`, base
+  `961928883`; refresh only, doc kept): Linux avenues re-checked on this
+  Darwin arm64 host and none exists -- `docker`, `podman`, `colima`,
+  `lima`/`limactl`, `qemu-system-x86_64`/`qemu-aarch64`, `ld.lld`,
+  `x86_64-linux-gnu-gcc`/`g++`, `aarch64-linux-gnu-gcc`, `orbctl`, `nerdctl`,
+  `finch`, `utmctl`, `prlctl` and `multipass` are all absent, there are no
+  VM/container apps installed, no Lima/Colima home directories and no docker
+  socket, and the only clang/gcc/ld present target `arm64-apple-darwin`.
+  No cross-compile claim is made. The `-U` fix `aa4223885` is an ancestor of
+  `961928883`. Measured under `tools/memslot.py --gb 8`, all exit 0:
+  `test_formal_elf_dylink_command.py` `38/38 checks passed` (peak 0.1 GB);
+  `test_formal_elf_runtime_bind.py` prints its macho SKIP line then
+  `0/0 checks passed` (peak 0.0 GB) -- an honest skip, not the `5/5` this
+  doc needs; `test_formal_elf_runtime_run.py` prints the same SKIP line
+  then `11/11 checks passed` (peak 0.0 GB). Dangling-doc ratchet exit 0
+  (no file gained a citation). Sole remainder unchanged: step 3 on a real
+  Linux x86_64 host, exactly
+  `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+  -> `5/5`, then paste the verbatim output here, delete this doc in that
+  same commit, and run `python3 tools/dangling_doc_refs.py --ratchet` and
+  `python3 tools/formal_doc_index.py --write` in that commit.
