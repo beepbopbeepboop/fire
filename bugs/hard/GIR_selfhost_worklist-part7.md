@@ -223,3 +223,61 @@ needs none, and the self-host half is blocked outside this lane.
    binaries are never proof.
 2. On a green probe, `git rm` this doc in the same commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` (zero NEW).
+
+### 2026-12-14 round (a20n356): reference half fresh green at b37b04454; no gb30 (fleet green still unreported)
+
+Branch `work/a20n356-gir-selfhost-worklist-part7`, base `b37b04454`
+(master tip at start of round). Partial round; the doc stays open.
+No code change: no compiled-path file was touched, so no
+stdlib-syntax run was owed.
+
+- Regression check first: the a20n304 scan fix `b4c7e0669` landed
+  on master in `237042a19` and is an ancestor of this base (as is
+  the `879acb224` green baseline). The regression status at this
+  base still records the fleet gb30 confirmation for that fix as
+  pending, with no green report on master. The confirmation
+  lane's branch `work/a20n320-codegen-selfhost-build-regressed`
+  still tips at `237042a19` (no confirming commit readable), so
+  no gb30 build was run this round and no sibling build was
+  duplicated. The latest fleet-form build reported by a sibling
+  lane is a20n302 (branch
+  `work/a20n302-gir-selfhost-worklist-part7-pa`, commit
+  `c67992374`, base `e9a59a015`, pre-dating `237042a19`): exit 1,
+  `build failed`, peak 19.4 GB, 124 distinct gcc `: error:` sites,
+  no `mojo_selfhost` produced. First diagnostics verbatim:
+  `mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]`;
+  `mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]`.
+  That build's generation-first refusal was the
+  `full_arg_pairs` refusal in `emit_calls` (fixed at its scan by
+  `b4c7e0669`); a post-`237042a19` lane (a20n347, commit
+  `78c2cf75e`, base `167ee76d1`) reported the per-module
+  `emit_calls` dump clean with that locus gone (peak 0.7 GB) and
+  likewise ran no gb30 pending a20n320. Whether the downstream
+  implicit-declaration family above survives `b4c7e0669` is
+  therefore still unconfirmed on master.
+- Reference half, fresh (gb8 `tools/memslot.py` wrappers for the
+  pydiff/pin runs): `tools/pydiff.py` on funcs/26 + funcs/41:
+  `2 programs: OK 2`, exit 0, peak 0.4 GB.
+  `test_gir_selfhost_worklist_part7_stmt_dstar.py` PASS (2 PASS
+  lines); `test_gir_selfhost_worklist_part7_part1.py` PASS (2 PASS
+  lines); `python3 fire.py run test_kwargs_stmt.py` exits 0.
+  The named test `test_gir_selfhost_worklist_part7.py` with
+  `SELFHOST_OUT` unset fails only with the intended
+  `SELFHOST_OUT is unset` message, exit 1.
+- No reference fix owed: the statement-kwarg normalisation
+  (`254d330b8`), the item-4 `_gen_print` normalisation, and the
+  statement `f(**extra)` expansion fix (`a17a11b0d`) are all
+  ancestors of this base, and the reference already matches
+  CPython on every case above.
+
+**Still missing (unchanged next step):**
+
+1. After the a20n320 confirmation reports the fleet gb30 build
+   green on master: one from-tree build
+   (`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
+   build <dir>`, no nested memcap), then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`
+   must print `identical` for funcs/26 and funcs/41. Sibling/CAS
+   binaries are never proof.
+2. On a green probe, `git rm` this doc in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` (zero NEW).
