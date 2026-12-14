@@ -3037,10 +3037,14 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # and myinterpreter.py items still fail in the compiled binary; the
     # a20bv eligibility-refusal/companion mechanism composes with the
     # dyn-call construction -- see part5-part2 Status).
+    # `gimple` leaves it the same way on 2026-12-14 (a20n385): the suite
+    # job and a direct test_gimple.py run are both green (501 passed,
+    # 0 failed), its gate doc deleted with the re-enable, so the census
+    # is ten.
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
+        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled: the real registry has no job that is not run',
@@ -3260,10 +3264,12 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # `bootstrap-stage1-transitive` leaves it the same way on 2026-12-13
     # (eleven names): the stage1 closure is stub-free and its gate doc is
     # deleted with the re-enable (see the `disabled:` census above).
+    # `gimple` leaves it the same way on 2026-12-14 (a20n385, ten names):
+    # test_gimple.py green 501/0, gate doc deleted with the re-enable.
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
+        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled markers: the state the section is written for is stated, '
