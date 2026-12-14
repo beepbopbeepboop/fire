@@ -15642,10 +15642,15 @@ def _annotated_call_slots(gen, operand):
 
 
 def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, str]:
-    """Box a `d[k]` read whose runtime kind lives on the slot so the kind
-    survives when the value escapes this frame (return, call argument, etc.).
-    Only values of unknown static kind are boxed; a statically-typed read
-    (or a non-slot-read) is returned unchanged."""
+    """Carry a recorded `d[k]` read's runtime kind when the value escapes this
+    frame (return, call argument, print argument).
+
+    The record means the read came back through a `..._boxed` accessor, so the
+    word already IS the box for a bool/double/None slot (and the bare word for
+    an int/str slot). This marks it a runtime-kind word and hands the SAME
+    value on; a statically-typed read or a non-slot-read is unchanged. (The
+    name is historical -- nothing is boxed here any more; the call sites keep
+    the shared spelling.)"""
     if not gimple_ctypes.TypeLattice.is_int_word(vtype):
         return vtype, v
     _dsr = getattr(gen, '_dict_slot_reads', None)
@@ -15656,30 +15661,38 @@ def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, s
         _hit = _dsr.get(_as_str(enode.name))
     if _hit is None:
         return vtype, v
-    _dv, _kv, _kk = _hit
-    if _kk == 'str':
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
-                           [('MojoDict *', _dv), ('char *', _kv)])
-    elif _kk == 'word':
-        # The recorded key is the raw word, not a char* (BUG-2026-032): the
-        # `_kw` twin dispatches on the word's kind and boxes the same slot the
-        # char* spelling produces. The char* spelling cast the int64 key to a
-        # C string pointer and dereferenced it — the segfault this bug is.
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
-                           [('MojoDict *', _dv), ('int64_t', _kv)])
-    elif _kk == 'bytes':
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_bytes',
-                           [('MojoDict *', _dv), ('MojoBytes *', _kv)])
-    elif _kk == 'none':
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_none',
-                           [('MojoDict *', _dv)])
-    else:
-        return vtype, v
-    # Record as boxed so kind-aware consumers can see it via _dict_slot_reads
-    # (the dict kind is stored per-key, not in _tagged_word_vals). Do NOT add
-    # to _tagged_word_vals: that set is for tagged generator words only and
-    # falsely triggers MIXED_NAME_NON_INT64_REFUSAL when a dict read name is
-    # later rebound to a non-int64 C type.
+    # The recorded word IS the boxed read: every producer of the record is a
+    # `..._boxed` accessor (`mojo_dict_subscript_boxed` and its bytes/none
+    # twins, `mojo_dict_slot_boxed` in the subclass arm), which answers a
+    # bool/double/None slot with its own box and an int/str slot with its bare
+    # word. So the kind already travels WITH the value; the re-read this
+    # helper used to emit was left from the layout where the subscript handed
+    # back the raw slot. That re-read is unsound, not merely redundant: the
+    # slot is looked up AGAIN at the escape point, so it answers the entry's
+    # CURRENT value (the dict may have changed since the read) and, when the
+    # recorded assignment was conditional or a different branch assigned the
+    # name last, an entry that was never read at all — a miss answers 0. Two
+    # measured shapes of the reader this chain pins: `out = _tbl[_a]` /
+    # `elif ...: out = _tbl[_b]` / `return out` re-read `_b` even on the `_a`
+    # branch, and went on to answer the `-> bool` slot from it.
+    #
+    # Record the word as a runtime-kind word (`mark_dyn`) instead. Without any
+    # mark, every conversion at the escape site saw a plain int word: a
+    # `-> bool` return emitted `(_Bool)<box>` — the box POINTER's nullness —
+    # so a stored False answered True (`_callee_has_vararg`'s exact shape,
+    # the funcs/26 probe divergence). The guards in `_safe_coerce_emit`
+    # (word -> `_Bool`), the return path (word -> float) and every
+    # repr/truthiness consumer already ask `_word_is_dyn` or
+    # `_word_may_be_box`, and both marks answer the same for these consumers.
+    #
+    # `mark_dyn`, NOT `mark_boxed`: a BOX kind is what `_emit_call`'s
+    # plain-parameter pass UNWRAPS (`mojo_box_word`), which is right for a
+    # value this frame built but wrong for a dict slot whose kind (bool,
+    # double, None) has to reach the callee -- measured: with `mark_boxed`,
+    # `take(d["i"])` on an untyped parameter printed `0` for a stored False.
+    # `mark_tagged` is wrong for its own reason (`MIXED_NAME_NON_INT64_REFUSAL`
+    # when a read name is later rebound to a non-int64 C type).
+    gen._word_mark_dyn(v)
     return 'int64_t', v
 
 

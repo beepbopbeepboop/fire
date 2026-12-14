@@ -52,6 +52,18 @@ the doc's item 3 named -- match-statement capture binds and rebinds under an
 redirect shape exposed (it did not compile at all). Measured pre-fix wrong
 answers are recorded above each SRC; test 16's propagation half was measured
 by neutering only that site's `_note_dict_read_src` call.
+
+Test 19 (2026-12-14) is the ESCAPE half of the same record, in its sibling
+`_dict_slot_reads`: `_box_escaping_dict_slot_read` used to RE-READ the dict
+entry at the return/call/print point instead of using the value the read
+already produced (the `mojo_dict_subscript_boxed` box). That re-read answered
+the statically last recorded key, so a conditional assignment mis-read a key
+that branch never read, a mutation between read and return changed the answer,
+and the box escaped unmarked into `-> bool`/`-> float`/`bool` conversions
+(`(_Bool)<box address>` read True). Measuring its pre-fix wrong answers is how
+the part7-part3 chain's funcs/26 divergence (`_callee_has_vararg`'s exact
+`out = _tbl[_a]` / `elif ... _tbl[_b]` / `return out` shape) reproduced at the
+reference level.
 """
 
 import subprocess
@@ -962,6 +974,71 @@ EXPECT_WITH_KEYWORD = (
 )
 
 
+# Test 19, the ESCAPE path (measured 2026-12-14 against the
+# part7-part3 doc's own funcs/26 reader shape): the sibling record's
+# consumer `_box_escaping_dict_slot_read` re-read the entry at the escape
+# point (`mojo_dict_slot_boxed`) even though the read already returned the
+# box. A name assigned in a branch was escaped by re-reading the STATICALLY
+# LAST recorded key, so on the `primary` branch it read `secondary` -- and a
+# missing key answers 0. Measured pre-fix: `flag(tbl, "a", "a", True)` on a
+# stored False printed True, `flag(tbl, "nope", "nope", True)` printed False,
+# `read_then_mutate` answered the entry's post-mutation value, and the
+# boxed word reached the `-> bool`/`-> float`/`bool` conversions unmarked,
+# so `(_Bool)<box address>` read True and `(double)<box address>` read
+# 4.3e9. After the fix the escape uses the value the read produced and marks
+# it a runtime-kind word, so every conversion answers CPython's value.
+SRC_ESCAPE = '''
+def flag(tbl, primary, secondary, default: bool) -> bool:
+    out: bool = default
+    if primary in tbl:
+        out = tbl[primary]
+    elif secondary in tbl:
+        out = tbl[secondary]
+    return out
+
+def read_then_mutate(d) -> bool:
+    x = d["k"]
+    d["k"] = True
+    return x
+
+def ret_double(d) -> float:
+    return d["x"]
+
+def take_bool(b: bool):
+    print(b)
+
+def probes():
+    tbl = {"a": False, "b": True, "x": 0.5, "n": None}
+    print(flag(tbl, "a", "a", True))
+    print(flag(tbl, "b", "b", False))
+    print(flag(tbl, "nope", "nope", True))
+    print(flag(tbl, "nope", "b", False))
+    print(flag(tbl, "nope", "nope2", False))
+    print(read_then_mutate({"k": False}))
+    print(ret_double({"x": 0.5}))
+    take_bool(tbl["a"])
+    y = tbl["a"]
+    print(y)
+    z = tbl["n"]
+    print(z is None)
+
+probes()
+'''
+
+EXPECT_ESCAPE = (
+    "False\n"
+    "True\n"
+    "True\n"
+    "True\n"
+    "False\n"
+    "False\n"
+    "0.5\n"
+    "False\n"
+    "False\n"
+    "True\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -1039,6 +1116,10 @@ def main() -> int:
     ok = run_case("Test 18: a `with ... as <C keyword>` alias store "
                   "(rename and record clear)",
                   SRC_WITH_KEYWORD, EXPECT_WITH_KEYWORD) and ok
+    ok = run_case("Test 19: a recorded read ESCAPING (conditional return, "
+                  "typed call argument, post-mutation) answers the value the "
+                  "read produced",
+                  SRC_ESCAPE, EXPECT_ESCAPE) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")
