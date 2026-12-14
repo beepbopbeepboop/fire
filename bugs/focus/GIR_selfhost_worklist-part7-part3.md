@@ -81,7 +81,7 @@ then, each under an 8 GB memslot and requiring `identical`:
 Split gap found this round: the Acceptance above predates the later splits. Two further docs now
 sit in the chain and cite the hard part-1 path — `bugs/focus/GIR_selfhost_worklist-part7-part1-part1.md`
 (lines 3, 50, 53; its Done-when is exactly the 26+41 probe) and
-`bugs/mid/GIR_selfhost_worklist-part7-part1-part2.md` (lines 3, 59; its probe is funcs/43, reference
+`bugs/focus/GIR_selfhost_worklist-part7-part1-part2.md` (lines 3, 59; its probe is funcs/43, reference
 half landed). Deleting only the three hard docs would leave both citing a deleted path, and
 `bugs/hard/README.md` carries three rows for this chain (part7, part7-part2, part7-part1), not the
 one row named above. The closing commit must therefore also close those two sub-docs on the same
