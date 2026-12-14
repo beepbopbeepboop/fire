@@ -1,3 +1,5 @@
+SPLIT: QA_formal_postcheckin-part1
+
 # QA formal post-checkin lane — PARKED 2026-12-13
 
 Status: RESUMED 2026-12-13 (a20n73, branch
