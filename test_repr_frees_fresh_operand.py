@@ -4,7 +4,7 @@
 or container temp for ONE repr call. The repr reads its operand and keeps
 nothing of it (the result is a new string), but the operand temp was never
 released: it leaked on every evaluation -- the containers-and-strings live
-set of the 2026-12-08c census (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`,
+set of the 2026-12-08c census (`bugs/hard/GIR_selfhost_compiled_output_diverges.md`,
 design (1)).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate

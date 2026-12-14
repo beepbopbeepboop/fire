@@ -575,7 +575,7 @@ def test_a_skipped_source_is_named_as_skipped_not_missing(tmpdir, _shared):
     in its SKIP_FILES, and the formal backend does not compile the
     compiler's own sources. The refusal used to be the plain-missing
     sentence, which sent the reader hunting for files that exist (measured
-    on the step-22 rows in `bugs/focus/step-22-verdicts-b.md`:
+    on the step-22 rows in `bugs/sweeps/step-22-verdicts-b.md`:
     `test_regress_callable_ctype_param.py` on `mojo.middle`,
     `test_regress_split_coro.py` on `mojo.backend_gimple`, five root drivers
     on `exec_budget`).

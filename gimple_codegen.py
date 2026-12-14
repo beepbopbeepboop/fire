@@ -4120,7 +4120,7 @@ class GimpleGen:
         # `_home_def_return_types`, last-wins (re-emission of the same symbol
         # is the same signature; a later refinement is an improvement).
         self._emitted_sym_sigs: dict = {}
-        # The whole-closure type solver (bugs/focus/GIR_type_solver.md, S1). `_tsolve` is
+        # The whole-closure type solver (bugs/hard/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
         # `_analyzed_paths` holds the modules whose return-type passes have finished;
@@ -4386,15 +4386,6 @@ class GimpleGen:
         'mojo_bound_method_call_6': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_bound_method_call_7': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_bound_method_call_8': ('int64_t', ['MojoBoundMethod *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_0': ('int64_t', ['MojoBoundMethod *', 'void *']),
-        'mojo_bound_method_call_kw_1': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t']),
-        'mojo_bound_method_call_kw_2': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_3': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_4': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_5': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_6': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_7': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
-        'mojo_bound_method_call_kw_8': ('int64_t', ['MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         # Variadic callables (see runtime/fire_runtime.h's "Variadic
         # callables" comment): a value whose real callee wants its
         # arguments packed into a MojoList/MojoDict rather than passed
@@ -7771,7 +7762,7 @@ def _is_c_container(ctype: str) -> bool:
 
 
 def _solve_import_closure(gen, filename: str, stmts: list):
-    """The whole-closure type solution for this compile (bugs/focus/GIR_type_solver.md,
+    """The whole-closure type solution for this compile (bugs/hard/GIR_type_solver.md,
     S1). It runs once, before any code generation, over the same import closure
     the compile walks, and reads each module through the compile's own lookup."""
     from mojo.tsolve import solve_closure

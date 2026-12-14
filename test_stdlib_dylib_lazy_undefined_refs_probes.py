@@ -27,8 +27,6 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p16_int_default
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p17_module_handle
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p18_builtin_exception
-                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p19_startup_defaults
-                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p20_dyn_call
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1037,7 +1035,7 @@ def test_p13a_module_object_handle_shares_live_cells_in_mojo():
 
 
 # part 13a (first slice of the `_typing_Literal` bug's p13 load chain,
-# bugs/focus/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md): the
+# bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md): the
 # `_py_warnings` module-scope needs that do not depend on the module-object
 # registry -- `_thread.RLock()`/`Lock()` (and `threading.Lock()`) lower to
 # `mojo_lock_new`, `_contextvars.ContextVar(name)` to `mojo_contextvar_new`,
@@ -1446,13 +1444,13 @@ def test_p14_inherited_method_calls_bind_to_defining_struct():
 # bind to `_py_warnings`' own definers at compile time under a run-time
 # `mojo_is_module_object` guard (`_lmc_module_handle_call` in
 # emit_methods.py), so the client's `simplefilter` calls populate the
-# filters list through `_wm._add_filter` — `len(w.filters)` reads 6
-# below (the five startup defaults installed at load -- p19's locus:
-# the absent `_warnings` accelerator import now raises
-# ModuleNotFoundError in the relaxed Lib compile, so warnings.py's
-# own `except ImportError` fallback runs `_setup_defaults` -- plus
-# the one deduplicated client `ignore` entry), where it read 0 while
-# the calls stubbed and 1 while the defaults were skipped at load.
+# filters list through `_wm._add_filter` — `len(w.filters)` reads 1
+# below (the one deduplicated `ignore` entry), where it read 0 while
+# the calls stubbed. The five startup defaults CPython pre-populates
+# still do not appear at load (warnings.py's `from _warnings import`
+# binds extern stubs instead of raising, so `_setup_defaults` is
+# skipped at load) — sequenced in the bug docs; p17 pins that calling
+# `_setup_defaults` explicitly populates them.
 def test_p15_client_warnings_calls_resolve_and_handle_delegates():
     warnings_path = b._cpython_lib_module_path('warnings')
     if not warnings_path:
@@ -1575,26 +1573,23 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p15 client run failed:\n' + r.stdout
-        # len(w.filters) == 6: the five startup defaults `_setup_defaults`
-        # installs at load (p19) plus the one deduplicated client
-        # `ignore` entry (both successful `simplefilter` calls insert
-        # the same item). _filters_version == 8: its initial 1 plus
-        # five load-time increments plus one per successful client
-        # `_add_filter` (both calls), where the stubbed calls left it
-        # at 1 and the skipped-defaults load left it at 3. The handle
-        # write then lands in the definer's cell.
-        # The handle call is the zero-parameter `resetwarnings`, kept from
-        # before p20: a dynamic call through the handle used to answer a
-        # bare fnptr with no signature to pad omitted defaults from
-        # (`w.simplefilter('ignore')` read garbage lineno/append slots
-        # and raised the definer's TypeError, measured a20n392; the
-        # round-7 `handle-no-raise` pin passed only on register luck).
-        # p20 pins the padded through-handle `simplefilter` shape itself;
-        # `resetwarnings` still proves the filters it cleared really were
-        # the populated list (len reads 0 after).
+        # len(w.filters) == 1: the two successful client `simplefilter`
+        # calls deduplicate to one entry through `_wm._add_filter`.
+        # _filters_version == 3: its initial 1 plus one increment per
+        # successful `_add_filter` (both calls), where the stubbed calls
+        # left it at 1. The handle write then lands in the definer's cell.
+        # The handle call is the zero-parameter `resetwarnings`: a dynamic
+        # call through the handle answers a bare fnptr, which carries no
+        # signature to pad omitted defaults from (the standing dyn-call
+        # limitation — `w.simplefilter('ignore')` through the handle reads
+        # garbage lineno/append slots and raises the definer's TypeError,
+        # measured a20n392; the round-7 `handle-no-raise` pin passed only
+        # on register luck). `resetwarnings` needs no padding, reaches the
+        # definer through the same dispatch, and proves the filters it
+        # cleared really were the populated list (len reads 0 after).
         assert r.stdout.strip().splitlines() == [
             'no-raise', 'explicit-zero-no-raise', 'str-caught-typeerror',
-            'neg-caught-valueerror', 'default', '6', '8', '41', '41',
+            'neg-caught-valueerror', 'default', '1', '3', '41', '41',
             'handle-reset-ok', '0', 'done'], r.stdout
 
 
@@ -1683,16 +1678,15 @@ def test_p16_int_default_isinstance_param_is_kind_boxed():
 #     builtin exception classes carry their `_struct_type_id` tag and the
 #     runtime class table answers the definer's validation (p18's locus;
 #     before it this call raised the definer's own TypeError because
-#     every category word was the placeholder 0). At load the five
-#     defaults are already installed (p19: the absent `_warnings`
-#     accelerator import raises, so warnings.py's fallback runs
-#     `_setup_defaults` itself, _filters_version 1 -> 6); the explicit
-#     call here still completes (the compiled handle keeps the
-#     delegation arm CPython's `del` removes) and a client
-#     `simplefilter` then adds its entry. The zero-arg delegation arms
-#     this exercises — `_get_filters`, `_filters_mutated_lock_held`,
-#     `_setup_defaults` itself — were dropped by the round-6 extras'
-#     `bool(_pts)` check and are pinned present here too.)
+#     every category word was the placeholder 0). Five default
+#     entries land, and a client `simplefilter` then makes six. (At load
+#     the defaults are likewise
+#     absent — warnings.py's `from _warnings import` binds extern stubs
+#     instead of raising ImportError, so `_setup_defaults` is skipped at
+#     load; also sequenced. The zero-arg delegation arms this exercises
+#     — `_get_filters`, `_filters_mutated_lock_held`, `_setup_defaults`
+#     itself — were dropped by the round-6 extras' `bool(_pts)` check
+#     and are pinned present here too.)
 def test_p17_module_handle_kwargs_calls_bind_to_definers():
     import subprocess
     import tempfile
@@ -1813,8 +1807,6 @@ def test_p17_module_handle_kwargs_calls_bind_to_definers():
         "\n"
         "def main():\n"
         "    w = sys.modules['warnings']\n"
-        "    print(len(w.filters))\n"
-        "    print(w._filters_version)\n"
         "    try:\n"
         "        w._setup_defaults()\n"
         "        print('setup-no-raise')\n"
@@ -1840,17 +1832,11 @@ def test_p17_module_handle_kwargs_calls_bind_to_definers():
         r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=300)
         assert r.returncode == 0, 'p17 dylib client run failed:\n' + r.stdout
-        # At load `_setup_defaults` has already installed its five
-        # defaults (filters 5, _filters_version 6 -- CPython's
-        # pure-fallback values, p19). The explicit call completes:
-        # its four simplefilter appends dedup against the loaded
-        # entries, its filterwarnings append lands (the compiled
-        # `__main__` module pattern is a fresh object, so tuple
-        # equality misses it -- a pre-existing re-pattern nuance, not
-        # this locus), len 6. The client simplefilter then inserts
-        # its entry at the front, len 7.
+        # `_setup_defaults` inserts its five defaults (one filterwarnings
+        # + four simplefilter, all append=1); the client simplefilter
+        # then inserts a sixth at the front.
         assert r.stdout.strip().splitlines() == [
-            '5', '6', 'setup-no-raise', '6', '7'], r.stdout
+            'setup-no-raise', '5', '6'], r.stdout
 
 
 # part 18 (a20n395, locus (2b) under p15/p17): builtin exception classes
@@ -1999,453 +1985,6 @@ def test_p18_builtin_exception_class_tags():
         assert r.returncode == 0, 'p18 dylib client run failed:\n' + r.stdout
         assert r.stdout.strip().splitlines() == [
             'dw-ok', 've-typeerror', 'uw-ok'], r.stdout
-
-
-# part 19 (a20n396, locus (2c) under p15/p17): startup defaults at
-# load. Lib/warnings.py wraps its C-accelerator import in
-# `try: from _warnings import ...; _warnings_defaults = True; ...
-# except ImportError: _warnings_defaults = False`, and calls
-# `_setup_defaults()` when the flag is false. The compiled world has
-# no `_warnings` module, but the relaxed Lib compile emitted NO C for
-# the from-import at all -- the try body fake-succeeded, the flag
-# read True, and `_setup_defaults` never ran at load (`len(filters)`
-# 0 where CPython -- and CPython with `_warnings` blocked, the pure
-# fallback this compiled TU is -- reads 5, `_filters_version` 6).
-# `_gen_stmt_TryStmt` now lowers a direct try-body from-import of a
-# module with no resolvable home (relaxed compiles only;
-# `_absent_from_import_module` in emit_stmts.py) to a
-# ModuleNotFoundError raise when a handler catches ImportError, so
-# the source's own fallback runs. Its companion: `warnings._lock` is
-# rebound only inside that try (`_lock = _Lock()`), so with the try
-# failing the own field stays zero and the handle must answer the
-# first from-import's binding (`_py_warnings._lock`, the RLock) --
-# the module-object accessor's own-arm zero-field fallback to the
-# home cell (`_gmp_from_import_accessor_extras` fallbacks), without
-# which `_setup_defaults` died in `mojo_dyn_cm_enter` on the NULL
-# lock at load (measured). Expected load values are CPython's with
-# `_warnings` blocked (5 / 6 / 'default'), verified on the host
-# interpreter.
-def test_p19_startup_defaults_installed_at_load():
-    import subprocess
-    import tempfile
-    warnings_path = b._cpython_lib_module_path('warnings')
-    if not warnings_path:
-        return  # a host Lib without the warnings family: nothing to pin here
-    wc = b.compile_module_to_c(open(warnings_path).read(), warnings_path,
-                               'warnings', linkable=False)
-    assert "No module named '_warnings'" in wc, (
-        'warnings TU has no absent-accelerator raise in its try body; '
-        'the _warnings import still fake-succeeds:\n'
-        + '\n'.join(l for l in wc.splitlines()
-                    if '_warnings_defaults' in l)[:2000])
-    assert 'if (!strcmp(name, "_lock")) { *out = (_warnings_globals._lock ?' in wc, (
-        'warnings accessor has no zero-field fallback for _lock to the '
-        '_py_warnings cell:\n'
-        + '\n'.join(l for l in wc.splitlines()
-                    if '"_lock"' in l)[:2000])
-    assert 'mojo_module_global_try_get("_py_warnings", "_lock")' in wc, (
-        'warnings _lock fallback does not delegate to the _py_warnings '
-        'cell:\n' + '\n'.join(l for l in wc.splitlines()
-                               if '"_lock"' in l)[:2000])
-    # The raise's gates, compile shape only: relaxed-only, an
-    # ImportError-catching handler, and no resolvable home.
-    _src_try = (
-        "try:\n"
-        "    from _warnings import warn as _w_warn\n"
-        "    _accel = 1\n"
-        "except ImportError:\n"
-        "    _accel = 0\n"
-    )
-    _old_relaxed = os.environ.get('MOJO_DYLIB_RELAXED')
-    try:
-        with tempfile.TemporaryDirectory(prefix='p19_gates_') as wd:
-            _p = os.path.join(wd, 'accelmain.py')
-            with open(_p, 'w') as f:
-                f.write(_src_try)
-            os.environ.pop('MOJO_DYLIB_RELAXED', None)
-            _c_plain = b.compile_module_to_c(_src_try, _p, 'accelmain',
-                                             linkable=False)
-            assert "No module named '_warnings'" not in _c_plain, (
-                'a non-relaxed compile raised for the absent accelerator; '
-                'the fake success outside relaxed Lib compiles is the '
-                'established behaviour this slice must not change')
-            os.environ['MOJO_DYLIB_RELAXED'] = '1'
-            _c_rel = b.compile_module_to_c(_src_try, _p, 'accelmain',
-                                           linkable=False)
-            assert "No module named '_warnings'" in _c_rel, (
-                'a relaxed compile still fake-succeeds the absent '
-                'accelerator import under an ImportError handler')
-            _src_ve = _src_try.replace('ImportError', 'ValueError')
-            _c_ve = b.compile_module_to_c(_src_ve, _p, 'accelmain',
-                                          linkable=False)
-            assert "No module named '_warnings'" not in _c_ve, (
-                'a relaxed compile raised for the absent accelerator '
-                'under a handler that cannot catch ImportError')
-            with open(os.path.join(wd, 'accelprobe.py'), 'w') as f:
-                f.write("x = 41\n")
-            _src_sib = (
-                "try:\n"
-                "    from accelprobe import x as _accel_x\n"
-                "except ImportError:\n"
-                "    _accel_x = 0\n"
-            )
-            _c_sib = b.compile_module_to_c(_src_sib, _p, 'accelmain',
-                                           linkable=False)
-            assert "No module named 'accelprobe'" not in _c_sib, (
-                'a relaxed compile raised for a RESOLVABLE sibling '
-                'import in a try body')
-    finally:
-        if _old_relaxed is None:
-            os.environ.pop('MOJO_DYLIB_RELAXED', None)
-        else:
-            os.environ['MOJO_DYLIB_RELAXED'] = _old_relaxed
-    # Run side, linked against the monolithic dylib: the defaults are
-    # installed at LOAD (no explicit `_setup_defaults` call), and the
-    # `_lock` the fallback machinery takes answers the real RLock
-    # (`_filters_mutated` acquires it through `_wm._lock`).
-    client = (
-        "import sys\n"
-        "import warnings\n"
-        "\n"
-        "\n"
-        "def main():\n"
-        "    w = sys.modules['warnings']\n"
-        "    print(len(w.filters))\n"
-        "    print(w._filters_version)\n"
-        "    print(w.defaultaction)\n"
-        "    w._filters_mutated()\n"
-        "    print('mutated-ok')\n"
-        "    warnings.simplefilter('ignore')\n"
-        "    print(len(w.filters))\n"
-        "    print('done')\n"
-    )
-    with tempfile.TemporaryDirectory(prefix='p19_client_') as wd:
-        src_path = os.path.join(wd, 'client.py')
-        exe = os.path.join(wd, 'a.out')
-        with open(src_path, 'w') as f:
-            f.write(client)
-        p = subprocess.run(
-            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
-             '-o', exe],
-            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=1200)
-        assert p.returncode == 0, 'p19 client build failed:\n' + p.stdout[-3000:]
-        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=300)
-        assert r.returncode == 0, 'p19 client run failed:\n' + r.stdout
-        assert r.stdout.strip().splitlines() == [
-            '5', '6', 'default', 'mutated-ok', '6', 'done'], r.stdout
-
-
-# part 20 (a20n397, locus (2d) under p15/p17): a DYNAMIC call -- through a
-# module handle, a module-handle slot global, or a stored function value --
-# that omits trailing parameters the definer defaults must pad those
-# defaults instead of passing exactly the written arity to a bare fnptr
-# (the omitted slots read ABI garbage: measured on the base,
-# `_wm.simplefilter('ignore')` / `w.simplefilter('ignore')` raised the
-# definer's own TypeError on a garbage `lineno`, and a synthetic
-# through-handle `helper(1)` answered AttributeError because the module
-# accessor answered only globals-struct fields, never the module's own
-# functions). Three mechanisms, one per surface:
-#   * the runtime defaults registry (`mojo_fnptr_defaults_register` /
-#     `mojo_fnptr_call_padded` in fire_runtime.{c,h}): the defining module
-#     registers each plain function's trailing-literal defaults at load
-#     (`_gmp_emit_fnptr_defaults_registration` in module_gen, spelled as a
-#     direct call pads -- kind-boxed int, None box, bool box, builtin
-#     exception tag), and the plain-fnptr arm of every `mojo_fnptr_call_N`
-#     / `_kw_N` helper extends a short call from its callee's row;
-#   * the slot bind extended to no-keyword calls that omit trailing
-#     defaults (`_mh_no_kw_omits_defaults` in emit_methods): the bare-name
-#     call under the module-object guard, as p17's keyword arm;
-#   * own-function accessor arms (`_gmp_own_function_accessor_arms`):
-#     the module-object getter answers the module's own top-level
-#     functions through their `_funcptr_` globals, so a handle read
-#     reaches a definer at all (tentative decl + the builtins pass's
-#     initialized definition; a raw extern decl was measured to conflict
-#     with the prototyped definition under the build's C standard).
-# Declined registrations keep today's behaviour: a non-literal default
-# (`dynv` below), a variadic definer, a float-typed defaulted parameter.
-# Expected run output is CPython's on the same source (verified).
-def test_p20_dyn_call_pads_definer_defaults_through_handle():
-    import subprocess
-    import tempfile
-    dynprobe = (
-        "import sys\n"
-        "\n"
-        "BASE = 5\n"
-        "\n"
-        "\n"
-        "def helper(a, b=41, c=100):\n"
-        "    return a + b + c\n"
-        "\n"
-        "\n"
-        "def chk(x=0):\n"
-        "    if not isinstance(x, int):\n"
-        "        raise TypeError('must be int')\n"
-        "    return x + 1\n"
-        "\n"
-        "\n"
-        "def dynv(x=BASE):\n"
-        "    return x\n"
-        "\n"
-        "\n"
-        "_wm = None\n"
-        "\n"
-        "\n"
-        "def _set_module(m):\n"
-        "    global _wm\n"
-        "    _wm = m\n"
-        "\n"
-        "\n"
-        "def via_slot(n):\n"
-        "    return _wm.helper(n)\n"
-        "\n"
-        "\n"
-        "def via_slot_chk():\n"
-        "    return _wm.chk()\n"
-        "\n"
-        "\n"
-        "_set_module(sys.modules[__name__])\n"
-    )
-    # Compile shape, definer side: load-time registration rows with the
-    # direct-call pad spellings, the slot guard + direct definer call in
-    # `via_slot`, and the own-function accessor arm.
-    with tempfile.TemporaryDirectory(prefix='p20_shape_') as wd:
-        _p = os.path.join(wd, 'dynprobe.py')
-        open(_p, 'w').write(dynprobe)
-        _c = b.compile_module_to_c(dynprobe, _p, 'dynprobe', linkable=False)
-    assert re.search(r'mojo_fnptr_defaults_register \(\(void \*\)dynprobe_helper_\w+, 3, '
-                     r'_dflt, 2\)', _c), (
-        'dynprobe C has no defaults registration for helper (total 3):\n'
-        + '\n'.join(l for l in _c.splitlines() if 'defaults_register' in l)[:2000])
-    assert '(int64_t)41' in _c and '(int64_t)100' in _c, (
-        'helper registration does not spell its 41/100 literal defaults:\n'
-        + '\n'.join(l for l in _c.splitlines() if 'defaults_register' in l)[:2000])
-    assert re.search(r'mojo_box_int_value \(\(int64_t\)0\)', _c), (
-        'chk registration does not kind-box its x=0 default (the bare 0 is '
-        'the None word its isinstance reads):\n'
-        + '\n'.join(l for l in _c.splitlines() if 'defaults_register' in l)[:2000])
-    assert not re.search(r'defaults_register \(\(void \*\)dynprobe_dynv_\w+', _c), (
-        'dynv (non-literal BASE default) was registered; the decline must '
-        'stay narrow and honest:\n'
-        + '\n'.join(l for l in _c.splitlines() if 'dynv' in l)[:2000])
-    assert 'mojo_is_module_object' in _c, (
-        'via_slot carries no module-object guard; the no-kw omitting call '
-        'still takes the dynamic dispatch:\n'
-        + '\n'.join(l for l in _c.splitlines() if 'via_slot' in l)[:2000])
-    assert re.search(r'static void \* _funcptr_dynprobe_helper_\w+;', _c), (
-        'dynprobe accessor has no own-function arm for helper:\n'
-        + '\n'.join(l for l in _c.splitlines()
-                    if 'moduleattr_get_dynprobe' in l)[:2000])
-    # Run side, linked: every dynamic surface pads to the definer's
-    # defaults; a full-arity handle call is unchanged; the real warnings
-    # handle reaches simplefilter's definer with lineno/append defaults.
-    client = (
-        "import sys\n"
-        "import dynprobe\n"
-        "\n"
-        "\n"
-        "def main():\n"
-        "    print('direct', dynprobe.helper(1))\n"
-        "    print('slot', dynprobe.via_slot(1))\n"
-        "    print('slot-chk', dynprobe.via_slot_chk())\n"
-        "    g = dynprobe.helper\n"
-        "    print('fnval-direct', g(1))\n"
-        "    w = sys.modules['dynprobe']\n"
-        "    print('handle', w.helper(1))\n"
-        "    print('handle-chk', w.chk())\n"
-        "    print('handle-full', w.helper(1, 2, 3))\n"
-        "    f = w.helper\n"
-        "    print('fnval', f(1))\n"
-        "    import warnings\n"
-        "    ww = sys.modules['warnings']\n"
-        "    ww.simplefilter('ignore')\n"
-        "    print('warnings-ok')\n"
-        "    print('warnings-filters', len(ww.filters))\n"
-        "    print('done')\n"
-    )
-    with tempfile.TemporaryDirectory(prefix='p20_run_') as wd:
-        with open(os.path.join(wd, 'dynprobe.py'), 'w') as f:
-            f.write(dynprobe)
-        src_path = os.path.join(wd, 'main.py')
-        exe = os.path.join(wd, 'a.out')
-        with open(src_path, 'w') as f:
-            f.write(client)
-        p = subprocess.run(
-            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
-             '-o', exe],
-            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=1200)
-        assert p.returncode == 0, 'p20 build failed:\n' + p.stdout[-3000:]
-        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=300)
-        assert r.returncode == 0, 'p20 run failed:\n' + r.stdout
-        assert r.stdout.strip().splitlines() == [
-            'direct 142', 'slot 142', 'slot-chk 1', 'fnval-direct 142',
-            'handle 142', 'handle-chk 1', 'handle-full 6', 'fnval 142',
-            'warnings-ok', 'warnings-filters 6', 'done'], r.stdout
-
-
-# part 21 (a20n399, locus 3 hops A+B): a KEYWORD call through a bound-method
-# VALUE binds by name through the definer's registered signature instead of
-# dropping the packed dict. Two hops measured on the base (the client's
-# `argparse.ArgumentParser(description="x")` died with the definer's
-# `ValueError: invalid conflict_resolution value: ''`):
-#   * cross-unit: the marker-module construction arm emits
-#     `mojo_maybe_bound_call_kw_0(bound, kw)`; its bound arm called
-#     `fn(self)` only, so all 15 ArgumentParser parameters read register
-#     garbage;
-#   * same-TU: `superinit = super(Sub, self).__init__; superinit(...)`
-#     lowered only `node.args` in `_lower_bound_method_call_value`, so the
-#     four keyword values were never even evaluated.
-# The fix is a runtime signature registry (`mojo_method_sig_register` /
-# `mojo_bound_method_call_kw` in fire_runtime.{c,h}: positional, then
-# kw-by-name, then the registered default; an unregistered callee keeps the
-# positional-only call), definer registration emission beside the fnptr
-# defaults constructor (`_gmp_emit_method_sig_registration` in module_gen:
-# names in C-slot order excl. the receiver and a bare `*`; declines named
-# `*args`/`**kwargs`, generator/async definers, >24 params, float-typed
-# defaulted params, non-literal defaults; plus the `formatter_class=
-# HelpFormatter` tag and empty `parents=[]` spellings), and a kwargs arm in
-# `_lower_bound_method_call_value` (`emit_methods`: pack + `..._kw_N`; the
-# double-returning and no-kwargs paths are unchanged). Expected run output
-# is CPython's on the same source (verified).
-def test_p21_bound_method_kwargs_bind_by_name_through_registry():
-    import subprocess
-    import tempfile
-    synth = (
-        "class Base:\n"
-        "    def __init__(self, a, b, c=\"defc\", n=7):\n"
-        "        self.a = a\n"
-        "        self.b = b\n"
-        "        self.c = c\n"
-        "        self.n = n\n"
-        "\n"
-        "class Sub(Base):\n"
-        "    def __init__(self, a, b, c=\"defc\", n=7):\n"
-        "        superinit = super(Sub, self).__init__\n"
-        "        superinit(a=a, b=b, c=c, n=n)\n"
-        "\n"
-        "class K:\n"
-        "    def m(self, x, y=\"Y\"):\n"
-        "        print(x)\n"
-        "        print(y)\n"
-        "\n"
-        "def main():\n"
-        "    s = Sub(a=\"A\", b=\"B\")\n"
-        "    print(s.a)\n"
-        "    print(s.b)\n"
-        "    print(s.c)\n"
-        "    print(s.n)\n"
-        "    s2 = Sub(a=\"A2\", b=\"B2\", c=\"C2\", n=9)\n"
-        "    print(s2.c)\n"
-        "    print(s2.n)\n"
-        "    k = K()\n"
-        "    f = k.m\n"
-        "    f(x=\"X\")\n"
-        "    f(\"P\", y=\"Q\")\n"
-        "\n"
-        "main()\n"
-    )
-    # Compile shape, definer side: registration rows carry every parameter
-    # name (required ones too) with their literal defaults; the superinit
-    # and stored-bound call sites emit the kw helpers.
-    with tempfile.TemporaryDirectory(prefix='p21_shape_') as wd:
-        _p = os.path.join(wd, 'p21synth.py')
-        open(_p, 'w').write(synth)
-        _c = b.compile_module_to_c(synth, _p, 'p21synth', linkable=False)
-    _rows = [l for l in _c.splitlines() if 'mojo_method_sig_register' in l]
-    _base = [l for l in _rows if 'Base___init__' in l]
-    assert _base and '"a", "b", "c", "n"' in _base[0] \
-        and '"defc"' in _base[0] and '(int64_t)7' in _base[0] \
-        and '_has[] = { 0, 0, 1, 1 }' in _base[0], (
-        'Base.__init__ registration row missing/wrong:\n'
-        + '\n'.join(_rows)[:2000])
-    _km = [l for l in _rows if 'K_m' in l]
-    assert _km and '"x", "y"' in _km[0] and '_has[] = { 0, 1 }' in _km[0], (
-        'K.m registration row missing/wrong:\n' + '\n'.join(_rows)[:2000])
-    assert 'mojo_bound_method_call_kw_0 (superinit,' in _c, (
-        'superinit kwargs call still drops node.kwargs:\n'
-        + '\n'.join(l for l in _c.splitlines() if 'superinit' in l)[:2000])
-    assert 'mojo_bound_method_call_kw_0 (f,' in _c, (
-        'stored-bound kwargs call does not emit the kw helper:\n'
-        + '\n'.join(l for l in _c.splitlines() if 'bound_method_call' in l)[:2000])
-    assert 'mojo_bound_method_call_kw_1 (f,' in _c, (
-        'mixed positional+kwargs stored-bound call does not emit kw_1:\n'
-        + '\n'.join(l for l in _c.splitlines() if 'bound_method_call' in l)[:2000])
-    # Real argparse rows (p14's compile shape): _ActionsContainer's four
-    # required names, ArgumentParser's 15 names with the error/- defaults,
-    # the HelpFormatter tag, the bool boxes and the `parents=[]` list.
-    import sysconfig
-    _libc = sysconfig.get_path('stdlib')
-    _apath = os.path.join(_libc, 'argparse.py')
-    if os.path.exists(_apath):
-        _asrc = open(_apath).read()
-        if 'class ArgumentParser' in _asrc and 'class _ActionsContainer' in _asrc:
-            _ac = b.compile_module_to_c(_asrc, _apath, 'argparse',
-                                         linkable=False)
-            _arows = [l for l in _ac.splitlines()
-                      if 'mojo_method_sig_register' in l]
-            _ac_row = [l for l in _arows
-                       if 'argparse__ActionsContainer___init__' in l]
-            assert _ac_row and '"description", "prefix_chars", ' \
-                '"argument_default", "conflict_handler"' in _ac_row[0] \
-                and '_has[] = { 0, 0, 0, 0 }' in _ac_row[0], (
-                '_ActionsContainer.__init__ registration row missing/wrong:\n'
-                + '\n'.join(_arows)[:3000])
-            _ap_row = [l for l in _arows
-                       if 'argparse_ArgumentParser___init__' in l]
-            assert _ap_row and '"prog", "usage", "description", "epilog", ' \
-                '"parents", "formatter_class", "prefix_chars", ' \
-                '"fromfile_prefix_chars", "argument_default", ' \
-                '"conflict_handler", "add_help", "allow_abbrev", ' \
-                '"exit_on_error", "suggest_on_error", "color"' in _ap_row[0], (
-                'ArgumentParser.__init__ registration row missing/wrong:\n'
-                + '\n'.join(_arows)[:3000])
-            _line = _ap_row[0]
-            assert 'mojo_list_new ()' in _line and '"error"' in _line \
-                and '"-"' in _line \
-                and 'mojo_box_from_bool ((int64_t)1)' in _line \
-                and re.search(r'\(int64_t\)\d+LL', _line) \
-                and '_has[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }' in _line, (
-                'ArgumentParser defaults mis-spelled (parents list, error/- '
-                'strings, bool boxes, HelpFormatter tag):\n' + _line[:3000])
-    # Run side, linked single-TU (the factory `_run_program` shape): both
-    # hops bind by name and pad the definer defaults. Single-TU rather than
-    # `fire.py build` so this pin does not depend on the monolithic dylib,
-    # whose warnings TU currently reference-mismatches its definer on a
-    # pre-existing codegen-determinism locus (recorded in the bug doc; the
-    # cross-unit argparse run that needs the dylib is the factory pin's).
-    import gimple_codegen
-    from build_config import find_gcc
-    _ci, _cpp = gimple_codegen.compile_to_gimple_with_cpp(synth,
-                                                          do_imports=False)
-    assert not _cpp.strip(), 'p21 synth unexpectedly grew a C++ companion'
-    with tempfile.TemporaryDirectory(prefix='p21_run_') as wd:
-        _ci_path = os.path.join(wd, 'ci.c')
-        _rt_obj = os.path.join(wd, 'fire_runtime.o')
-        _exe = os.path.join(wd, 'a.out')
-        with open(_ci_path, 'w') as f:
-            f.write(_ci)
-        for _cmd in ([find_gcc(), '-fgimple', '-fPIC', '-Iruntime', '-O0',
-                      '-w', '-c', _ci_path, '-o', os.path.join(wd, 'ci.o')],
-                     [find_gcc(), '-O0', '-w', '-Iruntime', '-c',
-                      os.path.join(HERE, 'runtime', 'fire_runtime.c'),
-                      '-o', _rt_obj]):
-            _br = subprocess.run(_cmd, cwd=HERE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, text=True,
-                                 timeout=600)
-            assert _br.returncode == 0, 'p21 build failed:\n' + _br.stdout[-3000:]
-        _lr = subprocess.run([find_gcc(), '-O0', '-w', '-o', _exe,
-                              os.path.join(wd, 'ci.o'), _rt_obj, '-lm'],
-                             cwd=HERE, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, timeout=300)
-        assert _lr.returncode == 0, 'p21 link failed:\n' + _lr.stdout[-3000:]
-        r = subprocess.run([_exe], cwd=HERE, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=300)
-        assert r.returncode == 0, 'p21 run failed:\n' + r.stdout
-        assert r.stdout.strip().splitlines() == [
-            'A', 'B', 'defc', '7', 'C2', '9', 'X', 'Y', 'P', 'Q'], r.stdout
 
 
 if __name__ == '__main__':

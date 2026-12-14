@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_formal_elf_runtime_run.py -- execution half of the ELF runtime.
 
-Part 1 of the replan of bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2.md
+Part 1 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md
 created this harness and its literal case. Part 2 adds a case in which the value
 the image exits with is COMPUTED, not a literal: the runtime helper's result
 flows through an ordinary (non-`mojo_*`) formal function and through arithmetic

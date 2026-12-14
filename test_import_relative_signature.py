@@ -28,18 +28,6 @@ The check is a full link-mode build (`fire.py build`) of the package: the two
 diagnostics above are hard gcc errors, so a zero exit with no `conflicting
 types`/`passing argument` line IS the regression signal; the binary is then
 run to prove the program still starts.
-
-The marker scan is scoped to THIS program's diagnostics (a line naming
-`_regexes`/`_first` or under the scratch package directory), not the whole
-build log. A cold `fire.py build` first rebuilds the shared stdlib dylib and
-instances, and that log legitimately contains e.g. CPython stdlib argparse
-TU warnings (`passing argument 3 of 'argparse__ActionsContainer_...' makes
-integer from pointer`) from tolerated, unrelated TU degradations — measured
-2026-12-14: a from-scratch CAS build of this exact program exited 0 with 12
-such argparse lines and no `_regexes` line, while the whole-log substring
-check failed the job (the gate failure this scoping fixes). The regression
-this pin exists for names `_first`/`_regexes` (or the package's own paths)
-on the diagnostic line itself, so scoping loses none of the signal.
 """
 import os
 import shutil
@@ -85,23 +73,6 @@ FILES = {
 }
 
 
-def _problems_in_log(log, tmp):
-    """Regression markers attributable to this program (see module docstring).
-
-    `conflicting types` / `passing argument` count only on a diagnostic line
-    naming `_regexes`/`_first` or under the scratch package dir `tmp`;
-    `Undefined symbols` is the final link's own summary phrase and stays
-    log-wide. Returns the offending lines, for diagnosable failures."""
-    bad = []
-    for line in log.splitlines():
-        if 'Undefined symbols' in line:
-            bad.append(line)
-        elif (('conflicting types' in line or 'passing argument' in line)
-              and ('_regexes' in line or '_first' in line or tmp in line)):
-            bad.append(line)
-    return bad
-
-
 def main():
     tmp = tempfile.mkdtemp(dir=HERE)
     try:
@@ -119,8 +90,10 @@ def main():
         problems = []
         if r.returncode != 0:
             problems.append(f'build exited {r.returncode}')
-        for line in _problems_in_log(log, tmp):
-            problems.append(f'program diagnostic: {line.strip()}')
+        for marker in ('conflicting types', 'passing argument',
+                       'Undefined symbols'):
+            if marker in log:
+                problems.append(f'{marker!r} still in the build log')
         if os.path.exists(exe):
             run = subprocess.run([exe], capture_output=True, text=True)
             if run.returncode != 0:

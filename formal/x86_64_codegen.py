@@ -10080,31 +10080,30 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
         cap = None
         why_no_room = None
-        # A CONTAINER-literal key is MATERIALISED below (its blob pointer is
-        # the key in RDI, and the word an insert writes) and compared
-        # ELEMENT-WISE at run time against each candidate blob — arm64's
-        # `_emit_key_blob_eq` rule. This scan used to compare canonical keys
-        # against compile-time constants and never materialise, so a STORE
-        # miss had no key word to write on either machine; materialising
-        # makes the insert work and lets a computed element (a name, an
-        # arithmetic expression, a call) hit a key an equal literal inserted,
-        # by the same word model scalar keys use
-        # (`M.container_key_is_admissible` is the one admission rule, asked
-        # here as placement asks it — defence in depth, refusing an
-        # inadmissible spelling rather than falling through to raw compare).
-        key_elems = M.container_key_elements(e.index)
-        if key_elems is not None and not M.container_key_is_admissible(e.index):
-            raise CodegenError(M.container_key_element_refusal(e.index))
+        # A statically-known CONTAINER key (canonical literal elements) is
+        # compared ELEMENT-WISE below, on both architectures, and never
+        # materialised — the arm64 scan's `_emit_key_eq` rule, which this
+        # scan used to answer with a raw word compare, so an equal tuple at
+        # a second materialisation missed here and hit there. Element-wise
+        # is also why a STORE miss still has no key WORD to write on either
+        # machine (`M.static_key_elements` is the one rule for what a
+        # container key is, and the insert refusal below is shared).
+        static_elems = M.static_key_elements(e.index)
         if store:
-            cap = self._dict_caps_by_name.get(base_name)
-            if cap is None:
-                why_no_room = M.dict_store_other_blob_message(
+            if static_elems is not None:
+                why_no_room = M.dict_store_no_room_message(
                     base_name or "<expr>", M.spelled(e.index))
+            else:
+                cap = self._dict_caps_by_name.get(base_name)
+                if cap is None:
+                    why_no_room = M.dict_store_other_blob_message(
+                        base_name or "<expr>", M.spelled(e.index))
         self._emit_expr(e.obj)
         self._push_slot(Reg.RAX)                   # dict blob
-        self._emit_expr(e.index)
-        self._push_slot(Reg.RAX)                   # key
-        self._pop_slot(Reg.RDI)                    # key / needle blob
+        if static_elems is None:
+            self._emit_expr(e.index)
+            self._push_slot(Reg.RAX)               # key
+            self._pop_slot(Reg.RDI)                # key
         self._pop_slot(Reg.RSI)                    # dict blob
         self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))   # npairs
         self._emit_mov_imm(Reg.R11, 0)             # i
@@ -10123,26 +10122,32 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # key at dict + 8 + 16*i
         self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
-        if key_elems is None:
+        if static_elems is None:
             self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
             self._emit_setcc_bool(Reg.R8, "sete")
             self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
         else:
-            # Element-wise at run time, arm64 `_emit_key_blob_eq`'s shape:
-            # the candidate blob's count first (a length mismatch is the
-            # cheapest rejection), then each element word against the
-            # MATERIALISED needle blob's element word. RDI holds the needle
-            # pointer throughout (and is the word the insert writes); R9
-            # keeps the candidate pointer; RAX/R8 are the two scratch words.
+            # Element-wise, arm64 `_emit_key_eq`'s shape: the candidate
+            # blob's count first (a length mismatch is the cheapest
+            # rejection), then each element word against the element's own
+            # canonical value. R9 keeps the candidate pointer throughout;
+            # RAX/RDI are the two scratch words (RDI held the spilled key
+            # on the raw path and is free here — no key was pushed).
             self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
-            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, len(key_elems)))
+            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, len(static_elems)))
             self._emit_jcc(COND_NE, next_label)
-            for j in range(len(key_elems)):
+            for j, el in enumerate(static_elems):
                 self.asm.emit(encode_mov_r64_rm64(
                     Reg.RAX, Reg.R9, M.element_offset(j)))
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.R8, Reg.RDI, M.element_offset(j)))
-                self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
+                if isinstance(el, F.StringLiteral):
+                    self.asm.emit(encode_lea_r64_rip(Reg.RDI, 0))
+                    self.asm.emit_label_rip(self._intern_string(el),
+                                            here_offset=-4)
+                elif isinstance(el, F.BoolLiteral):
+                    self._emit_mov_imm(Reg.RDI, 1 if el.value else 0)
+                else:
+                    self._emit_mov_imm(Reg.RDI, el.value)
+                self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RDI))
                 self._emit_jcc(COND_NE, next_label)
             self._emit_jmp(hit_label)
             self.asm.label(next_label)
@@ -12390,23 +12395,13 @@ preference.
             if isinstance(target, F.SubscriptExpr) and (
                     M.is_multi_index(target.index)
                     or M.is_mlir_template(target)):
-                # The dict-known container key falls through to
-                # `_emit_del_dict_key`, which compares element-wise at run
-                # time — the same admission placement and the dict scan ask,
-                # so `del` cannot disagree with a read of the same key.
-                if (M.is_multi_index(target.index)
-                        and not M.is_mlir_template(target)
-                        and self._is_dict_subscript(target.obj)
-                        and M.container_key_is_admissible(target.index)):
-                    pass
-                else:
-                    why = M.multi_index_refusal_for(
-                        target, self._is_dict_subscript(target.obj),
-                        self._functions, self._structs)
-                    raise CodegenError(
-                        f"del {why}" if why is not None else
-                        "del on a subscript with a tuple index is not supported "
-                        "on the formal x86-64 path")
+                why = M.multi_index_refusal_for(
+                    target, self._is_dict_subscript(target.obj),
+                    self._functions, self._structs)
+                raise CodegenError(
+                    f"del {why}" if why is not None else
+                    "del on a subscript with a tuple index is not supported "
+                    "on the formal x86-64 path")
             # A `del` from a DICT inside a walk over it changes the size
             # unconditionally, so whether CPython would accept the program is
             # decidable while emitting — unlike the store's INSERT arm, which
@@ -12555,38 +12550,19 @@ preference.
         self._emit_jcc(COND_AE, miss_label)           # i >= count → not found
         self._emit_elem_addr(Reg.R11, Reg.RDX, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))       # key_i
-        _del_elems = M.container_key_elements(target.index)
-        if _del_elems is not None:
-            # Container key: element-wise at run time against the
-            # materialised needle in R10, the dict scan's own compare. R9
-            # keeps the candidate pointer; RAX/RSI are scratch (RSI is this
-            # lowering's own scratch in the shift loop below, dead here);
-            # a mismatch goes to `next_label`, a full match to `found`.
-            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
-            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, len(_del_elems)))
-            self._emit_jcc(COND_NE, next_label)
-            for j in range(len(_del_elems)):
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.RAX, Reg.R9, M.element_offset(j)))
-                self.asm.emit(encode_mov_r64_rm64(
-                    Reg.RSI, Reg.R10, M.element_offset(j)))
-                self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RSI))
-                self._emit_jcc(COND_NE, next_label)
-            self._emit_jmp(found_label)
-        else:
-            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
-            # SETcc then a TEST before the Jcc: a bare Jcc after a SETcc reads
-            # the flags the CMP left, which is a second run of the comparison
-            # rather than its result — `_emit_jcc_bool`'s whole reason.
-            self._emit_setcc_bool(Reg.R8, "sete")
-            # COND_E, and not the COND_NE `_emit_dict_lookup_addr` uses on the same
-            # `sete`: there the branch IS the hit, here the fall-through is. With
-            # COND_NE the scan skipped the pair it had just matched and removed
-            # the NEXT one — `del d["a"]` took "a" out of the count and left "a"
-            # in the blob, so `d["b"]` then missed and the program exited 1 with
-            # its output still in the stdio buffer.
-            self._emit_jcc_bool(Reg.R8, COND_E, next_label)
-            self._emit_jmp(found_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
+        # SETcc then a TEST before the Jcc: a bare Jcc after a SETcc reads
+        # the flags the CMP left, which is a second run of the comparison
+        # rather than its result — `_emit_jcc_bool`'s whole reason.
+        self._emit_setcc_bool(Reg.R8, "sete")
+        # COND_E, and not the COND_NE `_emit_dict_lookup_addr` uses on the same
+        # `sete`: there the branch IS the hit, here the fall-through is. With
+        # COND_NE the scan skipped the pair it had just matched and removed
+        # the NEXT one — `del d["a"]` took "a" out of the count and left "a"
+        # in the blob, so `d["b"]` then missed and the program exited 1 with
+        # its output still in the stdio buffer.
+        self._emit_jcc_bool(Reg.R8, COND_E, next_label)
+        self._emit_jmp(found_label)
         self.asm.label(next_label)
         self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
         self._emit_jmp(loop_label)

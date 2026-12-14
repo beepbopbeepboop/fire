@@ -760,7 +760,7 @@ def test_gate_doc_refs_688759c0_gains_are_retargeted():
     move rewrites the citations in the tree it sees, and a branch cut
     BEFORE that move lands afterwards with the old path still in its
     text --
-      * `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md`
+      * `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md`
         cites the part-1 doc at the bugs/ root. The part-1 doc has lived
         in `bugs/mid/` and then `bugs/hard/` since the split
         (`b3b330087`, moved into `bugs/hard/` by `0373d4dfe`), while the

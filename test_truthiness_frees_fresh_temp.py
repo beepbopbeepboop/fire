@@ -8,7 +8,7 @@ slice, a `str.strip()` result, a list display or any other provably-fresh
 container/string temp in one of those positions leaked on every evaluation
 (the live set at the 2026-12-08c census of the self-hosted compile was
 exactly the containers and strings the passes build and drop: 85M lists,
-135M small strings; `bugs/focus/GIR_selfhost_compiled_output_diverges.md`
+135M small strings; `bugs/hard/GIR_selfhost_compiled_output_diverges.md`
 design (1): free expression temporaries whose consumer is known not to
 retain them).
 

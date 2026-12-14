@@ -3,7 +3,7 @@
 image, pinned host-independently.
 
 FORMAL ELF part 1 of the replan of
-`bugs/x86/FORMAL_elf_runtime_not_built-part4-part2.md`: when the ELF
+`bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md`: when the ELF
 codegen emits the entry for a program whose `main` returns a value, the
 emitted bytes must end the process with that value as the exit status.
 An ELF process entry is jumped to (by ld.so, ultimately by the kernel) —

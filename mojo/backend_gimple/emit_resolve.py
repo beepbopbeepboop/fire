@@ -537,7 +537,7 @@ def _module_missing(gen, module_name: str) -> bool:
     # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
     # guard at all, so a platform-neutral `Lib/` checkout names both sides of
     # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
+    # other platform (bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
     # 2026-12-02). At this point membership means "the name is real; this
     # host's build just does not carry it", so the failure belongs to run time
     # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
@@ -847,15 +847,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
         if os.path.exists(path):
-            # A dylib-member module's HOST Lib source is on the candidate list so
-            # symbol-home resolution can READ it (`_dylib_member_host_roots`), but it
-            # must never be COMPILED here: the dylib already defines its symbols, and
-            # inlining it drags in the whole CPython Lib graph (`types`, `re`,
-            # `email.*`, `pydoc`, ...), each refusing with `# ERROR: compiling imported
-            # module` and re-compiled at every import site. A `fire.py build fire.py`
-            # that ran ~25 min before the host roots were added then ran past 90 min.
-            if _is_cpython_dylib_member_path(_as_str(module_name), _as_str(path)):
-                continue
             if isinstance(path, str) and path.endswith('.mojoc'):
                 # A precompiled signature artifact: read the signatures, no
                 # statements to inline (there is no code in the artifact).
@@ -2289,7 +2280,7 @@ def _import_scan_cond_state(gen, cond) -> int:
     reported as `error: unable to locate module '_winapi'` while the emitted
     C contained no trace of the branch (measured: the same file builds, links
     and runs correctly once that diagnostic is suppressed; see
-    bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
+    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
     A condition this compiler cannot fold answers `-1` and everything is
     scanned exactly as before, so an unprovable arm keeps its diagnostic.
 

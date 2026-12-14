@@ -575,7 +575,7 @@ def _excluded_platform(fname: str) -> bool:
 # `import argparse` in a compiled program otherwise binds a module marker
 # no dylib can answer (the marker raise at construction), because the
 # inline-closure route explodes across the whole CPython Lib graph
-# (bugs/focus/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
+# (bugs/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
 # the dylib, its structs register allocators (round-6 alloc-by-tag) and
 # its methods dispatch through the home TU like any stdlib struct.
 # Companions, not decoration: argparse's TU references `_colorize` entry
@@ -1842,7 +1842,7 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None) -> bytes:
+                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1859,7 +1859,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     ofile = os.path.join(workdir, name + '.o')
     # For generic instances (no_mangle not empty), don't emit registration
     # functions — the template module already emits them. But keep struct defs.
-    _emit_registration_functions = len(no_mangle) == 0
+    _emit_registration_functions = emit_registration_functions
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
                                  emit_registration_functions=_emit_registration_functions)
@@ -1891,7 +1891,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
                          instances: dict = None, cross_snapshot: dict = None,
-                         arch: str = None, gcc: str = None):
+                         arch: str = None, gcc: str = None, emit_registration_functions: bool = True):
     """Per-module independent work (source → object): read, collect exports,
     compile (cache-or-build). Each module is fully independent — no shared
     state — so this parallelizes across processes the same way
@@ -1981,6 +1981,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     except Exception:
         exports = []
     no_mangle = ()
+    _emit_registration_functions = True
     if instances:
         # Sorted, so the appended text (and therefore the CAS key and the
         # emitted C) is the same byte for byte on every build.
@@ -1989,14 +1990,17 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             _parts.append(instances[_sym])
         src = src + '\n\n\n' + '\n\n\n'.join(_parts)
         no_mangle = tuple(sorted(instances))
+        _emit_registration_functions = False
     hit = None
     try:
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
-                                 dep_fingerprint=dep_fingerprint)
+                                 dep_fingerprint=dep_fingerprint,
+                                 emit_registration_functions=_emit_registration_functions)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
-                                                       objflags, no_mangle, arch))
+                                                       objflags, no_mangle, arch,
+                                                       emit_registration_functions=_emit_registration_functions))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2016,7 +2020,8 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             if csyms is None or inst_objs is None or _gone:
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
-                        src, path, name, workdir, gcc, objflags, no_mangle, arch))
+                        src, path, name, workdir, gcc, objflags, no_mangle, arch,
+                        emit_registration_functions=_emit_registration_functions))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2026,7 +2031,8 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             ofile = os.path.join(workdir, name + '.o')
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
-                                            objflags, no_mangle, arch))
+                                            objflags, no_mangle, arch,
+                                            emit_registration_functions=_emit_registration_functions))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -2390,7 +2396,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _ires = _compile_module_job(
                         _ipath, workdir, use_cache, objflags, known_structs,
                         dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                        gcc=module_gcc)
+                        gcc=module_gcc, emit_registration_functions=False)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
@@ -3078,7 +3084,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1114
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1110
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

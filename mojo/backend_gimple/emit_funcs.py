@@ -2790,7 +2790,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/focus/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (bugs/hard/GIR_type_solver.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
@@ -2826,7 +2826,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/focus/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (bugs/hard/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
@@ -2836,7 +2836,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
 
 
 def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
-    """S3 `erased` (bugs/focus/GIR_type_solver.md): the solver's answer for this unannotated
+    """S3 `erased` (bugs/hard/GIR_type_solver.md): the solver's answer for this unannotated
     free function in the module being compiled is `dyn` (the honest join of unlike
     kinds, which lowers to the boxed word), and the backend measured a pointer or a
     `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
@@ -2877,13 +2877,10 @@ def method_measured_ret(gen, node) -> str:
     resolves `.body` by bare name across every class of the closure, and it read a
     different class's slot (an empty list), so every unannotated method measured
     `void` (mojoc162: `int64_t Rectangle_area` emitted `void`)."""
-    # A NEW name: `node` is declared `MojoFunction *` in the compiled compiler, so
-    # rebinding it to the `FunctionDef` view kept the `MojoFunction` layout and
-    # `node->body` read NULL (every unannotated method measured `void`).
-    _mmr_fd: FunctionDef = _as_funcdef_node(node)
+    node = _as_funcdef_node(node)
     _saved_lv = dict(gen.var_types)
     try:
-        for _lvn, _lvt in gen._infer_local_var_types(_mmr_fd).items():
+        for _lvn, _lvt in gen._infer_local_var_types(node).items():
             if gimple_ctypes._seedable_local_ctype(_lvt):
                 _var_setdefault(gen, _lvn, _lvt)
         # Seed an unannotated parameter from the cross-call refinement
@@ -2899,14 +2896,14 @@ def method_measured_ret(gen, node) -> str:
         _msn = _as_str(getattr(gen, '_current_struct_name', '') or '')
         if _msn:
             _mref = (getattr(gen, '_inferred_param_types', None)
-                     or {}).get(f"{_msn}_{_as_str(_mmr_fd.name)}") or {}
-            for _mpn, _mpt in (_mmr_fd.params or []):
+                     or {}).get(f"{_msn}_{_as_str(node.name)}") or {}
+            for _mpn, _mpt in (node.params or []):
                 _mpns = _as_str(_mpn)
                 if _ann_absent(_mpt) and _mpns in _mref:
                     _var_put(gen, _mpns, _as_str(_mref[_mpns]))
     except Exception:
         pass
-    ret_type = gen._infer_return_type(_mmr_fd.body, _mmr_fd)
+    ret_type = gen._infer_return_type(node.body, node)
     gen.var_types = _saved_lv
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         ret_type = 'void'
@@ -2924,7 +2921,7 @@ _ERASABLE_DUNDERS = frozenset({'__getitem__'})
 
 
 def method_erasable(name) -> bool:
-    """Can a method of this name return the erased tagged word (S3, bugs/focus/GIR_type_solver.md)?
+    """Can a method of this name return the erased tagged word (S3, bugs/hard/GIR_type_solver.md)?
 
     A named method is erasable: `_lower_method_call` tags its result at the call site. A
     protocol dunder is erasable only when its operator lowering tags the result as well
@@ -7250,7 +7247,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
         ret_type = method_measured_ret(gen, node)
-        # S3 (bugs/focus/GIR_type_solver.md): the same adoption a free function gets,
+        # S3 (bugs/hard/GIR_type_solver.md): the same adoption a free function gets,
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).

@@ -43,65 +43,65 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
-| `bugs/focus/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
-| `bugs/focus/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
+| `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
+| `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
 
 ### `formal/build` — 7 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_elf_runtime_not_built.md` | `a20n195-formal-elf-runtime-not-built [opencode-a20]` | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | **unclaimed** | FORMAL ELF: fix a wrong exit value from the computed-case image in return handling (Linux x86_64 runner) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2.md` | **unclaimed** | FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only) |
+| `bugs/hard/FORMAL_elf_runtime_not_built.md` | `a20n195-formal-elf-runtime-not-built [opencode-a20]` | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | **unclaimed** | FORMAL ELF: fix a wrong exit value from the computed-case image in return handling (Linux x86_64 runner) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md` | **unclaimed** | FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only) |
 
 ### `formal/elf` — 3 documents, 2 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` | `a20-formal-elf-runtime-not-built-part4` | FORMAL ELF: a literal-returning word-shaped helper ELF image runs and exits with the interpreter's value (Linux runner) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part2.md` | `bug-formal-elf-runtime-not-built-part4-p-8` | FORMAL ELF: fix exec refusal of the computed-case image at the segment table (Linux x86_64 runner) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
+| `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` | `a20-formal-elf-runtime-not-built-part4` | FORMAL ELF: a literal-returning word-shaped helper ELF image runs and exits with the interpreter's value (Linux runner) |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part2.md` | `bug-formal-elf-runtime-not-built-part4-p-8` | FORMAL ELF: fix exec refusal of the computed-case image at the segment table (Linux x86_64 runner) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
 
 ### `formal/lean` — 14 documents, 6 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md` | `a20s3-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: apply the wide_expr ceiling decision from the fresh record |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part1.md` | `a20s6-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: audit the wide_expr fit prerequisite and record the post-entry corpus verdict |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part2.md` | `a20s7-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: update the formal-x86-endtoend expect= count when the post-entry verdict changed it |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | `a20s9-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
-| `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | `a20au-formal-x86-endtoend-li` | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` | `a20ap-formal-x86-endtoend-me` | FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md` | `a20s3-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: apply the wide_expr ceiling decision from the fresh record |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part1.md` | `a20s6-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: audit the wide_expr fit prerequisite and record the post-entry corpus verdict |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part2.md` | `a20s7-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: update the formal-x86-endtoend expect= count when the post-entry verdict changed it |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | `a20s9-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
+| `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | `a20au-formal-x86-endtoend-li` | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
+| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` | `a20ap-formal-x86-endtoend-me` | FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if its fresh peak fits (fit branch) |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: reconcile the formal-x86-endtoend expect= count after wide_expr enters PROOF_MEMORY_MB |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if its fresh peak fits (fit branch) |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: reconcile the formal-x86-endtoend expect= count after wide_expr enters PROOF_MEMORY_MB |
 
 ### `formal/x86_64_endtoend_test` — 5 documents, 3 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part1.md` | `a20s4-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: record the wide_expr gap from the fresh peak and name the next reduction (gap branch) |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part2.md` | `a20s5-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: halve wide_expr's CHAIN_BLOCK when the hoist has landed and the fresh peak still misses |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part3.md` | `a20s8-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: close verified-no-change or gap-inapplicable without touching the marker |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
-| `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part1.md` | `a20s4-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: record the wide_expr gap from the fresh peak and name the next reduction (gap branch) |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part2.md` | `a20s5-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: halve wide_expr's CHAIN_BLOCK when the hoist has landed and the fresh peak still misses |
+| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part3.md` | `a20s8-formal-x86-endtoend-mem` | FORMAL x86 endtoend memory ceiling: close verified-no-change or gap-inapplicable without touching the marker |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
 
 ### `unclassified` — 2 documents, 2 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md` | `a20n332-formal-elf-runtime-not-built-p [opencode-a20]` | FORMAL ELF: the computed-value case runs on Linux and exits with the oracle's value (Linux x86_64 runner) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
+| `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md` | `a20n332-formal-elf-runtime-not-built-p [opencode-a20]` | FORMAL ELF: the computed-value case runs on Linux and exits with the oracle's value (Linux x86_64 runner) |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
 
 ---
 
