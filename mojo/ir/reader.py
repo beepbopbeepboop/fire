@@ -328,7 +328,7 @@ class Reader:
         return ty, name
 
     def read_params(self, sig: Sig) -> list[str]:
-        """At `(`.  Fills sig.param_types / variadic; returns parameter names."""
+        """At `(`.  Fills sig.sig_params / variadic; returns parameter names."""
         names: list[str] = []
         self.expect('(')
         if self.eat(')'):
@@ -350,7 +350,7 @@ class Reader:
             if self.peek() == '(':          # `T name(params)`: a function parameter
                 self.skip_balanced('(', ')')
                 ty = FNP
-            sig.param_types.append(ty)
+            sig.sig_params.append(ty)
             names.append(name)
             if not self.eat(','):
                 break
@@ -477,7 +477,7 @@ class Reader:
         if (old is not None and not self.header_mode and not old.unchecked
                 and not sig.unchecked and not old.origin == 'header'
                 and (old.ret.name != sig.ret.name
-                     or [t.name for t in old.param_types] != [t.name for t in sig.param_types])):
+                     or [t.name for t in old.sig_params] != [t.name for t in sig.sig_params])):
             self.mod.conflicts.append((name, self.plines[self.i], old, sig))
         # a real prototype beats `f(...)`; the .ci's own beats a header's
         if old is None or old.unchecked or not sig.unchecked:
@@ -492,7 +492,7 @@ class Reader:
         k = 0
         while k < len(names):
             if names[k]:
-                fn.locals[names[k]] = sig.param_types[k]
+                fn.locals[names[k]] = sig.sig_params[k]
             k += 1
         if self.header_mode:
             self.skip_balanced('{', '}')

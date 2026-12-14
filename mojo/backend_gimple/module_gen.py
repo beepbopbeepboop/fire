@@ -2784,15 +2784,20 @@ def _ctor_sym(self, base: str) -> str:
     across instances of the same template."""
     _mn = _as_str(getattr(self, 'module_name', '') or '')
     _cands = [_mn] if _mn != '' else []
-    if _mn == '':
-        # For generic instances (no_mangle set), use the mangled name as suffix
-        _extra_nm = getattr(self, '_extra_no_mangle', None)
-        if _extra_nm and len(_extra_nm) > 0:
-            # Use the first mangled name as the unique suffix
-            _cands.append(_as_str(sorted(_extra_nm)[0]))
+    # The source file's basename comes BEFORE the no-mangle names: every
+    # compile of a real source file has one, and it is the unit's own identity.
+    # `_extra_no_mangle` also collects the coroutine body names of an ORDINARY
+    # module (`__mgco___genexp_0_body`, coro.register), so reading it first named
+    # the constructors of any program with a generator expression after that body
+    # and made the symbol depend on which lowering ran first.
     _fn = _as_str(getattr(self, '_current_filename', '') or '')
     if _fn != '':
         _cands.append(os.path.splitext(os.path.basename(_fn))[0])
+    if _mn == '':
+        # A generic instance with no file name: the mangled name is the suffix.
+        _extra_nm: set = self._extra_no_mangle
+        if len(_extra_nm) > 0:
+            _cands.append(_as_str(sorted(_extra_nm)[0]))
     # A candidate that sanitizes to nothing (all dots) is no suffix at all:
     # fall through to the next candidate instead of emitting the bare name
     # plus a trailing underscore, which every such module would share.

@@ -175,7 +175,7 @@ def _type_call(cx: _Ctx, e: Ex) -> Type:
         return VOID
     if sig.unchecked:
         return sig.ret
-    n = len(sig.param_types)
+    n = len(sig.sig_params)
     if len(e.args) < n or (len(e.args) > n and not sig.variadic):
         cx.report('arg-count', callee.name + ' takes ' + str(n) + ', given '
                   + str(len(e.args)))
@@ -183,7 +183,7 @@ def _type_call(cx: _Ctx, e: Ex) -> Type:
     i = 0
     while i < n:
         if not arg_unknown[i]:
-            _check_use(cx, 'arg', sig.param_types[i], arg_types[i], e.args[i])
+            _check_use(cx, 'arg', sig.sig_params[i], arg_types[i], e.args[i])
         i += 1
     return sig.ret
 
@@ -428,8 +428,8 @@ def verify_module(mod: Module, rep: Report) -> None:
     for name, out_line, first, second in mod.conflicts:
         rep.findings.append(Finding(
             'sym-conflict', name, False, 0, out_line, '',
-            f"'{name}' declared as {second.ret.name} (" + ', '.join(t.name for t in second.param_types)
-            + f") but earlier as {first.ret.name} (" + ', '.join(t.name for t in first.param_types) + ')'))
+            f"'{name}' declared as {second.ret.name} (" + ', '.join(t.name for t in second.sig_params)
+            + f") but earlier as {first.ret.name} (" + ', '.join(t.name for t in first.sig_params) + ')'))
 
 
 def is_gimple_illegal(code: str) -> bool:
