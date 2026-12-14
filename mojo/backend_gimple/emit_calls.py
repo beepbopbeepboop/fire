@@ -1495,6 +1495,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         if _cap_tail_ok:
             _gen_cap_nodes = _gargs_all[len(_gargs_all) - _ncap:]
             node.args = _gargs_all[:len(_gargs_all) - _ncap]
+            _walk_ast_invalidate(node)
             _gen_user_expected = list(_gen_expected[:len(_gen_expected) - _ncap])
             if _gen_star is None:
                 _gen_nfixed = len(_gen_user_expected)
