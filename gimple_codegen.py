@@ -595,9 +595,10 @@ _SELFHOST_SIGS = {
     # _NO_OVERLOAD_MANGLE for why the bare name is pinned. `all_struct_defs` is
     # a list; `local_struct_names` is the set of the module's own struct names,
     # or None (annotated `set` in the definition, so both sides agree on
-    # MojoSet *). Every call passes a real list and a real set or None.
+    # MojoSet *). Every call passes a real list and a real set or None; the
+    # third, `base_pool`, is a list of StructDefs of earlier-compiled modules.
     '_merge_struct_inheritance': (
-        'void', ['MojoList *', 'MojoSet *'], None),
+        'void', ['MojoList *', 'MojoSet *', 'MojoList *'], None),
     # A DICT, so `MojoDict *` and not the `int64_t` this table used to claim:
     # `mojo/middle/types.py`'s definition builds and returns
     # `descendants = {name: {name} for name in by_name}` and the codegen's own
