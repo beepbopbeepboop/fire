@@ -226,3 +226,57 @@ itself is seconds once the binary exists.
     `test_gir_selfhost_worklist_part9.py` until part3.
   - Not run, by lane scope: gb30 self-host build, gate / bootstrap /
     native / full check, stdlib compile (no compiled-path code changed).
+- 2026-12-14 (round 8; branch
+  `work/bug-gir-selfhost-worklist-part9-part2-pa-4`; base `8b20f53b5`, pa-2's
+  round-5 commit on `443d52136`): reference half fresh green; binary half
+  still not run — no gb30 build this round (light-worker gb8 scope; the build
+  is the integrator's step). No compiler code changed, so no
+  stdlib/test_gimple verdict is owed. This doc and the parent hard doc are
+  NOT deleted.
+  - Ancestor/blocker state at this base (`git merge-base --is-ancestor`
+    checked): the scan fix `b4c7e0669` and `0df15425b` are NOT ancestors of
+    HEAD. The CODEGEN selfhost gcc-failures family that blocked rounds 1-5
+    is fixed and deleted on master (`0df15425b`); the live blocker is the
+    selfhost-build-regressed fleet confirmation (a20n320's claim — not this
+    lane's to edit), whose latest master Status is the scan-fix landing with
+    fleet green unreported. Rounds 6-7 on master (a20n303, a20n359) recorded
+    the same gate from newer bases; this branch starts from pa-2's round-5
+    commit and predates them, so the integrator's merge must keep master's
+    round 6-7 entries ahead of this one.
+  - Reference measurements at base (each under `tools/memslot.py --gb 8`):
+    the round-5 pin
+    `test_reference_param_chain_rows_and_dump_determinism` PASS; one
+    `fire.py --dump-full` of funcs/32 exits 0 and writes an 87,940-byte
+    `.ci` (sha256 `a0965b35...` prefix, this base); `tools/pydiff.py` on
+    funcs/32 -> `1 programs: OK 1`; ladder-reference + part9_chain 7/7 OK.
+    The full named test without `SELFHOST_OUT` reports reference-ok plus
+    both binary tests FAIL naming only the unset variable, by design.
+  - Coverage landed this commit (the round's forward progress):
+    (1) the binary `chain` acceptance is now automated —
+    `test_funcs32_chain_is_identical_on_the_selfhost_binary` runs
+    `selfhost_probe.py chain` for all four pairs through the real binary
+    and asserts rc 0 plus four `all four steps identical` verdicts;
+    previously only the canned parser tests in
+    `test_gir_selfhost_worklist_part9_chain.py` and a manual CLI existed.
+    (2) missing-binary guard: before, `SELFHOST_OUT=<dir with no
+    mojo_selfhost>` made the probe test fail with the probe tool's
+    `FileNotFoundError` traceback (`probe()`, unlike `chain_main`, does not
+    check the binary exists); both binary tests now fail cleanly naming
+    the looked-for path through the shared `_required_selfhost_out`
+    helper (the ladder test's contract). After: an empty-dir run is
+    reference-ok plus two clean FAILs naming the path, no tool traceback.
+    Honest scope: binary-half scaffolding/pins, not a reference-defect
+    repro — the reference test passed before and after.
+  - Exact next steps once fleet green is reported on master, unchanged:
+    fresh gb30 build from a tree containing the scan fix (absolute out
+    dir, no sibling/CAS binary); part1 ladder both halves plus the
+    four-pair `chain` all identical; then
+    `SELFHOST_OUT=<dir> python3 -m unittest
+    test_gir_selfhost_worklist_part9_funcs32` passes its binary halves
+    (probe and chain) too; only on that observed verdict delete this doc
+    and the parent hard doc in the same commit, with the citation repairs
+    mapped in round 6 (part1 sibling doc, hard README row, doc-refs
+    regression pin that opens this doc), the dangling-refs ratchet at
+    zero new, and the parent test kept until part3.
+  - Not run, by lane scope: gb30 self-host build, gate / bootstrap /
+    native / full check, stdlib compile (no compiled-path code changed).
