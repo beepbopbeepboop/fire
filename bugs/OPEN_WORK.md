@@ -100,7 +100,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md` | `a20n332-formal-elf-runtime-not-built-p [opencode-a20]` | FORMAL ELF: the computed-value case runs on Linux and exits with the oracle's value (Linux x86_64 runner) |
+| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md` | `a20n332-formal-elf-runtime-not-built-p [opencode-a20]` | FORMAL ELF: the computed-value case runs on Linux and exits with the oracle's value (Linux x86_64 runner) |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
 
 ---

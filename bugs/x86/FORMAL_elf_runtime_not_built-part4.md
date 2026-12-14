@@ -144,7 +144,7 @@ It must exit 0 on a Linux host.
      image exits 5, computed image exits 11, and `DT_NEEDED` already
      read back from the file. Then delete the discharged leaves
      (`bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md`
-     literal, `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md`
+     literal, `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md`
      computed) and, if the passing run triggered neither contingency,
      its siblings `...-part2-part2-part2-part2.md` (exec refusal) and
      `...-part3.md` (wrong value); then each intermediate parent as
