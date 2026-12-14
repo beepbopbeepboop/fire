@@ -205,6 +205,155 @@ EXPECT_CONTROLS = (
     "after\n"
 )
 
+# Tests 9-14: a bool-valued subject captured by a bare `case v:` printed
+# as the int `1`/`0` (measured 2026-12-14, reference-compiled vs the
+# interpreter; the bool-literal-subject repr bug filed by the fast-path
+# round above and fixed here). The capture arm
+# declared the variable with the subject's LOWERED type -- plain `int`
+# for a bool literal (`_lower_BoolLiteral`) and for a `bool(x)` call --
+# and never took the `_bool_valued` record every assignment store takes,
+# so the repr consumers saw an int local holding `1`. The fix records
+# the capture like any other name binding (`_record_bool_valued`, whose
+# quick-type test now also consults the shared `is_python_bool_expr`
+# predicate, which is what sees a local rebound from int to a bool).
+# The declaration keeps the lowered wide type, so a later rebind of the
+# capture to an int widens and clears the mark (test 13), exactly as a
+# plain bool local's does. Test 14 pins the same predicate arm at the
+# assignment-copy site the helper serves.
+
+# Pre-fix: `cap 1`.
+SRC_BOOL_LITERAL_CAPTURE = '''
+def f():
+    match True:
+        case v:
+            print("cap", v)
+        case _:
+            print("rest")
+f()
+'''
+EXPECT_BOOL_LITERAL_CAPTURE = "cap True\n"
+
+# Pre-fix: `cap 0`, `rest`, `cap 0`. A guard on the capture decides on
+# the captured value itself. (Distinct capture names per match: a name
+# this backend has already bound reads as a value pattern, per test 5.)
+SRC_BOOL_LITERAL_FALSE_AND_GUARD = '''
+def f():
+    match False:
+        case a:
+            print("capfalse", a)
+        case _:
+            print("rest")
+    match True:
+        case b if b:
+            print("guard-true", b)
+        case _:
+            print("rest")
+    match False:
+        case c if c:
+            print("guard-false", c)
+        case _:
+            print("rest")
+f()
+'''
+EXPECT_BOOL_LITERAL_FALSE_AND_GUARD = "capfalse False\nguard-true True\nrest\n"
+
+# Pre-fix: `cap 1` (a `bool(x)` call lowers to a plain int temp).
+SRC_BOOL_CALL_CAPTURE = '''
+def f():
+    match bool(1):
+        case v:
+            print("cap", v)
+        case _:
+            print("rest")
+f()
+'''
+EXPECT_BOOL_CALL_CAPTURE = "cap True\n"
+
+# Pre-fix: `direct True`, `copy True`, `cap 1`. The subject local was
+# rebound from int to a bool, so it keeps an `int64_t` slot: its own
+# print is right via `_bool_valued`, but the capture lost the mark
+# because `_record_bool_valued`'s quick-type test answers `int64_t`
+# for the name (the assignment copy already answered correctly).
+SRC_REBOUND_BOOL_SUBJECT = '''
+def f():
+    b = 5
+    b = True
+    print("direct", b)
+    v = b
+    print("copy", v)
+    match b:
+        case w:
+            print("cap", w)
+f()
+'''
+EXPECT_REBOUND_BOOL_SUBJECT = "direct True\ncopy True\ncap True\n"
+
+# Pre-fix: `cap 1`, then `rebound 5` was already right (the int
+# declaration). The capture must print as a bool AND the rebind to an
+# int must clear the mark and keep the value.
+SRC_CAPTURE_THEN_REBIND_INT = '''
+def f():
+    match True:
+        case v:
+            print("cap", v)
+            v = 5
+            print("rebound", v)
+        case _:
+            print("rest")
+f()
+'''
+EXPECT_CAPTURE_THEN_REBIND_INT = "cap True\nrebound 5\n"
+
+# Guards that already answered correctly pre-fix and must not move: an
+# int-literal capture, `int(True)` (an int, prints `1`), bool local /
+# annotated / unannotated-parameter captures (True and False), a dict
+# subscript capture (the boxed word's runtime repr decides), and a
+# bool-literal subject decided by value patterns.
+SRC_BOOL_CAPTURE_CONTROLS = '''
+def f_ann(b: bool):
+    match b:
+        case v:
+            print("ann", v)
+def f_unann(b):
+    match b:
+        case v:
+            print("unann", v)
+def f():
+    match 7:
+        case i1:
+            print("intcap", i1)
+    match int(True):
+        case i2:
+            print("intcall", i2)
+    b = True
+    match b:
+        case lv:
+            print("local", lv)
+    f_ann(False)
+    f_unann(False)
+    f_unann(True)
+    d = {"k": False}
+    match d["k"]:
+        case dv:
+            print("dictcap", dv)
+    match True:
+        case 1:
+            print("one")
+        case _:
+            print("rest")
+f()
+'''
+EXPECT_BOOL_CAPTURE_CONTROLS = (
+    "intcap 7\n"
+    "intcall 1\n"
+    "local True\n"
+    "ann False\n"
+    "unann False\n"
+    "unann True\n"
+    "dictcap False\n"
+    "one\n"
+)
+
 
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
@@ -252,11 +401,31 @@ def main() -> int:
     ok = run_case("Test 8: controls (literal patterns, arithmetic "
                   "pattern, false-guard capture, lone capture, "
                   "no-match)", SRC_CONTROLS, EXPECT_CONTROLS) and ok
+    ok = run_case("Test 9: capture over a bool-literal subject",
+                  SRC_BOOL_LITERAL_CAPTURE,
+                  EXPECT_BOOL_LITERAL_CAPTURE) and ok
+    ok = run_case("Test 10: bool-literal False capture and guards on "
+                  "the capture", SRC_BOOL_LITERAL_FALSE_AND_GUARD,
+                  EXPECT_BOOL_LITERAL_FALSE_AND_GUARD) and ok
+    ok = run_case("Test 11: capture over a bool(x) call subject",
+                  SRC_BOOL_CALL_CAPTURE,
+                  EXPECT_BOOL_CALL_CAPTURE) and ok
+    ok = run_case("Test 12: rebound-bool ident subject (direct, copy, "
+                  "capture)", SRC_REBOUND_BOOL_SUBJECT,
+                  EXPECT_REBOUND_BOOL_SUBJECT) and ok
+    ok = run_case("Test 13: bool-literal capture then rebind to int",
+                  SRC_CAPTURE_THEN_REBIND_INT,
+                  EXPECT_CAPTURE_THEN_REBIND_INT) and ok
+    ok = run_case("Test 14: bool-capture controls (int capture, "
+                  "int(True), local/annotated/unannotated params, "
+                  "dict subscript, value pattern)",
+                  SRC_BOOL_CAPTURE_CONTROLS,
+                  EXPECT_BOOL_CAPTURE_CONTROLS) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All comptime-match fast-path cases passed.")
     else:
-        print("FAILURES: the comptime match fast path guessed an arm.")
+        print("FAILURES: a match case above answered wrong.")
     print("=" * 60)
     return 0 if ok else 1
 

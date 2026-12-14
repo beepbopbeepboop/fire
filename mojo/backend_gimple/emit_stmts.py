@@ -564,6 +564,20 @@ def _record_bool_valued(gen, name: str, value) -> None:
             bool_names.add(key)
         elif gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
             bool_names.add(key)
+        elif gimple_exprtypes.is_python_bool_expr(gen, value):
+            # The quick-type test above cannot see a bool VALUE whose
+            # declared type is a plain int word: a local rebound from int
+            # to a bool (`b = 5; b = True`) keeps its `int64_t` slot, so
+            # `_quick_type` on the name answers `int64_t` while the name IS
+            # in `_bool_valued` -- and a binding from that name (a match
+            # capture `case w:` over `b`) then printed `1` where
+            # `print(b)` said `True` (measured 2026-12-14). The
+            # shared predicate (`is_python_bool_expr`, the one every repr
+            # consumer consults) sees that evidence, a bool field or
+            # imported-global bool, and a `_Bool`-returning call; recording
+            # its answer here keeps a copied name's formatting in agreement
+            # with the expression it was copied from.
+            bool_names.add(key)
         else:
             bool_names.discard(key)
     except Exception:
@@ -6857,7 +6871,8 @@ def _gen_stmt_MatchStmt(gen, node):
                         cname = getattr(subpat, 'name', None)
                         attr_name = _ma_names[_ma_i]
                         if cname is not None and cname != '_':
-                            at, av = gen.lower_expr(gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name))
+                            _attr_node = gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name)
+                            at, av = gen.lower_expr(_attr_node)
                             if cname not in gen.var_types:
                                 gen._declare_var(cname, at)
                             gen._safe_coerce_emit(at, _elem_name(gen.var_types.get(cname, at)), av,
@@ -6878,6 +6893,10 @@ def _gen_stmt_MatchStmt(gen, node):
                             # C-keyword rename and the record is keyed by
                             # the name, which is what the consumers present.
                             _note_dict_read_src(gen, cname, av)
+                            # The bool-evidence record, as at the bare
+                            # capture below: a bool field captured into an
+                            # int-typed local must still print `True`.
+                            _record_bool_valued(gen, cname, _attr_node)
                     gen._goto(f"{arm_bb}")
                     cv = None
             elif kind == "mapping pattern":
@@ -6930,6 +6949,19 @@ def _gen_stmt_MatchStmt(gen, node):
                     gen._declare_var(pattern.name, subj_type)
                 gen._copy(gen._cname(pattern.name), subj_v)
                 _note_dict_read_src(gen, pattern.name, subj_v)
+                # The bool-evidence record every other name binding takes
+                # (the assignment/VarDecl/augassign stores all call
+                # `_record_bool_valued`): a bool-valued subject whose
+                # lowering type is a plain int word -- a `True`/`False`
+                # literal, a `bool(x)` call, a local rebound from int to a
+                # bool -- captures into an int local, and without the mark
+                # the repr consumers format that `1`/`0` as an int where
+                # `print` of the subject itself says `True`/`False`
+                # (measured 2026-12-14). The declaration keeps the lowered
+                # (wide) type, so a later rebind of the capture widens and
+                # clears the mark by the assignment rule, exactly as a
+                # plain bool local's does.
+                _record_bool_valued(gen, pattern.name, node.subject)
                 gen._goto(f"{arm_bb}")
                 break
             else:
