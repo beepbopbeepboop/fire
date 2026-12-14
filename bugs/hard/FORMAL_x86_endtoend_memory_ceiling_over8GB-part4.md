@@ -18,9 +18,14 @@ test; the harness already wraps each `lean` in `tools/memslot.py --gb 8`:
     python3 tools/measure_proof_peaks.py wide_expr
     python3 tools/measure_proof_peaks.py list_literal_index
 
-A stem fits iff `formal.lean.proof_ceiling_mb(peak)` is not `None`, i.e.
-measured peak ≤ 6554 MB (ceil_to_512 of peak × 1.25 ≤ `CEILING_MAX_MB` 8192;
-6555 already returns `None`). For each fitting stem, add
+A stem fits iff its record ELABORATED (`returncode` 0) and
+`formal.lean.proof_ceiling_mb(peak)` is not `None`, i.e. measured peak
+≤ 6554 MB (ceil_to_512 of peak × 1.25 ≤ `CEILING_MAX_MB` 8192; 6555
+already returns `None`) -- with the refused-record override of the
+2026-12-11 correction below applying to every stem: a fresh record with
+`returncode != 0` backs no entry whatever its peak (the one reading is
+`formal.lean.entry_ceiling_mb(rec)`, landed a20n226), so "fits" means an
+elaborated record at peak ≤ 6554 MB. For each fitting stem, add
 `PROOF_MEMORY_MB[stem] = proof_ceiling_mb(peak)` in `formal/lean.py` and let
 the refreshed record in `formal/proof_memory_peaks.json` carry the new peak,
 returncode, and wall time. A stem still over 6554 MB stays out of the table —
@@ -37,9 +42,11 @@ the marker's anti-rot check fails the gate on a stale count either way.
 ## Acceptance
 
 `formal/proof_memory_peaks.json` holds fresh records for both stems (this
-part's measurement run); every stem with `proof_ceiling_mb(peak) is not None`
-has `PROOF_MEMORY_MB[stem]` equal to that ceiling, and every stem above
-6554 MB is absent from the table with the gap stated in this doc's Status.
+part's measurement run); every ELABORATED stem with
+`entry_ceiling_mb(rec) is not None` (equivalently `proof_ceiling_mb(peak)`
+on a `returncode` 0 record) has `PROOF_MEMORY_MB[stem]` equal to that
+ceiling, and every stem above 6554 MB, or with a refused record, is absent
+from the table with the gap (or refusal) stated in this doc's Status.
 The parent doc's Done-when — both stems elaborate to completion and no
 generated proof is rejected by the `-M` ceiling — is met for the stems that
 entered the table; a stem that did not fit keeps the parent doc open with the
@@ -89,6 +96,110 @@ refused too (heartbeat timeout at step 89 of 98, peak 4813 MB, filed as
 `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`). The stem
 now falls back to `LEAN_MEMORY_MB`; the fit question ("5018 <= 6554") is moot
 while every record of the stem is refused. See that doc's Status.
+
+## Status — 2026-12-13, a20n229: prerequisites (a)(b) landed; both stems still blocked on integrator measurements (planning)
+
+Branch `work/a20n229-formal-x86-endtoend-memory-cei` (base `4d524a8d6`,
+equal to master at round start). PLANNING round, `CONTROL-STATUS:
+PARTIAL`: no code, record, table or marker change landed this round, no
+memclass re-classed, no record hand-written, and no Lean measurement
+started -- both fresh measurements are the integrator's alone runs. The
+Goal/Acceptance fit rule in this doc is qualified this round to the
+elaborated-only reading (above); the earlier readings in this Status
+(7987 MB gap on the pre-split text, 5018 MB fits / 6656 entry, "Part 4 is
+complete") are superseded by the corrections above and by what follows.
+
+- Ancestor check against this base: LANDED on master -- the umbrella
+  a20n203 reconciliation (`7af3f6cf1`, in `6f57a5122`), the Decision B
+  split (`253aeeff2`), the shared-simp hoist (`e9c9f0b47`), the harness
+  text fingerprint (`b3b57e5f4`), the `bigbody_proof` entry, prerequisite
+  (a) a20n226 (`b6c731d79`/`c0420eb41`: `formal.lean.entry_ceiling_mb`
+  is the one record->entry reading and `registration_line` routes
+  through it), and prerequisite (b) a20n228 (`0caa3bc10`/`4d524a8d6`:
+  `proof_memory_mb_for_stem` is the one table lookup and the corpus
+  resolves each case's ceiling through it). NOT ancestors, adapted here
+  not cherry-picked: `c05b6ee9b` (the prior planning round of this doc;
+  its "`entry_ceiling_mb` does not exist on master" and outer-wrap
+  sequence are superseded by (a)/(b) having landed), `cd50c5232`,
+  `f0a8dc7be`, `fa1ffbddd`, `6cb88fc19`.
+- Current state re-measured under `tools/memslot.py --gb 8`, text probes
+  only, no Lean run started: `wide_expr` text 408831 chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk`, 1736 `all_goals sorry`; `list_literal_index` text
+  308162 chars, sha256
+  `eaf44d641f45cc0c7cf6604aacb9a216e4df0add4d1801d6e82abbbb54c319e4`,
+  928 `all_goals sorry` -- both identical to the a20n203/a20n225/
+  a20n226/a20n228 probes. Committed records are both stale and both
+  refused: `wide_expr` 7987 MB, returncode 1, no `text_sha256`
+  (pre-split, pre-hoist); `list_literal_index` 4813 MB, returncode 1,
+  heartbeat timeout at step 89 of 98, sha256 `410241d0...`, no longer
+  the current text's fingerprint. `entry_ceiling_mb` is `None` for
+  both, so neither stem belongs in `PROOF_MEMORY_MB` today (the table
+  is the grandfathered `wide_recv` 8192 and `bigbody_proof` 8192) and
+  both fall back to `LEAN_MEMORY_MB` -- correct, because no elaborated
+  fresh record backs an entry for either.
+- Named test verdicts (2026-12-13, under `--gb 8`):
+  `python3 test_formal_lean_proof_memory_ceiling.py` -- 26 ran,
+  7 failures, the identical set to the a20n226/a20n228 census:
+  `test_wide_expr_record_is_fresh` and
+  `test_wide_expr_ceiling_matches_policy` (missing `text_sha256`),
+  `test_list_literal_index_record_is_fresh` (fingerprint mismatch),
+  `test_wide_recv_record_is_fresh` and `test_bigbody_record_is_fresh`
+  (sibling stems, not this doc), and
+  `test_over8gb_root_both_stems_elaborate_and_fit` on both stems at the
+  same freshness gates. Cost-baseline pins
+  (`test_formal_x86_endtoend_hval_cost_baseline.py`): 2/2 OK.
+  `python3 tools/suite.py --list` exits 0 and prints
+  `formal-x86-endtoend` unchanged (`mem=module`, EXPECTED-FAIL,
+  "3 of 68"): no stem elaborates to PROVED, so no marker edit is made
+  or guessed here -- the count reconciliation is the part3-part3
+  sibling's, taken only off a post-entry corpus verdict. A `ps` walk
+  at check time showed no measurement in flight.
+
+Integrator sequence, in order (alone on the box, never both stems in one
+batch; supersedes the outer-wrap wording in earlier rounds):
+
+1. Freeze the emitter and confirm both text sha256s above still hold;
+   if either differs, stop and re-probe.
+2. `wide_expr`, harness-direct (bare invocation books its own 8 GB
+   reservation, inner 149-minute cap around `lean -M 8192`, 9000 s wall
+   budget): `python3 tools/measure_proof_peaks.py wide_expr`. Do not
+   use an outer `--minutes 150` wrap; if fleet accounting requires a
+   wrap, use >= 160. Commit only the harness-written record.
+3. `list_literal_index`: do not re-measure before the heartbeat fix in
+   `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`
+   lands (its experiment -- a raised-`maxHeartbeats` copy run under
+   `--gb 8` -- decides raise-vs-split, and its Done-when is a
+   returncode-0 record). After that fix lands and the emitter is final,
+   the same harness-direct alone run for this stem.
+4. Rerun the named test under `--gb 8` and take exactly one row per
+   stem via `entry_ceiling_mb(rec)`: FIT (returncode 0, ceiling not
+   `None`) -- enter `PROOF_MEMORY_MB[stem]` at that ceiling in
+   `formal/lean.py`, update the policy comment, never raise
+   `CEILING_MAX_MB`; for `list_literal_index` rework
+   `test_refused_record_keeps_list_literal_index_out_of_the_table` in
+   the same commit (it fails by design on a returncode-0 record). GAP
+   (returncode 0, ceiling `None`, peak > 6554 MB) -- no entry; record
+   `peak - 6554` MB and the % still needed, with the next reduction
+   owned by the stem's own part doc, one variable at a time, then
+   re-measure alone. REFUSED (returncode != 0) -- no entry whatever
+   the peak; record returncode/`error`/peak and quote no gap
+   percentage. A freshness red (missing or mismatched `text_sha256`)
+   takes no verdict at all. A post-entry corpus verdict, not
+   arithmetic, then decides any `formal-x86-endtoend` expect= change
+   (part3-part3 sibling).
+5. Memclasses move only via `--apply-peaks` from a PASSED run of at
+   least 2 s; never re-class from a per-proof or refused peak.
+
+This doc closes only when BOTH stems hold fresh harness records from
+final-emitter trees AND both entry decisions are taken (fit entries
+present; gap/refused absences pinned), i.e. the named test is green for
+both stems; the other stems' freshness reds are their own lines. The
+parent doc's Done-when (both stems elaborate to completion) remains its
+own condition. NOT DONE: both measurements, any `PROOF_MEMORY_MB` or
+marker change. Doc stays open. No compiled-path files touched this
+round (documentation only), so no stdlib compile is owed.
+- CONTROL-STATUS: PARTIAL
 
 ## Done when
 
