@@ -244,3 +244,84 @@ order a build meets them:
 
 Row 9 only, at the three gates above. Rows 1–8, 10, 11 are resolved,
 moot, by-design, or (row 8) fixed here.
+
+## 2026-12-14: row 9 slice 1 landed — placement evidence + x86 compare parity (branch `work/a20n380-step-22-verdicts-a`, commit `fe99880fa`)
+
+Re-measured at `9d1b1626d` with `fire.py build --formal --no-prove`
+(arm64 and x86_64, under memslot gb8): row 9's file still refused with
+the tuple-index sentence on both architectures, exit 1.
+
+### What landed (gate 1, plus the x86 half of gate 2 it exposed)
+
+`formal/build.py`'s placement pass now passes dict evidence instead of
+unconditional `False` at both `multi_index_refusal_for` sites: a lazily
+built whole-function `ValueKinds`, read as `is_dict_value` UNION the
+`dict_inits()` tombstone names. The union is load-bearing and measured:
+for row 9's plain `d = {}` assignment, bare `is_dict_value(d)` answers
+None (the AssignStmt arm never reaches `_dict_names`) while
+`dict_inits()` holds `d`; a `var`-declared dict and a `Dict[…]`-annotated
+parameter answer True through `is_dict_value`. The tombstone drops a
+name the moment any binding disagrees, so unanimity holds either way.
+No `slot_key`/`declared_is_dict`/`callee_is_dict` hooks are supplied, so
+member and call-result bases keep their placement refusal (the emitters'
+declared-field evidence needs frame-candidate resolution this pass does
+not own).
+
+One conjunct beyond the round-3 wording, and it is the emitters'
+contract rather than an invention: evidence is claimed only when
+`static_key_elements` recognises the index (canonical literal
+elements), the one shape both backends compare element-wise. A computed
+element compares raw blob pointers today and misses, so admitting one
+at placement would build a program that stops at run time — it stays
+refused until slice 2 makes the compare run-time element-wise.
+
+That gate exposed a live x86_64 divergence, measured before fixing:
+canonical tuple-key reads and store-hits answered on arm64 (`R`/`S`)
+and missed on x86_64 (KeyError stop; store-no-room stop), because the
+x86 scan raw-compared blob pointers while arm64's `_emit_key_eq`
+compares element-wise. x86_64's `_emit_dict_lookup_addr` now mirrors
+it — count first, then each canonical element word, the key never
+materialised — so a store miss still has no key word to insert on
+either architecture. Measured after, both architectures identically:
+canonical read, store-hit (including `+=`) and dict-literal-base read
+answer CPython's value; a canonical store miss builds and stops with
+`dict_store_no_room_message`; a computed-element key and a list base
+still refuse at placement; `del` on a canonical tuple key still
+refuses in `_emit_del` on both. Row 9's file now refuses at its
+computed key (`d[k("a")]`, spelled `d[k(…)]`) instead of its first
+canonical store — the refusal moved to the remaining gate.
+
+Pins in `test_formal_container_methods.py` (tuple group): 
+`t_key_literal_read`, `t_key_literal_store_hit` and
+`t_key_literal_2tuple_read` are both-architectures answer cases;
+`t_key_literal_r` moved from refusal to `NO_ANSWER` (it builds and
+stops with the store-no-room diagnostic where CPython inserts — it
+flips to an answer case when slice 2 lands the insert);
+`t_key_computed_r` pins the computed-element placement refusal.
+
+Verification (all under memslot gb8, final code):
+`test_formal_container_methods.py` all groups PASS (tuple: 11 answers,
+5 refusals, 1 stop per architecture; dict/list/set/alias/operator
+green); `test_formal_run.py` multi-index + dict-store neighbours
+PASS=139 FAIL=0; `test_formal_value_model.py` dict neighbours
+PASS=22 FAIL=0. Baseline compare in a temp worktree at `9d1b1626d`
+(removed after): tuple group was 8 answers + 5 refusals per
+architecture, is now 11 + 5 + 1 stop — the delta is exactly the three
+new answer pins, `t_key_literal_r` refusal→stop, and
+`t_key_computed_r` refusal; nothing else moved. Ratchet
+(`tools/dangling_doc_refs.py --ratchet`) exit 0, zero new. No
+gate/bootstrap/native/full-check run (lane rules).
+
+### What remains — row 9, gates 2 and 3
+
+Gate 2 (emitter insert/compare): materialise the tuple key blob on
+store insert and compare element-wise at run time for non-canonical
+elements, on both backends — this is also what makes row 9's file
+answer `R 1` and flips `t_key_literal_r` to an answer. The `del` arms
+still refuse a tuple index in `_emit_del` (both backends, own
+message); they need the same dict-known answer. Two measured
+limitations slice 2 inherits: a mixed dict (`{1: "x"}`) read with a
+tuple needle faults on both architectures (the static compare
+dereferences the candidate word; arm64 had this shape already for
+dict-literal bases), and member/call-result dict bases still refuse
+at placement for want of the hooks named above.
