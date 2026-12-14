@@ -288,3 +288,63 @@ Next step: bring this branch to master at or after `be0babcb7`
 then rerun the single gb30 build and the Done-when probe, record
 the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
+
+## Status — 2026-12-14 (lane a20n341-gir-selfhost-worklist-part4-pa, branch `work/a20n341-gir-selfhost-worklist-part4-pa`, base `96fc009ad`): ancestry verified, reference guards fresh green, no gb30 run (fleet green unreported; sibling confirmation in flight); doc retained
+
+PARTIAL / BLOCKED: no code was changed this round and no
+`identical` probe verdict was observed, so this doc and its parts
+are retained, not deleted. No sibling/CAS binary was substituted.
+
+Ancestry verified (`git merge-base --is-ancestor` vs HEAD
+`96fc009ad`): `0df15425b` YES, `be0babcb7` YES, `b4c7e0669` YES
+(also `879acb224` YES, `52c18ea01` YES). The round-3 stale-tree
+locus is therefore not present on this base: the paren fix
+`be0babcb7` over `52c18ea01` is an ancestor here, unlike the
+a20n301 base. The scan fix `b4c7e0669` landed as `237042a19` is
+likewise an ancestor.
+
+No gb30 build was run this round. The regression doc's latest
+Status (a20n304 round 1) records the scan fix in `b4c7e0669`
+with the fleet gb30 confirmation still pending — it does not
+report fleet green on master — and the sibling confirmation
+lane a20n320 had a gb30 self-host build in flight at
+measurement time (memslot budget 84/96 GB reserved; that build's
+log showed only the memslot/memcap header, no verdict and no
+error yet). Per this round's scope a gb30 build runs only once
+fleet green is reported, and an in-flight sibling build is not
+duplicated. So no `mojo_selfhost` was produced from this tree,
+no five-shape binary readings exist, and there are no new
+first errors from this base to quote; the a20n301 first errors
+above remain the last measured build errors, on a base without
+`be0babcb7`.
+
+Reference guards fresh on this base, all exit 0:
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (one
+  predicate, consumers agree).
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS 4/4
+  (`ipnb`, `n`, `bb`, `ii`).
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS
+  (`_bool_valued` keys by name text).
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: PASS
+  7/7 + corpus (`n`, `b`, `b`, `ipnb`, `n`, control `o`, `ii`;
+  corpus row sequence `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd',
+  'pp', 'n']`).
+- `test_rowless_list_repr.py`: PASS.
+- `test_ptr_registry.py --group kinds_table`: PASS 4/4.
+- Pydiff vs CPython: `tools/pydiff.py
+  tools/pydiff_corpus/strings/19_repr_containers.py` →
+  `1 programs: OK 1`, exit 0.
+- Done-when test without `SELFHOST_OUT` fails as designed, not
+  skipped: `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round:
+  the machine was not quiet (84/96 GB memslot reserved), and
+  the Acceptance makes that guard conditional on quiet.
+
+Next step unchanged: when the fleet confirmation (scan fix
+`b4c7e0669`, paren fix `be0babcb7`, earlier gcc fix
+`0df15425b`) reports a green fleet gb30 build on master, run
+the Done-when probe on a from-tree build, record the five
+binary readings per shape in this Status, and only then delete
+this doc plus its parts in the passing commit.
