@@ -6,6 +6,94 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n399 — PARTIAL: closing-sequence steps 1–3 landed + pin p21 green; factory pin now blocked at the next locus, a pre-existing warnings signature-hash determinism defect)
+
+Branch `work/a20n399-compile-fail-tools-scripts-sum` (base
+`bcae9294a`). Steps 1–3 of the round-12 closing sequence landed:
+
+- **Runtime bound-method signature registry** (`runtime/fire_runtime.{c,h}`):
+  `mojo_method_sig_register` (open-addressing table keyed by fn, names
+  COPIED at registration — the emitted name arrays are constructor-local,
+  a borrowed pointer crashed the first synthetic run in `_dict_lookup`) +
+  `mojo_bound_method_call_kw` core (positional, then kw-dict by name via
+  `mojo_dict_contains`/`mojo_dict_get_boxed`, then registered default,
+  else 0; 1..25 arity switch) + inline `..._kw_0..8` wrappers. Bound arms
+  of `mojo_fnptr_call_kw_N` and `mojo_maybe_bound_call_kw_N` rerouted
+  through them; unregistered callees call positional-only exactly as
+  before. `mojo/middle/rt_sigs.py` regenerated via
+  `tools/gen_rt_sigs.py` only; header census via the sanctioned
+  `test_runtime_header_scan.py --fix` (fire_runtime.h 1112 -> 1114, total
+  1232 -> 1234 in the files it owns); `doc/ABI.md` citations and
+  `test_formal_doc_truth.py` CITATION_LINES re-pointed +50 for the
+  insertion. `_KNOWN_SIGS` gained the `mojo_bound_method_call_kw_0..8`
+  rows (the header scan's arity-family check).
+- **Definer registration emission** (`module_gen._gmp_method_sig_row` /
+  `_gmp_emit_method_sig_registration`, beside the fnptr-defaults
+  constructor): struct methods registered by csym with parameter names in
+  C-slot order excluding the receiver and a bare `*`, default words via
+  `_gmp_fnptr_default_word` boxing plus the `HelpFormatter` TU-struct tag
+  and empty `parents=[]` `mojo_list_new()` spellings. Declines: named
+  `*args`/`**kwargs`, >24 params, generator/async definers
+  (`_generator_method_api` key + plain row's `_generator_api`/
+  `_async_value_api` checks), `@staticmethod`, float-typed defaulted
+  params, non-literal defaults — and `__new__` (no plain prototype;
+  `test_gimple.py`'s bytes-subclass cases caught this omission, fixed).
+  Verified in generated C for real argparse: `_ActionsContainer___init__`
+  (4 names, no defaults) and `ArgumentParser___init__` (15 names;
+  `mojo_box_none()` x6, `mojo_list_new()`, HelpFormatter tag,
+  `"-"`, `"error"`, bool boxes).
+- **Kwargs arm** (`emit_methods._lower_bound_method_call_value`): kwargs
+  present (non-double return) -> pack via `gen._pack_kwargs_dict` (the
+  `_lower_maybe_bound_call` pattern) + `mojo_bound_method_call_kw_N`;
+  no-kwargs and double paths byte-identical to before. Hop A needed no
+  emit change (already emits the kw helper).
+- **Pin p21** (`test_p21_bound_method_kwargs_bind_by_name_through_registry`
+  in the lazy-undefined-refs probes): synthetic superinit-value +
+  stored-bound-kwargs shapes (shape + single-TU linked run ==
+  CPython: `A B defc 7 C2 9 X Y P Q`), real argparse registration rows,
+  GREEN.
+
+Verification (memslot gb8 named jobs; driver cached): `tools/suite.py
+stdlib-syntax` exit 0; dylib driver (cached) rc 0, 0 `skip` lines, 253
+modules, export table 1350/1351 (sole undefined is the pre-existing
+`HelpFormatter._iter_indented_subactions` generator); header scan 102/0;
+doc truth 463/0; `test_gimple.py` direct **503 passed, 1 failed** (below).
+No gate/bootstrap/native/full-check run (owner's call).
+
+Factory pin `test_argparse_argumentparser_cross_unit_runs`: the round-12
+verbatim `ValueError: invalid conflict_resolution value: ''` is GONE —
+ArgumentParser construction and the superinit hop now bind correctly.
+First failure is now at client load:
+`dyld: symbol not found in flat namespace '__py_warnings__deprecated_736984'`
+(also what `test_gimple.py`'s one failure,
+`flagged_re_compile_is_not_lowered_as_the_bare_pattern`, hits via its
+fire-built client). **Proven pre-existing, not this change and not a
+CAS defect:** on a fresh compile at base `bcae9294a`, `warnings.py`
+compiled first-in-process references `__py_warnings__deprecated_736984`
+while `_py_warnings` defines `__py_warnings__deprecated_ab3516`;
+compiling `_py_warnings` first in the same process makes `warnings`
+reference `_ab3516` (both probes were cache misses — fresh codegen
+itself diverges by in-process state, the `_overload_suffix` tiering in
+`emit_funcs._func_csym_impl`: importer-side signature analysis vs the
+definer's own inference). Same key can therefore carry different bytes
+from different process states; that is a codegen-determinism locus to
+fix there (home-registration/importer signature tiers), not a
+`cas.py` wrong-bytes bug — no same-key/wrong-bytes demonstration
+against the fingerprint was found, and the cached builds verify.
+Recorded per owner directive 2026-12-14: `--no-cache` is never to be
+used without proving a cas.py bug — one pre-directive attempt this
+round (failed on the instance modules) is noted here; every build
+since ran the default cached path.
+
+Remaining, in order: (1) the warnings signature-hash determinism locus
+above; (2) factory pin prints `hello`, recording following loci
+(`add_argument` dispatch, `parse_args`, Namespace reads) verbatim;
+(3) this doc's Done-when (real `summarize_stats.py` output == CPython
+on the fixture, incl. Counter) — ArgumentParser construction alone
+does not close it. LAND step 7 belongs to its holder's lane
+(`bugs/LAND-codegen-stdlib-dylib-typing-literal.md`, not edited here)
+and follows the factory pin independent of (3).
+
 ## Status (2026-12-14, lane a20n398-land-codegen-stdlib-dylib-typi, round 12 — PLANNING: locus claimed here; two-hop root cause measured; closing sequence recorded)
 
 This stem is now ALSO claimed by lane `a20n398-land-codegen-stdlib-dylib-typi`
