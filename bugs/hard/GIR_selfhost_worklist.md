@@ -382,3 +382,22 @@ quirks in `infra_infer`/`emit_resolve`) and compare the two outputs of `containe
 `flow/09` with `diff s/*.ci p/*.ci` under `gir-artifacts/build/cmp/<prog>/`. Two attempted fixes in
 `module_gen` (typed repr-cluster gate constants; typed append of the cluster declarations) were measured
 and changed nothing: the gate was a symptom, not the cause.
+
+### Status 2026-12-14 (lane gir-ret): 225 -> 239/293 (mojoc162); classes/* regression diagnosed, fix committed UNBUILT
+
+Builds mojoc160/161/162 (3 of 3 used). SAME: 151 (160, ctor-name crash), 231 (161), 239 (162).
+Landed and confirmed by lldb on the binary: (1) a function's list-return element type was stored as a
+`Type` into a `dict[str,str]` (`_elem_name` at the store); (2) fresh list args never freed because a
+module-attribute call does not pad defaults (`free_fresh_nonescaping_call_args` now takes explicit
+`is_method`); (3) empty cast `()x` from `var_types.get(x, '<str>')` boxing a `Type` (`_var_spelling`);
+(4) bare-name attribute collisions: `Sig.params` -> `sig_params` (NOT `param_types`, that is the lambda AST
+field), `FnSummary.params` -> `param_vars`, `ClassSummary.fields/methods` -> `field_vars/method_fns`;
+(5) ctor-name tables read through typed `_struct_import_alias` / `_struct_c_rename` (the untyped `.get`
+miss box crashed every class-instantiating program in mojoc160); (6) `_ctor_sym` prefers the file stem
+over leaked coroutine body names (fixes the 5 `register_getattr_<stem>` DIFFs).
+Remaining: 41 of the 279 same122 programs not SAME in mojoc162, 37 of them `classes/*` + min/class_dunder,
+min/inherit, funcs/13, 19, 34, 37, containers/31. Cause (lldb, mojoc162): `method_measured_ret` reads
+`node.body` on an untyped handle; the binary resolves `.body` by bare name and passes an empty list, so every
+unannotated method measures `void` (`void Rectangle_area`). Fix committed this round
+(`node = _as_funcdef_node(node)`), NOT built (build budget spent): next round builds mojoc163 and re-runs the
+corpus; other untyped `node.body`/`node.params` reads in emit_funcs may need the same view.

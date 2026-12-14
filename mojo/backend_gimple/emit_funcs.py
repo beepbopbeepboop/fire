@@ -2870,7 +2870,14 @@ def method_measured_ret(gen, node) -> str:
     pre-pass (`module_gen._gmp_collect_boxed_return_names`, which decides S3 erasure
     before any body is emitted) read, so the two cannot disagree about the measured
     type the erasure predicate is given. Locals the body's own statements declare are
-    seeded for the inference, the way the definer always has."""
+    seeded for the inference, the way the definer always has.
+
+    `node` is taken through `_as_funcdef_node` so `node.body` / `node.params` are
+    direct `FunctionDef` field loads: on the untyped handle the compiled compiler
+    resolves `.body` by bare name across every class of the closure, and it read a
+    different class's slot (an empty list), so every unannotated method measured
+    `void` (mojoc162: `int64_t Rectangle_area` emitted `void`)."""
+    node = _as_funcdef_node(node)
     _saved_lv = dict(gen.var_types)
     try:
         for _lvn, _lvt in gen._infer_local_var_types(node).items():
