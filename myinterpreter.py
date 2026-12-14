@@ -5320,7 +5320,7 @@ class _MojoScalarType:
         self._is_float = is_float
         self._spelling = spelling
 
-    def __call__(self, x=0):
+    def __call__(self, x=0) -> object:
         if self._spelling is not None:
             # A value of an unimplemented float8 dtype carries its spelling,
             # so a later use of it is refused (see _MojoFloat8Value) instead
@@ -9153,7 +9153,7 @@ class Interpreter:
             return getattr(first, 'line', 0), getattr(first, 'col', 0)
         return line, col
 
-    def _coerce_to_declared_type(self, value, type_ann, node=None):
+    def _coerce_to_declared_type(self, value, type_ann, node=None) -> object:
         """Coerce a var's initializer to its declared scalar type, mirroring
         real Mojo's implicit-constructor conversion (e.g. `var x: Int = 84 / 2`
         truncates the Float64 division result to an Int, it doesn't stay a float).
@@ -9209,7 +9209,7 @@ class Interpreter:
             return bool(value)
         return value
 
-    def _declared_conversion(self, value, type_ann, node=None):
+    def _declared_conversion(self, value, type_ann, node=None) -> object:
         """Apply the DECLARED-type conversion of an unimplemented float8 dtype
         at a site whose conversion this engine deliberately does not model
         generally (a parameter binding, a return slot, an assignment to a
@@ -9254,7 +9254,7 @@ class Interpreter:
                 return getattr(f, 'type_ann', None)
         return None
 
-    def execute_VarDecl(self, node):
+    def execute_VarDecl(self, node) -> object:
         """Execute variable declaration."""
         if node.value is None and ',' not in node.name:
             # A `List`/`Dict`/`Set` local with no initializer is an empty
@@ -9286,7 +9286,7 @@ class Interpreter:
         self.scope.define(node.name, value)
         return value
 
-    def execute_AugAssignStmt(self, node):
+    def execute_AugAssignStmt(self, node) -> object:
         """Execute augmented assignment (+=, -=, etc.)."""
         current = self.eval_expr(node.target)
         rhs = self.eval_expr(node.value)
@@ -9294,7 +9294,7 @@ class Interpreter:
         self._assign_target(node.target, new_value, augassign=True)
         return new_value
 
-    def _apply_augassign_op(self, node, current, rhs):
+    def _apply_augassign_op(self, node, current, rhs) -> object:
         """Compute the new value for `target OP= value` given already-
         evaluated `current`/`rhs`. Factored out of execute_AugAssignStmt as
         its own named step for clarity."""
