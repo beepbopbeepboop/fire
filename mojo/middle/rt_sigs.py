@@ -538,6 +538,8 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_fnptr_call_kw_6': ['int64_t', 'void *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_fnptr_call_kw_7': ['int64_t', 'void *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_fnptr_call_kw_8': ['int64_t', 'void *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t'],
+    'mojo_fnptr_call_padded': ['int64_t', 'void *', 'int64_t', 'int64_t *'],
+    'mojo_fnptr_defaults_register': ['void', 'void *', 'int64_t', 'int64_t *', 'int64_t'],
     'mojo_fnptr_retkind_of': ['char', 'void *'],
     'mojo_fnptr_retkind_set': ['void', 'void *', 'char'],
     'mojo_fnptr_unbox_arg': ['int64_t', 'int64_t'],

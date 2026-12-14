@@ -28,6 +28,7 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p17_module_handle
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p18_builtin_exception
                  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p19_startup_defaults
+                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p20_dyn_call
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -1582,15 +1583,15 @@ def test_p15_client_warnings_calls_resolve_and_handle_delegates():
         # `_add_filter` (both calls), where the stubbed calls left it
         # at 1 and the skipped-defaults load left it at 3. The handle
         # write then lands in the definer's cell.
-        # The handle call is the zero-parameter `resetwarnings`: a dynamic
-        # call through the handle answers a bare fnptr, which carries no
-        # signature to pad omitted defaults from (the standing dyn-call
-        # limitation — `w.simplefilter('ignore')` through the handle reads
-        # garbage lineno/append slots and raises the definer's TypeError,
-        # measured a20n392; the round-7 `handle-no-raise` pin passed only
-        # on register luck). `resetwarnings` needs no padding, reaches the
-        # definer through the same dispatch, and proves the filters it
-        # cleared really were the populated list (len reads 0 after).
+        # The handle call is the zero-parameter `resetwarnings`, kept from
+        # before p20: a dynamic call through the handle used to answer a
+        # bare fnptr with no signature to pad omitted defaults from
+        # (`w.simplefilter('ignore')` read garbage lineno/append slots
+        # and raised the definer's TypeError, measured a20n392; the
+        # round-7 `handle-no-raise` pin passed only on register luck).
+        # p20 pins the padded through-handle `simplefilter` shape itself;
+        # `resetwarnings` still proves the filters it cleared really were
+        # the populated list (len reads 0 after).
         assert r.stdout.strip().splitlines() == [
             'no-raise', 'explicit-zero-no-raise', 'str-caught-typeerror',
             'neg-caught-valueerror', 'default', '6', '8', '41', '41',
@@ -2134,6 +2135,155 @@ def test_p19_startup_defaults_installed_at_load():
         assert r.returncode == 0, 'p19 client run failed:\n' + r.stdout
         assert r.stdout.strip().splitlines() == [
             '5', '6', 'default', 'mutated-ok', '6', 'done'], r.stdout
+
+
+# part 20 (a20n397, locus (2d) under p15/p17): a DYNAMIC call -- through a
+# module handle, a module-handle slot global, or a stored function value --
+# that omits trailing parameters the definer defaults must pad those
+# defaults instead of passing exactly the written arity to a bare fnptr
+# (the omitted slots read ABI garbage: measured on the base,
+# `_wm.simplefilter('ignore')` / `w.simplefilter('ignore')` raised the
+# definer's own TypeError on a garbage `lineno`, and a synthetic
+# through-handle `helper(1)` answered AttributeError because the module
+# accessor answered only globals-struct fields, never the module's own
+# functions). Three mechanisms, one per surface:
+#   * the runtime defaults registry (`mojo_fnptr_defaults_register` /
+#     `mojo_fnptr_call_padded` in fire_runtime.{c,h}): the defining module
+#     registers each plain function's trailing-literal defaults at load
+#     (`_gmp_emit_fnptr_defaults_registration` in module_gen, spelled as a
+#     direct call pads -- kind-boxed int, None box, bool box, builtin
+#     exception tag), and the plain-fnptr arm of every `mojo_fnptr_call_N`
+#     / `_kw_N` helper extends a short call from its callee's row;
+#   * the slot bind extended to no-keyword calls that omit trailing
+#     defaults (`_mh_no_kw_omits_defaults` in emit_methods): the bare-name
+#     call under the module-object guard, as p17's keyword arm;
+#   * own-function accessor arms (`_gmp_own_function_accessor_arms`):
+#     the module-object getter answers the module's own top-level
+#     functions through their `_funcptr_` globals, so a handle read
+#     reaches a definer at all (tentative decl + the builtins pass's
+#     initialized definition; a raw extern decl was measured to conflict
+#     with the prototyped definition under the build's C standard).
+# Declined registrations keep today's behaviour: a non-literal default
+# (`dynv` below), a variadic definer, a float-typed defaulted parameter.
+# Expected run output is CPython's on the same source (verified).
+def test_p20_dyn_call_pads_definer_defaults_through_handle():
+    import subprocess
+    import tempfile
+    dynprobe = (
+        "import sys\n"
+        "\n"
+        "BASE = 5\n"
+        "\n"
+        "\n"
+        "def helper(a, b=41, c=100):\n"
+        "    return a + b + c\n"
+        "\n"
+        "\n"
+        "def chk(x=0):\n"
+        "    if not isinstance(x, int):\n"
+        "        raise TypeError('must be int')\n"
+        "    return x + 1\n"
+        "\n"
+        "\n"
+        "def dynv(x=BASE):\n"
+        "    return x\n"
+        "\n"
+        "\n"
+        "_wm = None\n"
+        "\n"
+        "\n"
+        "def _set_module(m):\n"
+        "    global _wm\n"
+        "    _wm = m\n"
+        "\n"
+        "\n"
+        "def via_slot(n):\n"
+        "    return _wm.helper(n)\n"
+        "\n"
+        "\n"
+        "def via_slot_chk():\n"
+        "    return _wm.chk()\n"
+        "\n"
+        "\n"
+        "_set_module(sys.modules[__name__])\n"
+    )
+    # Compile shape, definer side: load-time registration rows with the
+    # direct-call pad spellings, the slot guard + direct definer call in
+    # `via_slot`, and the own-function accessor arm.
+    with tempfile.TemporaryDirectory(prefix='p20_shape_') as wd:
+        _p = os.path.join(wd, 'dynprobe.py')
+        open(_p, 'w').write(dynprobe)
+        _c = b.compile_module_to_c(dynprobe, _p, 'dynprobe', linkable=False)
+    assert re.search(r'mojo_fnptr_defaults_register \(\(void \*\)dynprobe_helper_\w+, 3, '
+                     r'_dflt, 2\)', _c), (
+        'dynprobe C has no defaults registration for helper (total 3):\n'
+        + '\n'.join(l for l in _c.splitlines() if 'defaults_register' in l)[:2000])
+    assert '(int64_t)41' in _c and '(int64_t)100' in _c, (
+        'helper registration does not spell its 41/100 literal defaults:\n'
+        + '\n'.join(l for l in _c.splitlines() if 'defaults_register' in l)[:2000])
+    assert re.search(r'mojo_box_int_value \(\(int64_t\)0\)', _c), (
+        'chk registration does not kind-box its x=0 default (the bare 0 is '
+        'the None word its isinstance reads):\n'
+        + '\n'.join(l for l in _c.splitlines() if 'defaults_register' in l)[:2000])
+    assert not re.search(r'defaults_register \(\(void \*\)dynprobe_dynv_\w+', _c), (
+        'dynv (non-literal BASE default) was registered; the decline must '
+        'stay narrow and honest:\n'
+        + '\n'.join(l for l in _c.splitlines() if 'dynv' in l)[:2000])
+    assert 'mojo_is_module_object' in _c, (
+        'via_slot carries no module-object guard; the no-kw omitting call '
+        'still takes the dynamic dispatch:\n'
+        + '\n'.join(l for l in _c.splitlines() if 'via_slot' in l)[:2000])
+    assert re.search(r'static void \* _funcptr_dynprobe_helper_\w+;', _c), (
+        'dynprobe accessor has no own-function arm for helper:\n'
+        + '\n'.join(l for l in _c.splitlines()
+                    if 'moduleattr_get_dynprobe' in l)[:2000])
+    # Run side, linked: every dynamic surface pads to the definer's
+    # defaults; a full-arity handle call is unchanged; the real warnings
+    # handle reaches simplefilter's definer with lineno/append defaults.
+    client = (
+        "import sys\n"
+        "import dynprobe\n"
+        "\n"
+        "\n"
+        "def main():\n"
+        "    print('direct', dynprobe.helper(1))\n"
+        "    print('slot', dynprobe.via_slot(1))\n"
+        "    print('slot-chk', dynprobe.via_slot_chk())\n"
+        "    g = dynprobe.helper\n"
+        "    print('fnval-direct', g(1))\n"
+        "    w = sys.modules['dynprobe']\n"
+        "    print('handle', w.helper(1))\n"
+        "    print('handle-chk', w.chk())\n"
+        "    print('handle-full', w.helper(1, 2, 3))\n"
+        "    f = w.helper\n"
+        "    print('fnval', f(1))\n"
+        "    import warnings\n"
+        "    ww = sys.modules['warnings']\n"
+        "    ww.simplefilter('ignore')\n"
+        "    print('warnings-ok')\n"
+        "    print('warnings-filters', len(ww.filters))\n"
+        "    print('done')\n"
+    )
+    with tempfile.TemporaryDirectory(prefix='p20_run_') as wd:
+        with open(os.path.join(wd, 'dynprobe.py'), 'w') as f:
+            f.write(dynprobe)
+        src_path = os.path.join(wd, 'main.py')
+        exe = os.path.join(wd, 'a.out')
+        with open(src_path, 'w') as f:
+            f.write(client)
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src_path,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=1200)
+        assert p.returncode == 0, 'p20 build failed:\n' + p.stdout[-3000:]
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        assert r.returncode == 0, 'p20 run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            'direct 142', 'slot 142', 'slot-chk 1', 'fnval-direct 142',
+            'handle 142', 'handle-chk 1', 'handle-full 6', 'fnval 142',
+            'warnings-ok', 'warnings-filters 6', 'done'], r.stdout
 
 
 if __name__ == '__main__':

@@ -6477,6 +6477,46 @@ def _mh_slots_and_defs(gen):
     return _slots, _defs
 
 
+def _mh_no_kw_omits_defaults(gen, meth: str, node: gimple_ctypes.CallExpr) -> bool:
+    """True when `node` (a no-keyword call through a module-handle slot)
+    supplies FEWER positional arguments than the same-TU plain definer
+    `meth` declares, and every unsupplied parameter has a declared
+    default. Such a call cannot take the dynamic dispatch: the handle
+    answers a bare fnptr, which carries no signature to pad the missing
+    trailing slots from (`mojo_fnptr_call_N` passes exactly the written
+    arity, so the omitted slots read ABI garbage -- measured a20n392:
+    `_wm.simplefilter('ignore')` raised the definer's own TypeError on a
+    garbage `lineno`). Binding it to the definer (the bare-name call)
+    pads from the definer's signature, boxed arms included. Declines
+    (dynamic dispatch kept) for: a spread argument, a variadic definer,
+    a call supplying every parameter, an unsupplied parameter with no
+    default, and any name this TU does not define as a plain function."""
+    for _a in (getattr(node, 'args', None) or []):
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            return False
+    _stmts = getattr(gen, '_current_module_stmts', None) or []
+    for _si in range(len(_stmts)):
+        _st = _stmts[_si]
+        if not isinstance(_st, gimple_ctypes.FunctionDef):
+            continue
+        if _as_str(_st.name) != meth:
+            continue
+        _names = []
+        for _pn, _pt in (getattr(_st, 'params', None) or []):
+            _pns = _as_str(_pn)
+            if _pns.startswith('*'):
+                return False
+            _names.append(_pns)
+        if len(node.args) >= len(_names):
+            return False
+        _dflts = getattr(_st, 'param_defaults', None) or {}
+        for _pi in range(len(node.args), len(_names)):
+            if _names[_pi] not in _dflts:
+                return False
+        return True
+    return False
+
+
 def _lmc_module_handle_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, str] | None:
     """`_wm.<name>(args, kw=...)` where `_wm` is this TU's module-handle slot
     (`_mh_slots_and_defs`) and `<name>` is a function/struct THIS TU defines:
@@ -6501,7 +6541,11 @@ def _lmc_module_handle_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[st
     holds a module object; any other word takes the previous lowering
     unchanged (the `_no_dyn_split` arm below). Calls WITHOUT keywords keep
     their dynamic dispatch (live reassignment through the handle) — this
-    arm exists only for the shape that shape cannot bind."""
+    arm exists only for the shapes that shape cannot bind: a keyword call,
+    and (a20n397) a no-keyword call that OMITS trailing parameters the
+    definer defaults (`_mh_no_kw_omits_defaults`): the dynamic arm passes
+    exactly the written arity to a bare fnptr, so the omitted slots read
+    ABI garbage instead of the declared defaults."""
     _recv = _as_str(func.obj.name)
     _meth = _as_str(func.member)
     _vt = getattr(gen, 'var_types', None) or {}
@@ -6521,6 +6565,12 @@ def _lmc_module_handle_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[st
     _slots, _defs = _mh_slots_and_defs(gen)
     if _recv not in _slots or _meth not in _defs:
         return None
+    if not (getattr(node, 'kwargs', None) or []):
+        # No-keyword call: bind only the shape the dynamic dispatch cannot
+        # pad (omitted trailing defaults of a same-TU plain definer);
+        # every other no-keyword call keeps its live-reassignment dispatch.
+        if not _mh_no_kw_omits_defaults(gen, _meth, node):
+            return None
     _ot, _ov = gen.lower_expr(func.obj)
     if not gimple_ctypes.TypeLattice.is_int_word(_ot):
         return None
@@ -6572,9 +6622,10 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # (the dyn splits) or stubs the call on the scalar receiver. Bind it to
     # this TU's definer under a run-time module-object guard instead — see
     # `_lmc_module_handle_call`. Checked before the splits, which require
-    # no keywords and therefore never see this shape.
-    if (not _no_dyn_split and getattr(node, 'kwargs', None)
-            and isinstance(func, gimple_ctypes.MemberExpr)
+    # no keywords and therefore never see this shape. A no-keyword call
+    # enters too and declines inside unless it omits trailing defaults of
+    # a same-TU definer -- the other shape the dynamic dispatch cannot pad.
+    if (not _no_dyn_split and isinstance(func, gimple_ctypes.MemberExpr)
             and isinstance(func.obj, gimple_ctypes.IdentExpr)):
         _mh_call = _lmc_module_handle_call(gen, node, func)
         if _mh_call is not None:
