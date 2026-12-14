@@ -19019,6 +19019,8 @@ main()
                   'every_lazily_initialised_generator_table_exists')
     _run_isolated(test_local_generic_struct_in_own_module_keeps_methods_and_plain_overloads,
                   'local_generic_struct_in_own_module_keeps_methods_and_plain_overloads')
+    _run_isolated(test_method_sig_registration_skips_prototype_only_methods,
+                  'method_sig_registration_skips_prototype_only_methods')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19411,6 +19413,61 @@ def match(ctrl: UnsafePointer[Scalar[DType.uint8]], target: Scalar[DType.uint8])
         raise AssertionError('; '.join(problems[:4]))
     print(f"PASS  {name}")
     _PASS += 1
+
+
+def test_method_sig_registration_skips_prototype_only_methods():
+    """The load-time bound-method signature registration names only symbols
+    this TU defines.
+
+    A generic template's refused method body is emitted prototype-only here
+    (its instantiating TU emits the mangled copy), and the class tables /
+    getattr arms skip `_prototype_only_syms`. `_gmp_emit_method_sig_registration`
+    did not: it took the refused symbol's address in its constructor, so the
+    stdlib dylib (built with `-undefined dynamic_lookup`) carried an undefined
+    `_std_utils_fast_div_FastDiv___rtruediv__` and every compiled program
+    aborted at load with `dyld: symbol not found` before main. Reported by
+    `module-globals-compiled`; the pin is the symbol-level invariant over the
+    real module that exposed it (and it still has a prototype-only method, so
+    the check cannot go vacuous unnoticed)."""
+    global _PASS, _FAIL
+    name = "method_sig_registration_skips_prototype_only_methods"
+    import build_stdlib_dylib
+    from module_loader import STDLIB_PATH, module_name_for_path
+    path = os.path.join(STDLIB_PATH, 'std', 'utils', 'fast_div.mojo')
+    try:
+        src = open(path, encoding='utf-8').read()
+        c_src = build_stdlib_dylib.compile_module_to_c(
+            src, path, module_name_for_path(path), linkable=False)
+    except Exception as e:
+        print(f"FAIL  {name}: compile failed: {type(e).__name__}: {e}")
+        _FAIL += 1
+        return
+    rows = set(re.findall(r'mojo_method_sig_register \(\(void \*\)([A-Za-z_]\w*)',
+                          c_src))
+    defined = set()
+    for line in c_src.splitlines():
+        s = line.strip()
+        if ' (' not in s or s.endswith(';') or s.startswith(('#', '/*', '//')):
+            continue
+        s = re.sub(r'^__attribute__\(\(.*?\)\)\s*', '', s)
+        m = re.match(r'[^=]*?\b([A-Za-z_]\w*)\s*\(', s)
+        if m:
+            defined.add(m.group(1))
+    missing = sorted(rows - defined)
+    problems = []
+    if not rows:
+        problems.append('no method-signature registration rows emitted')
+    if 'FastDiv.__rtruediv__: definition-site body not lowerable' not in c_src:
+        problems.append('fixture no longer has a prototype-only FastDiv method')
+    if missing:
+        problems.append('registration names undefined method symbols: '
+                        + ', '.join(missing))
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}  rows={len(rows)}")
+        _PASS += 1
 
 
 def test_public_module_alias_is_canonicalised_at_parse_time():
