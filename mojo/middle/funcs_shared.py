@@ -3087,7 +3087,13 @@ def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
         return pts
     out = list(pts)
     for _i, (_pn, _pt) in enumerate(params):
-        if gimple_ctypes.TypeLattice.is_word(out[_i]) and isinstance(_pt, str):
+        # `void *` is the other spelling an importer gives a parameter whose class it never
+        # saw (`frame: EmitFrame`, `st: FuncState` in emit_infra): the definition takes
+        # `EmitFrame *`, and an extern that says `void *` is a hard gcc `conflicting types`
+        # in a whole-program unit.
+        _slot = _as_str(out[_i])
+        if ((gimple_ctypes.TypeLattice.is_word(_slot) or _slot == 'void *')
+                and isinstance(_pt, str)):
             _base = _pt.split('[', 1)[0].strip()
             if _base in structs:
                 out[_i] = 'struct ' + _base + ' *'
