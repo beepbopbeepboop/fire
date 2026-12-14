@@ -1,6 +1,8 @@
 # QA formal post-checkin lane — PARKED 2026-12-13
 
-Status: PARKED (owner directive 2026-12-13). All QA work stopped.
+Status: RESUMED 2026-12-13 (a20n73, branch
+`work/a20n73-qa-formal-postcheckin`) — PARTIAL, see the resume round
+at the end. One integrator step remains.
 
 - Branch: park/qa-formal-postcheckin-2026-12-13
 - Worktree: park/qa-formal-postcheckin-2026-12-13
@@ -147,7 +149,7 @@ tool is non-failing by design).
 3. Let the integrator's gate apply `--apply-peaks` for the
    `formal-doc-truth` peak drift (or confirm it already did).
 4. Merge or delete branch `park/qa-formal-postcheckin-2026-12-13`
-   and this file (`bugs/xhard/QA_formal_postcheckin.md`) per owner
+   and this file (`bugs/hard/QA_formal_postcheckin.md`) per owner
    direction; do not release the lane's claim from this record
    alone.
 
@@ -157,3 +159,54 @@ DONE on master: items 1 (PASS, caveat above), 2, 4, 5; item 3
 ratchet + two stack-caused pins. Still open at park: item-3's
 third pin pending re-verification of parent `87ac5c956`; item-1
 re-run on latest HEAD; peak-drift table (integrator's step).
+
+## Resume round 2026-12-13 (a20n73) — PARTIAL
+
+Branch `work/a20n73-qa-formal-postcheckin`, base master HEAD
+`5df4a257a`. Step 0: this record moved back from the parked
+directory to `bugs/hard/QA_formal_postcheckin.md` in `74b1ff1a4`.
+
+- Item 1 (tstring rows on current master): DONE. All 35 current
+  tstring rows (a superset of the parked 21) via
+  `test_formal_run.py` under memslot `--gb 8`: PASS=155 FAIL=0,
+  exit 0, memcap peak 1.3 GB. The census groups that run before
+  the builds are included in that count.
+- Item 3 third pin (`87ac5c956`, the 847f30dc stays-gone
+  inversion): DONE, confirmed closed. The first rerun of
+  `test_doc_refs_ratchet_regress.py` (26 failed / 6 passed) was
+  diagnosed to this lane's own move: resuming re-entered this
+  record in the ratchet walk as a live citer, and its one
+  citation of its own old parked path was the sole file over
+  baseline (the walk named only this record, 1 over a 0
+  baseline). Retargeting that citation to the `bugs/hard/` path
+  made the walk green, and the full regress file then passed:
+  32 passed in 59.58 s under memslot `--gb 8`, including the
+  847f30dc pin.
+- Peak-drift table for `formal-doc-truth`: NOT absorbed — this
+  is the one remaining item, an integrator step. It is not a
+  mechanical `--apply-peaks` edit on this tree: the suite job
+  is currently disabled (its registration names
+  `bugs/gate-formal-doc-truth.md`, filed at gate `264098acae`,
+  first bad `6f6217521f`, after the re-enable in `c08a911fa`),
+  so a single-job suite run reports DISABLED and produces no
+  trusted measurement, and a direct run of
+  `test_formal_doc_truth.py` under memslot `--gb 8` is red on
+  this HEAD (PASS=448 FAIL=15, exit 1; e.g. FORMAL.md now says
+  the runtime source is 1283 KB where it measures 1302 KB, and
+  the published entry-point counts trail the runtime ABI
+  table). Memcap peak for that direct run was 0.0 GB against a
+  recorded 0.08 GB. `--apply-peaks` trusts only PASS runs of
+  at least 2 s in the suite log, and no such measurement can
+  exist while the job is disabled and red, so a hand edit of
+  the table would bypass the trust rule. Exact remaining step
+  for the integrator: once the `gate-formal-doc-truth` fix
+  re-enables the job and a gate run measures it green,
+  `python3 tools/suite.py --apply-peaks` on that run's log
+  updates the recorded peak; until then the recorded 0.08 GB
+  stands.
+
+No stdlib compile is owed for this round (docs-only touches,
+plus the verification runs above). No gate, bootstrap, native
+or full check was run. This record is retained, not deleted,
+solely for the integrator peak step above; every other item
+in its next-steps list is verified done.
