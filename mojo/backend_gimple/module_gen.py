@@ -10742,7 +10742,7 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
             for field in s.fields:
                 _is_typed_assign = (isinstance(field, AssignStmt)
                                      and isinstance(field.target, IdentExpr)
-                                     and field.type_ann is not None)
+                                     and not _ann_absent(field.type_ann))
                 if isinstance(field, VarDecl) or _is_typed_assign:
                     # Explicit if/else, NOT a ternary: the self-hosted
                     # compiler's isinstance-narrowing only fires for a bare
@@ -16663,7 +16663,7 @@ def _gmp_fw_field_census(self, stmts) -> None:
                         _fval = _fld.value
                     elif (isinstance(_fld, AssignStmt)
                             and isinstance(_fld.target, IdentExpr)
-                            and _fld.type_ann is not None):
+                            and not _ann_absent(_fld.type_ann)):
                         _fname = _as_str(_fld.target.name)
                         _fval = _fld.value
                     if not _fname:
