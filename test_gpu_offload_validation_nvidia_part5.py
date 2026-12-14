@@ -30,6 +30,14 @@ Three findings the acceptance pins, in the order they were measured:
   token, a bound method, an overload set, a comptime-bound function --
   and an explicit `f.__name__ = "..."` assignment stays authoritative
   over that default, while a non-function still refuses the read.
+* The same values answer the declared source name for `__qualname__`
+  and `None` for `__doc__`, by both the member spelling and the
+  Python-level `getattr(value, attr)` spelling -- the compiled path's
+  noted-word defaults (`__name__`/`__qualname__` the noted name,
+  `__doc__` None). Before: the member `__qualname__` read refused on
+  every representation, `__doc__` leaked the host wrapper class's own
+  docstring, and `getattr(wrapper, "__name__")` missed on every
+  wrapper value.
 
 The generated C is read from `gimple_codegen.compile_to_gimple`, the same
 translation unit `fire.py build` compiles (`fire.py` deletes its scratch `.ci`
@@ -154,6 +162,93 @@ def main():
     var f = plain
     f.__name__ = "renamed"
     print(f.__name__)
+"""
+
+# Interpreted `__qualname__`/`__doc__` reads (round 9): the compiled
+# kernel token and a plain function answer the declared name / None by
+# the member spelling and by Python-level `getattr`, and explicit
+# assignments over both defaults stay authoritative.
+KERNEL_QUALNAME_DOC_SRC = """\
+from std.gpu.host import DeviceContext
+
+
+def kern(out: Pointer[Float32, MutAnyOrigin], n: Int):
+    out[0] = out[0] + 1.0
+
+
+def plain(x: Int) -> Int:
+    return x + 1
+
+
+def main():
+    with DeviceContext() as ctx:
+        var compiled = ctx.compile_function[kern]()
+        print(compiled.__qualname__)
+        print(compiled.__doc__)
+        print(getattr(compiled, "__qualname__"))
+        print(getattr(compiled, "__doc__", "MISS"))
+    print(kern.__qualname__)
+    print(kern.__doc__)
+    print(plain.__qualname__)
+    print(getattr(plain, "__qualname__"))
+    print(getattr(plain, "__doc__", "MISS"))
+    var f = plain
+    f.__qualname__ = "renamed_qual"
+    f.__doc__ = "docs"
+    print(f.__qualname__)
+    print(f.__doc__)
+"""
+
+# The wrapper values around a function answer the same defaults
+# interpreted: a bound method, a classmethod, an overload set, a
+# comptime-bound function and a comptime-bound receiver -- member
+# spelling for the first five reads, Python-level `getattr` for the
+# rest. `__qualname__` is the declared source name on every
+# representation (the compiled path's noted-name default), not a
+# CPython-style nested qualname.
+FUNCTION_VALUE_QUALNAME_DOC_SRC = """\
+struct S:
+    def meth(self, x: Int) -> Int:
+        return x + 1
+
+    @classmethod
+    def cm(cls, x: Int) -> Int:
+        return x + 2
+
+    def gm[T: Int](self, x: Int) -> Int:
+        return x + T
+
+
+def over(x: Int) -> Int:
+    return x
+
+
+def over(x: Int, y: Int) -> Int:
+    return x + y
+
+
+def gen[T: Int](x: Int) -> Int:
+    return x + T
+
+
+def main():
+    var s = S()
+    print(s.meth.__qualname__)
+    print(s.meth.__doc__)
+    print(S.cm.__qualname__)
+    print(over.__qualname__)
+    print(over.__doc__)
+    print(gen[10].__qualname__)
+    print(gen[10].__doc__)
+    print(s.gm[3].__qualname__)
+    print(getattr(s.meth, "__qualname__"))
+    print(getattr(s.meth, "__doc__", "MISS"))
+    print(getattr(S.cm, "__name__"))
+    print(getattr(over, "__name__"))
+    print(getattr(over, "__qualname__"))
+    print(getattr(gen[10], "__name__"))
+    print(getattr(s.gm[3], "__name__"))
+    print(getattr(s.gm[3], "__doc__", "MISS"))
 """
 
 # The wrapper values around a function answer the same declared name
@@ -330,6 +425,54 @@ class InterpreterFunctionNameTest(unittest.TestCase):
             _interpreted_output(
                 "def main():\n    var x = 5\n    print(x.__name__)\n"
             )
+
+    def test_non_function_still_refuses_qualname_and_misses_getattr(self) -> None:
+        with self.assertRaises(AttributeError):
+            _interpreted_output(
+                "def main():\n    var x = 5\n    print(x.__qualname__)\n"
+            )
+        # The `getattr` spelling with a default still misses on a
+        # non-function (its `__doc__` is the int class's, as CPython's
+        # is -- only function VALUES get the None default).
+        self.assertEqual(
+            _interpreted_output(
+                "def main():\n"
+                "    var x = 5\n"
+                "    print(getattr(x, '__qualname__', 'MISS'))\n"
+                "    print(getattr(x, '__name__', 'MISS'))\n"
+            ),
+            "MISS\nMISS\n",
+        )
+
+
+class InterpreterFunctionQualnameDocTest(unittest.TestCase):
+    """Interpreted `f.__qualname__`/`f.__doc__` on function values
+    (round 9), by both spellings, on every representation.
+
+    Before: the member `__qualname__` read refused with
+    `AttributeError: ... object has no attribute '__qualname__'` on
+    every representation; `__doc__` answered the host wrapper class's
+    own docstring (the `MojoFunction` class docstring for a plain
+    function) instead of None; and Python-level
+    `getattr(wrapper, "__name__")` missed on every wrapper value.
+    The compiled path already answered the noted name / None
+    defaults, so the engines disagreed.
+    """
+
+    def test_kernel_token_and_plain_answer_qualname_and_none_doc(self) -> None:
+        self.assertEqual(
+            _interpreted_output(KERNEL_QUALNAME_DOC_SRC),
+            "kern\nNone\nkern\nNone\n"
+            "kern\nNone\nplain\nplain\nNone\n"
+            "renamed_qual\ndocs\n",
+        )
+
+    def test_wrapper_values_answer_qualname_and_none_doc(self) -> None:
+        self.assertEqual(
+            _interpreted_output(FUNCTION_VALUE_QUALNAME_DOC_SRC),
+            "meth\nNone\ncm\nover\nNone\ngen\nNone\ngm\n"
+            "meth\nNone\ncm\nover\nover\ngen\ngm\nNone\n",
+        )
 
 
 def _scratch() -> Path:
