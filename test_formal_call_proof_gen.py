@@ -5352,13 +5352,56 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                                   f"not take the 32-bit flags")
                 self.assertIn(j, G._WORK_STEP_BY_IDX,
                               f"entry {j} has no _WORK_STEP lemma row")
-                self.assertIsNotNone(G._step_rhs_generic(j),
+                _generic = G._step_rhs_generic(j)
+                self.assertIsNotNone(_generic,
                                      f"entry {j}'s word-relative twin is missing")
+                if j >= 95:
+                    # The 32-bit truncation must mask the RESULT WORD, not
+                    # the `arm64_set_reg` application around it: application
+                    # binds tighter than `&&&`, so `(a - b) &&& 0xffffffff`
+                    # appended after the value's closing paren (the shape
+                    # `_ext_rhs` first emitted) masks an `Arm64State` and
+                    # does not elaborate -- the shard-8 SUBS32 lemmas had
+                    # the same misplacement.  Every mask in the generic
+                    # RHS must sit at paren depth >= 2 (inside the value's
+                    # own parens, not merely inside `some (`/`(if`).
+                    _depth, _mask_depths = 0, []
+                    for _n, _ch in enumerate(_generic):
+                        if _ch == "(":
+                            _depth += 1
+                        elif _ch == ")":
+                            _depth -= 1
+                        elif _generic[_n:_n + 14] == "&&& 0xffffffff":
+                            _mask_depths.append(_depth)
+                    self.assertTrue(
+                        _mask_depths
+                        and all(_d >= 2 for _d in _mask_depths),
+                        f"entry {j}'s generic RHS masks at depths "
+                        f"{_mask_depths}: the truncation binds outside the "
+                        f"value (generic: {_generic})")
                 sr = G._gen_step_result_lemmas(
                     "syn", _struct.pack("<I", word), 0x1000)
                 self.assertIn(f"exact {lemma}", sr,
                               f"entry {j}'s step-RESULT lemma does not close "
                               f"with {lemma}")
+                if j in (89, 90, 91, 98, 99, 100):
+                    # The unsigned lemmas take the `huxtx` exclusion as a
+                    # second hypothesis (their mask overlaps the same-op
+                    # UXTX branch at option=011, which the model claims
+                    # first -- without it the lemma is false, measured by
+                    # Lean's bv_decide counterexample).  Both hypotheses
+                    # are discharged on the literal word.
+                    self.assertIn("hw (by decide) (by decide)", sr,
+                                  f"entry {j}'s closer does not discharge "
+                                  f"himm+huxtx for {lemma}: {sr[-200:]}")
+                elif j in (92, 93, 94, 101, 102, 103):
+                    self.assertIn("hw (by decide)", sr,
+                                  f"entry {j}'s closer does not discharge "
+                                  f"himm for {lemma}")
+                    self.assertNotIn("hw (by decide) (by decide)", sr,
+                                     f"entry {j} is signed (bit 15 set): it "
+                                     f"cannot overlap the UXTX branch, so "
+                                     f"its closer must not supply huxtx")
 
     def test_the_fallback_covers_a_word_with_no_right_hand_side(self):
         """The guard is live code, exercised on a word with no right-hand side.

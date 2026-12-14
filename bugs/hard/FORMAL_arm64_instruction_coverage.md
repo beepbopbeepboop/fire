@@ -219,3 +219,99 @@ based on master `b6bfa319f`.
    regenerate the index (`python3 tools/formal_doc_index.py --write`)
    in the same commit. (Park directive forbade touching those now.)
 6. Integrator: heavy `formal` suite job.
+
+## Status 2026-12-13 (xhard resume, a20n78) — REAL PARTIAL, Lean side not fully closed
+
+Branch `work/a20n78-formal-arm64-instruction-cover` on master `0577602f8`
+(the checkpoint `24a119ba0` is already an ancestor via the landall-xhard2
+merge `7fffa8e1e`, so the broken shard-8 text is on master). Move commit
+`cdf00545d` (this doc xhard->hard, alone). Fix commit: this commit.
+
+**First errors captured (head of log, not tail).** A scratch file with five
+representative ext lemmas compiled under `tools/memslot.py --gb 8`
+(peak 2.4 GB, exit 1) produced exactly three errors, all `bv_decide`
+counterexamples at opt=3, imm3=7, on the same-op UXTX `hne_*` fact of
+`work_step_subs_ext_uxt` (hne_88), `work_step_add_ext_uxt32` (hne_95) and
+`work_step_subs_ext_uxt32` (hne_97). Root cause, verified by the
+counterexample words: the unsigned rows' mask (`0xffe08000`, bit 15 clear,
+option bits 13-14 free) also matches option=011 words, which the model
+claims at the same-op UXTX branch (86-88/95-97) *before* reaching them —
+so those six lemmas (89-91, 98-100) were **false as stated**, not merely
+unproven. No other errors: the SUBS32 parenthesization (below) and the
+guarded `dsimp only; rw [if_neg (by omega ...)]` pattern both elaborated.
+
+**What landed in this commit.**
+
+- `lib/ProofLibSteps8.lean`: (a) the three SUBS32 statements (97/100/103)
+  had `&&& 0xffffffff` binding to the whole `arm64_set_reg` application
+  (masking an `Arm64State` — application binds tighter than `&&&`); the
+  mask now sits inside the value's parens, matching the model.
+  (b) The six unsigned lemmas (89-91, 98-100) gain a `huxtx` hypothesis
+  excluding the same-op UXTX predecessor; the corresponding `have` is
+  deleted and the rw chain uses `if_neg huxtx`.
+- `formal/arm64_proof_gen.py`: `_step_rhs_generic._ext_rhs` had the same
+  misplaced truncation for all 95-103 rows (mask appended after the
+  value's closing paren); now spelled `((a op b) &&& 0xffffffff)` as
+  `_step_rhs` already did. The step-result closer discharges `huxtx`
+  with a second `(by decide)` on unsigned rows (`_EXT_UNSIGNED_ROWS`);
+  `_WORK_STEP` comment updated.
+- `test_formal_call_proof_gen.py`: depth pin (in
+  `test_the_extended_register_class_is_modelled_not_merely_claimed`) that
+  every `0xffffffff` mask in the generic RHS sits at paren depth >= 2,
+  and closer pins (`hw (by decide) (by decide)` on unsigned rows,
+  exactly one on signed rows, none on UXTX rows).
+- Text census re-pinned from measurement: `ProofLibSteps8` bv_decide
+  sites 247 -> **1924** in `test_formal_admitted.py::LIBRARY_TRUST`
+  (the checkpoint landed without re-pinning; +1677 net arrivals, six
+  former facts now hypotheses), and `FORMAL.md` §7 row 10 total
+  2650 -> **4327**, remaining 2583 -> **4260**, replaced stays 67
+  (arrivals-in-total protocol, cf. the +833 precedent in that file).
+
+**Measured evidence.**
+
+- SCRATCH LEAN (memslot gb8, `LEAN_PATH=lib`, direct `lean -o`):
+  round 1 (86, 91, 98, 97, 100): exit 1, exactly the three opt=3
+  counterexamples above, peak 2.4 GB. Round 2 (89, 91, 92, 95, 98, 100 —
+  every shape class, incl. all three formerly failing): **exit 0**,
+  peak 2.9 GB. Round 1 also passed 86 and 97. Untested by Lean so far:
+  87, 88, 90, 93, 94, 96, 99, 101-103 (10 lemmas, each an exact template
+  twin of a tested class; hne lists statically verified against the
+  model's branch order and rw chains complete in all 18).
+- PYTHON named quick test (probes excluded — they need the full library,
+  which does not build in this worktree yet):
+  `pytest -q test_formal_call_proof_gen.py -k "(Register31 or
+  StepOkDerivesFromStepResult or fp_scalar_class) and not closes_in_lean"`
+  -> **26 passed, 758 subtests passed**. (Baseline in PARKED was 24
+  passed/1 skipped with the FP probe running; here both `closes_in_lean`
+  probes are excluded, not passed.)
+- CENSUS text tests: `test_the_library_trust_counts_are_pinned`,
+  `test_the_replaced_native_decide_count_is_what_it_claims`,
+  `test_the_census_is_attributed_to_theorems_not_only_to_lines`,
+  `test_the_formal_md_inventory_agrees` -> **4 passed**.
+  `test_formal_axiom_closure_pinned` -> 1 passed (pin-equality only;
+  `AXIOM_CLOSURE` itself deliberately NOT re-pinned — see below).
+- Static: every ext lemma's `hne_*` list equals the model's preceding
+  branch conditions in order (modulo numeral spelling); the deleted
+  shadowed test name is referenced nowhere.
+
+**Remaining (exact steps, in order).**
+
+1. Full shard compile: `tools/suite.py prooflib` (gb24/module class) or
+   direct `lean -o lib/ProofLibSteps8.olean lib/ProofLibSteps8.lean`
+   under memslot gb8-24 — must exit 0 over all 18 ext lemmas plus the
+   pre-existing shard lemmas. (This worktree's `lib/*.olean` are copies
+   of the a20ba worker's, same source hashes; gitignored, not committed.)
+2. Named quick test WITH probes: the PARKED command without the
+   `closes_in_lean` exclusion must be green incl.
+   `test_extended_register_block_closes_in_lean` and the FP probe.
+3. `AXIOM_CLOSURE["ProofLibSteps8"]` re-pin from a `#print axioms`
+   measurement over the built olean (`test_formal_axiom_closure_pinned`
+   mirrors it). Prediction to verify, NOT pinned: asked 6->24,
+   reaches 5->23 (18 new bv_decide-proved theorems), rest unchanged.
+   `test_formal_axioms.py` group census likewise.
+4. `python3 tools/suite.py formal-call-proofgen` to exit 0.
+5. On green: delete this doc, `python3 tools/dangling_doc_refs.py
+   --ratchet` clean, regenerate index — same commit.
+6. Integrator: heavy `formal` suite job.
+
+Formal-only touches: no stdlib compile owed.
