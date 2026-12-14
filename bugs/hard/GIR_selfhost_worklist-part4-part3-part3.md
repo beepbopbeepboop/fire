@@ -1,3 +1,4 @@
+SPLIT: GIR_selfhost_worklist-part4-part3-part3-part1, GIR_selfhost_worklist-part4-part3-part3-part2, GIR_selfhost_worklist-part4-part3-part3-part3
 # GIR self-host worklist part4-part3, part 3: self-hosted `None`/bool slots emit `'i'` instead of `'n'`/`'b'`
 
 Split from `GIR_selfhost_worklist-part4-part3` (hard).
