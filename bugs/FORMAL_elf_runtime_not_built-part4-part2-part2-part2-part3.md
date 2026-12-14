@@ -57,3 +57,66 @@ separate open problem).
 - Planned 2026-12-13 by the replan of the original doc. No code changed by this replan; no wrong exit
   has been observed yet — part1's verdict decides whether this part activates or is deleted as void.
 - Next step: take part1's recorded evidence; if it shows a wrong exit value, reproduce and fix as above.
+- 2026-12-13 (branch `work/a20n210-formal-elf-runtime-not-built-p`; planning-grade
+  reconciliation, doc stays open, nothing code-changed — sole remainder is Linux
+  execution, consistent with the umbrella `bugs/hard/FORMAL_elf_runtime_not_built.md`
+  steps 2/5 wording added the same day): HEAD is `7493f6fcd`, identical to `master`
+  (`HEAD ancestor of master YES`, `master ancestor of HEAD YES`). Every landed part
+  the umbrella names is an ancestor of HEAD and of `master` this round: `c74d0e1ce`,
+  `704e9d578`, `f240fbe91`, `37647af49`, `0407006ea`, `e2263d592`, `1eb6ebdf7`,
+  `549142359`, `6f3f0f0af`, `612a70bd3`, `e78b63a2a` (table-driven harness with the
+  computed `scale` case), `cf71ff758`, `182972f06` — all `ancestor YES`. The
+  prerequisite harness `test_formal_elf_runtime_run.py` is therefore already on
+  master with both `CASES` rows (`literal`, `computed`); nothing remains to build
+  for this contingency part, and no code was changed by this round.
+- Measured this round on `Darwin 27.2.0 arm64` (`uname -srm`; no
+  `docker`/`podman`/`colima`/`lima`/`qemu-x86_64` on PATH, no `~/.lima` — no Linux
+  avenue and no Linux x86_64 runner on this host), under
+  `tools/memslot.py --gb 8`: `test_formal_elf_runtime_run.py` prints
+  `SKIP host container is 'macho', not ELF: ... run it on a Linux runner` then
+  `10/10 checks passed`, exit 0, peak 0.2 GB (host-independent half only);
+  `test_formal_elf_exit_status.py` 47/47 exit 0; `test_formal_elf_needed_roundtrip.py`
+  49/49 exit 0; companion `test_formal_elf_runtime_bind.py` SKIP `0/0 checks passed`
+  exit 0. The execution-half SKIP is NOT this part being done and NOT evidence for
+  or against a wrong exit value: no Linux run has happened yet, so this contingency
+  part is neither activated (no wrong-exit evidence from part1) nor void (no green
+  Linux run to void it) — do not invent a fix on a darwin SKIP.
+- Exact remaining step (Linux x86_64 runner only; do not target arm64 Linux — the
+  arm64 exit-stub half is a separate open problem): run
+  `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`.
+  Done iff exit 0, no execution-half SKIP line, final line is the printed
+  `N/N checks passed` with the `computed:` execution checks counted and passing
+  against the Python twin's printed value (`len("hello") * 2 + 1` = 11, read by the
+  test from the twin, never hardcoded, never `python3 fire.py run`). If the run
+  passes clean, this part is void (below). If it reaches `main` but exits wrong,
+  record in this Status: actual exit status vs the twin's printed value and which
+  `computed:` check failed, then localize by evidence in this order — (1) startup-stub
+  exit tail against the convention `test_formal_elf_exit_status.py` pins (return
+  register parked across the flush, status register, `exit_group` syscall 231, no
+  `ret`); (2) the `mojo_strlen` call ABI / GOT binding in `formal/build.py` and
+  `formal/elf.py`; (3) `scale`'s argument/return handling and `* 2 + 1` arithmetic
+  in `formal/x86_64_codegen.py` — and fix only at the locus the evidence implicates,
+  with a host-independent regression pin next to the existing tests for that locus
+  (`test_formal_elf_runtime_run.py` for the linked-image tail,
+  `test_formal_elf_exit_status.py` for the stub chain,
+  `test_formal_elf_needed_roundtrip.py` for file properties). Never change the
+  oracle, the `CASES` shape, or an expected value to match a wrong image. An
+  exec/loader refusal before `main` is part2's evidence, not this part's.
+- Deletion-cascade position (only in the green-Linux-run commit, never on a darwin
+  SKIP): if the Linux run passes clean this doc is void and is deleted in that same
+  commit (by the worker landing part1's green verdict, or by this part's fix landing)
+  together with the original hard doc
+  `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md`, the sibling
+  contingency `...-part2-part2-part2-part2.md` (exec refusal) if the green run made
+  it void, and part1 itself; per umbrella step 2 the same single harness run also
+  executes the literal row, so the literal leaf
+  `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` (a sibling lane's
+  doc, not edited here) goes in that same landing, each intermediate parent
+  (`...-part2-part2`, `...-part2`, `...-part1`, `...-part4`) deleted as it empties,
+  and the umbrella `bugs/hard/FORMAL_elf_runtime_not_built.md` deleted last, only
+  when no descendant survives. That commit also runs
+  `python3 tools/dangling_doc_refs.py --ratchet` clean (rewrite citations to name
+  the bug/fix, do not re-add deleted paths) and
+  `python3 tools/formal_doc_index.py --write` if any deleted doc is in the formal
+  index. Do not regen `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
+  No compiled-path files were touched this round, so no stdlib compile was owed.
