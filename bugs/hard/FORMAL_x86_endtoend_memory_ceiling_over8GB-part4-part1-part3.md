@@ -204,4 +204,73 @@ recorded gap and the filed next part, and the controller keeps this doc open.
   (step 2); the post-entry corpus verdict and any `formal-x86-endtoend`
   marker edit (part3-part3). No gate/bootstrap/native/full-check run was
   made.
+- 2026-12-14, branch `work/a20n326-formal-x86-endtoend-memory-cei`
+  (HEAD `871144688`): BLOCKED, planning round, nothing landed in code.
+  The fit/gap decision still cannot be taken without the fresh
+  measurement, which remains an integrator run alone and was not started
+  here; no `PROOF_MEMORY_MB` value, `CEILING_MAX_MB`, peaks record,
+  emitter text, or `tools/suite.py` registration/marker was changed, no
+  memclass was re-classed, no record was hand-written, and no Lean peak
+  or corpus run was started.
+- Ancestor check against master `eea906ce8` (HEAD is its merge-base,
+  two commits behind, and those two touch only bug-doc text -- no
+  emitter or code): ancestors of BOTH HEAD and master are `b87e0ed60`,
+  `b6c731d79`, `c0420eb41`, `46afc719a`, `61864d0e5`, `0caa3bc10`
+  (prerequisite (b)) and `4d524a8d6` (its landing). Ancestors of neither
+  are `cd50c5232`, `f0a8dc7be`, `fa1ffbddd`, `6cb88fc19`, `27ee7d382`
+  and `4d9a7bceb`; nothing above relies on any of those as landed.
+- Census re-measured 2026-12-14 under `tools/memslot.py --gb 8` at this
+  HEAD: `test_formal_lean_proof_memory_ceiling.py` ran 26 tests, 7
+  failures -- the identical named set to the a20n228 census
+  (`wide_expr` fresh and policy, `wide_recv` fresh, `bigbody_proof`
+  fresh, `list_literal_index` fresh, and the root both-stems conjunction
+  on both stems). One detail the earlier census did not record:
+  `bigbody_proof`'s committed record is clean (returncode 0, peak
+  6246 MB) but its `text_sha256`
+  `a09ba53a25105ea3ea53add92272f24bb40dbb11db5f7ad7cd1f3b109af0070f` no
+  longer equals the current emitter's
+  `1734e7233c7758982df08156a23f96a1952156388f268aa9970eee25ea74dfa9`, so its
+  freshness pin is red on fingerprint mismatch while its ceiling-policy
+  and table-matches pins pass. The committed `wide_expr` record is
+  unchanged (peak 7987 MB, returncode 1, wall 5641.98 s, ran_at
+  2026-12-10T11:57:13Z, no `text_sha256`), so no FIT/GAP/REFUSED verdict
+  on the current text exists.
+- Integrator precondition re-probed 2026-12-14 (harness `_generate`, no
+  Lean): the current `wide_expr` text is still 408831 chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk` runs -- identical to the a20n228 probe, and (per the
+  ancestor note above) identical on master. Step 1's sha gate therefore
+  still passes at this HEAD.
+- Other quick tests this round, all under `--gb 8`:
+  `test_formal_x86_64_endtoend_memory_ceiling` 13 ran OK and
+  `test_measure_proof_peaks` 28 ran OK (41 combined, as in a20n228);
+  eight targeted `test_suite.py` memclass/marker functions (measured-peak
+  ratchet, last-run peak log, over-provisioned, debt-line memwhy,
+  compiler-job cap, reservation-before-start, expect-count reader,
+  doc-status agreement) 56 passed, 0 failed; `tools/suite.py --list`
+  loads and still shows `formal-x86-endtoend` at 6.10 GB measured ->
+  `module` (24 GB, EXPECTED-FAIL) with 0 over-provisioned jobs. No
+  PASSED run of that job was made here, so there is no new measured peak
+  and no re-class or `--apply-peaks` is justified.
+- Exact next step, unchanged from the a20n228 integrator sequence and
+  re-confirmed by the probe above: (1) freeze the emitter, confirm the
+  `wide_expr` sha256 still equals the probed value, then run ALONE and
+  harness-direct (bare invocation books its own 8 GB reservation; 9000 s
+  wall budget under `-M 8192`):
+  `python3 tools/measure_proof_peaks.py wide_expr` -- never an outer
+  `--minutes 150` wrap (use >= 160 only if fleet accounting requires a
+  wrap), and never a hand-written record. (2) Rerun the two `wide_expr`
+  freshness/policy pins and take exactly one row via
+  `entry_ceiling_mb(rec)`: FIT -- enter `wide_expr` at that ceiling, do
+  not raise `CEILING_MAX_MB`, the post-entry corpus verdict then decides
+  the marker in part3-part3, and only on that completed branch is this
+  doc deleted in the same commit; GAP (clean, peak > 6554 MB) or REFUSED
+  (returncode != 0) -- no table change, record the gap or the
+  returncode/error here per the Acceptance, part 2 owns the reduction,
+  and this doc stays open.
+- NOT DONE: the fresh `wide_expr` measurement (step 1, integrator alone);
+  the FIT/GAP/REFUSED classification and any `wide_expr` table entry
+  (step 2); the post-entry corpus verdict and any `formal-x86-endtoend`
+  marker edit (part3-part3). No gate/bootstrap/native/full-check run was
+  made.
 - CONTROL-STATUS: PARTIAL
