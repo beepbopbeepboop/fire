@@ -272,3 +272,12 @@ It must exit 0 on a Linux host.
   `python3 tools/dangling_doc_refs.py --ratchet` exits 0 (zero new).
   Doc-only round, no compiled-path files touched. Exact Linux steps
   unchanged from the 2026-12-13 entry above.
+- 2026-12-14 (branch `work/a20n375-formal-elf-runtime-not-built-p`;
+  wrap-up at HEAD `d1c889abb`, doc kept): nothing beyond the round-6
+  entry above is mid-flight on this branch, and no new probes,
+  rebuilds or tests were run for this wrap-up (the round-6 results
+  above stand as measured). Owner reorg `1863d6031` (ancestor of
+  master, not of this branch HEAD): this doc family moves to
+  `bugs/x86/` at parent landing; the parent lands this commit and
+  moves the doc. Sole remainder unchanged: the Linux bind +
+  execution run (steps 1-2 above).
