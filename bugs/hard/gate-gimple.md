@@ -244,7 +244,7 @@ What is left after the 2026-12-13 resume: the last red
 (`flagged_re_compile_is_not_lowered_as_the_bare_pattern`) was a stdlib-dylib
 startup death in `_colorize`, not a GIMPLE codegen defect. The successor defect
 the parent names as its blocker — compiled dataclasses not answering
-`__dataclass_fields__` — landed in a20n91 (`fbd90085e` code, `d4b552490`
+`__dataclass_fields__` — was fixed in a20n91 (`fbd90085e` code, `d4b552490`
 status, landed `1c1b478ff`): `_colorize` and `_warnings` toplevels now complete
 at load, and a hello-world linked against a fresh dylib loads and prints. So
 the remaining work is the closure plus the one checkpoint path this doc records
