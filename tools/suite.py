@@ -2075,8 +2075,7 @@ test('annotated-self-field-struct',
 test('itcursor-cursor-for',
      [PY, 'test_itcursor_cursor_for.py'], mem='tiny',
      desc='itcursor.cursor_for returns the record through _as_dict (a boxed '
-          '`.get` result crashed the self-hosted compiler lowering len(x))',
-     disabled='bugs/gate-itcursor-cursor-for.md')
+          '`.get` result crashed the self-hosted compiler lowering len(x))')
 test('call-node-params-annotated',
      [PY, 'test_call_node_params_annotated.py'], mem='tiny',
      desc='lowering helpers annotate their call-node parameter (an unannotated '
