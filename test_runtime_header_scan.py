@@ -812,7 +812,30 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1080),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1101),   # --fix writes the live figure
+    # 1080 -> 1101 (2026-12-13, the `gate-formal-doc-truth` census repair):
+    # TWENTY-ONE net declarations, read off the header by diffing the scan
+    # at the 1080 rung (33c2ea2ff) against HEAD -- 21 added, none removed,
+    # none of them this repair's work. Added: the dataclass-construction
+    # trio (`mojo_dc_construct_registered`, `mojo_dc_construct_words`,
+    # `mojo_register_dc_construct`), the dynamic context-manager triples
+    # (`mojo_dyn_cm_enter`, `mojo_dyn_cm_exit_exc`, `mojo_dyn_cm_exit_normal`),
+    # `mojo_dyn_gen_throw`, the module-global pair
+    # (`mojo_module_global_try_get`, `mojo_register_module_global`),
+    # `mojo_register_struct_alloc`, `mojo_struct_alloc_by_tag`,
+    # `mojo_struct_set_data_field`, the list pack/unpack pair
+    # (`mojo_pack_list_elems`, `mojo_unpack_list_elems`),
+    # `mojo_argv0`, `mojo_box_none_if_null`, `mojo_path_parents`,
+    # `mojo_raise_too_many_positional`, `mojo_sys_modules`,
+    # `mojo_sys_warnoptions` and `mojo_word_subscript_str` (15 word-shaped,
+    # 5 of them taking a `void *` parameter). Net: word 584 -> 599,
+    # box 616 -> 622, total 1200 -> 1221; `--fix` wrote every quoted figure
+    # from this scan, and the §2.2 percentage moved 48.7% -> 49.1% with it.
+    # The §6 triple moved with the word row, measured (not scanned) by
+    # `test_formal_runtime_link.py` on both architectures: 584/505/434 ->
+    # 599/520/444, handles 71 -> 76 (the five added `void *`-parameter
+    # words), so the unexported gap stays 79 -- which is why --fix's
+    # derived gap figure needed the measured exports row under it.
     # 1054 -> 1080 (2026-12-12, the `gate-formal-doc-truth` census repair):
     # TWENTY-SIX net declarations, read off the header by diffing the scan
     # at the 1054 rung (cd8265f2c) against HEAD -- 29 added, 3 removed, none

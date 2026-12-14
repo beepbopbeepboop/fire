@@ -185,9 +185,11 @@ directory to `bugs/hard/QA_formal_postcheckin.md` in `74b1ff1a4`.
 - Peak-drift table for `formal-doc-truth`: NOT absorbed — this
   is the one remaining item, an integrator step. It is not a
   mechanical `--apply-peaks` edit on this tree: the suite job
-  is currently disabled (its registration names
-  `bugs/gate-formal-doc-truth.md`, filed at gate `264098acae`,
-  first bad `6f6217521f`, after the re-enable in `c08a911fa`),
+  is currently disabled (its registration names the
+  gate-formal-doc-truth bug doc, filed at gate `264098acae`,
+  first bad `6f6217521f`, after the re-enable in `c08a911fa`;
+  that doc was deleted with its census repair on 2026-12-13,
+  branch `work/a20n188-gate-formal-doc-truth`),
   so a single-job suite run reports DISABLED and produces no
   trusted measurement, and a direct run of
   `test_formal_doc_truth.py` under memslot `--gb 8` is red on
