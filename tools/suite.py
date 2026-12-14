@@ -2650,6 +2650,12 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
+     # The live-tree halves of this file (the hard-index rows and the
+     # stale-parked-path guard) read the whole corpus, so the cache key must
+     # cover it like `doc-refs`' does -- plus the `.mojo`/`.lean` citers the
+     # parked-path guard scans -- or a cached PASS replays over a tree that
+     # gained a stale citation neither file named.
+     extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
      desc='the stale-verdict report flags a wrong row and passes a right one')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
