@@ -19,8 +19,9 @@ measured divergence is the decline path already named in the parent doc.
 1. **Colorize startup death.** On this tree a hello-world `print(1+2)` built with
    `fire.py build` dies at startup with `AttributeError: __dataclass_fields__` in
    the stdlib `colorize` toplevel, before any program code runs. The cause is
-   `bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md` (and the
-   master-wide remainder in `bugs/hard/gate-gimple.md`). Until that lands, every
+   the compiled-dataclass `__dataclass_fields__` registration defect
+   (`bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`), fixed by
+   `fbd90085e` (landed `1c1b478ff`). Until that fix lands on this tree, every
    probe verdict is masked by the startup death and says nothing about the decline
    path. Re-run the hello-world control on the merged tree first. If it still
    dies, stop and report; do not record shape verdicts.

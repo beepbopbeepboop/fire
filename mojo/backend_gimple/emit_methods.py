@@ -39,7 +39,7 @@ from mojo.middle.types import _elem_name
 from mojo.middle.types import _elem_put
 from mojo.middle.module_shared import bare_global_read_plan
 import mojo.ir.build as build
-from mojo.middle.exprtypes import _walk_ast
+from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.itcursor as itc
@@ -12513,11 +12513,13 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     _shim_args_s.append(gimple_ctypes.UnaryOp('**', _dummy_op_s))
     node.args = _shim_args_s
     node.kwargs = []
+    _walk_ast_invalidate(node)
     _bound_s = _expand_method_unknown_spread(
         gen, node, mangled, struct_name, method, _pairs_s,
         _kinds_s, full_param_list, has_receiver, cand)
     node.args = _saved_args_s
     node.kwargs = _saved_kwargs_s
+    _walk_ast_invalidate(node)
     _declined_s: int = 1
     if _bound_s is not None and _bound_s is not _pairs_s:
         _declined_s = 0
