@@ -107,3 +107,63 @@ the measured `.ci` diff here and read, in order, the `kwarg_dict` key-build view
 `_gen_stmt_ExprStmt`, the `_kwn_names` element view, and only then the default-name
 `_as_str` sites (part-2 territory). Do not edit the landed line at `:7815` to make
 the probe pass.
+
+## Status — 2026-12-13 (round 2, lane a20n191-gir-selfhost-worklist-part7-pa, branch `work/a20n191-gir-selfhost-worklist-part7-pa`, base `a14d7eee7`)
+
+Partial/planning round: no code change. The build blocker moved — this round the
+30 GB reservation was admitted and the build ran, but gcc compilation of the
+generated C failed at HEAD, so no binary exists and neither the ladder sanity
+check nor the Done-when probe could run. The reference half was re-verified
+and one round-1 finding is now closed on this tree.
+
+Measurements on this tree (HEAD `a14d7eee7`, which includes `1c1b478ff`,
+`c7f6f7b64` and `254d330b8`):
+
+1. Reference half still green, locus present. `test_gir_selfhost_worklist_part7_part1.py`
+   passes both parts, exit 0 (the padding lookup is
+   `ggc._ggc_as_str(_kwn_names[_pos])` at `mojo/backend_gimple/emit_stmts.py:7986`).
+   `tools/pydiff.py` on funcs/41: `1 programs: OK 1`; CPython prints the
+   Acceptance's five lines. With `SELFHOST_OUT` unset,
+   `test_gir_selfhost_worklist_part7.py` still exits 1 with its designed FAIL
+   line, so it cannot pass by skipping.
+2. Round-1 finding 3 is gone on this tree: `tools/pydiff.py` on funcs/26 is now
+   `1 programs: OK 1` (was `WRONG` at output line 15, `describe(**extra)`).
+   No separate doc for that locus is needed from this measurement; the funcs/26
+   criterion here remains `.ci`-identical to the reference, not CPython-equal.
+3. Build admitted this round (round 1 never was), then failed in gcc:
+   `tools/memslot.py --gb 30 --minutes 60` run directly against
+   `tools/selfhost_probe.py build <dir>` (no nested memcap; memslot applies
+   the ceiling). At queue time the ledger was 96/96 GB reserved with 0 ahead
+   and system used 72.0 GB of the 120 GB cap; it was admitted a few minutes
+   later when sibling holds freed, and ran under a 30 GB ceiling to a measured
+   peak of 17.9 GB. gcc then failed (`build failed`, child exit 1, no
+   `mojo_selfhost` produced): 26 distinct error lines in three files —
+   `fire_compiler.py:10841,10843,10967,11104` expected expression before `(`,
+   `:11241` invalid argument to gimple call; `gimple_codegen.py:5696`
+   expected expression before `-`, `:5697` non-trivial conversion in
+   `integer_cst`; `myinterpreter.py:1504-1507` `_MojoFloatLiteralType` has no
+   member `_clscell_infinity`/`_nan`/`_negative_infinity`/`_negative_zero`,
+   `:2608/:2634` `frozendict`/`sentinel` has no member `_clscell___slots__`,
+   `:5266` invalid argument to gimple call / non-trivial conversion,
+   `:9019,9028,9407,9417,9418,9420,11984` expected expression before `(` with
+   `:9021,9030,9344,11985` invalid argument to gimple call. These are
+   self-host-build failures at HEAD, not evidence about the landed lookup
+   line, which was not edited.
+
+Exact next steps, in order:
+
+1. Fix the self-host gcc build at HEAD first (independent of this part):
+   read the generated `.ci` at the `#line` sites above, grouped by shape —
+   parenthesised-call expected-expression sites, `_clscell_*` member sites,
+   and invalid-gimple-call sites — and land the first error of each shape.
+   Do not use a sibling lane's binary as proof for this doc.
+2. Once that build is green, rebuild from this tree under a 30 GB memslot
+   reservation, run the ladder sanity check (`print(1)` probe), then:
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py`
+   expecting `identical` for both funcs/26 and funcs/41, exit 0.
+3. On green: delete this doc in the same commit, rewrite the single
+   `.md`-path citation of it in `bugs/GIR_selfhost_worklist-part7-part3.md`
+   to prose naming the bug (the bare-name mentions in the hard part-1 doc
+   and in part-2 carry no `.md` suffix), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` expecting zero NEW.
+   No `OPEN_WORK.md` regeneration in that commit.

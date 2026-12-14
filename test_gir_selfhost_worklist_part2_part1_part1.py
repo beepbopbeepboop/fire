@@ -17,6 +17,7 @@ It covers no other arm: no list-literal spread (part2-part2), no tuple-slot spre
 Run under `python3 tools/memslot.py --gb 8 --label x --`.
 """
 import os
+import subprocess
 import sys
 import tempfile
 

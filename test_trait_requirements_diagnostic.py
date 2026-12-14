@@ -6,6 +6,7 @@ requirement, a note per missing function, then the trait note), and every such
 error is reported in source order. Expected text captured from
 `tools/mojo build` (DIAGNOSTICS_formatting_modular part 1, group J)."""
 import os
+import subprocess
 import sys
 import tempfile
 from exec_budget import run_captured  # noqa: E402
