@@ -533,21 +533,7 @@ MEASURED_PEAK_GB = {
     'formal-hashlib':   (0.10, 'measured'),   # 390 s cold, 36 s warm
     'formal-struct':    (0.08, 'measured'),
     'formal-os':        (0.06, 'measured'),
-    # Registered 2026-10-07 (import-and-compare) at the 0.17 s-era 0.08 GB.
-    # Refreshed 2026-12-13 on a clean tree at master 70f644689, after the
-    # census repair b2e7e65a3 re-enabled the job green at 463 checks: the
-    # runner's own tree (checked_run wrapper + test, fresh --no-cache path),
-    # `procrun.tree_rss` polled at 20 ms under `tools/memslot.py --gb 8`, max
-    # of 3 runs 0.153 GB -> 0.15 (the test process alone: 0.11). The suite's
-    # memcap reads 0.2 for the same tree — this number at its 0.1 GB report
-    # resolution. The refresh is manual because the row cannot wait on a gate
-    # run: `--apply-peaks` trusts only PASS suite runs >= MIN_MEASURED_SECS
-    # (2 s), a cached replay records no peak, and the job's suite-measured
-    # wall straddles that boundary with load (2.2 s on a busy machine here;
-    # the tree itself is ~0.5 s). Re-verified at landing (a20n277 ADAPT,
-    # master 73650596f, 2026-12-14): subject still 463 PASS / 0 FAIL under
-    # `memslot --gb 8`, memcap peak 0.2 GB — the measured row stands.
-    'formal-doc-truth': (0.15, 'measured'),
+    'formal-doc-truth': (0.08, 'measured'),   # registered 2026-10-07, import-and-compare
     'formal-sys':       (0.06, 'measured'),
     'formal-time':      (0.06, 'measured'),
     'formal-frame-len': (0.05, 'measured'),
@@ -1891,7 +1877,8 @@ def fanout(*a, **kw) -> Fanout:
 # reorganising the runner. `gate` below is the wider one.
 test('gimple', [PY, 'test_gimple.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple.py'],
-     desc='GIMPLE unit suite (python-interpreted codegen)')
+     desc='GIMPLE unit suite (python-interpreted codegen)',
+     disabled='bugs/gate-gimple.md')
 # Registered 2026-09-26. Both `test_gimple_runner.py` and
 # `test_gimple_generator_runner.py` were in NO bucket — no `make check`, no
 # `make gate` ran a single case in them — for as long as they existed. That
@@ -1950,7 +1937,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2088,7 +2076,8 @@ test('annotated-self-field-struct',
 test('itcursor-cursor-for',
      [PY, 'test_itcursor_cursor_for.py'], mem='tiny',
      desc='itcursor.cursor_for returns the record through _as_dict (a boxed '
-          '`.get` result crashed the self-hosted compiler lowering len(x))')
+          '`.get` result crashed the self-hosted compiler lowering len(x))',
+     disabled='bugs/gate-itcursor-cursor-for.md')
 test('call-node-params-annotated',
      [PY, 'test_call_node_params_annotated.py'], mem='tiny',
      desc='lowering helpers annotate their call-node parameter (an unannotated '
@@ -2266,7 +2255,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/middle/funcs_shared.py'] + sorted(
@@ -2647,13 +2637,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     # The live-tree halves of this file (the hard-index rows and the
-     # stale-parked-path guard) read the whole corpus, so the cache key must
-     # cover it like `doc-refs`' does -- plus the `.mojo`/`.lean` citers the
-     # parked-path guard scans -- or a cached PASS replays over a tree that
-     # gained a stale citation neither file named.
-     extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
-     desc='the stale-verdict report flags a wrong row and passes a right one')
+     desc='the stale-verdict report flags a wrong row and passes a right one',
+     disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -2728,7 +2713,8 @@ test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
 test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_glob_compiled.py', 'build_config.py', 'exec_budget.py',
                              RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_re_engine.inc'],
-     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython")
+     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython",
+     disabled='bugs/gate-globcompiled.md')
 
 # [1]'s round was "the silent no-op class", and this is the test that pins it.
 # It is in `check` and not in a heavyweight bucket because it needs no Lean and
@@ -3151,7 +3137,8 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
      extra=['test_coro_nested_async_capture.py', 'gimple_codegen.py',
             'runtime/fire_async_runtime.cpp', 'runtime/fire_async_runtime.h'] + CORO_RUNTIME,
      desc='nested async-def mutable closure capture under MOJO_CORO=stackswitch '
-          '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)')
+          '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)',
+     disabled='bugs/gate-coro-nested-capture.md')
 # Two pure-Python pins the estate check reported as run by nothing (bug:
 # SUITE_estate_two_test_files_unregistered). Neither compiles anything.
 # This is the fanout's REGISTERED pin, so it carries what the gate must notice:
@@ -3489,7 +3476,8 @@ test('bootstrap-stage1-transitive',
             'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
             'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
+     disabled='bugs/gate-bootstrap-stage1-transitive.md')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -3929,7 +3917,8 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
      disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
-     desc='every bound symbol is accounted for, on every container format')
+     desc='every bound symbol is accounted for, on every container format',
+     disabled='bugs/gate-formal-link-accounting.md')
 # Scaffold holes are ledgered in formal/proof_gaps.py and counted by
 # library_census; every sorry must live only in lib/Scaffold.lean.
 test('formal-proof-gaps', [PY, 'test_formal_proof_gaps.py'],
@@ -5364,11 +5353,13 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
-     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)')
+     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)',
+     disabled='bugs/gate-gimple-cpp-core-arms.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')

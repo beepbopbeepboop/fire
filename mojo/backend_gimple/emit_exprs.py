@@ -9191,54 +9191,6 @@ def _lower_list_repeat(gen, left_node, lv: str, rv: str) -> tuple[str, str]:
     return 'MojoList *', t
 
 
-def _lbt_bytes_mixed_concat(gen, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str]:
-    """The mixed bytes/non-bytes '+' arm of _lower_binary_tail: coerce the non-bytes side, concat, and release the fresh operand temps.
-
-    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
-    # Explicit `str` param annotations: an unannotated closure param
-    # used only in an f-string default-typed to int64_t self-hosted,
-    # so `cv` (a proper `_tNN` variable-reference string) got boxed
-    # and read back as its raw pointer bits -- confirmed by hand:
-    # `b'...' + x.encode()` emitted `mojo_bytes_from_cstr
-    # (39775495952)` (a heap address, non-deterministic run to run)
-    # self-hosted instead of `mojo_bytes_from_cstr (_t4)`, while the
-    # shim (CPython) produced the correct form from the identical
-    # source. Matches this codebase's established "hoisted closures
-    # need explicit param annotations self-hosted" pattern.
-    def _as_bytes(ct: str, cv: str):
-        if gimple_ctypes.TypeLattice.is_bytes(ct):
-            return cv
-        if gimple_ctypes.TypeLattice.is_cstr(ct):
-            _bt = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [cv])
-            ginf.note_fresh_result(gen, _bt)
-            return _bt
-        if gimple_ctypes.TypeLattice.is_memoryview(ct):
-            _bt = gen._rt_call('MojoBytes *', 'mojo_memoryview_tobytes', [cv])
-            ginf.note_fresh_result(gen, _bt)
-            return _bt
-        return gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(ct, cv))
-    _lv2 = _as_bytes(lt, lv)
-    _rv2 = _as_bytes(rt, rv)
-    _bres = gen._call_expr(
-        'MojoBytes *', 'mojo_bytes_concat',
-        [('MojoBytes *', _lv2), ('MojoBytes *', _rv2)])
-    ginf.note_fresh_result(gen, _bres)
-    # Behind the concat copy: the operand temps themselves (a fresh
-    # bytes operand on one side, a fresh char* the from_cstr copy read
-    # on the other) and the built intermediates `_as_bytes` allocated
-    # for this concat alone. Each temp is freed at most once: the
-    # predicate and the membership guard both key on `_fresh_vals`,
-    # and a side `_as_bytes` passed through unchanged (`_lv2 == lv`)
-    # is freed only by the predicate arm.
-    ginf.free_fresh_read_operand(gen, left_node, lt, lv)
-    ginf.free_fresh_read_operand(gen, right_node, rt, rv)
-    if _lv2 != lv and _lv2 in gen._fresh_vals:
-        ginf.free_fresh_container(gen, _lv2, 'MojoBytes *')
-    if _rv2 != rv and _rv2 in gen._fresh_vals:
-        ginf.free_fresh_container(gen, _rv2, 'MojoBytes *')
-    return 'MojoBytes *', _bres
-
-
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -10043,7 +9995,48 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # pointer or int64 handle (real: zipfile `_write_end_record`'s
     # `struct.pack(...) + extra_data`).
     if op == '+' and (gimple_ctypes.TypeLattice.is_bytes(lt)) != (gimple_ctypes.TypeLattice.is_bytes(rt)):
-        return _lbt_bytes_mixed_concat(gen, left_node, lt, lv, right_node, rt, rv)
+        # Explicit `str` param annotations: an unannotated closure param
+        # used only in an f-string default-typed to int64_t self-hosted,
+        # so `cv` (a proper `_tNN` variable-reference string) got boxed
+        # and read back as its raw pointer bits -- confirmed by hand:
+        # `b'...' + x.encode()` emitted `mojo_bytes_from_cstr
+        # (39775495952)` (a heap address, non-deterministic run to run)
+        # self-hosted instead of `mojo_bytes_from_cstr (_t4)`, while the
+        # shim (CPython) produced the correct form from the identical
+        # source. Matches this codebase's established "hoisted closures
+        # need explicit param annotations self-hosted" pattern.
+        def _as_bytes(ct: str, cv: str):
+            if gimple_ctypes.TypeLattice.is_bytes(ct):
+                return cv
+            if gimple_ctypes.TypeLattice.is_cstr(ct):
+                _bt = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [cv])
+                ginf.note_fresh_result(gen, _bt)
+                return _bt
+            if gimple_ctypes.TypeLattice.is_memoryview(ct):
+                _bt = gen._rt_call('MojoBytes *', 'mojo_memoryview_tobytes', [cv])
+                ginf.note_fresh_result(gen, _bt)
+                return _bt
+            return gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(ct, cv))
+        _lv2 = _as_bytes(lt, lv)
+        _rv2 = _as_bytes(rt, rv)
+        _bres = gen._call_expr(
+            'MojoBytes *', 'mojo_bytes_concat',
+            [('MojoBytes *', _lv2), ('MojoBytes *', _rv2)])
+        ginf.note_fresh_result(gen, _bres)
+        # Behind the concat copy: the operand temps themselves (a fresh
+        # bytes operand on one side, a fresh char* the from_cstr copy read
+        # on the other) and the built intermediates `_as_bytes` allocated
+        # for this concat alone. Each temp is freed at most once: the
+        # predicate and the membership guard both key on `_fresh_vals`,
+        # and a side `_as_bytes` passed through unchanged (`_lv2 == lv`)
+        # is freed only by the predicate arm.
+        ginf.free_fresh_read_operand(gen, left_node, lt, lv)
+        ginf.free_fresh_read_operand(gen, right_node, rt, rv)
+        if _lv2 != lv and _lv2 in gen._fresh_vals:
+            ginf.free_fresh_container(gen, _lv2, 'MojoBytes *')
+        if _rv2 != rv and _rv2 in gen._fresh_vals:
+            ginf.free_fresh_container(gen, _rv2, 'MojoBytes *')
+        return 'MojoBytes *', _bres
 
     # MojoStr == / != → mojo_str_eq
     if op in ('==', '!=') and gimple_ctypes.TypeLattice.is_str(lt) and gimple_ctypes.TypeLattice.is_str(rt):

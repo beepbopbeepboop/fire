@@ -1530,7 +1530,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
     _key: str = str(id(body)) + ':' + str(id(param_types)) + ':' + _as_str(_sname)
     _hit = _SELF_ASSIGN_MEMO.get(_key)
     if _hit is not None:
-        _updates, _bool_hits, _dv_hits, _et_hits, _ann_hits = _hit
+        _updates, _bool_hits, _dv_hits, _et_hits = _hit
         for fn, ft in _updates:
             found[fn] = ft
         for fn, bv in _bool_hits:
@@ -1539,14 +1539,11 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
             self._field_dict_val_types.setdefault(_sname, {})[fn] = dv
         for fn, et in _et_hits:
             self._field_elem_types.setdefault(_sname, {})[fn] = et
-        for fn, av in _ann_hits:
-            self._field_annotations[_as_str(_sname) + '.' + fn] = av
         return
     _updates: list = []
     _bool_hits: list = []
     _dv_hits: list = []
     _et_hits: list = []
-    _ann_hits: list = []
     for node in _walk_ast(body):
         if isinstance(node, AssignStmt):
             fn = _gmi_self_member(node.target)
@@ -1716,17 +1713,6 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                 # word -- the identity stub. The self-hosted compiler printed
                 # `\xd3\b = 4368822592;` for every statement (the IR's `Ex`/`Instr`).
                 _ann_sf = getattr(node, 'type_ann', None)
-                if isinstance(_ann_sf, str):
-                    # Recorded however `ft` came out: `_field_annotations` is
-                    # the pin the later evidence passes read (the ctor
-                    # observer and the solver adoption skip an annotated
-                    # field), and only these `self.f: ann = v` assigns were
-                    # never recorded -- class-body VarDecls were. Without
-                    # the record, `self.gen: object = gen` (ClosureLoader)
-                    # let call-site evidence retype the field `GimpleGen *`
-                    # in the importer's gen while the defining gen kept the
-                    # `int64_t` parameter: gcc "non-trivial conversion".
-                    _ann_hits.append((fn, _ann_sf))
                 if (_ann_sf is not None and gimple_ctypes.TypeLattice.is_int_word(ft)
                         and isinstance(_ann_sf, str)):
                     _aft = self._resolve_type(_ann_sf)
@@ -1828,11 +1814,9 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
         self._field_dict_val_types.setdefault(_sname, {})[fn] = dv
     for fn, et in _et_hits:
         self._field_elem_types.setdefault(_sname, {})[fn] = et
-    for fn, av in _ann_hits:
-        self._field_annotations[_as_str(_sname) + '.' + fn] = av
     # Memoize the raw syntactic shape (PERF_struct_self_assign_scan_uncached)
     # AFTER the descent, so the cache holds the full answer for this body.
-    _SELF_ASSIGN_MEMO[_key] = (_updates, _bool_hits, _dv_hits, _et_hits, _ann_hits)
+    _SELF_ASSIGN_MEMO[_key] = (_updates, _bool_hits, _dv_hits, _et_hits)
 
 def _gmi_scan_import_modules(mod_stmts: list, all_modules: dict) -> None:
     """Record every module named by `import m` / `import m as a, m2` /

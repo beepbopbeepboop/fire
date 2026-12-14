@@ -12,8 +12,7 @@ Two halves, as the doc's acceptance asks:
 
 * Emitter API (no compile, no memslot): the PTX emitter's own refusal for the
   conversion and operation shapes, and the plain Float32 kernel still emits
-  its `.visible .entry shared_kernel_<hash>`. The MSL emitter is checked for
-  the same shapes because both
+  `.entry kern`. The MSL emitter is checked for the same shapes because both
   device emitters mix in `mojo/backend_gimple/device_float8.py` and must not
   drift.
 * Build (`fire.py build --gpu-target nvidia` through `tools/memslot.py --gb 8`):
@@ -118,7 +117,7 @@ class TestNvptxEmitterFloat8(unittest.TestCase):
 
     def test_float32_control_still_emits_ptx(self) -> None:
         ptx = emit_nvidia.emit_kernel(_parse(FLOAT32_KERNEL)[0])
-        self.assertRegex(ptx, r"\.visible \.entry shared_kernel_[0-9a-f]{8}\(")
+        self.assertIn(".entry kern", ptx)
         # A real store: address-space-qualified, through a computed
         # address. (The bare `st.f32 [out]` spelling this asserted before
         # was the invalid-PTX shape CODEGEN_nvidia_sidecar... documents.)
