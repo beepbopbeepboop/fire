@@ -773,10 +773,31 @@ TUPLE_CASES = [
      "written as a refusal on the reasoning that a tuple is a blob with no hash "
      "value, and that reasoning was wrong — the comparison is structural, not "
      "by hash, and the measurement said so"),
-    ("t_key_literal_r", ["d = {}", "d[(1, 2)] = 7"], None,
-     "the same key spelled as a LITERAL is refused by "
-     "`model.multi_index_refusal_for` — a different gate from the name case "
-     "above, and the pair of rows is what says which spelling is which"),
+    ("t_key_literal_r", ["d = {}", "d[(1, 2)] = 7"], NO_ANSWER,
+     "the same key spelled as a LITERAL is admitted by placement on a "
+     "known dict (canonical elements, compared element-wise in both "
+     "emitters) — but a STORE that misses has no key word to insert "
+     "(`model.dict_store_no_room_message`), so the program builds and "
+     "stops there where CPython inserts; `t_key_literal_read` below is "
+     "the same spelling answering"),
+    ("t_key_literal_read", ['d = {("a",): 7}'], 'd[("a",)]',
+     "a canonical literal tuple key READ on a known dict: placement "
+     "admits it (known-dict evidence plus canonical elements) and both "
+     "backends compare element-wise, answering CPython's value"),
+    ("t_key_literal_store_hit", ['d = {("a",): 7}', 'd[("a",)] = 9'],
+     'd[("a",)]',
+     "a canonical literal tuple key STORE that hits the existing pair: "
+     "the element-wise scan finds it and stores through it on both "
+     "architectures"),
+    ("t_key_literal_2tuple_read", ["d = {(1, 2): 7}"], "d[(1, 2)]",
+     "the two-element canonical spelling, answered element-wise (count, "
+     "then each element word) on both architectures"),
+    ("t_key_computed_r", ["d = {}", 's = "a" + "!"', "d[(s,)] = 7"], None,
+     "a tuple key with a COMPUTED element is still refused at placement: "
+     "`static_key_elements` does not recognise it and both emitters "
+     "compare raw blob pointers today, so admitting it would build a "
+     "program that misses at run time — the run-time element-wise "
+     "compare is the remaining emitter slice"),
 ]
 
 ALIAS_CASES = [

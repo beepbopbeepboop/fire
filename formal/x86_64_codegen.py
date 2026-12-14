@@ -10080,14 +10080,17 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
         cap = None
         why_no_room = None
+        # A statically-known CONTAINER key (canonical literal elements) is
+        # compared ELEMENT-WISE below, on both architectures, and never
+        # materialised — the arm64 scan's `_emit_key_eq` rule, which this
+        # scan used to answer with a raw word compare, so an equal tuple at
+        # a second materialisation missed here and hit there. Element-wise
+        # is also why a STORE miss still has no key WORD to write on either
+        # machine (`M.static_key_elements` is the one rule for what a
+        # container key is, and the insert refusal below is shared).
+        static_elems = M.static_key_elements(e.index)
         if store:
-            # A statically-known CONTAINER key is compared element-wise on arm64
-            # and never materialised, so an insert there has no key WORD to
-            # write. x86-64's scan compares raw words and COULD store the blob
-            # pointer — and must not, because then the two architectures would
-            # answer this case differently (`M.static_key_elements` is the one
-            # rule for what a container key is).
-            if M.static_key_elements(e.index) is not None:
+            if static_elems is not None:
                 why_no_room = M.dict_store_no_room_message(
                     base_name or "<expr>", M.spelled(e.index))
             else:
@@ -10097,9 +10100,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                         base_name or "<expr>", M.spelled(e.index))
         self._emit_expr(e.obj)
         self._push_slot(Reg.RAX)                   # dict blob
-        self._emit_expr(e.index)
-        self._push_slot(Reg.RAX)                   # key
-        self._pop_slot(Reg.RDI)                    # key
+        if static_elems is None:
+            self._emit_expr(e.index)
+            self._push_slot(Reg.RAX)               # key
+            self._pop_slot(Reg.RDI)                # key
         self._pop_slot(Reg.RSI)                    # dict blob
         self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))   # npairs
         self._emit_mov_imm(Reg.R11, 0)             # i
@@ -10110,6 +10114,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         miss_label = f"{fn}_dl{wid}_miss"
         hit_label = f"{fn}_dl{wid}_hit"
         end_label = f"{fn}_dl{wid}_end"
+        next_label = f"{fn}_dl{wid}_next"
         self.asm.label(loop_label)
         self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
         self._emit_setcc_bool(Reg.R8, "setae")
@@ -10117,9 +10122,35 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # key at dict + 8 + 16*i
         self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
-        self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
-        self._emit_setcc_bool(Reg.R8, "sete")
-        self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        if static_elems is None:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        else:
+            # Element-wise, arm64 `_emit_key_eq`'s shape: the candidate
+            # blob's count first (a length mismatch is the cheapest
+            # rejection), then each element word against the element's own
+            # canonical value. R9 keeps the candidate pointer throughout;
+            # RAX/RDI are the two scratch words (RDI held the spilled key
+            # on the raw path and is free here — no key was pushed).
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, len(static_elems)))
+            self._emit_jcc(COND_NE, next_label)
+            for j, el in enumerate(static_elems):
+                self.asm.emit(encode_mov_r64_rm64(
+                    Reg.RAX, Reg.R9, M.element_offset(j)))
+                if isinstance(el, F.StringLiteral):
+                    self.asm.emit(encode_lea_r64_rip(Reg.RDI, 0))
+                    self.asm.emit_label_rip(self._intern_string(el),
+                                            here_offset=-4)
+                elif isinstance(el, F.BoolLiteral):
+                    self._emit_mov_imm(Reg.RDI, 1 if el.value else 0)
+                else:
+                    self._emit_mov_imm(Reg.RDI, el.value)
+                self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RDI))
+                self._emit_jcc(COND_NE, next_label)
+            self._emit_jmp(hit_label)
+            self.asm.label(next_label)
         self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
         self._emit_jmp(loop_label)
         self.asm.label(hit_label)
