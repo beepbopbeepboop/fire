@@ -99,7 +99,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | `a20bt-formal-x86-endtoend-me`, `a20bt-formal-x86-endtoend-me [opencode-a20]` | two proofs still exceed the 8192 MB ceiling |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | `a20bo2-formal-x86-endtoend-m`, `a20bo2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no`, `a20ao2-formal-elf-runtime-no [opencode-a20]` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
-| `bugs/xhard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md` | `a20bi-formal-eval-eq-mojo-br` | FORMAL eval_eq bridge frame-carry part3 — PARKED cold-resume record (2026-12-13) |
 
 ---
 
