@@ -645,3 +645,38 @@ rows.
    `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE` unless the runtime
    row alone cannot carry a shape.
 
+### Build outcome (same round, follow-up to the entry above)
+
+The gb30 attempt above was admitted after its WAIT (ticket 3913;
+ceiling 30.0 GB) and ran to completion: `build failed`, child exit 1,
+peak 18.1 GB, build exit 1, out dir empty — no `mojo_selfhost` was
+produced, so no probe verdict exists and Done-when is NOT met. This
+doc stays open. First gcc/g++ diagnostics, verbatim (paths shortened
+to file:line form):
+
+    link_inline_module.cpp:376:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope
+      376 |         co_await __mgco_contextlib__run_word_Awaiter{__mgco_contextlib__run_word_impl (w).h};
+
+in `_mojoasync_AsyncExitStack___aexit___Task ..._impl(int64_t, int64_t, int64_t, int64_t)`,
+from `g++-mp-15` on the link-mode inline-module cpp unit (exit 1).
+Subsequent diagnostics in the generated closure, verbatim:
+
+    emit_nvidia.py:110:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_init'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:452:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_finish'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1389:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_note_param'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__compare'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1389:97: error: unexpected RHS for assignment before ';' token
+    emit_nvidia.py:1456:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_target_ctype'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__param_type'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1456:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_check_store'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__elem_type'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1478:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_check_operation'; did you mean 'mojo_backend_gimple_emit_metal_MetalEmitter__f8_check_operation'? [-Wimplicit-function-declaration]
+    myinterpreter.py:9237:1: error: invalid types in conversion to integer
+    myinterpreter.py:9288:1: error: invalid types in conversion to integer
+    myinterpreter.py:11983:1: error: invalid types in conversion to integer
+
+These loci belong to the fleet blocker lane
+(`bugs/CODEGEN_selfhost_build_gcc_failures.md`, round 2 in flight in
+lane a20n221), not to this doc: do not fix them here, and do not
+treat any sibling binary as proof. Once that blocker lands, redo
+step 1 of "Exact remaining steps" from a fresh master and delete this
+doc only in the commit where `19_repr_containers.py` probes
+`identical`.
+
