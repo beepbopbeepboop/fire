@@ -234,3 +234,96 @@ What is left after the four landed parts, decomposed:
   the `_has_dflt` test for a keyword-only parameter's DEFAULT slot). It is a default slot, not an annotation slot, so it
   is outside this doc's class as written. Whether a no-default row reads as word 0 there is unmeasured. Turning that
   into a part needs an instrumented `mojoc` run to measure, so it is not filed yet.
+
+## Status 2026-12-14 — closure run RED 0/30: measured five divergence classes; planning round (branch work/a20n370-gate-ab-native, base cb46fd48b)
+
+The closure run the 2026-12-13 entries deferred was made this round, as the single
+named job only: `python3 tools/suite.py ab-native` — `mojoc` PASS (2264s, peak
+15.0 GB), `ab-native` FAIL in 19s, `Results: 0 passed, 30 failed`. With that built
+`./mojoc`, `python3 test_ab_native.py` alone reproduces the whole failure in ~19s,
+which is the cheap iteration loop for every class below (a source fix still needs
+one `mojoc` rebuild, ~38 min, before it can be measured). The three regression
+pins and `test_ab_native_registration.py` all PASS under `tools/memslot.py --gb 8`.
+Registry fact, correcting the parent prompt's premise: the registration carries
+NO `expect=` and NO `disabled=` (`test_ab_native_registration.py` pins exactly
+that), so there is no marker to drop or recount; the stale row is CLAUDE.md's
+EXPECTED table, which still lists `ab-native` as count-checked `expect=` — update
+that row at closure. No compiler source was touched this round.
+
+Class A (17 of 27 inline cases; the only first-diff in 11): every per-module
+constructor symbol loses its suffix in the native `.ci` —
+`__mojo_register_getattr_<stem>` (reference) vs `__mojo_register_getattr_`
+(native), likewise `_str_pool`, `_classes`, `_classattr_reader`. Sole site:
+`mojo/backend_gimple/module_gen.py::_ctor_sym` (the `getattr(self,'module_name')`
+/ `_extra_no_mangle` / `_current_filename` fallback chain, then
+`re.sub(r'[^a-zA-Z0-9_]','_', _mn.lstrip('.'))`). Measured on the built binary:
+the disassembly of `_mojo_backend_gimple_module_gen__ctor_sym_74ddf0` shows the
+`_mn == ''` test is a real `strcmp` and the native path passes it (trailing `_`
+is emitted), yet the sanitized suffix is empty — so `_mn` at that point is a
+non-empty all-dots string, or the filename fallback (`os.path.basename` /
+`os.path.splitext(...)[0]` on `_fn`) yields one. Candidate inputs, in order:
+`gen._current_filename = filename` (`gimple_codegen.py`, a post-construction
+assignment outside `__init__`, so the field exists only via the extra-field scan
+in `mojo/backend_gimple/emit_funcs.py::_selfhost_scan_gimplegen_extra_fields`),
+the dispatch-`getattr` reads of the three fields, and the omitted-kwarg default
+binding of `module_name=""` in the compiled `GimpleGen.__init__`. This is the
+documented unreliable compiled object-graph area (`emit_funcs.py`'s own comments
+record attribute reads off the runtime-reparsed `GimpleGen` graph returning
+corrupted values); do not guess a one-line conversion here. Next measurement:
+an instrumented `_ctor_sym` (`_debug_note` of the three reads) in ONE rebuild,
+or lldb in the forked compile child (the compile runs under
+`compile_to_gimple_parallel_frozen`, which is why a breakpoint in the parent
+process never hits).
+
+Class B (native `.ci` missing, `_target_names() missing 1 required positional
+argument: 'out'`): list_ops, aug_assign, break_continue, comprehension,
+list_of_strings, nested_loops, list_append, dict_iterate (8 inline cases).
+Three same-named functions exist in the closure: `fire_compiler._target_names(target, out)`,
+`mojo/middle/literal_bindings._target_names(target, out)`, and the one-arg
+`mojo/backend_gimple/emit_exprs._target_names(target) -> set` (called
+unqualified inside emit_exprs and as `gex._target_names(target)` from
+`emit_resolve.py::_bare_name_target_names`). In the compiled closure a one-arg
+call reaches a two-arg definition. Next experiment (batch into the same rebuild
+as class A): rename emit_exprs' function to a unique name and update its four
+call sites; a red-before pin is a call to `_names_bound_by` on a `ForStmt` node
+with the erased-node shape the compiled path hands it.
+
+Class C (native `.ci` missing, `FileNotFoundError: '<worktree>/\x01/fire_compiler.py'`):
+class_methods (the `compile_to_gimple failed` variant, after the `fn` warnings)
+and the three `--dump-full` sibling cases (unhandled-exception variant, raised
+from `GimpleGen_gen_module`). A path component has become a single 0x01 byte —
+the same signature as the GIR doc's join-of-ints corruption. Candidates: the
+self-host bootstrap pre-pass's path construction over the scratch dir
+(`test_ab_native.py` writes sources under `.tmp/ab-native-<pid>_<hex>-*/`),
+`os.path.dirname`/`join` lowering in the compiled compiler, and the
+`_selfhost_*` seed passes keyed off `MOJO_HOME`/`__file__ == "<bootstrap>"`.
+
+Class D (native `.ci` missing, `compile_to_gimple failed: match_pattern_kind`):
+match_stmt only. No definition with that bare name is reachable from
+`emit_exprs`' match lowering in the compiled closure — name-resolution miss of
+the same family as B, in the match-statement path.
+
+Class E (extra diffs beyond class A in struct_def, dict_ops, fstring, tuple_ops,
+closure, global_var — unequal line counts): e.g. tuple_ops alone (manual diff
+this round) also retypes `t` (`MojoList *` reference vs `int64_t` native) and
+renumbers every following temp. Measure only after A–D: several of these may be
+downstream of A/B, and the test prints only the first diff per case.
+
+Exact closing sequence for the next round (one rebuild per hypothesis batch,
+`test_ab_native.py` direct-run as the inner loop — never the gate):
+1. Instrument `_ctor_sym`'s three reads (class A) and rename emit_exprs'
+   `_target_names` (class B) in one change set; rebuild `mojoc`; re-run
+   `python3 test_ab_native.py`. Land whichever classes move, with pins
+   (`test_gimple.py` for the rename; a `_ctor_sym` erased-read pin in the style
+   of `test_erased_param_annotation_gates.py` for A).
+2. Re-measure C and D from the fresh stderr map (per-case order is preserved in
+   the direct run's output); each is one name-resolution/path site.
+3. Re-measure E on the remainder.
+4. Closure: `python3 tools/suite.py ab-native` green on master; delete this doc
+   and its `bugs/hard/README.md` index line in the same commit; run
+   `python3 tools/dangling_doc_refs.py --ratchet` clean (no baseline writes);
+   fix the stale CLAUDE.md EXPECTED-table row for `ab-native`; refresh
+   `MEASURED_PEAK_GB` from the run. Proving tests: `ab-native` itself plus
+   `test_default_literal_param_ctype_erased.py`,
+   `test_erased_param_annotation_gates.py`,
+   `test_signature_ctypes_blank_evidence.py` (all green this round).

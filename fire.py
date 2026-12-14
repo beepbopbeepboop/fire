@@ -426,31 +426,66 @@ def _extract_emit(args: list):
 
 
 def _emit_nvidia_asm(src: str, input_file: str, auto_gpu: bool) -> None:
-    """Write the PTX for every device kernel in `input_file` to stdout.
+    """Write the PTX for every device kernel and exported function in
+    `input_file` to stdout.
 
     Uses the NVIDIA emitter (`emit_nvidia.emit_kernel`) over the same
     classification the module pipeline uses (`device_select.classify_functions`).
-    The program is parsed, never run, and no binary is produced. Exits 2 when
-    the file has no device kernels or a kernel has no PTX lowering.
+    A device kernel emits as a `.visible .entry`; an `@export` non-kernel
+    function -- the library shape a cross-compile targets, e.g.
+    `op_with_unsupported_type_error.mojo` -- emits as a device `.func`
+    (`kernel=False`), so its uses are refused (or emitted) by the device
+    emitter instead of the file being turned away as kernel-free. A kernel
+    a `compile_info[..., target=<NVIDIA descriptor>]` names (the
+    `compile_offload_bundle_order.mojo` shape) also emits as a `.visible
+    .entry`: naming it there IS the cross-compile request, and the
+    classification does not see it (it is target-agnostic; see
+    `device_select.nvidia_compile_info_kernels`). The NVIDIA refusals for
+    such requests run first, in mangled-name order, exactly as the module
+    pipeline's pre-pass runs them -- before this change this path never
+    ran them, so a refused kernel was silently omitted (or the file turned
+    away as kernel-free) instead of diagnosed. The program is parsed,
+    never run, and no binary is produced. Exits 2 when the file has
+    neither or one of them has no PTX lowering.
     """
     from fire_compiler import py_tokenize_named, Parser
     from fire_compiler import FunctionDef
     from mojo.backend_gimple import device_select, emit_nvidia
+    from mojo.backend_gimple import device_glue_nvidia
     stmts = Parser(py_tokenize_named(src, input_file)).with_filename(input_file).parse_module()
+    try:
+        device_select.validate_nvidia_compile_info(stmts)
+    except RuntimeError as e:
+        # The refusals verbatim, one `constraint failed: ...` line per
+        # kernel in mangled-name order -- the same lines the build and
+        # interpreter paths print for this file.
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
     kinds = device_select.classify_functions(stmts)
-    kernels = [s for s in stmts
-               if isinstance(s, FunctionDef)
-               and kinds.get(str(s.name)) == device_select.DEVICE]
-    if not kernels:
-        print(f"error: --emit asm: {input_file} has no GPU kernels to emit",
-              file=sys.stderr)
+    exported = device_select.exported_functions(stmts)
+    ci_kernels = device_select.nvidia_compile_info_kernels(stmts)
+    jobs = []
+    for s in stmts:
+        if not isinstance(s, FunctionDef):
+            continue
+        if kinds.get(str(s.name)) == device_select.DEVICE \
+                or str(s.name) in ci_kernels:
+            jobs.append((s, True))
+        elif str(s.name) in exported:
+            jobs.append((s, False))
+    if not jobs:
+        print(f"error: --emit asm: {input_file} has no GPU kernels or "
+              "exported functions to emit", file=sys.stderr)
         sys.exit(2)
     try:
-        ptx = [emit_nvidia.emit_kernel(k, kernel=True) for k in kernels]
+        ptx = [emit_nvidia.emit_kernel(k, kernel=kr) for k, kr in jobs]
     except emit_nvidia.NvidiaUnsupported as e:
         print(f"error: --emit asm: {e}", file=sys.stderr)
         sys.exit(2)
-    sys.stdout.write('\n\n'.join(ptx) + '\n')
+    # One PTX module, not one module per function: `ptx_module` joins the
+    # parts with the shared preamble emitted once (see
+    # `device_glue_common.join_module`).
+    sys.stdout.write(device_glue_nvidia.ptx_module(ptx) + '\n')
 
 
 # The only sanitizer `--sanitize` names. Anything else is refused by name.

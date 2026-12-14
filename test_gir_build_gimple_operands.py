@@ -114,6 +114,43 @@ class TestGirBuildOperands(unittest.TestCase):
         self.assertIn('subb_SubB__bmeth (SubB * self)', ci)
         self.assertIn('subb_SubB__bmeth (SubB *);', ci)
 
+    def test_annotated_object_field_not_retyped_by_ctor_evidence(self):
+        # The ClosureLoader.gen shape (bugs/CODEGEN_selfhost_build_gcc_
+        # failures, locus 1b): `self.gen: object = gen` in `__init__`, the
+        # gen forwarded through a helper whose own parameter call-site
+        # evidence types `Gen *`, and `resolve` calling a Gen method on the
+        # field. The constructor-call evidence used to retype the FIELD
+        # `Gen *` while the defining gen kept the parameter `int64_t` --
+        # gcc's "non-trivial conversion" in var_decl/component_ref in the
+        # whole-closure self-host build. The field annotation pins both
+        # sides to the word; the method call dispatches dynamically.
+        ci = dump_full({'t.py': (
+            'class Gen:\n'
+            '    def _module_candidate_paths_from(self, ref, imp):\n'
+            '        return [ref]\n'
+            'def _run_pipeline():\n'
+            '    gen = Gen()\n'
+            '    gen._tsolve = _solve(gen, "a")\n'
+            '    return gen._tsolve\n'
+            'def _solve(gen, ref):\n'
+            '    h = Holder(gen)\n'
+            '    return h.resolve(ref)\n'
+            'class Holder:\n'
+            '    def __init__(self, gen):\n'
+            '        self.gen: object = gen\n'
+            '        self._parsed: dict = {}\n'
+            '    def resolve(self, ref):\n'
+            '        for path in self.gen._module_candidate_paths_from(ref, "x"):\n'
+            '            if path:\n'
+            '                return path\n'
+            '        return None\n'
+            'print(_run_pipeline())\n')}, 't.py')
+        td = ci[ci.index('typedef struct Holder {'):]
+        td = td[:td.index('} Holder;')]
+        self.assertIn('int64_t gen;', td)
+        self.assertNotIn('Gen * gen;', td)
+        self.assertIn('Holder___init__ (Holder * self, int64_t gen)', ci)
+
     def test_function_scoped_class_cell_fields_reach_imported_typedef(self):
         ci = dump_full({
             'm.py': ('class Interp:\n    def __init__(self):\n'

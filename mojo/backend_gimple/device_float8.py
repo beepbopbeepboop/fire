@@ -19,7 +19,7 @@ emitters mix this in, so the wording cannot drift between them.
 
 from __future__ import annotations
 
-from fire_compiler import IdentExpr, SubscriptExpr, UnaryOp, _as_str
+from fire_compiler import CallExpr, IdentExpr, MemberExpr, SubscriptExpr, UnaryOp, _as_str
 import mojo.middle.float8_dtype as _f8
 import mojo.middle.types as gimple_ctypes
 
@@ -50,6 +50,21 @@ class Float8DeviceRefusals:
         never emitted."""
         self._pctypes[pname] = c_type
         sp = _f8.float8_spelling(ann) or _f8.float8_spelling_of_ctype(c_type)
+        if sp is None and c_type:
+            # A POINTER to a float8 value (`Pointer[Scalar[.float8_e3m4],
+            # ...]`, the exported shape in `op_with_unsupported_type_error.
+            # mojo`): the resolved C type names the element with a trailing
+            # `*`, which the scalar spelling lookup above misses, and the
+            # parameter then died in `_param_type` with the internal
+            # typedef spelling before its USE could be refused with the
+            # use's own message. Recorded like a scalar float8 parameter:
+            # the placeholder is never emitted, because a use refuses with
+            # its own message and `_f8_finish` refuses any use that does
+            # not (`_f8_target_ctype` still reads the element type from
+            # `_pctypes` for the store check).
+            _ct = str(c_type).strip()
+            if _ct.endswith('*'):
+                sp = _f8.float8_spelling_of_ctype(_ct[:-1].strip())
         if sp is None:
             return False
         self._f8params[pname] = (sp, ann)
@@ -68,6 +83,54 @@ class Float8DeviceRefusals:
             if ent is not None:
                 return ent[0]
         return None
+
+    def _f8_cast_target(self, node):
+        """(source spelling, target spelling) when `node` is a `.cast[T]()`
+        call on a float8 parameter, else None. The target spelling is read
+        off the cast's own index (`.float32` dotted, `Float32` bare, or a
+        `DType.` member) through the one spelling table, so the refusal
+        words the conversion the source wrote, not the store it lands in."""
+        if not isinstance(node, CallExpr):
+            return None
+        func = getattr(node, 'func', None)
+        if not isinstance(func, SubscriptExpr):
+            return None
+        obj = getattr(func, 'obj', None)
+        if not isinstance(obj, MemberExpr) or _as_str(obj.member) != 'cast':
+            return None
+        sp = self._f8_operand(obj.obj)
+        if sp is None:
+            return None
+        idx = getattr(func, 'index', None)
+        raw = getattr(idx, 'path', None) or getattr(idx, 'name', None) \
+            or getattr(idx, 'member', None) or ''
+        raw = str(raw).strip()
+        if raw.startswith('.'):
+            raw = raw[1:]
+        dst = _f8.float8_spelling(raw)
+        if dst is None:
+            lowered = {k.lower(): v for k, v in _f8.SCALAR_TYPE_SPELLINGS.items()}
+            dst = lowered.get(raw.lower(), raw)
+        return (sp, dst)
+
+    def _f8_check_cast(self, node) -> None:
+        """Refuse a `.cast[T]()` on a float8 parameter at the call, with the
+        conversion's own message (the exact exported shape in
+        `op_with_unsupported_type_error.mojo` stores the cast result).
+        A cast to the parameter's own dtype is no conversion, and a cast
+        on a non-float8 value is not this mixin's business: both fall
+        through to the emitters' ordinary call handling."""
+        cast = self._f8_cast_target(node)
+        if cast is None:
+            return
+        sp, dst = cast
+        if dst == sp:
+            return
+        if not _f8.has_float_conversion(sp, dst):
+            self._f8_refuse(_f8.conversion_message(sp, dst))
+        self._f8_refuse(
+            f"conversion from '{sp}' to '{dst}' has no {self._f8_backend} "
+            'lowering yet')
 
     def _f8_check_operation(self, *operands) -> None:
         """Refuse a binary or augmented operation with a float8 operand: no
@@ -94,6 +157,27 @@ class Float8DeviceRefusals:
         self._f8_refuse(
             f"conversion from '{sp}' to '{dst}' has no {self._f8_backend} "
             'lowering yet')
+
+    def _f8_check_local(self, name, ann, c_type, value) -> None:
+        """Refuse a float8-ANNOTATED local declaration (``var y: Float8_e3m4``):
+        the device has no storage type for the value, annotated or not. A
+        conversion INTO another dtype from a float8 initializer refuses first
+        with its own Modular message (the store check below, on the annotated
+        C type); an identity or literal initializer then refuses naming the
+        local, in `_f8_finish`'s wording but for a local, not a parameter.
+        A non-float8 annotation (or none) is not this mixin's business."""
+        sp = _f8.float8_spelling(ann)
+        if sp is None and c_type:
+            _ct = str(c_type).strip()
+            if _ct.endswith('*'):
+                _ct = _ct[:-1].strip()
+            sp = _f8.float8_spelling_of_ctype(_ct)
+        if sp is None:
+            return
+        self._f8_check_store(c_type, value)
+        self._f8_refuse(
+            f'local {name!r} is {ann!r}, a float8 value; the '
+            f'{self._f8_backend} backend has no storage type for it')
 
     def _f8_target_ctype(self, tgt):
         """The C type a store to ``tgt`` writes: the element type of a pointer

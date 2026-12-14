@@ -164,3 +164,127 @@ Unrelated observation, not pursued: a `fire.py build` link-mode binary of
 `params/30` aborted at startup on a missing stdlib dylib symbol
 (`_typing_Literal`, one stdlib module skipped in that build); the
 gimple-harness route above is clean.
+
+## Status (2026-12-14, a20n292 lane): reference regression since 8cb45b5f2 fixed; self-host probe still open
+
+Branch `work/a20n292-gir-selfhost-worklist-part8`, base `6ef918ee4`.
+The 2026-12-13 reference fix (`8cb45b5f2`) is an ancestor of HEAD, but the
+reference half was NOT green fresh today: `tools/pydiff.py` on
+`params/30_kwargs_dict_collect.py` reported WRONG -- the last call,
+`configure("g", *[9, 8], **{"x": 1})`, printed `verbose True` for the
+`False` keyword-only default (every other line, including `extra 1 (8,)`,
+matched CPython; `params/31` was OK). Bisected in a baseline temp worktree:
+OK 2/2 at `8cb45b5f2`, OK at `2588d63f3^`, WRONG at `2588d63f3` (a20n92,
+which admitted the kwonly-after-pack shape to `_try_lower_call_with_dict_spreads`).
+
+Root cause, measured in generated code for `configure("g", **{"x": 1})`:
+the binder bound `verbose` through `mojo_dict_pop_tagged` (already the
+tagged word: hit answered boxed by kind, miss answered the binder's boxed
+default), but `_pop_spread_param` never marked that temp tagged, so
+`_box_param_call_args`' omitted-argument arm boxed it a second time by the
+default node -- `_t29 = mojo_box_from_bool(_t25)` over the pop result --
+and a box is nonzero, hence `True`. The same double-box broke the sibling
+pin's `dict_spread_false` case (a `False` supplied by the dict).
+
+Fix landed (`mojo/backend_gimple/emit_calls.py`): `_pop_spread_param`'s
+tagged arm now calls `gen._word_mark_tagged(_val)` on the pop result, the
+same guard `_kwonly_slot_from_dict_or_default` uses for its slot. The
+other two `_pop_spread_param` callers pass `tagged=False` and are untouched.
+Pin extended: `test_gir_part8_vararg_slot_empty_pack.py` gains
+`star_and_dict_spread_kwonly_default` (params/30's `g` call verbatim) and
+`dict_spread_false_hit`; 7/7 cases pass. Siblings green fresh:
+`test_gir_selfhost_worklist_part8_part2.py` (4 cases, was 1 FAIL before
+the fix), `test_gir_selfhost_worklist_part8_part3.py` (PASS),
+`test_gir_spread_fixed_default_star_extra.py` (10 cases). Pydiff fresh:
+`params/30` + `params/31` = `2 programs: OK 2`, exit 0.
+
+Compiled-path verification for the fix above (this lane): the a20n92 pin
+`test_gir_selfhost_worklist_part2_part4.py` prints reference 6/6 and
+compiler 49/49 PASS (fails only on unset `SELFHOST_OUT`, by design);
+`test_dict_spread_tagged_default.py` 24/24 engine outputs agree;
+`python3 tools/suite.py stdlib-syntax` exit 0 (peak 4.4 GB, the registry's
+measured class); `python3 tools/suite.py gimple` 498 passed / 1 failed --
+the sole failure, `dict_subclass_method_override_wins_over_delegation`
+(gcc implicit declaration of `Sub_keys`), reproduces byte-identically in a
+baseline temp worktree at `6ef918ee4` and is annotated by the suite itself
+as previously seen (`bugs/gate-gimple-lint.md`); it is not from this fix.
+
+What remains (why this doc stays): the Done-when test
+`test_gir_selfhost_worklist_part8.py` still needs a self-hosted binary
+built from this tree and its probe verdict `identical` for `params/30`;
+with `SELFHOST_OUT` unset it fails by design (exit 1, re-verified today).
+The one gb30 build attempt this round
+(`tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <dir>`)
+was never admitted: after 55 minutes queued its log held only
+`memslot: a20n292-selfhost-build wants 30.0 GB; 84.0 of 96.0 in use, 4 ahead in line; system used 62.2 GB (cap 120.0): waiting`,
+so the lane terminated its own wrapper tree by exact pid (bash + memslot,
+identified by a `ps` tree walk) and no binary was produced; no probe ran
+and none is `identical`. A sibling/CAS binary is never proof, and the
+known fleet blocker (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)
+(implicit-declaration family) remains the expected build wall once
+admitted. Next round: once that blocker lands, build once under a gb30
+memslot, run the Done-when test with `SELFHOST_OUT` set; on `identical`,
+delete this doc with `python3 tools/dangling_doc_refs.py --ratchet` clean
+in the same commit.
+
+## Status (2026-12-14, a20n363 round 2): reference half fresh-green; fleet green still unreported, no gb30, doc stays
+
+Branch `work/a20n363-gir-selfhost-worklist-part8`, tree `62ae1ba77`.
+No compiler code changed this round (docs-only Status), so no
+stdlib-syntax / test_gimple verdict is owed. Reference-side fixes
+`8cb45b5f2` and `2e6305b70` and the scan fix `b4c7e0669` (landed
+`237042a19`) are all ancestors of HEAD (verified by ancestry).
+
+Regression gate, checked first: the selfhost-build-regressed doc's
+latest Status is the a20n304 round (branch
+`work/a20n304-codegen-selfhost-build-regressed`): scan fix
+`b4c7e0669` landed in `237042a19`, fleet gb30 confirmation still
+pending. The confirmation lane's branch
+`work/a20n320-codegen-selfhost-build-regressed` still tips at
+`237042a19` with no landing beyond it and no fleet-green report.
+This round's scope permits a gb30 build only on a reported fleet
+green on master, so no gb30 build was attempted, no sibling
+same-base build was duplicated, and no probe verdict is claimed
+(no sibling/CAS binary used). Latest fleet-form errors on record
+remain the pre-scan-fix family at base `828400795` (lane a20n296
+on that regression branch), first diagnostic verbatim:
+`'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused`,
+followed by the implicit-declaration family. Recorded there, not
+re-measured this round, and stale-base for this tree.
+
+Cheap scan-fix check at this base: per-module dump of
+`mojo/backend_gimple/emit_calls.py` under a gb8 memslot exits 0,
+peak 0.7 GB, produces a 23,184,196-byte `.ci` with no dump stderr
+(the `full_arg_pairs` refusal does not reproduce per-module).
+Per-module clean is not fleet green; fleet-form behaviour remains
+the confirmation lane's to report.
+
+Reference half, re-run fresh this round:
+
+- Done-when test `test_gir_selfhost_worklist_part8.py` with
+  `SELFHOST_OUT` unset: FAIL (exit 1) naming only that variable,
+  by design -- the self-hosted half not run, not a reference
+  failure.
+- Part2 pin `test_gir_selfhost_worklist_part8_part2.py`: `OK: 4
+  spread-call cases match CPython`, exit 0.
+- Reference pin `test_gir_part8_vararg_slot_empty_pack.py`: `OK: 7
+  vararg-empty-pack cases match CPython`, exit 0.
+- `python3 tools/pydiff.py
+  tools/pydiff_corpus/params/30_kwargs_dict_collect.py
+  tools/pydiff_corpus/params/31_varargs_sum.py`: `2 programs: OK
+  2`, exit 0.
+
+Ratchet at base, before this edit: exit 0 (no file gained a
+citation of a deleted doc); the 2026-12-14 a20n292 entry above
+already names fix `0df15425b` by hash and needed no rewrite.
+
+Exact next step: once the regression doc reports fleet green on
+master, one fresh fleet-form gb30 build from that tree
+(`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
+build <out-dir>`, absolute out-dir, no nested memcap, flags never
+used as the out-dir), then the Done-when test with `SELFHOST_OUT`
+set requiring probe verdict `identical` for `params/30`; only on
+observed `identical` delete this doc in the same commit with
+`python3 tools/dangling_doc_refs.py --ratchet` at zero NEW. This
+doc is NOT deleted this round. Not run, by lane scope: gate /
+bootstrap / native / full check, and no gb30 (gate above).

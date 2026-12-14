@@ -173,3 +173,56 @@ an arm64 Linux host (the arm64 exit-stub half is a separate open problem, per th
   Exact remaining step and the deletion-cascade position are unchanged from
   the 2026-12-13 entry above: run the Done-when command on a Linux x86_64
   host and record `uname -srm`, the exact command and the full output tail.
+- 2026-12-14 (branch `work/a20n297-formal-elf-runtime-not-built-p`; round-4
+  short refresh, doc stays open — sole remainder is still Linux execution):
+  HEAD started this round at `828400795`, identical to `master`; `master`
+  then advanced to `ca8f5f81c` (2 commits, GPU-only diff, no ELF harness
+  files), so HEAD is an ancestor of `master` and `master` is 2 ahead. The
+  `-U` fix `aa4223885` and its land `d62b10b67` (a20n263), `874d781f0`, and
+  every part named in the entries above are ancestors of both HEAD and
+  `master` — re-checked this round, all YES. Re-measured on
+  `Darwin 27.2.0 arm64` under `tools/memslot.py --gb 8` (no
+  `docker`/`podman`/`colima`/`lima`/`qemu-x86_64` on PATH, no `~/.lima`):
+  `test_formal_elf_runtime_run.py` SKIP then `11/11 checks passed`, exit 0;
+  `test_formal_elf_runtime_bind.py` SKIP, `0/0 checks passed`, exit 0;
+  `test_formal_elf_needed_roundtrip.py` `142/142`, exit 0;
+  `test_formal_elf_dylink_command.py` `38/38`, exit 0;
+  `test_formal_elf_exit_status.py` `47/47`, exit 0;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`, exit 0. The darwin SKIPs
+  add no execution checks and are not claimed as a pass. Exact remaining
+  step and the deletion-cascade position are unchanged from the
+  2026-12-13 / a20n268 entries above.
+- 2026-12-14 (branch `work/a20n319-formal-elf-runtime-not-built-p`; round-6
+  short refresh, doc stays open — sole remainder is still Linux execution):
+  HEAD is `991f634a8`, identical to `master` at round start (both ancestor
+  checks YES). The `-U` fix `aa4223885` and its land `d62b10b67`, plus
+  `874d781f0` and every part named in the entries above, re-checked this
+  round as ancestors of both HEAD and `master` — all YES.
+- Measured this round on `Darwin 27.2.0 arm64` under `tools/memslot.py
+  --gb 8` (no `docker`/`podman`/`colima`/`lima`/`qemu-x86_64` on PATH, no
+  `~/.lima`): `test_formal_elf_runtime_run.py` SKIP then `11/11 checks
+  passed`, exit 0; `test_formal_elf_runtime_bind.py` SKIP, `0/0 checks
+  passed`, exit 0; `test_formal_elf_needed_roundtrip.py` `142/142`, exit 0;
+  `test_formal_elf_dylink_command.py` `38/38`, exit 0;
+  `test_formal_elf_exit_status.py` `47/47`, exit 0;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`, exit 0. The darwin SKIPs
+  add no execution checks and are not claimed as a pass. Exact remaining
+  step and the deletion-cascade position are unchanged from the entries
+  above.
+- 2026-12-14 (branch `work/a20n332-formal-elf-runtime-not-built-p`; round-7
+  short refresh, doc stays open — sole remainder is still Linux execution):
+  HEAD is `ef1f9cbce`, identical to `master` at round start (both ancestor
+  checks YES). The `-U` fix `aa4223885` and its land `d62b10b67`, plus
+  `874d781f0` and every part named in the entries above, re-checked this
+  round as ancestors of both HEAD and `master` — all YES.
+- Measured this round on `Darwin 27.2.0 arm64` under `tools/memslot.py
+  --gb 8` (no `docker`/`podman`/`colima`/`lima`/`qemu-x86_64` on PATH, no
+  `~/.lima`): `test_formal_elf_runtime_run.py` SKIP then `11/11 checks
+  passed`, exit 0; `test_formal_elf_runtime_bind.py` SKIP, `0/0 checks
+  passed`, exit 0; `test_formal_elf_needed_roundtrip.py` `142/142`, exit 0;
+  `test_formal_elf_dylink_command.py` `38/38`, exit 0;
+  `test_formal_elf_exit_status.py` `47/47`, exit 0;
+  `test_formal_elf_runtime_bind_wiring.py` `9/9`, exit 0. The darwin SKIPs
+  add no execution checks and are not claimed as a pass. Exact remaining
+  step and the deletion-cascade position are unchanged from the entries
+  above.

@@ -113,7 +113,7 @@ compiler at base `6f57a5122`:
 Retained, not deleted: no probe `identical` verdict was observed
 this round, and the lane's close-out gate for these GIR docs is a
 probe `identical` from a binary built from this tree. That binary
-is blocked fleet-wide by `bugs/CODEGEN_selfhost_build_gcc_failures.md`,
+is blocked fleet-wide by `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`,
 whose doc on master at base `6f57a5122` carries no landed fix or
 Status (the a20n196 fix lane owns it). Next step unchanged: when
 that fix lands, build gb30 from the merged tree, run the part3
@@ -127,7 +127,7 @@ Round-2 refresh at a new base; the reference classification pin landed
 in `f47259d61` (a20n209) is unchanged and re-verified fresh, and the
 binary half is still blocked by the fleet-wide self-host gcc-red
 blocker, whose latest landed Status on this base is a20n221 in
-`bugs/CODEGEN_selfhost_build_gcc_failures.md` (the `emit_nvidia`
+`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` (the `emit_nvidia`
 `_f8_*` family and the `myinterpreter.py` `(void *)` double-conversion
 family, no landed fix). No `identical` probe verdict is claimed.
 
@@ -173,10 +173,87 @@ Measured fresh this round, on the reference compiler at base
 Retained, not deleted: no probe `identical` verdict was observed
 this round, and this doc's close-out gate is a probe `identical`
 from a binary built from this tree. Next step unchanged: when the
-`CODEGEN_selfhost_build_gcc_failures` fix lands on the merged tree,
+`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)` fix lands on the merged tree,
 build gb30 from that tree, run the part3 test's self-hosted half,
 and classify the binary `.ci` files with this test's `classify_ci` /
 EXPECTED table (part2 owns that measurement); delete this doc only
 at that close-out. No production code changed this round
 (measurement refresh only), so no compiled-path stdlib-syntax /
 test_gimple re-verification was owed beyond the runs above.
+
+## Status (2026-12-14, lane a20n312 round 3, branch `work/a20n312-gir-selfhost-worklist-part2-pa`, base `fd2aa7d34`)
+
+Round-3 refresh at a new base; the reference classification pin
+landed in `f47259d61` (a20n209) is unchanged and re-verified fresh,
+and the binary half is still blocked by the post-green self-host
+regression. No `identical` probe verdict is claimed, and no gb30
+build was spent this round (see the gate below).
+
+Regression check first (the a20n304 bisect lane, branch
+`work/a20n304-codegen-selfhost-build-regressed`): its latest dated
+Status (round 1, 2026-12-14; doc filed `799c942d9`, scan fix
+`b4c7e0669` in `mojo/backend_gimple/emit_infra.py`, Status
+`3e199e994`) reports the per-module `emit_calls.py` refusal gone
+after the fix, pin `test_codegen_mixed_kind_local.py` 13/13,
+`reg-tagged-container-corpus` and `reg-tagged-mixed-readsites`
+PASS, and `stdlib-syntax` exit 0 -- but the fleet-form gb30
+confirmation from that tree was still pending at its writing.
+Verified on this tree: `b4c7e0669` is NOT an ancestor of base
+`fd2aa7d34` (`git merge-base --is-ancestor` false), so the fix is
+not on master and the regression doc does not report a green
+build on master. Per this round's scope gate, no gb30 build was
+run.
+
+Measured fresh this round, on the reference compiler at base
+`fd2aa7d34`:
+
+- Classification test, run under the doc's gb8 memslot form
+  (`tools/memslot.py --gb 8 --label gir-part2-4-3-p1 -- python3
+  test_gir_selfhost_worklist_part2_part4_part3_part1.py`): exit 0,
+  peak 0.1 GB -- PASS: BINDER=9, DECLINE=17, NEITHER=2, none AMBIG.
+  Identical counts to a20n209/a20n243; the six `funcs/28` shapes
+  and the three `binder_bound_*` guards read BINDER, every
+  parent-named decline reads DECLINE, and the two no-fill controls
+  (`star_only_nonlit`, `surplus_pure_dstar_raises`) read NEITHER.
+- Pydiff funcs vs CPython, fresh: the part3 test's `reference_half`
+  (the six `funcs/28` shapes, `fire.py run` vs `python3`) PASS 6/6
+  (gb8 memslot, exit 0).
+- `record_binary_shapes.py` remains deleted (landed with the test
+  in `f47259d61`); no re-deletion owed.
+
+Still-regressed evidence for this base, from sibling lanes' landed
+logs already ancestors of `fd2aa7d34` (no second build spent):
+a20n298 (base `ca8f5f81c`, landed `8828b270e`, peak 19.5 GB) and
+a20n299 (base `756dfcf8e`, landed `66623db7a`, peak 20.0 GB) each
+ran the fleet-form gb30 build with no `mojo_selfhost` produced.
+First errors, verbatim (path prefixes stripped), identical in both
+logs: `# ERROR: compiling imported module
+'mojo.backend_gimple.emit_calls' from
+mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in
+_lower_outer_closure_call, line 13455): a name bound to a container
+or pointer value (container value of C type 'MojoList *') elsewhere
+in this function and also to a tagged generator word here cannot
+also hold a value of another C type; no representation holds both;
+refused`, then the gcc cascade beginning
+`mojo/backend_gimple/cpp_core.py:7835:12: error: implicit
+declaration of function
+'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0'
+[-Wimplicit-function-declaration]`. The refused store is still at
+`emit_calls.py:13455` on this base, the a20n304 scan fix is not in
+this base, and no `emit_calls.py`/`emit_infra.py`/`emit_stmts.py`
+change landed between `756dfcf8e` and `fd2aa7d34` (verified: empty
+`git log` over those paths), so those sibling logs answer for this
+locus on this tree. No sibling/CAS binary was substituted.
+
+Retained, not deleted: no probe `identical` verdict was observed
+this round, and this doc's close-out gate is a probe `identical`
+from a binary built from this tree. Next step unchanged: when the
+a20n304 scan fix (`b4c7e0669`) lands on master and its fleet gb30
+confirmation reports green there, build gb30 from that merged
+tree, run the part3 test's self-hosted half, and classify the
+binary `.ci` files with this test's `classify_ci` / EXPECTED table
+(part2 owns that measurement); delete this doc only at that
+close-out, with the dangling-refs ratchet kept at zero NEW. No
+production code changed this round (measurement refresh only), so
+no compiled-path stdlib-syntax / test_gimple re-verification was
+owed beyond the runs above.

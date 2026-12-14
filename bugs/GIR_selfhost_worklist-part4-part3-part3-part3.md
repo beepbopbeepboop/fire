@@ -101,14 +101,14 @@ fast tier.
 
 - **Do not weaken the assertions to pass**, and do not treat a `RESOURCE`/timeout verdict as a pass.
 - If the binary fails in a way that is not this bug (a gcc conflict in the self-host build, a crash
-  outside the literal lowering), that is a different doc — check `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+  outside the literal lowering), that is a different doc — check `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`
   first, and file only if it is not already covered.
 
 ## Status — 2026-12-13 (lane a20n234-gir-selfhost-worklist-part4-pa, branch `work/a20n234-gir-selfhost-worklist-part4-pa`, base `70f644689`)
 
 PARTIAL / BLOCKED: the reference half is green fresh on this tree; the
 binary half is blocked by the fleet-wide self-host build failure
-(`bugs/CODEGEN_selfhost_build_gcc_failures.md`, `link_inline` locus open).
+(`CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`, `link_inline` locus open).
 No `identical` probe verdict was observed, so this doc and its parts are
 retained, not deleted. No code was changed this round.
 
@@ -149,7 +149,202 @@ inline-module cpp unit: g++-mp-15 failed on
 literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
 the five shapes from, and no sibling/CAS binary was substituted.
 
-Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+Next step unchanged: when `CODEGEN_selfhost_build_gcc_failures (deleted; fixed in 0df15425b)`
 lands a tree-built `mojo_selfhost`, run the Done-when command above,
 record the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
+
+## Status — 2026-12-14 (lane a20n280-gir-selfhost-worklist-part4-pa, branch `work/a20n280-gir-selfhost-worklist-part4-pa`, base `72a82f290`): reference half re-run fresh green; single gb30 build attempt gcc-red, no `mojo_selfhost`
+
+PARTIAL / BLOCKED: no code was
+changed this round and no `identical` probe verdict has been observed,
+so this doc and its parts are retained, not deleted. The blocker doc's
+latest Status (a20n237, 2026-12-14) records the emit_nvidia `_f8_*`
+family fixed in `c07ef39f6`, with the funcs_shared `ClosureLoader`
+typing locus (1b), the `myinterpreter` `(void *)` double-conversion
+locus, and the link_inline cpp `__mgco_contextlib__run_word_Awaiter`
+locus (`link_inline_module.cpp:376`) still open; two `ClosureLoader`
+fix commits on unlanded branches (`b9d69f86b`, `c81bac610`) are not
+ancestors of this base. No sibling/CAS binary is proof.
+
+Reference half (fresh runs on this base, all exit 0):
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (one predicate,
+  consumers agree).
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS 4/4 (`ipnb`, `n`,
+  `bb`, `ii`).
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS (`_bool_valued`
+  keys by name text).
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: PASS 7/7 +
+  corpus (`n`, `b`, `b`, `ipnb`, `n`, control `o`, `ii`; corpus row
+  sequence `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`).
+- `test_rowless_list_repr.py`: PASS.
+- `test_ptr_registry.py --group kinds_table`: PASS (4 passed, 0 failed).
+- Pydiff vs CPython: `tools/pydiff.py
+  tools/pydiff_corpus/strings/19_repr_containers.py` → `1 programs: OK 1`,
+  exit 0.
+- Done-when test without `SELFHOST_OUT` fails as designed, not skipped:
+  `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round: the
+  machine was not quiet (memslot budget fully reserved at check time),
+  and the Acceptance above makes that guard conditional on quiet for
+  exactly this reason.
+
+One gb30 self-host build attempt (this lane's single attempt,
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build
+<dir>`, no nested memcap): FAILED, child exit 1, peak 19.4 GB, no
+`mojo_selfhost` produced (out dir empty). First error, verbatim with
+the tree path redacted to a relative spelling:
+`# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls'`
+from `mojo/backend_gimple/emit_calls.py`: `'full_arg_pairs' (in
+_lower_outer_closure_call, line 13447): a name bound to a container or
+pointer value (container value of C type 'MojoList *') elsewhere in
+this function and also to a tagged generator word here cannot also
+hold a value of another C type; no representation holds both;
+refused`. The gcc compile of the generated `.ci` then reported 138
+diagnostic lines (`<path>.py:<line>:<col>: error:`; 33 implicit
+declaration, 67 int-conversion, 33 conflicting types), first verbatim:
+`mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration
+of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0'
+[-Wimplicit-function-declaration]`, paired at the same line with
+`assignment to 'MojoList *' from 'int' makes pointer from integer
+without a cast [-Wint-conversion]`. The a20n237 `ClosureLoader` pair
+is still present verbatim (`mojo/middle/funcs_shared.py:4050:1: error:
+non-trivial conversion in 'var_decl'` and `:4066:1: error:
+non-trivial conversion in 'component_ref'`); the emit_nvidia `_f8_*`
+family produced no error diagnostic this run, and no `link_inline`
+cpp or `myinterpreter` `(void *)` diagnostic was reported before the
+`.ci` compile failed. This is the known blocker doc's territory (its
+implicit-declaration family, now dominant at this base), not a
+literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
+the five shapes from, and no sibling/CAS binary was substituted.
+
+Next step unchanged: when (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)
+lands a tree-built `mojo_selfhost`, run the Done-when command above,
+record the five binary readings per shape in this Status, and only then
+## Status - 2026-12-14 (lane a20n301-gir-selfhost-worklist-part4-pa, branch `work/a20n301-gir-selfhost-worklist-part4-pa`, base `f06e95406`): single gb30 build red at a post-green regression locus; no `mojo_selfhost`
+
+PARTIAL / BLOCKED: no code was changed this round and no `identical`
+probe verdict was observed, so this doc and its parts are retained,
+not deleted. No sibling/CAS binary was substituted.
+
+Ancestry verified on this tree (`git merge-base --is-ancestor` vs
+HEAD `f06e95406`): `879acb224` YES, `0df15425b` YES. HEAD is an
+ancestor of master `db613fd63` at check time. The green measurement
+at `879acb224` does not transfer to this base: `52c18ea01` is an
+ancestor of HEAD but NOT an ancestor of `879acb224` (both verified),
+and it closed a `parts.append(...)` in
+`mojo/backend_gimple/module_gen.py` `_emit_reflection_dispatch`
+(line 3674 here) before the dispatcher strings, leaving the
+following `+ (...)` at line 3675 as a unary plus on a string when
+`emit_registration_functions` is set. Master's fix `be0babcb7`
+(close `parts.append` over the dispatcher strings) is NOT an
+ancestor of HEAD (verified) and is on master.
+
+One gb30 self-host build attempt (this lane's single attempt,
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py
+build <dir>`, no nested memcap): FAILED, child exit 1, peak
+14.3 GB, no `mojo_selfhost` produced (out dir empty). First errors,
+verbatim with the tree path redacted to a relative spelling:
+
+`# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls'
+from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in
+_lower_outer_closure_call, line 13455): a name bound to a container
+or pointer value (container value of C type 'MojoList *') elsewhere
+in this function and also to a tagged generator word here cannot
+also hold a value of another C type; no representation holds both;
+refused` (printed twice), then
+`Error building: bad operand type for unary +: 'str'`, traceback
+`File "mojo/backend_gimple/module_gen.py", line 3675, in
+_emit_reflection_dispatch` ending `TypeError: bad operand type for
+unary +: 'str'`, then `build failed` /
+`memcap: done, peak 14.3 GB across up to 1 procs (ceiling 30.0 GB),
+child exit 1`. No binary `.ci` exists to read the five shapes from;
+this is not a literal-lowering (`'i'`-slot) reading.
+
+Reference guards fresh on this base, splitting exactly on the same
+locus at `module_gen.py:3675`:
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: FAIL exit 1,
+  `TypeError: bad operand type for unary +: 'str'` at
+  `module_gen.py:3675` in `_emit_reflection_dispatch`.
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: FAIL
+  exit 1, same `TypeError` at `module_gen.py:3675`.
+- `test_rowless_list_repr.py`: FAIL exit 1, same `TypeError` at
+  `module_gen.py:3675`.
+- `test_ptr_registry.py --group kinds_table`: PASS 4/4.
+- Done-when test without `SELFHOST_OUT` fails as designed, not
+  skipped: `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round: the
+  machine was not quiet (memslot budget heavily reserved by other
+  lanes' builds).
+
+Next step: bring this branch to master at or after `be0babcb7`
+(verified on master `db613fd63`, not an ancestor of `f06e95406`),
+then rerun the single gb30 build and the Done-when probe, record
+the five binary readings per shape in this Status, and only then
+delete this doc plus its parts in the passing commit.
+
+## Status — 2026-12-14 (lane a20n341-gir-selfhost-worklist-part4-pa, branch `work/a20n341-gir-selfhost-worklist-part4-pa`, base `96fc009ad`): ancestry verified, reference guards fresh green, no gb30 run (fleet green unreported; sibling confirmation in flight); doc retained
+
+PARTIAL / BLOCKED: no code was changed this round and no
+`identical` probe verdict was observed, so this doc and its parts
+are retained, not deleted. No sibling/CAS binary was substituted.
+
+Ancestry verified (`git merge-base --is-ancestor` vs HEAD
+`96fc009ad`): `0df15425b` YES, `be0babcb7` YES, `b4c7e0669` YES
+(also `879acb224` YES, `52c18ea01` YES). The round-3 stale-tree
+locus is therefore not present on this base: the paren fix
+`be0babcb7` over `52c18ea01` is an ancestor here, unlike the
+a20n301 base. The scan fix `b4c7e0669` landed as `237042a19` is
+likewise an ancestor.
+
+No gb30 build was run this round. The regression doc's latest
+Status (a20n304 round 1) records the scan fix in `b4c7e0669`
+with the fleet gb30 confirmation still pending — it does not
+report fleet green on master — and the sibling confirmation
+lane a20n320 had a gb30 self-host build in flight at
+measurement time (memslot budget 84/96 GB reserved; that build's
+log showed only the memslot/memcap header, no verdict and no
+error yet). Per this round's scope a gb30 build runs only once
+fleet green is reported, and an in-flight sibling build is not
+duplicated. So no `mojo_selfhost` was produced from this tree,
+no five-shape binary readings exist, and there are no new
+first errors from this base to quote; the a20n301 first errors
+above remain the last measured build errors, on a base without
+`be0babcb7`.
+
+Reference guards fresh on this base, all exit 0:
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (one
+  predicate, consumers agree).
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS 4/4
+  (`ipnb`, `n`, `bb`, `ii`).
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS
+  (`_bool_valued` keys by name text).
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: PASS
+  7/7 + corpus (`n`, `b`, `b`, `ipnb`, `n`, control `o`, `ii`;
+  corpus row sequence `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd',
+  'pp', 'n']`).
+- `test_rowless_list_repr.py`: PASS.
+- `test_ptr_registry.py --group kinds_table`: PASS 4/4.
+- Pydiff vs CPython: `tools/pydiff.py
+  tools/pydiff_corpus/strings/19_repr_containers.py` →
+  `1 programs: OK 1`, exit 0.
+- Done-when test without `SELFHOST_OUT` fails as designed, not
+  skipped: `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round:
+  the machine was not quiet (84/96 GB memslot reserved), and
+  the Acceptance makes that guard conditional on quiet.
+
+Next step unchanged: when the fleet confirmation (scan fix
+`b4c7e0669`, paren fix `be0babcb7`, earlier gcc fix
+`0df15425b`) reports a green fleet gb30 build on master, run
+the Done-when probe on a from-tree build, record the five
+binary readings per shape in this Status, and only then delete
+this doc plus its parts in the passing commit.

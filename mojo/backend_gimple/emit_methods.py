@@ -2447,6 +2447,24 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # anything on a marker either, and `argparse.__doc__ == x` should say
     # the module is missing rather than answer about the integer 0.
     _marker_mod = _uncompiled_module_marker(gen, node)
+    # `_thread.RLock()` / `Lock()` / `allocate_lock()` (and their
+    # `threading` spellings): the runtime is single-threaded, so a lock is
+    # an uncontended registered handle whose `acquire`/`release`/`locked`/
+    # `with` methods are real calls (see `mojo_lock_new`). Lib/_py_warnings.py
+    # does `_lock = _thread.RLock()` at module scope, which without this
+    # raise-and-abort kept every dylib-linked binary from loading.
+    if (_marker_mod in ('_thread', 'threading')
+            and method in ('RLock', 'Lock', 'allocate_lock')
+            and not node.args and not node.kwargs):
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_lock_new', [])
+    # `_contextvars.ContextVar(name[, default])`: one live value (see
+    # `mojo_contextvar_new`; the name is kept for repr/debugging).
+    if (_marker_mod == '_contextvars' and method == 'ContextVar'
+            and node.args and not node.kwargs):
+        _cv_t, _cv_v = gen.lower_expr(node.args[0])
+        return 'int64_t', gen._call_expr(
+            'int64_t', 'mojo_contextvar_new',
+            [('char *', gen._coerce_to_type(_cv_t, 'char *', _cv_v))])
     _libm_mod = _marker_mod
     # Also handle std.math calls
     if not _libm_mod and isinstance(getattr(node,'func',None), gimple_ctypes.MemberExpr):
@@ -3435,13 +3453,54 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     So the KIND decides at run time, as `_lower_re_dynamic_call` does for `split`:
     an instance of a compiled class takes the tag dispatch (`_lmc_dyn_object_call`),
     anything else takes the container lowering the name selects, which is what a
-    real container word has always taken. Both arms join in one word."""
+    real container word has always taken. Both arms join in one word. A
+    `_thread` lock / `_contextvars` handle word takes the tag dispatch too
+    (its method names are tested against the handle registries first; see
+    the `_handle_pred` arm in the body)."""
     recv64 = gen._to_int64(ot, ov)
     res = gen._new_temp('int64_t')
     bb_obj = gen._new_bb()
     bb_cont = gen._new_bb()
     bb_join = gen._new_bb()
+    # A `_thread` lock handle or a `_contextvars.ContextVar` handle is a
+    # plain int64 word the struct test below cannot see (its first word is
+    # a magic, not a type tag), so a direct `lock.locked()` / `cv.get()`
+    # took the container arm's scalar echo and answered the RECEIVER --
+    # measured 2026-12-14 (a20n354): `print(lock.locked())` printed the
+    # handle address and `cv.set(7); cv.get()` printed 0, while `with
+    # lock:` (which lowers through `_mojo_dispatch_getattr` directly)
+    # worked. The handle kinds decide at run time like the struct kind
+    # does: a registered lock/contextvar takes the same tag-dispatch call
+    # (`_lmc_dyn_object_call`, whose `_mojo_builtin_method_attr` arms bind
+    # the handle's methods), and every other word falls through to the
+    # arms below unchanged -- an int or a dict answering `get`, a struct
+    # instance defining its own `acquire`, keep their existing answers.
+    _handle_pred = None
+    if method in ('acquire', 'release', 'locked', '__enter__', '__exit__'):
+        _handle_pred = 'mojo_is_lock'
+    elif method in ('get', 'set', 'reset'):
+        _handle_pred = 'mojo_is_contextvar'
+    if _handle_pred is not None:
+        _bb_handle = gen._new_bb()
+        _bb_kind = gen._new_bb()
+        _uw = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', recv64)])
+        _is_handle = gen._call_expr('int', _handle_pred, [('int64_t', _uw)])
+        gen._cond_goto(_is_handle, _bb_handle, _bb_kind)
+        gen._emit_label(_bb_handle)
+        gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
+        gen._goto(bb_join)
+        gen._emit_label(_bb_kind)
     isobj = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', recv64)])
+    if method in ('acquire', 'release', 'locked', '__enter__', '__exit__',
+                  'get', 'set', 'reset'):
+        _is_lock = gen._call_expr('int', 'mojo_is_lock', [('int64_t', recv64)])
+        _is_cv = gen._call_expr('int', 'mojo_is_contextvar',
+                                [('int64_t', recv64)])
+        _any_handle = gen._new_temp('int')
+        gen._binop_into(_any_handle, _is_lock, '|', _is_cv)
+        _any_obj = gen._new_temp('int')
+        gen._binop_into(_any_obj, isobj, '|', _any_handle)
+        isobj = _any_obj
     gen._cond_goto(isobj, bb_obj, bb_cont)
     gen._emit_label(bb_obj)
     gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
@@ -3743,6 +3802,18 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     # here exactly as the gate above resolved it.
     struct_name = ((getattr(gen, '_struct_import_aliases', None) or {})
                    .get(func.obj.name, func.obj.name))
+    # Inherited method reached through a subclass name (`Sub.no_colors()`
+    # where `no_colors` is defined on `Sub`'s base): the keys below are
+    # the DEFINING class's (see the comment above), so resolve through
+    # the MRO first — otherwise the composed symbol is the phantom
+    # `<Sub>_<method>` no TU defines, and a base @classmethod is not
+    # recognized, so its `cls` argument is never prepended either
+    # (`_colorize`'s fourteen `Section.no_colors()` sites, gcc
+    # "implicit declaration" on the whole TU). `_lmc_defining_struct`
+    # is defined below; the lookup is at call time.
+    _defining_u = _lmc_defining_struct(gen, struct_name, method)
+    if _defining_u and _defining_u != _as_str(struct_name):
+        struct_name = _defining_u
     # _static_methods is keyed by the historical BARE mangled name
     # (populated elsewhere from source, never module-qualified), so
     # the membership check below must use that bare form even though
@@ -6340,6 +6411,18 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # split's object arm would lower them generically first -- and
             # refuse shapes the specialized arm accepts.
             and _as_str(func.obj.name) not in getattr(gen, 'imported_symbols', {})
+            # A class reference (`Cls.m(...)`, and `cls.m(...)` inside a
+            # @classmethod) ALSO lowers to a plain int64_t (see
+            # `_lower_IdentExpr`'s class-ref branch), but it is not an
+            # unknown-kind word: it names the class, so the static call
+            # lowering (`is_class_ref` in `_lower_method_call`'s struct arm)
+            # owns it. Routing it here joined the call's result with a
+            # runtime tag test, so a generator method called through its
+            # class (`P.gen(...)`, `@staticmethod` / `@classmethod`
+            # generators) lost its generator type and its yields read as
+            # garbage in the consuming `for`. Same test as `is_class_ref`.
+            and _as_str(func.obj.name) not in gen.struct_field_types
+            and _as_str(func.obj.name) != 'cls'
             and not getattr(node, 'kwargs', None) and len(node.args) <= 8):
         _sp2_ot, _sp2_ov = gen.lower_expr(func.obj)
         if (gimple_ctypes.TypeLattice.is_int_word(_sp2_ot)
@@ -12367,6 +12450,20 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         helpers = {}
         gen._virt_dispatch_helpers = helpers
     helper = '_mojo_virt_' + base_csym
+    # The helper's ACTUAL ABI return type: boxed word types (MojoBoundMethod *,
+    # etc.) are erased to int64_t. This is a property of the helper, not of
+    # this call to the planner, so compute it before the "is it already
+    # planned" test: a SECOND call site for the same base method returns an
+    # existing helper, and returning an undefined `_helper_ret` there raised
+    # `UnboundLocalError: cannot access local variable '_helper_ret'` and
+    # dropped the whole module (the globcompiled failure: glob.py's
+    # `selector` is called from two sites, so only the virt stubs survived
+    # and gcc reported the callees as undeclared).
+    _boxed_word_types = {
+        'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
+        'MojoTStrTemplate *', 'MojoExc *',
+    }
+    _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
     if helper not in helpers:
         _pct = [self_ctype]
         for _x in base_p[1:]:
@@ -12384,13 +12481,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             'default_callee': base_csym,
         }
         # Store the helper's return type in func_return_types so call sites
-        # can look it up. For boxed word types (MojoBoundMethod *, etc.),
-        # the ABI uses int64_t (the erased word), so store int64_t there.
-        _boxed_word_types = {
-            'MojoBoundMethod *', 'MojoGenerator *', 'MojoAsync *',
-            'MojoTStrTemplate *', 'MojoExc *',
-        }
-        _helper_ret = 'int64_t' if base_ret in _boxed_word_types else base_ret
+        # can look it up (the erased word per Mojo ABI for boxed types).
         gen.func_return_types[helper] = _helper_ret
     # Return the helper's ACTUAL return type (int64_t for boxed word types)
     # so call sites use the correct type. The plan stores base_ret in 'ret'
@@ -12589,6 +12680,84 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     return _out_s
 
 
+def _lmc_struct_defines_method(gen, sname, method) -> bool:
+    """True when `sname` itself is a struct this unit knows DEFINES `method`:
+    a same-file signature candidate, a name in the parse-time method-name
+    registration (which includes grafted inherited methods when the
+    inheritance merge ran), or a home-unit signature under the method's
+    C symbol. `func_return_types` is deliberately NOT consulted: the
+    return-type inference pass registers a subclass key for an inherited
+    method whose body is never emitted under the subclass name (measured:
+    `Child_greet` present in `func_return_types` while `Child`'s
+    method-name registration holds only its own `run`), so that table
+    cannot distinguish "defines" from "inherits". The
+    `_struct_method_names` read goes through `_as_set`: on the
+    self-hosted path the bare `method in <set>` reads the set as a
+    list (see the `_methods_here` comment in `_lower_struct_method_call`)."""
+    _cands = (getattr(gen, '_struct_method_signatures', None) or {}).get(
+        _gmm_sms_key(sname, method))
+    if _cands is not None and len(_cands) > 0:
+        return True
+    _mh = (getattr(gen, '_struct_method_names', None) or {}).get(sname)
+    if _mh and method in _as_set(_mh):
+        return True
+    _cs = _gmm_as_str(_ggf._struct_method_csym(gen, sname, method, ''))
+    if _cs in (getattr(gen, '_home_struct_method_sigs', None) or {}):
+        return True
+    return False
+
+
+def _lmc_defining_struct(gen, struct_name, method):
+    """The struct in `struct_name`'s MRO that DEFINES `method`, or '' when
+    none this unit knows does. Walks `_struct_bases` depth-first in
+    declaration order (the `_gm_api_via_mro` walk); the first defining
+    struct wins, which is the MRO answer.
+
+    Why this exists: a typed call `self.inherited_method(...)` inside a
+    subclass that the inheritance MERGE could not graft (its merge aborted
+    incomplete — a base absent from the merge's by-name map, e.g.
+    `_ActionsContainer(object)` poisoning `ArgumentParser`, or
+    `ThemeSection(Mapping[str, str])` poisoning `_colorize`'s sections)
+    used to compose the callee symbol from the RECEIVER's struct name
+    (`argparse_ArgumentParser_add_argument`,
+    `_colorize_Sub_no_colors`) — a symbol no TU defines or declares, so
+    gcc refused the whole module TU (`implicit declaration`) and the
+    dylib driver skipped it. The method's body IS emitted, under its
+    defining struct (`argparse__ActionsContainer_add_argument`), and the
+    subclass layout carries the base fields first (the merged field
+    order), so binding the call to the defining struct — whose candidate
+    signature, defaults and `_recv_expect` the caller then reads — is
+    both the MRO answer and layout-correct. A subclass that OVERRIDES
+    the method defines it itself (the walk stops at the receiver), and
+    a grafted subclass defines it under its own name (the parse-time
+    registration includes grafted methods), so both keep today's
+    binding exactly."""
+    struct_name = _gmm_as_str(struct_name)
+    method = _gmm_as_str(method)
+    if not struct_name or not method:
+        return ''
+    if _lmc_struct_defines_method(gen, struct_name, method):
+        return struct_name
+    _bases_map = getattr(gen, '_struct_bases', None) or {}
+    if struct_name not in _bases_map:
+        return ''
+    _seen = set()
+    _seen.add(struct_name)
+    _stack = []
+    for _b in reversed(list(_bases_map.get(struct_name) or ())):
+        _stack.append(_as_str(_b))
+    while _stack:
+        _cur = _as_str(_stack.pop())
+        if _cur in _seen:
+            continue
+        _seen.add(_cur)
+        if _lmc_struct_defines_method(gen, _cur, method):
+            return _cur
+        for _b in reversed(list(_bases_map.get(_cur) or ())):
+            _stack.append(_as_str(_b))
+    return ''
+
+
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                               virtual: bool = True) -> tuple:
     """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
@@ -12702,6 +12871,15 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                 if func.obj.obj.name == 'self':
                     if method == 'set' and func.obj.member == 'parent':
                         struct_name = 'Scope'
+    # Inherited-method binding: when the receiver's struct does not itself
+    # define `method` but a base in its MRO does, bind to the DEFINING
+    # struct (see `_lmc_defining_struct` — the unmerged-subclass phantom
+    # symbol `Child_<inherited>` that no TU declares). Every table read
+    # below (candidates, defaults, `_recv_expect`, the virtual plan) then
+    # keys on the struct that actually carries the method.
+    _defining_struct = _lmc_defining_struct(gen, struct_name, method)
+    if _defining_struct and _defining_struct != _gmm_as_str(struct_name):
+        struct_name = _defining_struct
     # Decorated method: the class attribute is the DECORATOR'S RESULT, not
     # the raw function — `@contextual def inst_def(self)` installs
     # `contextual(inst_def)`, a closure holding the raw function, and the

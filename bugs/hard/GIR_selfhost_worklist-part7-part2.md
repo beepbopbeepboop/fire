@@ -157,7 +157,7 @@ normalisation (`kw_name = ggc._ggc_as_str(kw_name)` at
 `tools/pydiff_ok.txt:296`) and probe test named above are unchanged and
 present on this tree — what still fails is the integrator-owned self-host
 build the probe needs (upstream blocker
-`bugs/CODEGEN_selfhost_build_gcc_failures.md`).
+(the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)).
 
 Reference half re-measured fresh on this tree today, unchanged:
 
@@ -199,6 +199,63 @@ bounded inside this doc's scope.
 Next step, unchanged and still exactly one build + probe once the upstream
 self-host build is green again (fix owned outside this doc): rebuild with
 the corrected command above (gb30 form), then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py`
+under an 8 GB memslot requiring `42_print_file_stderr identical`. Only on
+that observed verdict: delete this doc in the same commit, fix the
+hard-README table row and the part-3 doc's prose citation to name the bug
+(keyword-name erasure on the self-hosted compiled path), and re-run
+`python3 tools/dangling_doc_refs.py --ratchet` to 0.
+
+## Status 2026-12-14 (a20n327 lane, round 4 — reference half fresh-green; no gb30 build, fleet green still unreported; probe NOT run)
+
+Branch `work/a20n327-gir-selfhost-worklist-part7-pa` at base `eea906ce8`.
+No code change this round; the only edit is this Status. The `_gen_print`
+normalisation (`kw_name = ggc._ggc_as_str(kw_name)` at
+`mojo/backend_gimple/emit_infra.py:13879`), corpus program
+`tools/pydiff_corpus/funcs/42_print_file_stderr.py` (registered in
+`tools/pydiff_ok.txt:296`) and probe test named above are unchanged and
+present on this tree (the earlier deleted gcc-failures blocker doc's fix
+`0df15425b` is an ancestor of this base).
+
+Regression check first, per scope: the regressed-build doc's latest Status
+(a20n304 round 1) records the scan fix `b4c7e0669` landed on master via
+`237042a19` (verified an ancestor of this base), the per-module
+`full_arg_pairs` refusal gone, pin/neighbours/`stdlib-syntax` green — but
+the fleet gb30 confirmation still pending, the doc not deleted, and no
+fleet green reported. The sibling confirmation lane a20n320's branch sits
+at that same land commit (`237042a19`) with no confirming commit yet, so
+its gb30 build is still in flight on this base lineage. Per scope the gb30
+build is therefore NOT run this round (it runs only once the regression
+doc reports fleet green on master; running it now would duplicate the
+sibling lane's in-flight same-base build). No probe verdict is claimed.
+
+For the record, the still-unconfirmed regression's first diagnostic
+verbatim (lane a20n296 measurement at base `828400795`, as filed in that
+doc; not re-measured here because no build was run):
+
+```
+# ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+```
+
+Reference half re-measured fresh on this tree today, unchanged:
+
+- `python3 test_gir_selfhost_worklist_part7_part2.py` with `SELFHOST_OUT`
+  unset: structural half PASS (1 `kw_name` normalisation via
+  `ggc._ggc_as_str` before the `'file'` comparison; funcs/42 registered),
+  probe half FAIL naming `SELFHOST_OUT`, exit 1 by design.
+- `python3 tools/pydiff.py tools/pydiff_corpus/funcs/42_print_file_stderr.py`
+  under an 8 GB memslot: `1 programs: OK 1`, peak 0.3 GB, child exit 0.
+  CPython runs the program cleanly (exit 0; stdout gets the plain and
+  sep/end lines, stderr gets the two `file=sys.stderr` lines).
+- `python3 tools/dangling_doc_refs.py --ratchet` at base today: exit 0
+  (no file gained a citation of a deleted doc).
+
+Next step, unchanged and still exactly one build + probe once the upstream
+self-host build is reported fleet green again (fix owned outside this
+doc): rebuild with the fleet gb30 form
+(`python3 tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py build <abs-out>`,
+no nested `memcap.py` wrapper), then
 `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py`
 under an 8 GB memslot requiring `42_print_file_stderr identical`. Only on
 that observed verdict: delete this doc in the same commit, fix the

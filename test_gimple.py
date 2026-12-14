@@ -437,6 +437,56 @@ def main() raises:
         _PASS += 1
 
 
+def test_ctor_sym_suffix_falls_through_past_empty_candidates():
+    """`_ctor_sym`'s per-module suffix falls through a candidate that
+    sanitizes to nothing instead of emitting a trailing-underscore name.
+
+    The self-hosted binary's root `GimpleGen` reaches `_ctor_sym` with an
+    all-dots candidate (module name or first no-mangle name), where the
+    reference reaches it with an empty one and falls back to the source
+    basename; every GIR probe then differed by the four registration
+    names alone (`__mojo_register_getattr_` vs `..._m1`). A dots-only
+    candidate is no suffix at all, so the next candidate (the mangled
+    generic name, else the file stem) must win. Generic instances keep
+    their mangled-name suffix: it sanitizes non-empty and is reached
+    first exactly as before."""
+    global _PASS, _FAIL
+    name = 'ctor_sym_suffix_falls_through_past_empty_candidates'
+    import mojo.backend_gimple.module_gen as gmg
+    gen = gimple_codegen.GimpleGen()
+    gen._current_filename = '/x/m1.mojo'
+    cases = [
+        ('', set(), '_m1'),
+        ('', {'.'}, '_m1'),
+        ('', {'foo_int'}, '_foo_int'),
+        ('.', set(), '_m1'),
+        ('pkg.mod', set(), '_pkg_mod'),
+    ]
+    problems = []
+    for module_name, extra, want in cases:
+        gen.module_name = module_name
+        gen._extra_no_mangle = set(extra)
+        got = gmg._ctor_sym(gen, '__mojo_register_getattr')
+        if got != '__mojo_register_getattr' + want:
+            problems.append(
+                f'module_name={module_name!r} extra={extra!r} -> {got!r}, '
+                f'want __mojo_register_getattr{want}')
+    gen.module_name = ''
+    gen._extra_no_mangle = set()
+    gen._current_filename = ''
+    got = gmg._ctor_sym(gen, '__mojo_register_getattr')
+    if got != '__mojo_register_getattr':
+        problems.append(f'no candidate -> {got!r}, want the bare name')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
 def test_scalar_fill_list_element_type_is_proven():
     """A `List(length=n, fill=Scalar[X](...))` local's element type is
     provable from its own bracket (`List[Scalar[DType.int8]]`), so a
@@ -3638,6 +3688,84 @@ def _run_isolated(thunk, label):
         print(f"FAIL {label}: {type(e).__name__}: {e}")
 
 
+def test_virtual_dispatch_helper_planned_once_serves_every_call_site():
+    """The SECOND call site for a virtual method must still get the helper's
+    return type.
+
+    `emit_methods._virt_dispatch_plan` memoises one helper per base method in
+    `gen._virt_dispatch_helpers`, and the helper's ABI return type (`int64_t`
+    for boxed word types, the base method's own type otherwise) is a property
+    of the helper itself. It was computed only inside the "create the helper"
+    branch while `return [helper, _helper_ret]` stayed outside it, so the
+    first call site planned fine and every later one raised
+
+        UnboundLocalError: cannot access local variable '_helper_ret' where
+        it is not associated with a value
+
+    That aborted the module's compile. It surfaced as the `globcompiled`
+    gate job: glob.py's `selector` is called from more than one site, so the
+    module's method bodies were dropped from the linked unit while its virt
+    wrapper and bound-method registration stayed, and gcc reported
+    `glob__GlobberBase_selector`/`glob__StringGlobber_selector` as
+    undeclared.
+
+    Asserted on the generated C (the helper is DEFINED and BOTH call sites
+    call it) and then built and run against CPython, so the helper's callers
+    are checked through the erased-word ABI too.
+    """
+    global _PASS, _FAIL
+    name = "virtual_dispatch_helper_planned_once_serves_every_call_site"
+    # The future import keeps CPython 3.12/3.13 (the tree's interpreter floor)
+    # from evaluating `Int`, a Mojo spelling with no Python value, while the
+    # compiled side still sees the annotations it needs for static dispatch.
+    src = '''\
+from __future__ import annotations
+
+class Base:
+    def selector(self, x: Int) -> Int:
+        return x
+
+class Sub(Base):
+    def selector(self, x: Int) -> Int:
+        return x + 1
+
+def call_a(b: Base) -> Int:
+    return b.selector(1)
+
+def call_b(b: Base) -> Int:
+    return b.selector(2)
+
+def main():
+    s = Sub()
+    print(call_a(s), call_b(s))
+main()
+'''
+    want = cpython_stdout(src)
+    if want is None:
+        print(f"FAIL  {name}: CPython does not run the fixture")
+        _FAIL += 1
+        return
+    got, c_src, err = program_stdout(src)
+    if got is None:
+        print(f"FAIL  {name}: {err}")
+        _FAIL += 1
+        return
+    problems = []
+    if got != want:
+        problems.append(f'compiled stdout {got!r} != CPython {want!r}')
+    helper_call = '_mojo_virt_Base_selector (b,'
+    if c_src.count(helper_call) != 2:
+        problems.append(f'the two call sites emitted '
+                        f'{c_src.count(helper_call)} calls to {helper_call!r}, '
+                        f'want 2')
+    if ('static int64_t _mojo_virt_Base_selector '
+            '(Base * __self, int64_t __a0) {') not in c_src:
+        problems.append("the helper's definition is missing from the unit")
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}  (stdout={got!r})")
 
 
 def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
@@ -18653,6 +18781,8 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_ctor_sym_suffix_falls_through_past_empty_candidates,
+                  'ctor_sym_suffix_falls_through_past_empty_candidates')
     _run_isolated(test_scalar_fill_list_element_type_is_proven,
                   'scalar_fill_list_element_type_is_proven')
     _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,
@@ -18712,6 +18842,11 @@ main()
     # AST is built, so both backends agree on the module identity.
     _run_isolated(test_public_module_alias_is_canonicalised_at_parse_time,
                   'public_module_alias_is_canonicalised_at_parse_time')
+
+    # The planner's memo must serve every call site, not just the first
+    # (the `globcompiled` regression).
+    _run_isolated(test_virtual_dispatch_helper_planned_once_serves_every_call_site,
+                  'virtual_dispatch_helper_planned_once_serves_every_call_site')
 
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.

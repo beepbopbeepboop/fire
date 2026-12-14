@@ -193,7 +193,7 @@ Measured fresh this round at `219e404a4`:
 Build attempt: one gb30 memslot attempt (`tools/memslot.py --gb 30
 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`) was
 launched this round from this tree; its verbatim first gcc errors (expected
-still gcc-red per `bugs/CODEGEN_selfhost_build_gcc_failures.md` round 4:
+still gcc-red per (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b) round 4:
 the `ClosureLoader.gen` field/param typing, the `myinterpreter.py`
 `(void *)` double-conversion lines, and the link-inline cpp
 `__mgco_contextlib__run_word_Awaiter` declaration) are recorded in the
@@ -210,7 +210,7 @@ python3 tools/selfhost_probe.py build <abs-out>` — `build failed`, child
 exit 1, peak 18.7 GB under the 30 GB ceiling, and no `mojo_selfhost` was
 produced (out dir empty), so the Done-when probe was NOT run. No
 sibling/CAS binary was substituted. Verdict: **partial** (reference half
-green fresh, binary half blocked on `bugs/CODEGEN_selfhost_build_gcc_failures.md`);
+green fresh, binary half blocked on (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b));
 this doc is not deleted.
 
 First gcc errors verbatim (absolute worktree prefix stripped):

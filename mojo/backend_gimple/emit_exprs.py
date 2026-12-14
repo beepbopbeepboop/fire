@@ -3371,6 +3371,16 @@ def _lower_super_value(gen, node):
     return None
 
 
+_SYS_FLAGS_INT_FIELDS = (
+    'debug', 'inspect', 'interactive', 'optimize', 'dont_write_bytecode',
+    'no_user_site', 'no_site', 'ignore_environment', 'verbose',
+    'bytes_warning', 'quiet', 'hash_randomization', 'isolated', 'dev_mode',
+    'utf8_mode', 'safe_path', 'int_max_str_digits', 'gil',
+    'context_aware_warnings', 'thread_inherit_context',
+    'warn_default_encoding',
+)
+
+
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # `type(x).__name__` first: it must lower its ARGUMENT, not the
     # `type(...)` result, or the value that decides the answer is gone (see
@@ -3419,6 +3429,27 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         if _log_canon == 'logging' and node.member in _LOGGING_CONSTANTS:
             return 'int64_t', gen._new_val(
                 'int64_t', str(_LOGGING_CONSTANTS[node.member]))
+    # `sys.flags.<flag>`: the interpreter's command-line flags. A compiled
+    # binary parses none of them (its argv is read whole by `mojo_get_argv`),
+    # so every integer flag is 0 -- CPython's values for a plain run with no
+    # options, and the only reading a compiled process can truthfully report.
+    # Without this the chain fell to `_mojo_dispatch_getattr(<sys marker>,
+    # "flags")` and raised a fatal `AttributeError: flags` at load: the stdlib
+    # `_py_warnings` TU reads `sys.flags.context_aware_warnings` at module
+    # scope. See `_SYS_FLAGS_INT_FIELDS` for the flag names.
+    if (isinstance(node.obj, gimple_ctypes.MemberExpr)
+            and _as_str(node.obj.member) == 'flags'
+            and isinstance(node.obj.obj, gimple_ctypes.IdentExpr)):
+        _sfm = _as_str(node.obj.obj.name)
+        _sfb = gen.imported_symbols.get(_sfm)
+        if _sfb and _sfb.get('module'):
+            _sfm = _as_str(_sfb.get('module'))
+        if (_sfm == 'sys' and _as_str(node.member) in _SYS_FLAGS_INT_FIELDS
+                and not gen._locally_binds_name(_as_str(node.obj.obj.name))):
+            t = gen._new_val('int64_t', '0')
+            build.comment(gen, '/* sys.flags.' + _as_str(node.member)
+                          + ': compiled binaries consume no interpreter flags */')
+            return 'int64_t', t
     # Attributes of a Python-level frame word (`sys._getframe(n)`), in a module that uses
     # frames. The names are specific to frame/code objects, and nothing is lowered here
     # unless a module of this compile mentions `_getframe`.

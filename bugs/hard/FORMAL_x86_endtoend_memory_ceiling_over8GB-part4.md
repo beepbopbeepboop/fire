@@ -201,6 +201,99 @@ marker change. Doc stays open. No compiled-path files touched this
 round (documentation only), so no stdlib compile is owed.
 - CONTROL-STATUS: PARTIAL
 
+## Status — 2026-12-14, a20n329 round 2: both stems still blocked on integrator measurements; heartbeat lane 87a3cff1a still unlanded (planning)
+
+Branch `work/a20n329-formal-x86-endtoend-memory-cei` (base
+`6675a7444`, an ancestor of `master` at `2a30150fe` when checked; the
+locus files for this doc are identical between base and master tip, so
+the readings below hold at the master tip checked). PLANNING round,
+`CONTROL-STATUS: PARTIAL`: no code, record, table, marker or memclass
+change landed this round, no record hand-written, and no Lean
+measurement started -- both fresh measurements remain the integrator's
+alone runs under load (84.0 of 96.0 GB in use at check time).
+
+- Ancestor check vs master, re-run this round: prerequisites (a)
+  `b6c731d79`/`c0420eb41` and (b) `0caa3bc10`/`4d524a8d6`, plus
+  `7af3f6cf1`, `253aeeff2`, `e9c9f0b47` and `b3b57e5f4`, are ancestors
+  of master (and of this branch's base). The heartbeat lane
+  `87a3cff1a` is an ancestor of neither master nor this base; the only
+  branch containing it is `work/a20au-formal-x86-endtoend-li`, and the
+  tree carries no `HEARTBEAT_BUDGETS` table or raised-budget line from
+  it. That commit's own message records its prescribed raised-budget
+  copy experiment as inconclusive (wrapper wall timeout rc 124 after
+  14517.5 s under load, peak-before-kill 3.9 GB, no heartbeat or memory
+  error printed), with the alone returncode-0 record still owed -- so
+  landing that lane is necessary for the list stem but not sufficient
+  for an entry, which still needs a fresh elaborated record.
+- Text and record probes under `tools/memslot.py --gb 8`, identical to
+  the a20n229 readings (emitter frozen for these stems since): the
+  wide stem's text is 408831 chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk`, 1736 `all_goals sorry`; the list stem's text is
+  308162 chars, sha256
+  `eaf44d641f45cc0c7cf6604aacb9a216e4df0add4d1801d6e82abbbb54c319e4`,
+  928 `all_goals sorry` (the pre-heartbeat text, confirming that lane
+  has not landed in-tree). Committed records are unchanged and both
+  refused: wide 7987 MB returncode 1 with no `text_sha256`; list
+  4813 MB returncode 1 (heartbeat timeout at step 89 of 98) with
+  `text_sha256` `410241d0...`, no longer the current text.
+  `formal.lean.entry_ceiling_mb` is `None` for both records, so
+  neither stem belongs in `PROOF_MEMORY_MB` today (the table remains
+  the grandfathered `wide_recv` 8192 and `bigbody_proof` 8192; both
+  stems fall back to `LEAN_MEMORY_MB` 6144) -- correct, because no
+  elaborated fresh record backs an entry for either.
+- Named test verdicts (2026-12-14, under `--gb 8`):
+  `test_formal_lean_proof_memory_ceiling.py` -- 26 ran, 7 failures,
+  the identical set to a20n229 (`test_wide_expr_record_is_fresh`,
+  `test_wide_expr_ceiling_matches_policy`,
+  `test_list_literal_index_record_is_fresh`,
+  `test_wide_recv_record_is_fresh`, `test_bigbody_record_is_fresh`,
+  and `test_over8gb_root_both_stems_elaborate_and_fit` on both stems).
+  Cost-baseline pins
+  (`test_formal_x86_endtoend_hval_cost_baseline.py`): 2/2 OK.
+  `python3 tools/suite.py --list` exits 0 and prints
+  `formal-x86-endtoend` unchanged (peak 6.10 GB measured, class
+  `module` 24 GB at 3.9x, 0 jobs over-provisioned, EXPECTED-FAIL with
+  the checked `3 of 68` count): no stem elaborates to PROVED, so no
+  marker edit is made or guessed here. Targeted memclass checks in
+  `test_suite.py` (the full `suite-self-test` job is DISABLED in the
+  registry and was not run wholesale): 30 passed, 0 failed across
+  `test_every_compiler_job_is_capped`,
+  `test_a_job_class_covers_its_measured_peak`,
+  `test_over_provisioned_classes_are_reported_not_silently_kept` and
+  `test_every_job_over_the_debt_line_says_why`. A process walk at
+  check time showed no measurement in flight, and
+  `tools/dangling_doc_refs.py --ratchet` exits 0 (no file gained a
+  citation).
+
+The a20n229 five-step integrator sequence stands unchanged, with one
+gate now explicit in front of it: (0) the heartbeat lane `87a3cff1a`
+lands on master (or is superseded by an owner decision recorded in
+its own lane) -- its landing changes the list stem's text, so both
+text sha256s above must be re-probed afterwards and differ at least
+for the list stem, while the wide stem is claimed byte-identical
+there and must still be re-confirmed; (1) freeze the emitter and
+confirm the re-probed sha256s; (2) the wide stem harness-direct alone
+run (`python3 tools/measure_proof_peaks.py wide_expr`, no outer time
+wrap, or >= 160 minutes if fleet accounting requires one), committing
+only the harness-written record; (3) the list stem, only after step
+0, the same harness-direct alone run; (4) exactly one row per stem
+via `entry_ceiling_mb(rec)` -- FIT enters `PROOF_MEMORY_MB` at that
+ceiling (never raising `CEILING_MAX_MB`), GAP/REFUSED stays out with
+the reason recorded here, and any expect-count change is taken only
+from a post-entry corpus verdict; (5) memclasses move only via
+`--apply-peaks` from a PASSED run of at least 2 s, never from a
+per-proof or refused peak.
+
+This doc closes only when both stems hold fresh harness records from
+final-emitter trees AND both entry decisions are taken, i.e. the
+named ceiling test is green for both stems. NOT DONE: the heartbeat
+landing, both measurements, and any `PROOF_MEMORY_MB`, marker,
+memclass or record change. Doc stays open. No compiled-path files
+touched this round (documentation only), so no stdlib compile is
+owed.
+- CONTROL-STATUS: PARTIAL
+
 ## Done when
 
 Test: `test_formal_lean_proof_memory_ceiling.py` (existing; pure Python, loads

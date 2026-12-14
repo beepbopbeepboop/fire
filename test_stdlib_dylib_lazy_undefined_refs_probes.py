@@ -18,6 +18,11 @@ Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexp
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p8_overload
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p9_generic
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p10_typing
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p11_colorize
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p12_sys
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13a_lock
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p13_warnings
+                python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p14_inherited
 A bare run executes every open probe and is red until they all land.
 
 p1_reexport / p2_suffix compile the real stdlib modules that carry the measured
@@ -677,6 +682,190 @@ def test_p10_typing_literal_subscript_emits_no_undefined_funcptr():
                      if 'dc_construct' in l)[:2000])
 
 
+# part 11 (the stdlib-dylib `_typing_Literal` bug's remainder, adapted to
+# master's mechanism): removing the dyld abort exposed `_colorize`'s
+# dataclasses: `@dataclass` sets `__dataclass_fields__` (a dict of the
+# class's fields) on the class, but the compiled path never synthesized
+# it, so `Theme.no_colors()` -> `Argparse.no_colors()` reading
+# `cls.__dataclass_fields__` raised `AttributeError:
+# __dataclass_fields__` inside `_colorize`'s top level -- every
+# dylib-linked binary still died at load, one defect deeper. All three
+# read paths must now answer a dict of the DATACLASS fields (CPython
+# membership: declared by the dataclass or a dataclass base, init=False
+# included; a plain base's annotated slots such as ThemeSection's
+# `_name_to_value` are NOT dataclass fields):
+#   * class reads (`Argparse.__dataclass_fields__` and an untyped
+#     `cls` word) through the classattr reader arm;
+#   * instance reads through an untyped word through
+#     `_mojo_getattr_<S>`;
+#   * typed instance reads (`self.__dataclass_fields__` in
+#     ThemeSection.__post_init__), which lower to the struct slot
+#     `_colorize` inherits from the plain base, through `_init_<S>`
+#     seeding that slot with the shared dict.
+# Clearing the AttributeError unmasked the very next step in the same
+# `no_colors` bodies: `return cls(**color_state)`, a call on the bare
+# class tag word, which the fnptr/dyn call helpers jumped to as if it
+# were a function pointer (PC = Argparse's tag).
+#
+# Adaptation (a20n376, against the landed branch pin): master's
+# mechanism supersedes the branch's spellings, so this pin asserts
+# master's shapes instead of `_construct_<S>` /
+# `mojo_register_struct_construct` /
+# `__mojo_register_struct_constructs__<mod>` and the absence of the
+# instance slot arm. On master each decorated struct registers
+# `_mojo_dc_construct_<S>` (which calls `_alloc_<S>` -> `_init_<S>`, so
+# the inherited slot is seeded and its presence bit set) through a
+# per-struct `__attribute__((constructor))` registration function
+# (`mojo_register_dc_construct`), and `_mojo_getattr_<S>` keeps a
+# presence-guarded slot arm FIRST, then the unconditional builder arm
+# answering reads on instances that never went through `_init`. The
+# p10 pin above already covers the builder dict, the `_init` seeding
+# and the loose registration; this pin adds the instance-dispatch
+# builder arm, the dc-construct body's fieldwise stores and its
+# exclusion of the plain-base slot, the load-time constructor
+# registration, and a plain dataclass with no inherited slot.
+# Values are the field-name strings -- the same representation
+# `dataclasses.fields()` answers in this backend (see emit_methods).
+def test_p11_colorize_dataclass_fields_answer_on_all_read_paths():
+    import sysconfig
+    path = os.path.join(sysconfig.get_path('stdlib'), '_colorize.py')
+    if not os.path.exists(path):
+        return  # host Lib without _colorize: nothing to pin here
+    src = open(path).read()
+    c = b.compile_module_to_c(src, path, '_colorize', linkable=False)
+    # The classattr reader arm (named-class and class-word reads).
+    assert '!strcmp(name, "__dataclass_fields__")' in c, (
+        '_colorize C has no __dataclass_fields__ classattr-reader arm')
+    assert 'mojo_dict_set_str(_cd, "usage", "usage")' in c, (
+        'the __dataclass_fields__ dict does not carry Argparse.usage')
+    assert 'mojo_dict_set_str(_cd, "_name_to_value"' not in c, (
+        '__dataclass_fields__ wrongly includes _name_to_value, a plain '
+        '(non-dataclass) base slot CPython does not count as a field')
+    # The instance dispatch answer. LiveProfiler stands in for Argparse
+    # here: in a per-module compile the reflection helpers are
+    # needed-only, and LiveProfiler (built at top level as
+    # `LiveProfilerLight`) is the section that gets one -- Argparse
+    # instances are built only through Theme's default_factory, so this
+    # TU emits no `_mojo_getattr_Argparse` at all (pre-existing gating).
+    # Master's arm order: the presence-guarded slot arm (seeded by
+    # `_init_<S>`) answers first; the unconditional builder arm answers
+    # an instance that never went through `_init`, so neither arm alone
+    # is sufficient -- pin both spellings.
+    _get_at = c.find('static int64_t _mojo_getattr_LiveProfiler (')
+    assert _get_at > 0, 'no _mojo_getattr_LiveProfiler in generated C'
+    _get_body = c[_get_at:c.find('\nstatic void _mojo_setattr_LiveProfiler', _get_at)]
+    assert ('if (strcmp(attr, "__dataclass_fields__") == 0) '
+            'return (int64_t)(intptr_t)_mojo_dataclass_fields_LiveProfiler();'
+            in _get_body), (
+        '_mojo_getattr_LiveProfiler has no unconditional '
+        '__dataclass_fields__ builder arm for an instance not built '
+        'via _init/_alloc:\n' + _get_body[:2000])
+    _slot_lines = [l for l in _get_body.splitlines()
+                   if 'return (int64_t)obj->__dataclass_fields__;' in l]
+    assert _slot_lines and '__mojo_present' in _slot_lines[0], (
+        '_mojo_getattr_LiveProfiler lost its presence-guarded slot arm '
+        '(the typed/_init-seeded read path):\n' + _get_body[:2000])
+    # The typed instance answer: _init_<S> seeds the inherited slot.
+    # (Also pinned by p10; restated as this part's third read path.)
+    _init_at = c.find('static void _init_Argparse (')
+    assert _init_at > 0, 'no _init_Argparse in generated C'
+    _init_body = c[_init_at:c.find('\n}\n', _init_at)]
+    assert '_p->__dataclass_fields__ = ' in _init_body, _init_body[:2000]
+    # The dynamic-construction answer: `_mojo_dc_construct_<S>`
+    # allocates through `_alloc_<S>` (hence `_init_<S>`, which seeds
+    # the slot above) and fieldwise-assigns from the keyword dict /
+    # positional list. It is registered by tag from a per-struct
+    # load-time constructor (`_mojo_reg_dc_construct_<S>`), which runs
+    # before main regardless of toplevel-ctor order -- master's
+    # replacement for the branch's explicit toplevel registration.
+    _con_at = c.find('_mojo_dc_construct_Argparse (MojoList *_args, MojoDict *_kw)')
+    assert _con_at > 0, 'no _mojo_dc_construct_Argparse in generated C'
+    _con_body = c[_con_at:c.find('\n}\n', _con_at)]
+    assert '_alloc_Argparse ()' in _con_body, (
+        '_mojo_dc_construct_Argparse does not allocate via '
+        '_alloc_Argparse (the _init-seeded path):\n' + _con_body[:2000])
+    assert 'mojo_dict_contains(_kw, "usage")' in _con_body, _con_body[:2000]
+    assert '_p->usage = (char *)(intptr_t)mojo_dict_get_int(_kw, "usage")' in _con_body, (
+        _con_body[:2000])
+    assert '_p->_name_to_value' not in _con_body, (
+        '_mojo_dc_construct_Argparse assigns the plain-base slot '
+        'CPython\'s dataclass __init__ never takes:\n' + _con_body[:2000])
+    assert re.search(
+        r'_mojo_reg_dc_construct_Argparse \(void\) \{ '
+        r'mojo_register_dc_construct \(\(int64_t\)\d+, '
+        r'\(void \*\)_mojo_dc_construct_Argparse\); \}', c), (
+        'no load-time dc-construct registration for Argparse:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'dc_construct_Argparse' in l)[:2000])
+    # A plain dataclass (no inherited slot at all) answers through the
+    # same synthesized arms.
+    import tempfile
+    _src = ('from dataclasses import dataclass\n'
+            '\n'
+            '@dataclass(frozen=True)\n'
+            'class P11:\n'
+            '    x: int = 1\n'
+            '    y: str = "a"\n'
+            '\n'
+            'def probe11() -> int:\n'
+            '    return len(P11.__dataclass_fields__)\n')
+    with tempfile.TemporaryDirectory(prefix='p11_dcfields_') as wd:
+        _path = os.path.join(wd, 'probe11.py')
+        open(_path, 'w').write(_src)
+        _c2 = b.compile_module_to_c(_src, _path, 'probe11', linkable=False)
+    assert '!strcmp(name, "__dataclass_fields__")' in _c2, (
+        'plain-dataclass C has no __dataclass_fields__ reader arm')
+    assert 'mojo_dict_set_str(_cd, "x", "x")' in _c2, (
+        'plain-dataclass __dataclass_fields__ lacks field x:\n'
+        + '\n'.join(l for l in _c2.splitlines()
+                    if '__dataclass_fields__' in l)[:2000])
+    assert 'mojo_dict_set_str(_dcf, "x", "x")' in _c2, (
+        'plain-dataclass fields builder lacks field x:\n'
+        + '\n'.join(l for l in _c2.splitlines()
+                    if '_mojo_dataclass_fields_P11' in l)[:2000])
+    assert '_mojo_dataclass_fields_P11' in _c2, (
+        'plain-dataclass C has no fields builder for P11')
+    assert '_mojo_dc_construct_P11' in _c2, (
+        'plain-dataclass C has no dc-construct builder for P11')
+
+
+# part 12 (the stdlib-dylib `_typing_Literal` bug's next masked defect,
+# adapted to master's mechanism): the stdlib `warnings` TU does
+# `_processoptions(sys.warnoptions)` at top level. `sys.warnoptions`
+# had no lowering arm, so the read fell to the generic dispatch on the
+# bare `sys` module marker and aborted at load with `AttributeError:
+# warnoptions`. A compiled binary consumes no `-W` flags, so the value
+# is the empty list (the `sys.path` stub's precedent).
+#
+# Adaptation (a20n376, against the landed branch pin): the branch
+# asserted the caller lowers to `mojo_list_new` directly. Master
+# instead lowers the arm to the runtime entry point
+# `mojo_sys_warnoptions()` (a cached empty list in fire_runtime.c, the
+# `mojo_sys_modules()` precedent), so the caller C names that symbol
+# and never emits the `"warnoptions"` dispatch string. (The branch's
+# `mojo_list_new` assertion also passes on master incidentally -- the
+# string appears in an unrelated dispatch stub -- which is exactly why
+# this pin names the real lowering instead.)
+def test_p12_sys_warnoptions_lowers_to_empty_list_not_dispatch():
+    src = ('import sys\n'
+           '\n'
+           'def probe12() -> Int:\n'
+           '    return len(sys.warnoptions)\n')
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p12_warnopt_') as wd:
+        path = os.path.join(wd, 'probe12.py')
+        open(path, 'w').write(src)
+        c = b.compile_module_to_c(src, path, 'probe12', linkable=False)
+    assert '"warnoptions"' not in c, (
+        'sys.warnoptions still reads through the dynamic getattr dispatch '
+        '(the "warnoptions" name string is emitted):\n'
+        + '\n'.join(l for l in c.splitlines() if 'warnoptions' in l)[:2000])
+    assert 'mojo_sys_warnoptions ()' in c, (
+        'sys.warnoptions did not lower to the mojo_sys_warnoptions() '
+        'runtime arm:\n'
+        + '\n'.join(l for l in c.splitlines() if 'warnoptions' in l)[:2000])
+
+
 # part 9 (fixed by build_stdlib_dylib._generic_instance_requests): a generic
 # free function instantiated only by a DIFFERENT module was never emitted by its
 # defining module (a module is compiled alone, so nothing there asks for the
@@ -708,6 +897,516 @@ def test_p9_generic_cross_module_instantiations_are_emitted():
                 '%s instantiates %s but %s emits no such definition; the '
                 'two-module dylib leaves them undefined'
                 % (caller, ', '.join(want), definer))
+
+
+# part 13a (the stdlib-dylib `_typing_Literal` bug's p13 programme, first
+# slice: module objects): `warnings`'s top level does
+# `_set_module(sys.modules[__name__])` and Lib/_py_warnings.py then reads
+# and WRITES module attributes through that handle (`_wm.filters`,
+# `_wm.showwarning = ...`), deliberately dynamic so a user's reassignment
+# of `warnings.filters` is seen by the warning machinery. The compile-side
+# pin is that each named module emits per-name get/set accessors over its
+# OWN live globals and registers them; the run-side pin drives the runtime
+# registry directly (register -> `sys.modules` handle -> getattr/setattr
+# reach the live cell in both directions). The rest of p13 (locks,
+# contextvars, `sys.flags`, `_py_warnings` dylib membership) is NOT
+# asserted here.
+def test_p13a_module_object_accessors_emitted_for_warnings():
+    warnings_path = b._cpython_lib_module_path('warnings')
+    if not warnings_path:
+        return  # a host Lib without the warnings family: nothing to pin here
+    wsrc = open(warnings_path).read()
+    wc = b.compile_module_to_c(wsrc, warnings_path, 'warnings', linkable=False)
+    # `sys.modules` is the process module registry, not a dispatch on the
+    # bare `sys` marker (which raised `AttributeError: modules` at load).
+    assert 'mojo_sys_modules ()' in wc, (
+        'warnings C does not lower sys.modules to the module registry:\n'
+        + '\n'.join(l for l in wc.splitlines() if 'modules' in l)[:2000])
+    assert '"modules"' not in wc, (
+        'sys.modules still reads through the dynamic getattr dispatch '
+        '(the "modules" name string is emitted)')
+    # The module object answers its OWN live globals (the `_wm.filters`
+    # contract): the per-module accessors and their registration are emitted.
+    assert 'static int _mojo_moduleattr_get_warnings (' in wc, (
+        'no per-module attribute accessors for the warnings module object')
+    assert 'static int _mojo_moduleattr_set_warnings (' in wc, (
+        'no per-module attribute setter for the warnings module object')
+    assert 'mojo_register_module_object("warnings"' in wc, (
+        'the warnings module object is never registered, so '
+        'sys.modules["warnings"] cannot answer it')
+    assert '_mojo_moduleattr_register_warnings ();' in wc, (
+        'neither the load-time constructor nor the toplevel ctor registers '
+        'the warnings module object')
+
+
+def test_p13a_module_object_registry_answers_live_cells():
+    import subprocess
+    import tempfile
+    rt = os.path.join(HERE, 'runtime')
+    harness = r'''
+#include "fire_runtime.h"
+#include <stdio.h>
+#include <string.h>
+static int64_t cell = 7;
+static int get_answer(char *name, int64_t *out) {
+    if (name && out && strcmp(name, "answer") == 0) { *out = cell; return 1; }
+    return 0;
+}
+static int set_answer(char *name, int64_t v) {
+    if (name && strcmp(name, "answer") == 0) { cell = v; return 1; }
+    return 0;
+}
+int main(void) {
+    MojoDict *d = mojo_sys_modules();
+    /* The pre-registry stub's seed keys stay present (an unregistered
+     * companion's entry reads as the null word, as before). */
+    if (!mojo_dict_contains(d, "warnings")) return 2;
+    if (mojo_dict_get_int(d, "warnings") != 0) return 3;
+    mojo_register_module_object("fake_mod", get_answer, set_answer);
+    /* Idempotent: the toplevel ctor and the load-time ctor both call it. */
+    mojo_register_module_object("fake_mod", get_answer, set_answer);
+    int64_t h = mojo_dict_get_int(d, "fake_mod");
+    if (!h) return 4;
+    if (!mojo_is_module_object(h)) return 5;
+    if (mojo_is_module_object(0) || mojo_is_module_object(12345)) return 6;
+    if (mojo_boxed_is_str(h)) return 7;
+    if (mojo_obj_getattr((void *)(intptr_t)h, "answer") != 7) return 8;
+    mojo_setattr((void *)(intptr_t)h, "answer", 42);
+    if (cell != 42) return 9;
+    if (mojo_obj_getattr((void *)(intptr_t)h, "answer") != 42) return 10;
+    int64_t out = -1;
+    if (_mojo_moduleobj_getattr((void *)(intptr_t)h, "nope", &out)) return 11;
+    if (_mojo_moduleobj_setattr((void *)(intptr_t)h, "nope", 1)) return 12;
+    printf("module-object registry ok\n");
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory(prefix='p13a_modobj_') as wd:
+        src = os.path.join(wd, 'modobj_harness.c')
+        out = os.path.join(wd, 'run')
+        with open(src, 'w') as f:
+            f.write(harness)
+        cmd = ['cc', '-O0', '-w', '-I', rt, '-std=gnu23', '-o', out,
+               src, os.path.join(rt, 'fire_runtime.c')]
+        cp = subprocess.run(cmd, capture_output=True, text=True)
+        assert cp.returncode == 0, 'harness compile failed:\n' + cp.stderr
+        cp = subprocess.run([out], capture_output=True, text=True)
+        assert cp.returncode == 0, (
+            'module-object registry harness exited %d:\n%s%s'
+            % (cp.returncode, cp.stdout, cp.stderr))
+
+
+def test_p13a_module_object_handle_shares_live_cells_in_mojo():
+    # Run-side, through Mojo code itself: a handle read from
+    # `sys.modules['modprobe']` reads the module's live global, a write
+    # through the handle is the value the module's own name then reads
+    # (the `_wm.filters` contract, in miniature).
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p13a_mojo_') as wd:
+        with open(os.path.join(wd, 'modprobe.mojo'), 'w') as f:
+            f.write('x = 41\n')
+        src = os.path.join(wd, 'main.mojo')
+        exe = os.path.join(wd, 'a.out')
+        with open(src, 'w') as f:
+            f.write('import sys\n'
+                    'import modprobe\n'
+                    '\n'
+                    'def main():\n'
+                    '    m = sys.modules["modprobe"]\n'
+                    '    print(m.x)\n'
+                    '    m.x = 99\n'
+                    '    print(m.x)\n'
+                    '    print(modprobe.x)\n')
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'modprobe build failed:\n' + p.stdout
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=600)
+        assert r.returncode == 0, 'modprobe run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == ['41', '99', '99'], r.stdout
+
+
+# part 13a (first slice of the `_typing_Literal` bug's p13 load chain,
+# bugs/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md): the
+# `_py_warnings` module-scope needs that do not depend on the module-object
+# registry -- `_thread.RLock()`/`Lock()` (and `threading.Lock()`) lower to
+# `mojo_lock_new`, `_contextvars.ContextVar(name)` to `mojo_contextvar_new`,
+# and `sys.flags.<flag>` to the constant 0. Measured on master before this
+# slice: the first two fell to `mojo_module_not_compiled` raises and the
+# third to a bare-marker `AttributeError: flags` dispatch, all at load.
+# The method calls are pinned too (the dyn-word split's handle arm): a
+# lock/contextvar word is a plain int64 whose first word is a magic, so
+# `lock.locked()`/`cv.get()` took the container arm's scalar echo and
+# answered the receiver/0 while `with lock:` (dispatch lowering) worked.
+# Still open for p13: the module-object registry (`sys.modules[name]`
+# handles) and `_py_warnings`'s dylib membership + Lib-relaxed rule.
+def test_p13a_lock_contextvar_sysflags_lowering():
+    src = (
+        "import _contextvars\n"
+        "import _thread\n"
+        "import sys\n"
+        "import threading\n"
+        "\n"
+        "_lock = _thread.RLock()\n"
+        "_tlock = threading.Lock()\n"
+        "_use_context = sys.flags.context_aware_warnings\n"
+        "_warnings_context = _contextvars.ContextVar('warnings_context')\n"
+        "\n"
+        "def main():\n"
+        "    print(_use_context)\n"
+        "    print(_lock.locked())\n"
+        "    _lock.acquire()\n"
+        "    _lock.release()\n"
+        "    with _lock:\n"
+        "        print(41 + 1)\n"
+        "    _tok = _warnings_context.set(7)\n"
+        "    print(_warnings_context.get())\n"
+        "    _warnings_context.reset(_tok)\n"
+        "    print(_warnings_context.get())\n"
+    )
+    path = os.path.join(HERE, '_p13a_probe.py')
+    c = b.compile_module_to_c(src, path, '_p13a_probe', linkable=False)
+    assert 'mojo_lock_new ()' in c, (
+        '_thread.RLock()/threading.Lock() did not lower to mojo_lock_new:\n'
+        + '\n'.join(l for l in c.splitlines() if 'lock' in l.lower())[:2000])
+    assert 'mojo_contextvar_new' in c, (
+        '_contextvars.ContextVar() did not lower to mojo_contextvar_new')
+    assert 'sys.flags.context_aware_warnings' in c, (
+        'sys.flags.context_aware_warnings did not lower to its constant:\n'
+        + '\n'.join(l for l in c.splitlines() if 'flags' in l)[:2000])
+    assert 'mojo_module_not_compiled' not in c, (
+        'a lock/contextvar construction still raises module-not-compiled:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'not_compiled' in l)[:2000])
+    # The direct method calls decide the receiver kind at run time (the
+    # dyn-word split's handle arm), not the scalar echo: the handle
+    # registries are consulted and the call goes through the dispatch
+    # bound-method path (`"locked"` is the getattr name string).
+    assert 'mojo_is_lock' in c, (
+        'no mojo_is_lock handle test for lock method calls:\n'
+        + '\n'.join(l for l in c.splitlines() if 'is_lock' in l)[:2000])
+    assert 'mojo_is_contextvar' in c, (
+        'no mojo_is_contextvar handle test for ContextVar method calls')
+    assert '"locked"' in c and '_mojo_dispatch_getattr' in c, (
+        'lock.locked() does not dispatch through _mojo_dispatch_getattr')
+
+
+# part 13 (the stdlib-dylib `_typing_Literal` bug's p13 load chain, final
+# compile-side slice): `warnings` calls `_py_warnings`'s entry points at top
+# level, so `_py_warnings` must be a real dylib member compiled under the
+# path-anchored Lib-relaxed rule -- its one nested generator refused the
+# whole module before, leaving those entry points undefined flat-namespace
+# references. Together with the p13a slices above (module-object registry,
+# lock/contextvar handles, `sys.flags`) this is the full p13 compile-side
+# pin; the run-side proof inside the monolithic dylib remains gated by the
+# pre-existing `argparse` TU skip and is not asserted here.
+def test_p13_warnings_load_chain_has_no_bare_marker_dispatch():
+    warnings_path = b._cpython_lib_module_path('warnings')
+    pywarnings_path = b._cpython_lib_module_path('_py_warnings')
+    if not warnings_path or not pywarnings_path:
+        return  # a host Lib without the warnings family: nothing to pin here
+    # Membership + the path-anchored rule: the real Lib file is a member and
+    # relaxes; a same-named synthetic probe outside the Lib roots does not
+    # (that refusal is also pinned by test_dylib_generated_cpp_refusal.py).
+    assert '_py_warnings' in b.CPYTHON_DYLIB_MODULES, (
+        '_py_warnings is not a CPYTHON_DYLIB_MODULES member')
+    assert b._is_cpython_lib_file(pywarnings_path), (
+        'the real Lib _py_warnings.py is not recognised as a Lib file')
+    assert not b._is_cpython_lib_file(os.path.join(HERE, '_py_warnings.py')), (
+        'a synthetic _py_warnings.py outside the Lib roots must not relax')
+    wsrc = open(warnings_path).read()
+    wc = b.compile_module_to_c(wsrc, warnings_path, 'warnings', linkable=False)
+    # `sys.modules` is the process module registry, not a dispatch on the
+    # bare `sys` marker (which raised `AttributeError: modules` at load).
+    assert 'mojo_sys_modules ()' in wc, (
+        'warnings C does not lower sys.modules to the module registry:\n'
+        + '\n'.join(l for l in wc.splitlines() if 'modules' in l)[:2000])
+    assert '"modules"' not in wc, (
+        'sys.modules still reads through the dynamic getattr dispatch '
+        '(the "modules" name string is emitted)')
+    # The module object answers its OWN live globals (the `_wm.filters`
+    # contract): the per-module accessors and their registration are emitted.
+    assert 'static int _mojo_moduleattr_get_warnings (' in wc, (
+        'no per-module attribute accessors for the warnings module object')
+    assert 'mojo_register_module_object("warnings"' in wc, (
+        'the warnings module object is never registered, so '
+        'sys.modules["warnings"] cannot answer it')
+    # `_py_warnings` itself now compiles (relaxed for its nested generator)
+    # and defines the three entry points `warnings` calls at top level.
+    psrc = open(pywarnings_path).read()
+    pc = b.compile_module_to_c(psrc, pywarnings_path, '_py_warnings',
+                                linkable=False)
+    _defs_pc = _defs(pc)
+    for _want in ('_py_warnings__set_module_9f63a2',
+                  '_py_warnings__processoptions_9f63a2',
+                  '_py_warnings__setup_defaults'):
+        assert _want in _defs_pc, (
+            '_py_warnings does not define %s:\n%s'
+            % (_want, '\n'.join(l for l in pc.splitlines()
+                                 if _want in l)[:2000]))
+    # `_py_warnings`'s own module scope, which the load chain runs through
+    # `warnings`'s dependency-init prelude.
+    _marker = 'void __py_warnings_toplevel (void)'
+    assert _marker in pc, '_py_warnings C has no toplevel body; probe is stale'
+    _top = pc.split(_marker)[1].split('\nvoid ')[0]
+    assert 'mojo_lock_new ()' in _top, (
+        '_thread.RLock() did not lower to the lock handle at module scope:\n'
+        + '\n'.join(l for l in _top.splitlines() if 'RLock' in l)[:2000])
+    assert 'sys.flags.context_aware_warnings' in _top, (
+        'sys.flags.context_aware_warnings did not lower to its constant:\n'
+        + '\n'.join(l for l in _top.splitlines() if 'flags' in l)[:2000])
+    assert 'mojo_contextvar_new' in _top, (
+        '_contextvars.ContextVar() did not lower to the context-var handle')
+    assert 'mojo_module_not_compiled' not in _top, (
+        '_py_warnings module scope still raises module-not-compiled:\n'
+        + '\n'.join(l for l in _top.splitlines()
+                    if 'not_compiled' in l)[:2000])
+
+
+# part 13b (p13 programme, second slice: locks + contextvars): the rest of
+# Lib/_py_warnings.py's module scope after `sys.modules` -- `_lock =
+# _thread.RLock()` and `_warnings_context = _contextvars.ContextVar(...)`,
+# plus the `with _wm._lock:` / `_warnings_context.get()` uses of those
+# handles later in the file. Before this slice every one of those
+# module-marker calls emitted a `mojo_module_not_compiled` raise, so the
+# module (and every dylib-linked binary loading it) aborted at load. The
+# pins are the compile shape (synthetic + the real Lib file), a C harness
+# driving the runtime handles through the same bound-method dispatch
+# `mojo_obj_getattr` answers, and a Mojo build+run exercising `with`,
+# `acquire`/`release`/`locked` and `ContextVar.get/set/reset`. The
+# `sys.flags` arm and `_py_warnings`' dylib membership are NOT asserted
+# here (later slices); the real-file compile below sets the relaxed env
+# explicitly until the Lib-relaxed rule lands.
+def test_p13b_lock_and_contextvar_lowering_emits_runtime_handles():
+    src = (
+        'import _thread\n'
+        'import threading\n'
+        'import _contextvars\n'
+        '_a = _thread.RLock()\n'
+        '_b = _thread.Lock()\n'
+        '_c = _thread.allocate_lock()\n'
+        '_d = threading.RLock()\n'
+        '_e = threading.Lock()\n'
+        "_f = _contextvars.ContextVar('warnings_context')\n")
+    c = b.compile_module_to_c(
+        src, os.path.join(HERE, 'p13b_lockctx.py'), 'p13b_lockctx',
+        linkable=False)
+    assert c.count('mojo_lock_new ()') == 5, (
+        '_thread/threading lock constructors did not all lower to '
+        'mojo_lock_new:\n'
+        + '\n'.join(l for l in c.splitlines() if 'lock' in l)[:2000])
+    assert c.count('mojo_contextvar_new (') == 1, (
+        '_contextvars.ContextVar() did not lower to mojo_contextvar_new:\n'
+        + '\n'.join(l for l in c.splitlines() if 'ontext' in l)[:2000])
+    assert 'mojo_module_not_compiled' not in c, (
+        'a lock/contextvar constructor still raises module-not-compiled:\n'
+        + '\n'.join(l for l in c.splitlines()
+                    if 'not_compiled' in l)[:2000])
+    # The real file this slice exists for.
+    pyw_path = b._cpython_lib_module_path('_py_warnings')
+    if not pyw_path:
+        return  # a host Lib without the warnings family: nothing more here
+    _old = os.environ.get('MOJO_DYLIB_RELAXED')
+    os.environ['MOJO_DYLIB_RELAXED'] = '1'
+    try:
+        pc = b.compile_module_to_c(open(pyw_path).read(), pyw_path,
+                                   '_py_warnings', linkable=False)
+    finally:
+        if _old is None:
+            del os.environ['MOJO_DYLIB_RELAXED']
+        else:
+            os.environ['MOJO_DYLIB_RELAXED'] = _old
+    _top = pc.split('void __py_warnings_toplevel (void)')[1].split('\nvoid ')[0]
+    assert 'mojo_lock_new ()' in _top, (
+        '_thread.RLock() did not lower at _py_warnings module scope:\n'
+        + '\n'.join(l for l in _top.splitlines() if 'RLock' in l)[:2000])
+    assert 'mojo_contextvar_new' in _top, (
+        '_contextvars.ContextVar() did not lower at _py_warnings scope')
+    assert 'mojo_module_not_compiled' not in _top, (
+        '_py_warnings module scope still raises module-not-compiled:\n'
+        + '\n'.join(l for l in _top.splitlines()
+                    if 'not_compiled' in l)[:2000])
+
+
+def test_p13b_lock_and_contextvar_handles_dispatch():
+    import subprocess
+    import tempfile
+    rt = os.path.join(HERE, 'runtime')
+    harness = r'''
+#include "fire_runtime.h"
+#include <stdio.h>
+static int64_t _call0(void *obj, char *attr) {
+    int64_t m = mojo_obj_getattr(obj, attr);
+    if (!m) return -999;
+    return mojo_fnptr_call_0((void *)(intptr_t)m);
+}
+static int64_t _call1(void *obj, char *attr, int64_t a) {
+    int64_t m = mojo_obj_getattr(obj, attr);
+    if (!m) return -999;
+    return mojo_fnptr_call_1((void *)(intptr_t)m, a);
+}
+int main(void) {
+    int64_t lk = mojo_lock_new();
+    if (!lk) return 2;
+    if (!mojo_is_lock(lk)) return 3;
+    if (mojo_is_lock(0) || mojo_is_lock(12345)) return 4;
+    if (mojo_boxed_is_str(lk)) return 5;
+    if (_call0((void *)(intptr_t)lk, "acquire") != 1) return 6;
+    if (_call0((void *)(intptr_t)lk, "locked") != 0) return 7;
+    if (_call0((void *)(intptr_t)lk, "release") != 0) return 8;
+    if (_call0((void *)(intptr_t)lk, "__enter__") != lk) return 9;
+    if (_call0((void *)(intptr_t)lk, "__exit__") != 0) return 10;
+    int64_t cv = mojo_contextvar_new("probe_ctx");
+    if (!cv) return 12;
+    if (!mojo_is_contextvar(cv)) return 13;
+    if (mojo_is_contextvar(0) || mojo_is_contextvar(12345)) return 14;
+    if (mojo_boxed_is_str(cv)) return 15;
+    if (mojo_is_lock(cv) || mojo_is_contextvar(lk)) return 16;
+    if (_call0((void *)(intptr_t)cv, "get") != 0) return 17;
+    if (_call1((void *)(intptr_t)cv, "set", 42) != 0) return 18;
+    if (_call0((void *)(intptr_t)cv, "get") != 42) return 19;
+    if (_call1((void *)(intptr_t)cv, "set", 7) != 42) return 20;
+    if (_call1((void *)(intptr_t)cv, "reset", 42) != 0) return 21;
+    if (_call0((void *)(intptr_t)cv, "get") != 42) return 22;
+    printf("lock/contextvar handles ok\n");
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory(prefix='p13b_lockctx_') as wd:
+        src = os.path.join(wd, 'lockctx_harness.c')
+        out = os.path.join(wd, 'run')
+        with open(src, 'w') as f:
+            f.write(harness)
+        cmd = ['cc', '-O0', '-w', '-I', rt, '-std=gnu23', '-o', out,
+               src, os.path.join(rt, 'fire_runtime.c')]
+        cp = subprocess.run(cmd, capture_output=True, text=True)
+        assert cp.returncode == 0, 'harness compile failed:\n' + cp.stderr
+        cp = subprocess.run([out], capture_output=True, text=True)
+        assert cp.returncode == 0, (
+            'lock/contextvar harness exited %d:\n%s%s'
+            % (cp.returncode, cp.stdout, cp.stderr))
+
+
+def test_p13b_lock_and_contextvar_in_mojo_build_and_run():
+    # Run-side, through Mojo code itself: `_thread.RLock()` /
+    # `threading.Lock()` handles support the `with` statement and the
+    # `acquire`/`locked`/`release` calls, and a `_contextvars.ContextVar`
+    # answers `get`/`set` (previous value as the token) /`reset`.
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p13b_mojo_') as wd:
+        src = os.path.join(wd, 'main.mojo')
+        exe = os.path.join(wd, 'a.out')
+        with open(src, 'w') as f:
+            f.write('import _thread\n'
+                    'import _contextvars\n'
+                    'import threading\n'
+                    '\n'
+                    'var _lock = _thread.RLock()\n'
+                    'var _lock2 = threading.Lock()\n'
+                    "var _cv = _contextvars.ContextVar('probe_ctx')\n"
+                    '\n'
+                    'def main():\n'
+                    '    print(_lock.acquire())\n'
+                    '    print(_lock.locked())\n'
+                    '    _lock.release()\n'
+                    '    with _lock:\n'
+                    '        print(41)\n'
+                    '    with _lock2:\n'
+                    '        print(42)\n'
+                    '    print(_cv.get())\n'
+                    '    var tok = _cv.set(99)\n'
+                    '    print(_cv.get())\n'
+                    '    print(tok)\n'
+                    '    _cv.reset(7)\n'
+                    '    print(_cv.get())\n')
+        p = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), 'build', src,
+             '-o', exe],
+            cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=600)
+        assert p.returncode == 0, 'lockctx build failed:\n' + p.stdout
+        r = subprocess.run([exe], cwd=HERE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=600)
+        assert r.returncode == 0, 'lockctx run failed:\n' + r.stdout
+        assert r.stdout.strip().splitlines() == [
+            '1', '0', '41', '42', '0', '99', '0', '7'], r.stdout
+
+
+# part 14 (step 7's gate: the `argparse`/`_colorize` TU gcc skips): a typed
+# call to a method INHERITED from a base the subclass's inheritance merge
+# could not graft (the merge aborted incomplete: `_ActionsContainer(object)`
+# poisons `ArgumentParser(_AttributeHolder, _ActionsContainer)`;
+# `ThemeSection(Mapping[str, str])` poisons `_colorize`'s sections) used to
+# compose the callee symbol from the RECEIVER's struct name --
+# `argparse_ArgumentParser_add_argument`, `_colorize_Argparse_no_colors` --
+# a symbol no TU defines or declares. gcc refused both whole TUs
+# ("implicit declaration", 7 sites in argparse + 14 in _colorize measured
+# 2026-12-14), the dylib driver skipped them, and the companions
+# (`warnings`/`_py_warnings`, whose TUs need them in the same link) were
+# left out -- the gate that kept p13's run-side proof inside the
+# monolithic dylib impossible. `_lower_struct_method_call` and
+# `_lmc_unbound_class_receiver` now resolve the DEFINING struct through
+# the MRO (`_lmc_defining_struct`) before composing the symbol, exactly
+# as their own comments always claimed the keys were the defining
+# class's. Measured with the fix: both TUs gcc rc 0, driver skip set
+# empty. A subclass that overrides the method or was grafted by the
+# merge keeps its own binding (the walk stops at the receiver).
+def test_p14_inherited_method_calls_bind_to_defining_struct():
+    import sysconfig
+    _libc = sysconfig.get_path('stdlib')
+    # argparse: `self.<method>` inside ArgumentParser methods, where the
+    # method is _ActionsContainer's. The phantom is the call shape
+    # `argparse_ArgumentParser_<m> (` (note the space-paren: it keeps
+    # `add_argument` distinct from `add_argument_group`).
+    _apath = os.path.join(_libc, 'argparse.py')
+    if os.path.exists(_apath):
+        _asrc = open(_apath).read()
+        if 'class ArgumentParser' in _asrc and 'class _ActionsContainer' in _asrc:
+            _ac = b.compile_module_to_c(_asrc, _apath, 'argparse',
+                                         linkable=False)
+            for _m in ('mojo_register', 'add_argument',
+                       '_add_container_actions', 'add_argument_group',
+                       '_pop_action_class', '_check_help', '_registry_get'):
+                _phantom = 'argparse_ArgumentParser_%s (' % _m
+                assert _phantom not in _ac, (
+                    'argparse C still calls the phantom %s (binds to the '
+                    'receiver struct, defined nowhere):\n' % _phantom
+                    + '\n'.join(l for l in _ac.splitlines()
+                                if _phantom in l)[:2000])
+            for _m in ('mojo_register', 'add_argument',
+                       '_add_container_actions', 'add_argument_group',
+                       '_pop_action_class', '_check_help', '_registry_get'):
+                _defining = 'argparse__ActionsContainer_%s (' % _m
+                assert _defining in _ac, (
+                    'argparse C has no call to the defining %s:\n' % _defining
+                    + '\n'.join(l for l in _ac.splitlines()
+                                if '_ActionsContainer_' in l)[:2000])
+    # _colorize: `Section.no_colors()` class-ref calls inside
+    # `Theme.no_colors`, where `no_colors` is ThemeSection's classmethod.
+    _cpath = os.path.join(_libc, '_colorize.py')
+    if os.path.exists(_cpath):
+        _csrc = open(_cpath).read()
+        _sections = re.findall(r'class (\w+)\(ThemeSection\)', _csrc)
+        if _sections:
+            _cc = b.compile_module_to_c(_csrc, _cpath, '_colorize',
+                                         linkable=False)
+            assert '_colorize_ThemeSection_no_colors (' in _cc, (
+                '_colorize C has no call to the defining '
+                '_colorize_ThemeSection_no_colors:\n'
+                + '\n'.join(l for l in _cc.splitlines()
+                            if 'no_colors' in l)[:2000])
+            for _s in _sections:
+                _phantom = '_colorize_%s_no_colors' % _s
+                assert _phantom not in _cc, (
+                    '_colorize C still names the phantom %s (binds to '
+                    'the subclass, defined nowhere):\n' % _phantom
+                    + '\n'.join(l for l in _cc.splitlines()
+                                if _phantom in l)[:2000])
 
 
 if __name__ == '__main__':

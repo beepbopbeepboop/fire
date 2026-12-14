@@ -22,6 +22,7 @@
     control.py reap [--dry-run]    # kill leftovers (lean, gcc, ...) in finished workers' trees
     control.py digest NAME         # verdict, commits, diffstat, the worker's REPORT block
     control.py log NAME [-n N]     # tail of a worker's work.log
+    control.py unpark DOC --to CLASS  # resume a parked (bugs/xhard/) doc into easy/mid/hard: move + live-citer rewrite + hard-index sync in one commit (delegates to swarm.py --unpark, which owns moves)
 
 Layout
   ../work-N/            worktree N on branch work/<name>, created from master
@@ -706,6 +707,26 @@ def cmd_mark(a):
 def cmd_log(a):
     print(subprocess.run(["tail", "-n", str(a.n), os.path.join(load()[a.name]["worktree"], "work.log")],
                          capture_output=True, text=True).stdout)
+
+
+def cmd_unpark(a):
+    """Resume a parked doc through the sanctioned path: `swarm.py --unpark` moves it
+    from bugs/xhard/ to its class directory, rewrites every live citer of its parked
+    path, syncs bugs/hard/README.md, and commits all of it as one commit naming only
+    the touched paths. Delegated by subprocess, not imported: swarm imports this
+    module, so control -> swarm is the one direction that must stay a subprocess
+    (the reverse is swarm's ctl()). A hand `git mv` out of the parked directory is
+    still possible; the stale-parked guard in test_dangling_doc_refs.py is what then
+    names the citers it left behind."""
+    r = subprocess.run([sys.executable, os.path.join(MAIN, "tools", "swarm.py"),
+                        "--unpark", a.stem, "--to", a.to],
+                       cwd=MAIN, capture_output=True, text=True)
+    if r.stdout:
+        sys.stdout.write(r.stdout)
+    if r.stderr:
+        sys.stderr.write(r.stderr)
+    if r.returncode:
+        sys.exit(r.returncode)
 
 
 def cmd_digest(a):
@@ -2434,6 +2455,10 @@ def main():
     s = sub.add_parser("reap"); s.add_argument("--dry-run", action="store_true"); s.set_defaults(f=cmd_reap)
     s = sub.add_parser("sync"); s.add_argument("--dry-run", action="store_true"); s.add_argument("--restart-dead", action="store_true"); s.set_defaults(f=cmd_sync)
     sub.add_parser("report").set_defaults(f=cmd_report)
+    s = sub.add_parser("unpark", help="resume a parked (bugs/xhard/) doc into a class directory, rewriting its live citers and syncing the hard index in the same commit (via swarm.py --unpark)")
+    s.add_argument("stem", help="the parked doc's stem, <stem>.md, or its bugs/xhard/ path")
+    s.add_argument("--to", choices=CLASSES, required=True, help="the class directory to resume it into (easy=bugs/, mid, hard)")
+    s.set_defaults(f=cmd_unpark)
     a = ap.parse_args()
     a.f(a)
 

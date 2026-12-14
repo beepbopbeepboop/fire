@@ -238,3 +238,60 @@ nothing below claims one.
    "parked in bugs/xhard" line), and run `python3
    tools/dangling_doc_refs.py --ratchet` to zero-NEW citations (baseline
    `9da855206`; walker prunes xhard per `40f5fc509`; no `OPEN_WORK` regen).
+
+## Status 2026-12-14 (a20n371 slice, base master `42fbcd6c5`) — reference half fresh-green; fleet verdict still pending, doc stays (partial)
+
+No code change this slice; no gb30 build run (see below). Measurements
+this slice, all on this tree at `42fbcd6c5`:
+
+- Checkpoint `677172e68` and scan fix `b4c7e0669` (landed via
+  `237042a19`) are both ancestors of HEAD (`git merge-base
+  --is-ancestor` verified). Fixes 1–5 spot-checked in tree: sorted-at-end
+  loop (`mojo/middle/types.py:3835`), membership test
+  (`mojo/middle/itcursor.py:97`), `MojoSet *` rows
+  (`mojo/middle/global_ctypes.py`). Fix 6 remains superseded by the
+  `776a762fc` rewrite (`_known_name_sets()` tuple form).
+- Reference halves FRESH PASS (each under `tools/memslot.py --gb 8`):
+  `test_gir_selfhost_worklist_part1_part1.py` 4/4 OK;
+  `test_gir_selfhost_worklist_part1_part2.py` PASS (no `mojo_set_sorted(`
+  in reference containers/34 compile);
+  `test_unknown_decl_check.py` ok. CPython `_known_name_sets()`: 10 sets,
+  3704 names total, stdlib component 2077, contains print/list/len.
+- Named test guard verified: `test_gir_selfhost_worklist_part1.py`
+  without `SELFHOST_OUT` FAILs loudly naming the env var (by design);
+  with a from-tree binary it is the acceptance test (below).
+- Fleet verdict NOT available and NOT duplicated: the regression lane's
+  confirmation build (branch tip `237042a19` plus an uncommitted
+  `module_gen.py` change in its worktree) was still RUNNING when checked
+  this slice (gb30 memcap wrapper + cc1 active, observed by `ps`). The
+  regression doc's latest Status still reads fleet-confirmation-pending;
+  sibling/CAS binaries are never proof, so no probe verdict is claimed.
+- Residual suspect refined: `_known_name_sets` still does function-local
+  `import module_loader` + `module_loader.STDLIB_PATH`
+  (`unknown_decl_check.py:246,250`), the pattern `_compiler_runtime_names`
+  warns against (`:227-229`). The previously suggested name-import fix is
+  NOT safe to land blind: `module_loader.py:821-833` records that a
+  function-scoped `from module_loader import STDLIB_PATH` inlined the
+  whole compiler (123 MB C, 6.5 GB peak) into a `cas` compile; the leaf
+  finder lives in `stdlib_path.py`. If the binary probe shows
+  unknown-declaration for stdlib names, the candidate fix is
+  `from stdlib_path import _find_stdlib_path` called in place — pending
+  binary evidence that the read is actually broken on current master
+  (built pre-rewrite binaries do not prove it).
+
+### Exact remaining steps (unchanged bar)
+
+1. When the regression lane reports fleet green on master (or its
+   confirming commit lands): fleet-form gb30 build from THIS tree,
+   absolute out-dir, no nested memcap; confirm `mojo_selfhost` exists.
+2. Named test with `SELFHOST_OUT=<that dir>` under memslot gb8: bar is
+   probe verdict `identical`, rc=0, no `mojo_set_sorted(` in `.ref`/`.ci`.
+   Unknown-declaration for stdlib names → lldb at
+   `unknown_decl_check.py:470` (`known_sets` components), then the
+   `stdlib_path` leaf-import fix above + rebuild. `KeyError: 'full'`
+   recurs → retest `itcursor.py:97`.
+3. Stdlib gate for any closure touch (`python3 tools/suite.py stdlib`
+   exit 0; skip-count and U-count must not increase vs master).
+4. On (2) identical + (3) clean: FULL FIX — delete this doc in the fix
+   commit, remove containers/34 references in the worklist umbrella doc,
+   `--ratchet` to zero-NEW.

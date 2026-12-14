@@ -2128,6 +2128,26 @@ MojoDict   *mojo_environ_dict(void);
  * with the dylib's CPython-Lib member modules seeded (null-word values;
  * see mojo_sys_modules' comment in fire_runtime.c). */
 MojoDict   *mojo_sys_modules(void);
+/* Module objects (see the registry in fire_runtime.c): a compiled module
+ * registers per-name get/set accessors over its OWN globals, and
+ * `sys.modules[name]` answers a handle whose attribute reads and writes
+ * reach those live cells (the `_wm.filters` contract in Lib/_py_warnings.py).
+ * Declared here, with the MojoDict API, because the registry returns one. */
+void        mojo_register_module_object(const char *name,
+                                        int (*get)(char *, int64_t *),
+                                        int (*set)(char *, int64_t));
+int         mojo_is_module_object(int64_t w);
+int         _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out);
+int         _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val);
+/* `_thread` locks (see mojo_lock_new in fire_runtime.c): the
+ * single-threaded runtime's uncontended lock handle. Its method targets
+ * (`mojo_lock_acquire` &c.) are reached only through bound methods, so
+ * they are deliberately not declared here. */
+int64_t     mojo_lock_new(void);
+int         mojo_is_lock(int64_t w);
+/* `_contextvars.ContextVar` (see mojo_contextvar_new): one live value. */
+int64_t     mojo_contextvar_new(char *name);
+int         mojo_is_contextvar(int64_t w);
 /* `sys.warnoptions` as a VALUE (the list): empty singleton (no -W
  * options are parsed by this launcher). */
 MojoList   *mojo_sys_warnoptions(void);

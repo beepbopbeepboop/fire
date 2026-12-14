@@ -176,3 +176,125 @@ pointed to exactly once. On the fit branch it is closed inapplicable as above.
   The fresh measurement (`python3 tools/measure_proof_peaks.py wide_expr`,
   about 2 h under `--minutes 150`) is the heavy integrator run and is not a
   light-worker job. The exact next step is unchanged from the entry above.
+- 2026-12-14 (branch `work/a20n308-formal-x86-endtoend-memory-cei`,
+  base `66623db7a` = master at round start): PLANNING round, PARTIAL,
+  blocked on the integrator measurement. No Lean peak run was started
+  here, no record was hand-written, and no change was made to
+  `formal/lean.py` (`PROOF_MEMORY_MB`/`CEILING_MAX_MB`), to
+  `formal/proof_memory_peaks.json`, to the emitter, or to any suite
+  registration or memclass. This entry reconciles this doc (whose
+  last entry predates the landed prerequisites) with the current
+  tree; it takes neither the gap nor the fit branch, because the
+  precondition below is still red. Superseded in this doc: the
+  filed `--minutes 150` outer-wrap wording and the filed
+  fit test phrased as `proof_ceiling_mb(peak)` alone.
+- Ancestor check vs master (`git merge-base --is-ancestor <h>
+  master`, HEAD = master `66623db7a` at check time): LANDED --
+  prerequisite (a) `entry_ceiling_mb` (`b6c731d79`/`c0420eb41`),
+  prerequisite (b) corpus per-stem ceiling
+  (`0caa3bc10`/`4d524a8d6`), the shared-simp hoist
+  (`e9c9f0b47`/`0106cfa79`; `SIMP_HOIST = frozenset({"wide_expr"})`
+  in `formal/x86_64_endtoend_test.py`), the Decision B split
+  (`253aeeff2`, `554be63ef`), the text fingerprint and freshness
+  check (`b3b57e5f4`, `925df4669`), the bare-harness launch
+  contract (`ed11d93bb`), and `fe31d846e` (dead `_step_simp`
+  removal). No locus file (`formal/proof_memory_peaks.json`,
+  `formal/lean.py`, `formal/x86_64_endtoend_test.py`,
+  `tools/measure_proof_peaks.py`, the ceiling/cost/corpus test
+  files) differs between `6de773074` and master.
+- Reconciliation for this doc's branches, read through (a):
+  the landed policy test decides by `entry_ceiling_mb(rec)`,
+  not by `proof_ceiling_mb(peak)` alone. FIT = returncode 0 and
+  ceiling not `None` (peak <= 6554 MB); GAP = returncode 0,
+  ceiling `None`, peak > 6554 MB; REFUSED = returncode != 0 at
+  any peak, which backs no entry whatever its peak. The
+  branch-complete policy test named in Done-when is already
+  landed (2026-12-11 round above) and needs no code here.
+  Decision tree step 1 is closed: the hoist has landed, so the
+  next reduction on a GAP is step 2 -- but NOT by filing the
+  filed `...-part4-part1-part4` doc: this doc's SPLIT part 2
+  (`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part2.md`,
+  already on disk) already owns the `CHAIN_BLOCK` 16 -> 8
+  reduction, and SPLIT part 1 owns the verdict/gap record.
+  File nothing new; exactly-once is already satisfied there.
+- Precondition re-run 2026-12-14, each under
+  `tools/memslot.py --gb 8`: the targeted Done-when pair
+  (`test_wide_expr_record_is_fresh`,
+  `test_wide_expr_ceiling_matches_policy`) -> 2 tests, both FAIL
+  at the missing `text_sha256`, in 0.001 s. Whole file
+  `test_formal_lean_proof_memory_ceiling.py`: 26 ran, 7 FAIL
+  lines -- the two `wide_expr` tests, `test_wide_recv_record_is_fresh`,
+  `test_bigbody_record_is_fresh`,
+  `test_list_literal_index_record_is_fresh`, and both stems of
+  `test_over8gb_root_both_stems_elaborate_and_fit` -- the
+  identical set to the measurement doc's 2026-12-14 census; the
+  sibling-stem failures are not this part's locus. The committed
+  `wide_expr` record is identified only (peak 7987 MB,
+  returncode 1, wall 5641.98 s, `ran_at`
+  2026-12-10T11:57:13+00:00, no `text_sha256`/`error`): no
+  fit/gap verdict may be quoted from it. Current text probe
+  through the harness's own `_generate`, unchanged: 408831
+  chars, sha256
+  `7e9f240c3f40cf0e94ef249fd6fc07bc65f6ec45d974ad20e48baebe17627241`,
+  62 `have hblk`, 1736 `all_goals sorry`.
+  `entry_ceiling_mb` on the stale record is `None`;
+  `PROOF_MEMORY_MB` is `wide_recv`/`bigbody_proof` at 8192 with
+  `wide_expr` absent, and `proof_memory_mb("wide_expr.lean")`
+  is `LEAN_MEMORY_MB` (6144) -- correct table state, but on a
+  stale refused record it is not a GAP verdict.
+- Other named pins 2026-12-14, each under `--gb 8`: cost pins
+  `test_formal_x86_endtoend_hval_cost_baseline.py` 2/2 OK;
+  corpus pins `test_formal_x86_64_endtoend_memory_ceiling.py`
+  13/13 OK; harness pins `test_measure_proof_peaks.py` 28/28 OK.
+  Targeted suite memclass checks in `test_suite.py` (measured-peak
+  coverage both directions, last-run peak log, over-provisioning,
+  `--apply-peaks` trusts only PASSED >= 2 s runs, debt-line
+  reasons, reservation/admission): 52 pass, 0 fail.
+  `python3 tools/suite.py --list` exits 0 and still shows
+  `formal-x86-endtoend` at 6.10 GB measured -> `module`
+  (24 GB, 3.9x), 0 over-provisioned: no re-class was made (no
+  MEASURED peak from a PASSED >= 2 s run was taken here, and a
+  per-proof peak never backs a memclass). At every memslot
+  status check this round the box was not alone (90.0 GB of the
+  96.0 GB budget reserved, 6.0 GB free), and a `ps` walk showed
+  no `measure_proof_peaks`/`wide_expr` run in flight, so the
+  alone measurement was not started here. Ratchet before this
+  entry: `python3 tools/dangling_doc_refs.py --ratchet` exits 0
+  (540 `bugs/`-prefixed citations across 131 files, 90 bare
+  across 46 files, all at or below baseline).
+- Integrator steps, in order (supersedes the filed step):
+  1. Freeze the emitter; regenerate the `wide_expr` text and
+     confirm its sha256 still equals the probe above. If it
+     differs, stop: a record for other text is stale on arrival.
+  2. Run ALONE, harness-direct (bare invocation books its own
+     8 GB reservation, inner cap 149 minutes around
+     `lean -M 8192`, 9000 s wall budget):
+     `python3 tools/measure_proof_peaks.py wide_expr`.
+     No outer `--minutes 150` wrap; if fleet accounting requires
+     a wrap, use >= 160 minutes, never 150 or the default.
+  3. The harness writes the record itself (schema-validated);
+     never hand-write one. Note peak, `peak - 6554` MB,
+     returncode/`error`, wall, `ran_at`, `text_sha256`.
+  4. Rerun the Done-when pair under `--gb 8`, then take exactly
+     one row via `entry_ceiling_mb(rec)`: FIT -> the fit part
+     owns the `PROOF_MEMORY_MB` entry (no `CEILING_MAX_MB`
+     raise) and this part closes inapplicable here and in the
+     original hard doc; GAP -> no table change, record peak,
+     `peak - 6554` MB and the one-decimal % still needed (the
+     one-command arithmetic in SPLIT part 1) in BOTH this doc
+     and `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`,
+     naming SPLIT part 2's `CHAIN_BLOCK` reduction as next and
+     filing nothing new; REFUSED -> no entry whatever the peak,
+     record returncode/`error`/peak, and the measurement
+     remains the next step.
+  5. Verify under `--gb 8` that the two `wide_expr` tests turn
+     green in either branch and the cost pins stay 2/2 (sibling
+     freshness failures may remain; do not claim the file green).
+     Delete this doc only in the commit that completes its
+     branch above, then rerun the dangling-doc-refs ratchet to
+     zero new citations.
+- NOT DONE: the fresh `wide_expr` measurement (step 2,
+  integrator alone); the FIT/GAP/REFUSED classification and
+  any table entry (step 4); the gap recording in both docs if
+  GAP. No gate/bootstrap/native/full-check run was made.
+- CONTROL-STATUS: PARTIAL

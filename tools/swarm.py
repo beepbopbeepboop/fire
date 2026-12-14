@@ -1035,6 +1035,143 @@ def apply_moves(st):
         json.dump(st, open(state_path(), "w"), indent=1)
 
 
+def _unpark_stem(spec):
+    """The parked doc's path under bugs/xhard/ (no `.md`), from a stem, a
+    `<stem>.md`, or a `bugs/xhard/<stem>.md` path. Anything that is not a plain
+    relative doc path is refused rather than guessed at."""
+    s = (spec or "").strip()
+    for pfx in ("bugs/xhard/", "xhard/", "bugs/"):
+        if s.startswith(pfx):
+            s = s[len(pfx):]
+            break
+    if s.endswith(".md"):
+        s = s[:-3]
+    if (not s or s.startswith("/") or "\\" in s or ".." in s.split("/")
+            or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./+:-]*", s)):
+        raise ValueError("not a parked bug doc name: %r" % spec)
+    return s
+
+
+def unpark_doc(spec, to):
+    """Resume a parked doc: move it out of `bugs/xhard/` into its class
+    directory, rewrite every LIVE citer of its parked path to the new path,
+    keep `bugs/hard/README.md` in step, and commit all of it as one
+    docs-only commit naming only the touched paths. Returns
+    `(old, new, rewritten)` with `rewritten` the sorted citer/index paths.
+
+    This is the sanctioned resume `apply_moves` cannot do: that pass rewrites
+    citers and syncs the index for ITS moves, but excludes parked docs from
+    its candidates (the `("mid", "hard")` filter), so a hand `git mv` out of
+    the parked directory rewrote neither and left every parked-path citation
+    dangling (the xhard-unpark filing, steps 1-3; the guard half of step 3
+    is `dangling_doc_refs.stale_parked_citations`).
+
+    Citers are classified by that guard rather than by a fresh spelling of
+    its rule: the post-move tree is simulated (`have` with the old path
+    removed and the new one added), so a citation of this doc at its parked
+    path is exactly a stale row, a still-parked doc's citation resolves,
+    a gone doc's is the ratchet's case, and a frozen parked record is pruned
+    by the guard's own prefix rule. The one citer the simulation cannot see
+    is the moved doc citing itself (it is parked, hence pruned, at scan
+    time), so it is added explicitly when its own text carries the old path.
+
+    Refused (ValueError/RuntimeError, nothing moved): no parked doc at the
+    path, a doc already at the destination, an unknown class, a live or
+    unlanded task holding the doc, the integrator running, staged changes,
+    or uncommitted edits to any path this would touch. `tools/control.py
+    unpark` is the CLI front door (it delegates here, swarm owning moves);
+    a hand `git mv` remains possible and the stale-parked guard is what
+    names its citers afterwards."""
+    if to not in CLASS_DIR:
+        raise ValueError("unknown class %r (want one of %s)"
+                         % (to, ", ".join(CLASS_DIR)))
+    stem = _unpark_stem(spec)
+    base = stem.rsplit("/", 1)[-1]
+    old, new = "bugs/xhard/%s.md" % stem, "bugs/%s%s.md" % (CLASS_DIR[to], stem)
+    if not os.path.isfile(os.path.join(C.MAIN, old)):
+        raise ValueError("no parked doc at %s" % old)
+    if os.path.exists(os.path.join(C.MAIN, new)):
+        raise ValueError("%s already exists; refusing to move over it" % new)
+    busy = _busy_bases(C.load()) | move_busy_bases()
+    if base in busy:
+        raise ValueError("a live or unlanded task still holds bug:%s; "
+                         "unpark it once nothing holds it" % base)
+    # Lazy: dangling_doc_refs needs the repo root on sys.path (inserted above
+    # at import), and its only business here is the classification below.
+    import dangling_doc_refs as D
+    with open(os.path.join(C.ctl_dir(), "integrator.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError("the integrator is running (it holds the lock); "
+                               "unpark when it is not")
+        if _git("diff", "--cached", "--name-only")[1].split():
+            raise RuntimeError("the checkout has staged changes; commit or "
+                               "unstage them before an unpark")
+        cited = _move_citations(old, new)
+        have_after = (D.existing_docs(C.MAIN) - {old}) | {new}
+        rows = D.stale_parked_citations(root=C.MAIN, citers=cited,
+                                         have=have_after)
+        rewrite = sorted({r[0] for r in rows if r[2] == stem + ".md"})
+        moved_body = open(os.path.join(C.MAIN, old), encoding="utf-8").read()
+        if old in moved_body and old not in rewrite:
+            rewrite.append(old)
+        # Every citation is rewritten in memory first (a citer may be the
+        # hard index, which the sync then adjusts), then the writes, then
+        # the move — the apply_moves order, so a failed move restores both.
+        index_path = os.path.join(C.MAIN, HARD_INDEX)
+        index_body = open(index_path, encoding="utf-8").read() \
+            if os.path.exists(index_path) else None
+        text = {}
+        for f in rewrite:
+            text[f] = open(os.path.join(C.MAIN, f),
+                           encoding="utf-8").read().replace(old, new)
+        if index_body is not None:
+            current = text.get(HARD_INDEX, index_body)
+            synced = _sync_hard_index(current, [(base, old, new)])
+            if synced != current:
+                text[HARD_INDEX] = synced
+        touched = {old, new} | set(text)
+        dirty = {l[3:] for l in _git("status", "--porcelain",
+                                     "--untracked-files=no")[1].splitlines()}
+        hit = sorted(touched & dirty)
+        if hit:
+            raise RuntimeError("uncommitted edits to %s; commit or stash "
+                               "them elsewhere first" % ", ".join(hit[:3]))
+        originals = {f: open(os.path.join(C.MAIN, f),
+                             encoding="utf-8").read() for f in text}
+        done = False
+        try:
+            for f, body in text.items():
+                open(os.path.join(C.MAIN, f), "w", encoding="utf-8").write(body)
+            os.makedirs(os.path.dirname(os.path.join(C.MAIN, new)),
+                        exist_ok=True)
+            rc, _ = _git("mv", old, new)
+            if rc:
+                raise RuntimeError("git mv %s %s failed: %s"
+                                   % (old, new, (_GIT_LAST_ERR or "").strip()))
+            done = True
+        except Exception:                    # put back what this changed
+            if done:
+                _git("mv", new, old)
+            for f, body in originals.items():
+                open(os.path.join(C.MAIN, f), "w", encoding="utf-8").write(body)
+            raise
+        if text:
+            _git("add", "--", *sorted(text))
+        msg = ("bugs: unpark %s to %s\n\n%s moved out of bugs/xhard/ by the "
+               "sanctioned unpark: every live citation of its parked path "
+               "was rewritten to the new path and bugs/hard/README.md kept "
+               "in step, in this one commit.\n" % (base, new, old))
+        mpath = os.path.join(C.ctl_dir(), "unpark-msg.txt")
+        open(mpath, "w").write(msg)
+        rc, _ = _git("commit", "-q", "-F", mpath, "--", *sorted(touched))
+        if rc:
+            raise RuntimeError("commit of the unpark failed; the moves are "
+                               "staged in the checkout")
+        return old, new, sorted(text)
+
+
 def branch_head(branch):
     """The commit a worker's branch points at, or '' when the branch is gone."""
     r = subprocess.run(["git", "rev-parse", "--verify", "-q", branch], capture_output=True, text=True, cwd=C.MAIN)
@@ -1419,7 +1556,24 @@ def main():
                          "landed), each worker's first job being the test-case verdict against current master")
     ap.add_argument("--dry-run", action="store_true",
                     help="with --survey-dead: log what would be queued, queue nothing, write no state")
+    ap.add_argument("--unpark", metavar="DOC", default=None,
+                    help="resume a parked doc: move it from bugs/xhard/ to its --to class "
+                         "directory, rewrite live citers of its parked path, sync the hard "
+                         "index, and commit it all as one commit; then exit. "
+                         "(control.py unpark delegates here.)")
+    ap.add_argument("--to", choices=list(CLASS_DIR), default=None,
+                    help="the class an --unpark resumes the doc into (easy=bugs/, mid, hard)")
     a = ap.parse_args()
+    if a.unpark:
+        if not a.to:
+            ap.error("--unpark requires --to <easy|mid|hard>")
+        try:
+            old, new, rewritten = unpark_doc(a.unpark, a.to)
+        except (ValueError, RuntimeError) as e:
+            sys.exit("unpark: %s" % e)
+        print("unparked %s -> %s (%d file(s) rewritten: %s)"
+              % (old, new, len(rewritten), ", ".join(rewritten) or "none"))
+        sys.exit(0)
     if a.feed:
         sys.exit(feed_view())
     if a.who:

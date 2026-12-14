@@ -899,7 +899,27 @@ def _merge_struct_inheritance(all_struct_defs: list,
         for _bi, base_name in enumerate(_bases):
             base = by_name.get(_as_str(base_name))
             if base is None:
-                _incomplete = True
+                # A recognized builtin terminal base is NEVER in by_name:
+                # it has no StructDef and contributes no method bodies of
+                # its own (the builtin-subclass backing-store machinery
+                # synthesizes `_data` instead). These are the same names
+                # gen_module_impl recognizes as terminal in
+                # `_BUILTIN_DICT_BASES`/`_BUILTIN_BYTES_BASES`
+                # (mojo/backend_gimple/module_gen.py), matched by trailing
+                # base name exactly as there. Their absence is the normal
+                # COMPLETE view, not a partial one: counting it incomplete
+                # left `class Bag(dict)` unflagged forever, and the
+                # propagation check below then poisoned every subclass's
+                # merge upward (`Sub(Bag)` aborted too), so Sub never
+                # grafted Bag's `keys` override and the call site named a
+                # phantom `Sub_keys` nothing emitted (the two-level
+                # dict-subclass inherited-method regression). A genuinely
+                # absent LOCAL base still marks the merge incomplete above.
+                _base_nm = _as_str(base_name)
+                if not (_base_nm == 'dict' or _base_nm == 'OrderedDict'
+                        or _base_nm == 'defaultdict'
+                        or _base_nm == 'Counter' or _base_nm == 'bytes'):
+                    _incomplete = True
                 continue
             # A base whose SPELLING says it is not this module's local class.
             # Two shapes, both measured on `Tools/c-analyzer/c_parser/info.py`:
@@ -1087,7 +1107,8 @@ class GimpleGen:
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None):
+                 gpu_target: str = 'metal', arch: str = None,
+                 emit_registration_functions: bool = None):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1098,6 +1119,10 @@ class GimpleGen:
         self._extra_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
+        # Whether to emit registration functions (constructors for class/struct
+        # registration). Defaults to emit_struct_defs, but can be disabled
+        # for generic instances which don't need their own registration.
+        self.emit_registration_functions: bool = emit_struct_defs if emit_registration_functions is None else emit_registration_functions
         # The TARGET architecture of this compile (None = the host). Purely
         # compile-side: it never changes the C this generator emits, but every
         # `elaborate.Elaborator` constructed from this instance is given it, so

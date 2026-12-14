@@ -5647,10 +5647,11 @@ def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
     return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
 
 
-def tagged_mixed_name(gen, name) -> bool:
+def tagged_mixed_name(gen, name, _seen=frozenset()) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
     (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, a call to a mixed-return function
+    a copy of a tagged-MIXED name (this rule on the source), `next(g)` over
+    a tagged generator, a call to a mixed-return function
     whose result is the tagged word, a copy / `iter(x)` of an unannotated
     `= None`-default parameter whose reads `_reset_func` seeds bind-tagged,
     or a ternary `_lower_TernaryExpr` marks bind-tagged)
@@ -5680,7 +5681,22 @@ def tagged_mixed_name(gen, name) -> bool:
     bind-tagged and `iter()`'s identity lowering (`_lc_iter` returns the
     argument's own temp) carries that fact to the store, which met the
     container-vs-tagged refusal against the `MojoList *` the tuple binding
-    declared. A bare copy of such a parameter is the same store shape."""
+    declared. A bare copy of such a parameter is the same store shape.
+
+    The copy-of-a-tagged-mixed shape is the self-host closure's
+    `_lower_outer_closure_call` / `_lower_closure_call` pair (in
+    `emit_calls.py`): `arg_pairs` is tagged-mixed (bound beside a list
+    literal to a mixed-return call's result through `_star_pairs`), so
+    its reads are bind-tagged, and `full_arg_pairs = arg_pairs` in the
+    no-env arm stored that tagged read into the `MojoList *` the
+    env-arm binding (`[...] + arg_pairs`) declared -- refused, and the
+    whole self-host build fell back to a stub module. A copy of a
+    tagged-mixed source is a tagged binding of the target by the same
+    read-fact rule as a copy of a purely tagged one, so the Ident arm
+    below asks this rule on the source too (`_seen` breaks a copy
+    cycle `x = y; y = x`)."""
+    if _as_str(name) in _seen:
+        return False
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
     # generator (no `mixed_slots` API), no mixed-return callee
@@ -5709,11 +5725,15 @@ def tagged_mixed_name(gen, name) -> bool:
             if (v.name != name and
                     (_as_str(v.name) in _dn_params
                      or tagged_for_target_name(gen, v.name)
-                     or tagged_next_bind_name(gen, v.name))):
+                     or tagged_next_bind_name(gen, v.name)
+                     or tagged_mixed_name(gen, v.name,
+                                          _seen | {_as_str(name)}))):
                 # A copy of an unannotated `= None`-default parameter: its
                 # read temp is seeded bind-tagged by `_reset_func`, so the
                 # copy store is a tagged bind exactly as a copy of a tagged
-                # loop target is.
+                # loop target is. A copy of a tagged-MIXED name is the same
+                # store: that source's reads are bind-tagged because the
+                # source keeps the box (docstring above).
                 tagged = True
         elif (isinstance(v, gimple_ctypes.CallExpr)
               and isinstance(v.func, gimple_ctypes.IdentExpr)
@@ -5722,11 +5742,13 @@ def tagged_mixed_name(gen, name) -> bool:
               and isinstance(v.args[0], gimple_ctypes.IdentExpr)
               and (_as_str(v.args[0].name) in _dn_params
                    or tagged_for_target_name(gen, v.args[0].name)
-                   or tagged_next_bind_name(gen, v.args[0].name))):
+                   or tagged_next_bind_name(gen, v.args[0].name)
+                   or tagged_mixed_name(gen, v.args[0].name,
+                                        _seen | {_as_str(name)}))):
             # `iter(x)` is the identity on its argument (`_lc_iter`), so the
             # result temp carries the argument's bind facts: a bind-tagged
-            # parameter (or a purely tagged name) read through `iter()` is
-            # still a tagged binding of THIS name.
+            # parameter (or a purely or mixed tagged name) read through
+            # `iter()` is still a tagged binding of THIS name.
             tagged = True
         elif isinstance(v, gimple_ctypes.TernaryExpr):
             # A ternary whose result `_lower_TernaryExpr` marks bind-tagged:
@@ -13459,6 +13481,17 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _dm = _dflt_map or {}
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
+            # A spread binder already put a TAGGED word in this slot
+            # (`mojo_dict_pop_tagged`'s result, marked by
+            # `_pop_spread_param`): the word IS the box the callee
+            # reads -- value or default, by kind -- so boxing it again
+            # by the default node double-boxes it (a False box's
+            # pointer is nonzero, so it read back True; params/30's
+            # `verbose=False` under `**{"x": 1}`).
+            if gen._word_is_tagged(_av):
+                gen._tagged_call_arg_vals.add(_as_str(_av))
+                out.append((_at, _av))
+                continue
             if _has_pdef:
                 if (_as_str(callee) + '\x1f' + _pn) in _as_dict(gen._param_none_defaults):
                     _bv = gen._call_expr('int64_t', 'mojo_box_none', [])

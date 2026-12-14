@@ -272,6 +272,27 @@ def main():
     print(m.get_tuple())
 main()
 """,
+    # The `_lower_outer_closure_call` shape (`full = [0] + pairs` beside
+    # `full = pairs`, `pairs` a list-or-None call result): the copy target
+    # must render the container in one arm and None in the other, by kind,
+    # never refuse or print a bare word/address.
+    'copy_of_list_or_none_beside_list_concat': """\
+def expand(flag):
+    if flag:
+        return [1, 2]
+    return None
+def f(flag):
+    pairs = expand(flag)
+    if flag:
+        full = [0] + pairs
+    else:
+        full = pairs
+    print(full)
+def main():
+    f(True)
+    f(False)
+main()
+""",
 }
 
 
@@ -355,6 +376,49 @@ def _probe_tagged_mixed_name() -> bool:
     got = ginf.tagged_mixed_name(gen_for(copy_body, set(), {'mb'}), 'chunks')
     print(f"{'PASS' if got else 'FAIL'}  probe: a copy of a default-None param beside a tuple is tagged-mixed")
     ok = ok and got
+    # A copy of a tagged-MIXED name (the self-host closure's
+    # `_lower_outer_closure_call` shape in emit_calls.py: `arg_pairs` is
+    # tagged-mixed, so its reads are bind-tagged, and `full_arg_pairs =
+    # arg_pairs` beside `full_arg_pairs = [...] + arg_pairs` was refused
+    # against the `MojoList *` the list binding declared): the Ident arm
+    # asks `tagged_mixed_name` on the source, not only the purely-tagged
+    # predicates. Two hops (`arg_pairs = _star_pairs`, `_star_pairs` itself
+    # None-beside-mixed-call -- `_lower_closure_call`'s shape) count too.
+    chain_body = [
+        N.AssignStmt(N.IdentExpr('src'), N.NoneLiteral()),
+        N.AssignStmt(N.IdentExpr('src'), call),
+        N.AssignStmt(N.IdentExpr('full'), N.IdentExpr('src')),
+        N.AssignStmt(N.IdentExpr('full'), N.IntLiteral(0)),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(chain_body, {'_target_of'}), 'full')
+    print(f"{'PASS' if got else 'FAIL'}  probe: a copy of a tagged-mixed name beside a plain binding is tagged-mixed")
+    ok = ok and got
+    two_hop_body = [
+        N.AssignStmt(N.IdentExpr('_star'), N.NoneLiteral()),
+        N.AssignStmt(N.IdentExpr('_star'), call),
+        N.AssignStmt(N.IdentExpr('arg_pairs'), N.IdentExpr('_star')),
+        N.AssignStmt(N.IdentExpr('arg_pairs'), N.IntLiteral(0)),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(two_hop_body, {'_target_of'}), 'arg_pairs')
+    print(f"{'PASS' if got else 'FAIL'}  probe: a two-hop copy of a tagged-mixed name is tagged-mixed")
+    ok = ok and got
+    # An ordinary source stays unclaimed, and a copy cycle terminates.
+    plain_body = [
+        N.AssignStmt(N.IdentExpr('src'), N.IntLiteral(1)),
+        N.AssignStmt(N.IdentExpr('full'), N.IdentExpr('src')),
+        N.AssignStmt(N.IdentExpr('full'), N.IntLiteral(0)),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(plain_body, {'_target_of'}), 'full')
+    print(f"{'PASS' if not got else 'FAIL'}  probe: a copy of an ordinary name stays unclaimed")
+    ok = ok and not got
+    cycle_body = [
+        N.AssignStmt(N.IdentExpr('x'), N.IdentExpr('y')),
+        N.AssignStmt(N.IdentExpr('y'), N.IdentExpr('x')),
+        N.AssignStmt(N.IdentExpr('x'), N.NoneLiteral()),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(cycle_body, {'_target_of'}), 'x')
+    print(f"{'PASS' if not got else 'FAIL'}  probe: a copy cycle in tagged_mixed_name terminates unclaimed")
+    ok = ok and not got
     # A ternary whose arms need the word (text beside numeric), beside a
     # bytes binding (Lib/multiprocessing/shared_memory.py's `encoded_value`):
     # the scan asks `_ternary_arms_need_word`, the same predicate the lowering

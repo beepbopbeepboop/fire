@@ -14644,6 +14644,27 @@ SUBSCRIPT_CASES = [
      "refuse_without:is a compile-time explicit-parameter list on a generic:"
      "is a bare name this image cannot resolve|None of its 2 element(s) names",
      None),
+     # …and the FUNCTION-VALUED shape (step-22 row 41): `serialize_fn` in
+     # `std/utils/_serialize.mojo`'s `_serialize_elements[serialize_fn, True]`
+     # is not an unresolvable name at all -- it is the generic's own comptime
+     # parameter, declared `serialize_fn: def[T: Writable](elem: T) -> None`.
+     # The sentence used to call it a bare name with two possible shapes (a
+     # type, or an alias that does not fold), both false, and sent the reader
+     # after a missing declaration. It is now classified from the callee's
+     # declared parameter annotations, and the two-shapes clause is absent
+     # because no bare name remains. `refuse_without:` pins both halves: the
+     # true classification present, the false one gone.
+     ("sub_multi_index_comptime_params_names_a_function_valued_parameter",
+      "def pick[cb: def[T: Int](elem: T) -> None, flag: Bool = False](x: Int) -> Int:\n"
+      "    return 0\n\n"
+      "def main(n):\n"
+      "    v = pick[cb, True]\n"
+      "    return 0\n",
+      "refuse_without:element 1 `cb` is a function-valued comptime "
+      "parameter of `pick`, a callable supplied at compile time, not a type "
+      "and not a runtime word; element 2 `True` is a literal that folds:"
+      "is a bare name this image cannot resolve|has two shapes here",
+      None),
     # A bracket list NESTED INSIDE another subscript's index, where the outer
     # one is a runtime index. This is the boundary of `model.type_position_nodes`
     # and it is here because that function exempts a bracket list from the

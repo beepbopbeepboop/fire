@@ -169,7 +169,7 @@ build <abs-out-dir>` — peak 18.5 GB, exit 1, `build failed`, no
     myinterpreter.py:9285:1: error: invalid types in conversion to integer
 
 These are the same remaining families recorded in
-`bugs/CODEGEN_selfhost_build_gcc_failures.md`'s latest Status (lane a20n221:
+(the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)'s latest Status (lane a20n221:
 the link-inline cpp `__mgco_contextlib__run_word_Awaiter` note, the
 `emit_nvidia` `_f8_*` implicit declarations, and the `myinterpreter`
 `(void *)` conversion) — this build is blocked by that doc, not by this
@@ -185,3 +185,104 @@ before touching `emit_calls.py`; classify each binary `.ci` in
 `<abs-out-dir>/probe/` with part 1's markers and follow Notes steps 2–5 (only
 patch the decline site a marker/temporary print actually names). Close this
 doc and its parent only when all four lines report `identical`, rc=0.
+
+## Status — 2026-12-14 (lane a20n315-gir-selfhost-worklist-part2-pa, round 2, branch `work/a20n315-gir-selfhost-worklist-part2-pa`, base `febf43aff`): reference half fresh-green; self-host build still regressed on master, no gb30 build attempted (PARTIAL, doc stays)
+
+Regression check first (before any build decision): the a20n304 bisect
+lane's latest Status is `3e199e994` on its own branch
+`work/a20n304-codegen-selfhost-build-regressed` (not on master): its scan
+fix `b4c7e0669` landed there with the per-module `full_arg_pairs`
+refusal gone and pin/neighbours/stdlib-syntax green, but the fleet-form
+gb30 confirmation is still pending. On this tree `b4c7e0669` is NOT an
+ancestor (`git merge-base --is-ancestor` false), while the green
+baseline `879acb224` and its fix `0df15425b` ARE ancestors — the build
+regressed after that green and master has not regained it. Since the
+regression lane does not report the build green again on master, no
+gb30 build was attempted this round (a duplicate would only re-answer
+the sibling logs below; sibling a20n309, `179ed55de`, took the same
+decision on the same evidence).
+
+Master-landed same-family gb30 evidence (no new build taken):
+a20n299 (`8fb5eb2d0`, base `756dfcf8e`) — fresh fleet gb30 red, peak
+20.0 GB, `build failed`, no `mojo_selfhost`; a20n298 (`14cf9ed7a`,
+base `ca8f5f81c`) — fresh fleet gb30 red, peak 19.5 GB, 137 gcc
+`error:` diagnostics. First errors verbatim (path prefixes stripped):
+
+    # ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+    mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+    mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+    mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]
+
+Reference half, re-run fresh this round (gb8 `tools/memslot.py`,
+peak 0.2 GB): `test_gir_selfhost_worklist_part2_part4_part2_part1.py`
+PASS, exit 0, all 6 shapes arm-pinned and `fire.py run` == CPython —
+binder counts (pop/get/extend) 3/0/0, 1/0/0, 1/0/0, 1/0/0 for the
+empty-list, list-literal, positional+list-literal and tuple-literal
+shapes, fallback 0/3/1 and 0/3/0 for the two decline controls. The
+self-host test `test_gir_selfhost_worklist_part2_part4_part2_selfhost.py`
+fails as designed with no binary: `SELFHOST_OUT` unset -> exit 1
+`SELFHOST_OUT is unset`, and against an empty out-dir -> exit 1
+`no self-hosted binary at .../mojo_selfhost` (no skip). No code was
+touched this round, so no compiled-path stdlib-syntax/test_gimple
+baseline is owed. No sibling/CAS binary was substituted.
+
+Not done (unchanged next step): once the a20n304 scan fix lands on
+master and its fleet gb30 confirmation reports green, build once with
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build
+<absolute-out-dir>` (no nested memcap), then run
+`SELFHOST_OUT=<abs-out-dir> python3 test_gir_selfhost_worklist_part2_part4_part2_selfhost.py`
+before touching `emit_calls.py`; classify each binary `.ci` with
+part 1's markers and follow Notes steps 2–5 (only patch the decline
+site a marker/temporary print actually names). Delete this doc only
+when all four lines report `identical`, rc=0, with the
+dangling-refs ratchet at zero NEW citations.
+
+## Status — 2026-12-14 (lane a20n369-gir-selfhost-worklist-part2-pa, round 3, branch `work/a20n369-gir-selfhost-worklist-part2-pa`, base `08487bc26` == master): reference half fresh-green; scan fix on master but fleet gb30 green still unreported, sibling confirmation build in flight, no gb30 taken (PARTIAL, doc stays)
+
+Regression check first (before any build decision): unlike round 2,
+the a20n304 scan fix `b4c7e0669` is now landed on master and IS an
+ancestor of this tree (`git merge-base --is-ancestor` true, via
+landing `237042a19`; green baseline `879acb224` also an ancestor).
+The regression lane's master Status still ends with the fleet-form
+gb30 confirmation pending — it does not report the build green again
+on master — so no gb30 build was attempted this round. The a20n320
+confirmation lane's branch tip is still `237042a19` (no green commit
+beyond that landing), and a live fleet-form gb30 build from that lane
+was observed in flight during this round (gb30 memslot wrapper,
+~36 min elapsed at last check): duplicating it here would only
+re-answer the same pending question and queue behind its
+reservation, so none was taken. The per-module `emit_calls` dump is
+already recorded clean post-fix by a20n347 (`78c2cf75e`, landed
+`eca2a06f1`). No sibling/CAS binary was substituted.
+
+First diagnostic verbatim (regression lane a20n296, base
+`828400795`; this is the locus the landed scan fix addresses at the
+generating scan, quoted here as the still-fleet-unconfirmed
+regression's first error):
+
+    # ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+    mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+
+Reference half, re-run fresh this round (gb8 `tools/memslot.py`,
+peak 0.2 GB): `test_gir_selfhost_worklist_part2_part4_part2_part1.py`
+PASS, exit 0, all 6 shapes arm-pinned and `fire.py run` == CPython —
+binder counts (pop/get/extend) 3/0/0, 1/0/0, 1/0/0, 1/0/0 for the
+empty-list, list-literal, positional+list-literal and tuple-literal
+shapes, fallback 0/3/1 and 0/3/0 for the two decline controls. The
+self-host test `test_gir_selfhost_worklist_part2_part4_part2_selfhost.py`
+fails as designed with no binary: `SELFHOST_OUT` unset -> exit 1
+`SELFHOST_OUT is unset`, and against an empty out-dir -> exit 1
+`no self-hosted binary at .../mojo_selfhost` (no skip). No code was
+touched this round, so no compiled-path stdlib-syntax/test_gimple
+baseline is owed.
+
+Not done (unchanged next step): once the a20n320 fleet gb30
+confirmation reports green on master, build once with
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build
+<absolute-out-dir>` (no nested memcap), then run
+`SELFHOST_OUT=<abs-out-dir> python3 test_gir_selfhost_worklist_part2_part4_part2_selfhost.py`
+before touching `emit_calls.py`; classify each binary `.ci` with
+part 1's markers and follow Notes steps 2–5 (only patch the decline
+site a marker/temporary print actually names). Delete this doc only
+when all four lines report `identical`, rc=0, with the
+dangling-refs ratchet at zero NEW citations.

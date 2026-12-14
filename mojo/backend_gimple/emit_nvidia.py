@@ -17,7 +17,9 @@ build, because the host's own reference will disagree and the disagreement
 will be attributed to the GPU.
 
 Emission targets ``.entry`` kernel entry points, which is what a compute
-kernel is; PTX also has ``.func``, which this does not model.
+kernel is -- spelled ``.visible .entry shared_kernel_<hash>`` (see
+``device_glue_common.ptx_kernel_linkage_name``); a device-internal function
+(``kernel=False``) is a PTX ``.func`` under its source name.
 """
 
 from __future__ import annotations
@@ -29,9 +31,10 @@ from fire_compiler import (
     CompareChain, ContinueStmt, ExprStmt, FloatLiteral, ForStmt, FunctionDef,
     IdentExpr, IfStmt, IntLiteral, MemberExpr, NoneLiteral,
     ReturnStmt, StringLiteral, SubscriptExpr, TernaryExpr, UnaryOp,
-    WhileStmt, _as_str,
+    VarDecl, WhileStmt, _as_str,
 )
 import mojo.middle.nvidia_ops as nops
+import mojo.backend_gimple.device_glue_common as device_glue_common
 from mojo.backend_gimple.device_float8 import Float8DeviceRefusals
 import gimple_codegen as gimple_ctypes
 
@@ -1360,8 +1363,27 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # (see nvidia_ops.INDEX_SPECIAL_REGISTERS).
         for _rname, _init in nops.INDEX_SPECIAL_REGISTERS:
             self._ptypes[_rname] = '.b32'
-        kw = '.entry ' if self.kernel else '.func '
-        return f'{kw}{self.name}({", ".join(buffers + scalars)})'
+        if not self.kernel:
+            # A device-internal function: called from PTX by its source
+            # name, so the source name is its linkage name.
+            return f'.func {self.name}({", ".join(buffers + scalars)})'
+        # An ENTRY point is entered by the driver under its linkage name,
+        # not its source name: `.visible .entry shared_kernel_<hash>`.
+        # The hash (device_glue_common.ptx_kernel_linkage_name) is over
+        # the launch contract both sides derive through `launch_arg_types`
+        # -- the same call module_gen's metadata pass makes on these same
+        # params -- so the host wrapper's `_mg_run("<linkage>", ...)`
+        # resolves the entry written here. Computing it from anything
+        # else would let the two sides hash different contracts and
+        # dispatch a name that is not in the module.
+        _launch_params = []
+        for _lpn, _lpt in self.params:
+            _launch_params.append((_as_str(_lpn), _as_str(_lpt)))
+        _launch_args, _count_idx = device_glue_common.launch_arg_types(
+            _launch_params)
+        _linkage = device_glue_common.ptx_kernel_linkage_name(
+            self.name, _launch_args)
+        return f'.visible .entry {_linkage}({", ".join(buffers + scalars)})'
 
     def _param_type(self, pname: str, ptype) -> ParamType:
         """PTX type for a kernel parameter, pointer-ness included.
@@ -1451,6 +1473,63 @@ class NvidiaEmitter(Float8DeviceRefusals):
                     f'kernel {self.name}: a compute kernel returns void, but '
                     'this return has a value.')
             self._emit('ret;')
+        elif isinstance(st, VarDecl):
+            # ``var x = init`` / ``var x: T = init``: a declared local is a
+            # first assignment to a fresh register -- the AssignStmt arm's
+            # bind-then-mov, with the annotation (when present) resolving
+            # the register's type through the same scalar rules a parameter
+            # gets (Int narrows to .b32, Bool declares .b8) and the
+            # initializer widened to it. The `.reg` declaration itself is
+            # hoisted into the frame from `_ltypes` either way. Before this
+            # arm a VarDecl hit the generic refusal below, so the ordinary
+            # ``var acc = ...`` kernel shape did not lower at all.
+            name = _as_str(st.name)
+            if ',' in name:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: tuple unpacking {name!r} has no '
+                    'PTX lowering yet.')
+            if name in self._param_regs:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: local {name!r} shadows a kernel '
+                    'parameter.')
+            ann = _as_str(st.type_ann) if st.type_ann else None
+            c_type = gimple_ctypes._mojo_type(ann) if ann else None
+            self._f8_check_local(name, ann, c_type, st.value)
+            # The store check a first assignment to a fresh local gets: the
+            # annotated C type when there is an annotation, else no
+            # parameter type to read (None, as `_f8_target_ctype` answers
+            # for a name that is not a parameter).
+            self._f8_check_store(c_type, st.value)
+            if ann is not None:
+                if c_type in _UNSUPPORTED_TYPES or ann in _UNSUPPORTED_TYPES:
+                    raise NvidiaUnsupported(
+                        f'kernel {self.name}: local {name!r} is {ann!r} '
+                        f'(C type {c_type!r}), which cannot be held in a '
+                        'device register -- it is a heap object with a '
+                        'host header. Device locals must be scalars.')
+                if nops.kernel_arg_type(c_type) is None:
+                    raise NvidiaUnsupported(
+                        f'kernel {self.name}: local {name!r} is {ann!r}, '
+                        f'which resolves to the C type {c_type!r} and has '
+                        'no PTX equivalent.')
+                pt = self._param_type(name, st.type_ann)
+                if pt.address_space is not None:
+                    raise NvidiaUnsupported(
+                        f'kernel {self.name}: local {name!r} is {ann!r}, a '
+                        'pointer; a device local is a scalar register -- '
+                        'pass pointers as kernel parameters.')
+                local_t = pt.ptx_type
+            elif st.value is None:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: local {name!r} has no initializer '
+                    'and no type annotation to infer its type from.')
+            else:
+                local_t = self._type_of(st.value)
+            self._bind(name, local_t)
+            if st.value is not None:
+                val_t = self._type_of(st.value)
+                val_expr = self._widen(self._expr(st.value), val_t, local_t)
+                self._emit(f'mov.{local_t.lstrip(".")} {name}, {val_expr};')
         elif isinstance(st, AssignStmt):
             tgt, val = st.target, st.value
             self._f8_check_store(self._f8_target_ctype(tgt), val)
@@ -1992,6 +2071,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
         nvvm = self._llvm_intrinsic_call(node)
         if nvvm is not None:
             return nvvm
+        # A `.cast[T]()` on a float8 parameter is a conversion use, refused
+        # with the conversion's own message before the generic call-shape
+        # refusal below (which names only the callee's syntax).
+        self._f8_check_cast(node)
         if not isinstance(node.func, IdentExpr):
             raise NvidiaUnsupported(
                 f'kernel {self.name}: only a bare function call lowers on a '

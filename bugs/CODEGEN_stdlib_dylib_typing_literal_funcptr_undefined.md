@@ -178,3 +178,134 @@ passes (the four ErasedAdoption/ErasedGetitem tests that aborted at load).
 `argparse` does not compile, so the compiled `_colorize` top level (the `__dataclass_fields__`
 defect recorded above) is not reached. That is a workaround for the load abort, NOT the fix
 for the dataclass-fields defect: the done-when above is unchanged, so this doc stays.
+- 2026-12-14 (lane a20n354-codegen-stdlib-dylib-typing-li, branch
+  `work/a20n354-codegen-stdlib-dylib-typing-li`): PARTIAL fix landed in this
+  commit — the first bounded slice (p13a) of the remaining sequence
+  recorded in the sibling LAND doc's a20n348 Status; the doc stays open.
+  Landed, adapted to current master (not cherry-picked from the subject
+  branch, whose p13 predates master's dyn-word split):
+  1. `runtime/fire_runtime.c` + `.h`: `_thread` lock handles
+     (`mojo_lock_new`/`mojo_is_lock`, `acquire`/`release`/`locked`/
+     `__enter__`/`__exit__` bound methods) and `_contextvars.ContextVar`
+     handles (`mojo_contextvar_new`/`mojo_is_contextvar`, `get`/`set`/
+     `reset` over one live value), registered-handle discipline with
+     magics above the struct-tag range; bound in
+     `_mojo_builtin_method_attr`, excluded in `mojo_boxed_is_str`.
+     `mojo/middle/rt_sigs.py` regenerated (+4 signatures); header-scan
+     census re-synced via the sanctioned `--fix` (fire_runtime.h
+     1103 -> 1107 declarations; the five census-owned files).
+  2. `mojo/backend_gimple/emit_methods.py`: in `_lmc_scalar_receiver`'s
+     marker-module section (site re-checked after the class-ref dyn-split
+     exclusion landed), `_thread`/`threading`
+     `RLock`/`Lock`/`allocate_lock` -> `mojo_lock_new()` and
+     `_contextvars.ContextVar(name)` -> `mojo_contextvar_new(name)`.
+     Plus the adaptation master's split forces: a handle arm in
+     `_lmc_dyn_word_container_split` (run-time `mojo_is_lock`/
+     `mojo_is_contextvar` test -> `_lmc_dyn_object_call`). Measured
+     need: `with lock:` already dispatched and worked, but direct calls
+     (`lock.locked()`, `cv.set(7)`) took the container arm's scalar echo
+     and answered the receiver/0 in a built binary, although the same
+     shapes dispatched correctly in a single-TU compile. Non-handle
+     words fall through every existing arm unchanged.
+  3. `mojo/backend_gimple/emit_exprs.py`: `sys.flags.<flag>` arm in
+     `_lower_MemberExpr` (int fields -> 0, subject table verbatim, plus a
+     locally-binds guard); master's `sys.modules`/`sys.warnoptions` arms
+     kept as-is.
+  4. Pin: `test_p13a_lock_contextvar_sysflags_lowering` in
+     `test_stdlib_dylib_lazy_undefined_refs_probes.py` (construction
+     lowering, no `mojo_module_not_compiled`, and the handle-arm
+     dispatch shapes for direct method calls).
+  Measured: p13-shape repro fails on the branch base (all three shapes
+  missing, 2 `mojo_module_not_compiled`) and passes after; a built
+  program exercising `sys.flags`, `locked`/`acquire`/`release`, `with
+  lock:`, and ContextVar `set`/`get`/`reset` prints `0 0 0 42 7 0` and
+  exits 0 (before items 2's split arm it printed the lock handle's
+  address for `locked()` and 0 for the post-`set(7)` `get()`); the
+  runtime handles in isolation against the built dylib answer
+  correctly including across a forced GC. Verification: p13a pin pass,
+  p10 probe pass, `test_runtime_header_scan.py` 102 passed / 0 failed
+  after `--fix`, `python3 tools/suite.py stdlib-syntax` exit 0,
+  runtimediff job pass; dylib skip count unchanged — a driver build of
+  the same program in a fresh detached worktree at the branch base and
+  with this slice both skip exactly `_colorize` and `argparse` (2
+  modules, 1 companion left out), so the slice adds no skip.
+  Remaining for the full fix: the module-object registry (steps 1-rest
+  and 2 of the a20n348 sequence: `mojo_register_module_object`,
+  per-module accessors over live globals, replacing the seeded-null
+  `sys.modules` stub), `_py_warnings` dylib membership with the
+  path-anchored Lib-relaxed rule (step 5), and the full p13 pin; the
+  done-when above and the LAND doc both stay until those land.
+- 2026-12-14 (lane a20n367-codegen-stdlib-dylib-typing-li, branch
+  `work/a20n367-codegen-stdlib-dylib-typing-li`): PARTIAL fix landed in this
+  commit — step 5 of the recorded sequence plus the full p13 compile-side
+  pin; the doc stays open. Reconciled first: the registry slice is already
+  on master (`df3913047`, code `38acff983`) and the lock/contextvar/
+  `sys.flags` slice above is on master (`13aefc1d3`, code `fdadb0470`), so
+  the next bounded step was `_py_warnings` membership, not more registry
+  wiring. Repro on the branch base (memslot gb8): `_py_warnings` is not a
+  `CPYTHON_DYLIB_MODULES` member, is absent from `stdlib_modules()`, and
+  `compile_module_to_c` on the host Lib file raises `RuntimeError` on its
+  nested generator (`_warn_unawaited_coroutine__extract__esc`). Landed,
+  adapted from subject-branch `28fe34b73`'s build_stdlib_dylib half:
+  1. `build_stdlib_dylib.py`: `'_py_warnings'` appended to
+     `CPYTHON_DYLIB_MODULES`; the Lib-anchor search factored into
+     `_cpython_lib_roots()`; new `_is_cpython_lib_file(path)`
+     (realpath-anchored under a Lib root, both spellings); and
+     `compile_module_to_c`'s `relaxed_imports` is now the env
+     `MOJO_DYLIB_RELAXED=1` OR `_is_cpython_lib_file(path)` — real Lib
+     files only, so synthetic `.py` probes still refuse (pinned by
+     `test_dylib_generated_cpp_refusal.py`, still passing).
+  2. Pin: `test_p13_warnings_load_chain_has_no_bare_marker_dispatch` in
+     `test_stdlib_dylib_lazy_undefined_refs_probes.py` — membership +
+     path rule (real Lib file True, same-named synthetic False), the
+     `warnings` module-object shapes, `_py_warnings` defining
+     `_set_module`/`_processoptions`/`_setup_defaults`, and its toplevel
+     carrying `mojo_lock_new ()`, the `sys.flags` constant and
+     `mojo_contextvar_new` with no `mojo_module_not_compiled`.
+  Measured after (all memslot gb8): p13 pin pass; p13a lock/module pins
+  pass; p10 probe pass; refusal test pass; the nested-bracket named test
+  passes (prints 13); `python3 tools/suite.py stdlib-syntax` exit 0
+  (1 passed, peak 4.4 GB); `test_runtime_header_scan.py` passes (no
+  runtime headers changed, so no census `--fix` owed); a forced driver
+  rebuild (`fire.py build` of a trivial program, dylib deleted first)
+  skips exactly `_colorize` and `argparse` (2 modules — the recorded
+  baseline, unchanged) with 2 companions left out (`warnings` +
+  `_py_warnings`, up from 1 by design: both now compile but are left out
+  while the `argparse` anchor TU still gcc-skips, pre-existing), and the
+  built binary prints 13 and exits 0. Remaining: the p11/p12 pins (LAND
+  step 6, neither on master), the run-side proof inside the monolithic
+  dylib (gated by that same pre-existing `argparse` TU gcc skip), then
+  step 7's deletion of this doc and the LAND doc in one commit.
+- 2026-12-14 (lane a20n378-land-codegen-stdlib-dylib-typi, round 5, branch
+  `work/a20n378-land-codegen-stdlib-dylib-typi`): PARTIAL — the `argparse`
+  TU gcc skip that gated step 7 is cleared; the doc stays open. Landed
+  in `8650d45c4` (`mojo/backend_gimple/emit_methods.py`): typed and
+  class-ref calls to methods inherited from a base the inheritance merge
+  could not graft (both `_ActionsContainer(object)`/`ArgumentParser` and
+  `ThemeSection(Mapping[str, str])`/sections abort the merge incomplete)
+  composed phantom `<Subclass>_<method>` symbols no TU defines —
+  7 sites in `argparse`, 14 in `_colorize`, measured this round.
+  `_lmc_defining_struct` now resolves the defining struct through
+  `_struct_bases` and both call paths bind to it (guard: signature
+  candidates / method-name registration / home sigs, never
+  `func_return_types`, which registers subclass keys for methods never
+  emitted under the subclass name). Measured (memslot gb8): both TUs
+  gcc rc 0; full driver 253 modules, 0 skips (temp-worktree baseline at
+  `f0b0b3b5f`: exactly `_colorize` + `argparse`), companions in link,
+  no `U _typing_Literal`; pin
+  `test_p14_inherited_method_calls_bind_to_defining_struct`;
+  `test_gimple.py` 500/0; `tools/suite.py stdlib-syntax` exit 0,
+  `FAILED: 0 (0 expected, 0 unexpected)` unchanged; header scan 102/0.
+  Run-side: a linked binary loads with every companion toplevel
+  (`_colorize`'s `Theme.no_colors()` chain completes) and prints `13`
+  for the nested-bracket shape. Remaining run-side loci (exact next
+  steps, in order): (1) client-TU `warnings` calls — `warnings.simplefilter`
+  takes the module-not-compiled marker stub (re-exported `_py_warnings`
+  free-function home unresolved in link mode) and the
+  `sys.modules["warnings"]` handle misses from-imported names
+  (`filters` absent from warnings' globals struct/accessor);
+  (2) `ArgumentParser(...)` construction dies at the
+  `conflict_handler=''` cross-unit bound-call kwargs locus recorded in
+  `bugs/COMPILE_FAIL_Tools_scripts_summarize_stats.md`. Done-when
+  unchanged: full run-side p13, then delete this doc and the LAND doc
+  together with the ratchet.

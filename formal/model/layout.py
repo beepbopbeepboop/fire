@@ -2564,15 +2564,50 @@ def _spell(node) -> str:
     return type(node).__name__
 
 
-def _comptime_param_element_kind(node, structs_by_name=None) -> str:
-    """`'type'` / `'literal'` / `'name'` — what one bracket element IS here.
+def _is_function_type_spelling(ann) -> bool:
+    """True when a comptime-parameter annotation spells a FUNCTION type.
+
+    `def[T : Writable]( elem : T ) capturing[_]-> None` is the measured
+    spelling (`std/utils/_serialize.mojo`'s `serialize_fn`, step-22 row 41);
+    `def (T) -> None` and `def(T) -> None` are the same shape without the
+    generic bracket. Conservative on purpose: anything else is not claimed,
+    because the classification that consumes this (in
+    `_comptime_param_element_kind`) is a positive claim about the element.
+    """
+    if not isinstance(ann, str):
+        return False
+    s = ann.strip()
+    return s.startswith("def[") or s.startswith("def(") or s.startswith("def (")
+
+
+def _function_valued_comptime_params(fn) -> frozenset:
+    """The comptime-parameter names of `fn` declared with a function type.
+
+    Read from `comptime_param_annotations`, the declaration table the parser
+    builds for exactly this (`serialize_fn: def[…](…) -> None` in
+    `std/utils/_serialize.mojo`). Empty when `fn` is not a declaration this
+    build holds -- the classification then simply never fires, which is the
+    pre-existing behaviour for an imported generic.
+    """
+    anns = getattr(fn, "comptime_param_annotations", None) or {}
+    return frozenset(name for name, ann in anns.items()
+                     if _is_function_type_spelling(ann))
+
+
+def _comptime_param_element_kind(node, structs_by_name=None,
+                                 function_params=()) -> str:
+    """`'type'` / `'literal'` / `'function-param'` / `'name'` — what one bracket element IS here.
 
     **Only claims this call can actually keep.** `'type'` is a positive claim
     backed by a table in this file (`type_constructor_kind`,
     `POINTER_TYPE_CTORS`, the `structs_by_name` this unit compiled, or a
     subscript that is itself a type application), and `'literal'` is one backed
     by the node being an `IntLiteral` / `BoolLiteral` / `StringLiteral` or
-    arithmetic over those. Everything else is `'name'`, which is deliberately
+    arithmetic over those, and `'function-param'` is one backed by the
+    generic's own declaration table -- the name is a comptime parameter of
+    the generic the bracket belongs to, declared with a function-type
+    annotation (`_function_valued_comptime_params`), which is step-22
+    row 41's `serialize_fn`. Everything else is `'name'`, which is deliberately
     the WEAKEST answer and deliberately means "a bare name this image cannot
     resolve to a declaration" — **not** "not a type".
 
@@ -2623,10 +2658,21 @@ def _comptime_param_element_kind(node, structs_by_name=None) -> str:
     # left to be reported as a name this image cannot resolve.
     if isinstance(node, F.MemberExpr) and _base_name(node.obj) == "Self":
         return "type"
+    # A name the generic itself declares as a FUNCTION-valued comptime
+    # parameter (`serialize_fn: def[T: Writable](elem: T) -> None` in
+    # `std/utils/_serialize.mojo`, step-22 row 41): it denotes a callable
+    # supplied at compile time, so it is neither a type this image failed
+    # to resolve nor an alias that failed to fold -- the two shapes
+    # `_UNRESOLVABLE_NAME_SHAPES` enumerates for a bare name. Claiming
+    # either shape for it sent the reader after a missing declaration in
+    # a file whose parameter list declares the name outright.
+    if name is not None and name in function_params:
+        return "function-param"
     return "name"
 
 
-def _comptime_param_element_sentence(e, structs_by_name=None) -> str:
+def _comptime_param_element_sentence(e, structs_by_name=None,
+                                     function_params=(), generic_name=None) -> str:
     """Which bracket element has no word, as one sentence — or `''`.
 
     **The sentence is emitted only when it can name a culprit**, which is the
@@ -2651,10 +2697,23 @@ def _comptime_param_element_sentence(e, structs_by_name=None) -> str:
     unit compiled nor the 220 structs `formal/imports.py::imported_struct_defs`
     reaches from that file — named the two unresolved elements and stopped there.
     The reader was left to guess which of them was the interesting one.
+
+    **A `'function-param'` element is positively classified, so it neither
+    needs nor gets the two-shapes clause.** Step-22 row 41 measured the
+    third shape a bare name can have in a bracket list: `serialize_fn` in
+    `_serialize_elements[serialize_fn, True]` is the generic's own comptime
+    parameter, declared with a function type, so calling it an unresolvable
+    name with two possible shapes was false in both directions -- it is
+    declared, and it is neither a type nor a folding alias. The clause is
+    therefore appended only when a `'name'` element remains for it to be
+    true of; with none remaining the sentence ends at the missing word,
+    which is the function parameter itself: a callable supplied at compile
+    time is not a runtime word this path can bind.
     """
     els = list(getattr(getattr(e, "index", None), "elements", ()) or ())
-    kinds = [_comptime_param_element_kind(x, structs_by_name) for x in els]
-    if not kinds or "name" not in kinds:
+    kinds = [_comptime_param_element_kind(x, structs_by_name, function_params)
+             for x in els]
+    if not kinds or ("name" not in kinds and "function-param" not in kinds):
         return ""
     if all(k == "name" for k in kinds):
         return (f" None of its {len(kinds)} element(s) names something this "
@@ -2667,17 +2726,27 @@ def _comptime_param_element_sentence(e, structs_by_name=None) -> str:
             cls.append(f"element {i} `{_spell(x)}` is a type this image knows")
         elif k == "literal":
             cls.append(f"element {i} `{_spell(x)}` is a literal that folds")
+        elif k == "function-param":
+            who = f" of `{generic_name}`" if generic_name else ""
+            cls.append(f"element {i} `{_spell(x)}` is a function-valued "
+                       f"comptime parameter{who}, a callable supplied at "
+                       f"compile time, not a type and not a runtime word")
     named = [f"element {i} `{_spell(x)}`" for i, (x, k)
              in enumerate(zip(els, kinds), 1) if k == "name"]
-    return (f" Of its {len(kinds)} element(s): {'; '.join(cls)}; and "
-            f"{' and '.join(named)} {'is a bare name' if len(named) == 1 else 'are bare names'}"
-            f" this image cannot resolve to a declaration. That is where the "
-            f"missing word is.{_UNRESOLVABLE_NAME_SHAPES}")
+    head = f" Of its {len(kinds)} element(s): {'; '.join(cls)}"
+    if named:
+        head += (f"; and {' and '.join(named)} "
+                 f"{'is a bare name' if len(named) == 1 else 'are bare names'}"
+                 f" this image cannot resolve to a declaration")
+    head += ". That is where the missing word is."
+    return head + (_UNRESOLVABLE_NAME_SHAPES if "name" in kinds else "")
 
 
 #: What a bare name in a comptime parameter list can BE, for a reader who has to
-#: decide what to do about it. **One string, in both branches of
-#: `_comptime_param_element_sentence`,** because a reader who is told "element 2
+#: decide what to do about it. **One string, appended in both branches of
+#: `_comptime_param_element_sentence` whenever a `'name'` element remains**
+#: (a `'function-param'` element is positively classified and needs no such
+#: clause -- step-22 row 41), because a reader who is told "element 2
 #: is unresolvable" and a reader who is told "both elements are unresolvable" are
 #: in the same position: neither this call nor this backend can say which of the
 #: two shapes the name has, and saying so is what stops the search.
@@ -2821,7 +2890,11 @@ def multi_index_refusal_for(e, base_is_dict: bool, callee_defs: dict = None,
     # bracket element has no word is a question about a compile-time parameter
     # list, and for the MLIR-template and tuple-index kinds every element's role
     # is already stated by the sentence they share.
-    note = (_comptime_param_element_sentence(e, structs_by_name)
+    note = (_comptime_param_element_sentence(
+                e, structs_by_name,
+                _function_valued_comptime_params(
+                    (callee_defs or {}).get(_base_name(e.obj))),
+                _base_name(e.obj))
             if kind == MULTI_INDEX_COMPTIME_PARAMS else "")
     return multi_index_refusal(kind, multi_index_spelling(e), note)
 

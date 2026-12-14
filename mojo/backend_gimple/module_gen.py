@@ -2777,15 +2777,30 @@ def _ctor_sym(self, base: str) -> str:
     module name but a unique, deterministic file name such as
     `check_bounds_16_cpu_x005Fdefault_5_False.mojo`). Nothing address- or
     directory-dependent, so the output stays byte-identical across runs. With
-    neither, the bare name."""
+    neither, the bare name.
+
+    For generic instances (module_name='' with no_mangle set), use the
+    mangled instance name from no_mangle as the suffix to ensure uniqueness
+    across instances of the same template."""
     _mn = _as_str(getattr(self, 'module_name', '') or '')
+    _cands = [_mn] if _mn != '' else []
     if _mn == '':
-        _fn = _as_str(getattr(self, '_current_filename', '') or '')
-        if _fn != '':
-            _mn = os.path.splitext(os.path.basename(_fn))[0]
-    if _mn == '':
-        return base
-    return base + '_' + re.sub(r'[^a-zA-Z0-9_]', '_', _mn.lstrip('.'))
+        # For generic instances (no_mangle set), use the mangled name as suffix
+        _extra_nm = getattr(self, '_extra_no_mangle', None)
+        if _extra_nm and len(_extra_nm) > 0:
+            # Use the first mangled name as the unique suffix
+            _cands.append(_as_str(sorted(_extra_nm)[0]))
+    _fn = _as_str(getattr(self, '_current_filename', '') or '')
+    if _fn != '':
+        _cands.append(os.path.splitext(os.path.basename(_fn))[0])
+    # A candidate that sanitizes to nothing (all dots) is no suffix at all:
+    # fall through to the next candidate instead of emitting the bare name
+    # plus a trailing underscore, which every such module would share.
+    for _c in _cands:
+        _sfx = re.sub(r'[^a-zA-Z0-9_]', '_', _as_str(_c).lstrip('.'))
+        if _sfx != '':
+            return base + '_' + _sfx
+    return base
 
 
 def _virt_method_param_ctypes(gen, callee, fallback, alt_key='') -> list:
@@ -3661,11 +3676,14 @@ def _emit_reflection_dispatch(self, parts):
             + ("  return mojo_list_new();\n"
                "}\n")
             + asdict_dispatch_part
-            + (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
-               f"void {_gr_sym} (void) {{\n"
-               "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
-               "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
-               "}\n")
+        )
+        if self.emit_registration_functions:
+            parts.append(
+                (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
+                   f"void {_gr_sym} (void) {{\n"
+                   "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
+                   "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
+                   "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
                + _unbox_line
                + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
@@ -3690,8 +3708,7 @@ def _emit_reflection_dispatch(self, parts):
                "  int64_t _tag = mojo_read_type_tag_safe(_w);\n")
             + f"{tag_cases_copy}\n"
             + ("  return _w;\n"
-               "}\n")
-        )
+               "}\n"))
         tag_cases_repr = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)obj);'
             for sn in reflect_emitted)
@@ -9048,6 +9065,83 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
                         self._emitted_dispatch_typedefs.add(dispatch_table.name)
 
 
+def _gmp_module_object_accessors(mod_str: str, safe_name: str, globals_list: list) -> list[str]:
+    """The `sys.modules` half of one module: per-name get/set over its OWN
+    globals, and the registration that files them under its module name.
+
+    CPython code reaches module attributes through the module OBJECT
+    (`Lib/_py_warnings.py`'s `_wm = sys.modules[__name__]`, then
+    `_wm.filters` / `_wm.showwarning = ...`, deliberately dynamic so a
+    user's reassignment of `warnings.filters` is seen by the warning
+    machinery). Compiled globals are C fields, so the getter/setter are a
+    name switch over the LIVE cells -- a snapshot dict would diverge from
+    the module's own reads. `fire_runtime.c`'s module-object registry
+    answers `sys.modules[name]` with a handle carrying these functions.
+
+    Values convert at the module boundary the same way `_gmp_class_attr_reader_arms`
+    does for class-body attributes: a `double` boxes/unboxes as the tagged
+    word representation, a word is itself, a pointer travels through
+    `intptr_t`. Unsupported field shapes are skipped (there are none in
+    practice; a non-word non-star non-double global has no global word
+    representation anywhere else either).
+
+    `mod_str` is the module's own name (`warnings`); `safe_name` is its C
+    spelling; `globals_list` is the module's `(name, c_type, ...)` rows.
+    """
+    instance = '_' + safe_name + '_globals'
+    get_lines = ['static int _mojo_moduleattr_get_' + safe_name
+                 + ' (char *name, int64_t *out) {']
+    set_lines = ['static int _mojo_moduleattr_set_' + safe_name
+                 + ' (char *name, int64_t v) {']
+    for _gi in range(len(globals_list)):
+        gname = _as_str(globals_list[_gi][0])
+        ctype = _as_str(globals_list[_gi][1])
+        field = instance + '.' + _c_field_name(gname)
+        if gimple_ctypes.TypeLattice.is_double(ctype):
+            get_expr = 'mojo_box_from_double(' + field + ')'
+            set_expr = 'mojo_box_double(v)'
+        elif gimple_ctypes.TypeLattice.is_int(ctype):
+            # `int64_t` and the narrower C ints the globals scan emits for
+            # an `int`-typed module global (`warnings._warnings_defaults`).
+            get_expr = '(int64_t)' + field
+            set_expr = '(' + ctype + ')v'
+        elif gimple_ctypes.TypeLattice.is_word(ctype):
+            get_expr = '(int64_t)' + field
+            set_expr = 'v'
+        elif gimple_ctypes.TypeLattice.ends_with_star(ctype):
+            get_expr = '(int64_t)(intptr_t)' + field
+            set_expr = '(' + ctype + ')(intptr_t)v'
+        else:
+            continue
+        qname = '"' + _c_escape(gname) + '"'
+        get_lines.append('  if (!strcmp(name, ' + qname + ')) { *out = '
+                         + get_expr + '; return 1; }')
+        set_lines.append('  if (!strcmp(name, ' + qname + ')) { ' + field
+                         + ' = ' + set_expr + '; return 1; }')
+    get_lines.append('  (void)name; (void)out;')
+    get_lines.append('  return 0;')
+    get_lines.append('}')
+    set_lines.append('  (void)name; (void)v;')
+    set_lines.append('  return 0;')
+    set_lines.append('}')
+    lines = get_lines + set_lines
+    lines.append('static void _mojo_moduleattr_register_' + safe_name + ' (void) {')
+    lines.append('  mojo_register_module_object("' + _c_escape(mod_str)
+                 + '", _mojo_moduleattr_get_' + safe_name
+                 + ', _mojo_moduleattr_set_' + safe_name + ');')
+    lines.append('}')
+    # A load-time constructor so an INLINE build (no per-module toplevel
+    # ctor) still has every module in `sys.modules` before `main` runs; the
+    # registration is idempotent, and the per-module toplevel ctor also
+    # calls it because Mach-O may fire that ctor BEFORE this one.
+    lines.append('__attribute__((constructor)) static void _mojo_moduleattr_ctor_'
+                 + safe_name + ' (void) {')
+    lines.append('  _mojo_moduleattr_register_' + safe_name + ' ();')
+    lines.append('}')
+    lines.append('')
+    return lines
+
+
 def _gmp_class_attr_reader_arms(self) -> list[str]:
     """One reader arm per class-body attribute word: the run-time class table
     asks a reader `(tag, name) -> live word`, and this answers an attribute a
@@ -11147,6 +11241,14 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                                     or (existing_ft == s.name + ' *'
                                         and ft != existing_ft
                                         and not _annotated_self))
+                    # An explicitly annotated field (class-body VarDecl, or a
+                    # `self.f: ann = v` assign recorded above) is pinned: an
+                    # `int64_t` annotation must not be overridden to a pointer
+                    # by another method's weaker evidence (the ClosureLoader
+                    # `self.gen: object` shape -- the typedef then disagreed
+                    # with the defining gen's `int64_t` parameter).
+                    if (s.name + '.' + fn) in self._field_annotations:
+                        can_override = False
                     if fn not in self.struct_field_types[s.name] or can_override:
                         self.struct_field_types[s.name][fn] = ft
                         if fn not in already:
@@ -17415,7 +17517,8 @@ def _gmp_apply_xmod_ctor_field_hints(self) -> None:
             if _xf_hfield not in self.struct_field_types[_xf_hstruct]:
                 continue
             _xf_cur = self.struct_field_types[_xf_hstruct].get(_xf_hfield)
-            if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_cur):
+            if (gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_cur)
+                    and (_xf_hstruct + '.' + _xf_hfield) not in self._field_annotations):
                 self.struct_field_types[_xf_hstruct][_xf_hfield] = _xf_ct
 
 
@@ -18952,12 +19055,12 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # bases/names; `mojo_register_classattr_reader` dedups by
             # function pointer), so the startup constructors that still
             # run afterwards are harmless no-ops. The emitters below are
-            # unconditional under `emit_struct_defs` (an empty body when
+            # unconditional under `emit_registration_functions` (an empty body when
             # the module declares no classes) so these calls always name
             # a defined symbol; the forward declarations ride in
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
-            if self.emit_struct_defs:
+            if self.emit_registration_functions:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
                 func_parts.append('')
@@ -18966,9 +19069,19 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
-            if self.emit_struct_defs:
+            if self.emit_registration_functions:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classattr_reader") + " ();")
+            if len(self.module_name) > 0:
+                # `sys.modules[__name__]` inside THIS module's own top level
+                # must answer this module: the Mach-O aggregator may fire
+                # this ctor before the accessor block's own registration
+                # constructor, and the registration is idempotent, so call
+                # it here as well (same file-position reason as the str-pool
+                # and class registrations above).
+                func_parts.append("  _mojo_moduleattr_register_"
+                                  + _c_field_name(self.module_name)
+                                  + " ();")
             func_parts.append(f"  {sub_fn} ();")
             func_parts.append("}")
             func_parts.append('')
@@ -20127,12 +20240,12 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     reader with a unique name, attributes only, so no symbol this unit does not
     define is referenced there.
 
-    Emitted unconditionally under `emit_struct_defs` (a reader answering
+    Emitted unconditionally under `emit_registration_functions` (a reader answering
     0 for every name when the module declares no class attributes or
     methods) so the toplevel constructor can call its registration by
     name before the module's own top-level statements run -- see
     `_gmp_emit_toplevel_function`."""
-    if self.emit_struct_defs:
+    if self.emit_registration_functions:
         _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
         # The reader the run-time class table asks for an attribute a class BODY declares:
         # the live global, as one word (a float boxed, a string/container by address).
@@ -20187,11 +20300,11 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
 
     One pass of `gen_module_impl`, which calls this once.
 
-    Emitted unconditionally under `emit_struct_defs` (an empty body
+    Emitted unconditionally under `emit_registration_functions` (an empty body
     when the module declares no classes) so the toplevel constructor
     can call it by name before the module's own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
-    if self.emit_struct_defs:
+    if self.emit_registration_functions:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
         # declared find them through the bases (`mojo_class_getattr`).
@@ -21373,6 +21486,45 @@ def gen_module_impl(self, stmts: list):
     if _synth_names:
         stmts = list(stmts) + list(_synth_names)
         _device_kinds = _gmi_device_select.classify_functions(stmts)
+
+    # NVIDIA build-path routing (GPU offload validation, round 12). The
+    # classifier above is deliberately target-agnostic (HOST/DEVICE), and a
+    # `compile_info[..., target=<NVIDIA descriptor>]` request names a VENDOR,
+    # so it cannot be folded into `classify_functions` without routing an
+    # A100 kernel to MSL on a Metal build (round 11 recorded that hazard for
+    # the `--emit asm` path). The consumer that knows the target is this
+    # build -- `self._gpu_target` -- so the same routing happens here, gated
+    # on `nvidia` only: a kernel named by such a `compile_info` becomes
+    # DEVICE (a PTX `.entry` in the sidecar, host calls through the launch
+    # wrapper machinery) exactly as `--emit asm` routes it. The refusals for
+    # these kernels already ran above (`validate_nvidia_compile_info`), on
+    # every target, so a refused kernel never reaches this routing.
+    # Deliberately NOT added to `_device_explicit` below: `@gpu` explicitness
+    # also makes the metadata pass demand a `len: Int` for the host launch
+    # wrapper, but a `compile_info` request is a request to COMPILE the
+    # kernel for the target (the bundle shape), not necessarily to launch it
+    # from this host program -- a no-`len` kernel emits its entry without a
+    # wrapper, and a direct host call to it is refused at the call site for
+    # want of recorded launch types. The DEVICE branch below does treat a
+    # `compile_info` name as explicit for EMITTER refusals (the user asked
+    # for this target by name; silently host-emitting instead would drop
+    # the kernel from the bundle with exit 0).
+    # `@export`ed functions are collected alongside: on an NVIDIA build each
+    # is ALSO emitted into the sidecar as a device `.func` (`kernel=False`,
+    # the `--emit asm` shape) in the body loop -- additional text, never a
+    # replacement for the host C definition, because an `@export` asks for
+    # ABI visibility, not for the device, and host callers (and the C ABI
+    # itself) still need the C symbol. On a Metal build neither set is
+    # computed and both stay empty, so Metal emission is byte-unchanged.
+    _nvidia_ci_kernels: set = set()
+    _device_exported: set = set()
+    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
+        _nvidia_ci_kernels = _gmi_device_select.nvidia_compile_info_kernels(stmts)
+        for _ci_stmt in stmts:
+            if (isinstance(_ci_stmt, FunctionDef)
+                    and _as_str(_ci_stmt.name) in _nvidia_ci_kernels):
+                _device_kinds[_as_str(_ci_stmt.name)] = _gmi_device_select.DEVICE
+        _device_exported = _gmi_device_select.exported_functions(stmts)
 
     _device_parts: list[str] = []
     # A shared SET, not a bool, because this has to be shared by REFERENCE
@@ -26370,7 +26522,14 @@ def gen_module_impl(self, stmts: list):
                     v = node.value
                     if isinstance(v, IdentExpr) and v.name == pname:
                         _fld_types = self.struct_field_types.setdefault(_csn, {})
-                        if gimple_ctypes.TypeLattice.is_int_word_or_none(_fld_types.get(tgt.member)):
+                        # An annotated field stays annotated (see the
+                        # can_override pin in `_gmp_register_struct_fields`):
+                        # call-site evidence retyping `self.gen: object` to
+                        # `GimpleGen *` here, in the importer's gen only, is
+                        # what split the typedef from the defining gen's
+                        # `int64_t` parameter in the self-host build.
+                        if (gimple_ctypes.TypeLattice.is_int_word_or_none(_fld_types.get(tgt.member))
+                                and (_csn + '.' + _as_str(tgt.member)) not in self._field_annotations):
                             _fld_types[tgt.member] = _resolved_type
 
         # The CALLER-side twin of the same fixpoint: a free function's
@@ -28517,9 +28676,11 @@ def gen_module_impl(self, stmts: list):
                         _device_text = _device_emit.emit_kernel(stmt, kernel=True)
                     except (_gmi_emit_metal.MetalUnsupported,
                             _gmi_emit_nvidia.NvidiaUnsupported) as _me:
-                        if _as_str(stmt.name) in _device_explicit:
-            # EXPLICIT `@gpu` that will not lower is a build
-            # error, not a silently-stubbed C function: the user
+                        if _as_str(stmt.name) in _device_explicit \
+                                or _as_str(stmt.name) in _nvidia_ci_kernels:
+            # EXPLICIT `@gpu` (or a `compile_info[target=<NVIDIA>]` name on
+            # an NVIDIA build, routed DEVICE above) that will not lower is
+            # a build error, not a silently-stubbed C function: the user
             # asked for the GPU, the whole point of the path is
             # that the GPU runs the code they wrote, and quietly
             # running it on the CPU is a lie with exit 0.
@@ -28545,6 +28706,29 @@ def gen_module_impl(self, stmts: list):
                     if _device_text is not None:
                         _device_parts.append(_device_text)
                         continue
+                # An `@export`ed function on an NVIDIA build ALSO becomes a
+                # device `.func` in the sidecar (round 12; the `--emit asm`
+                # shape), while still emitting as host C below. Additional,
+                # never instead: `@export` is ABI visibility, host callers
+                # and the C ABI need the C definition, and a `.func` in the
+                # PTX payload defines no C symbol a call could bind to. A
+                # kernel-shaped export never reaches here (the DEVICE branch
+                # above emitted its `.entry` and continued -- the kernel
+                # wins, as on `--emit asm`). Refusal FALLS BACK to host-only,
+                # recorded like an inferred kernel's: an `@export` in an
+                # imported module (stdlib's own `std.runtime` one) is a host
+                # ABI function nobody asked to lower for the device, and
+                # erroring here would make ordinary `--gpu-target nvidia`
+                # builds uncompilable for a function they merely imported.
+                # The set is empty unless the target is NVIDIA (see the
+                # classification pass), so other targets are unchanged.
+                if _as_str(stmt.name) in _device_exported:
+                    try:
+                        _device_parts.append(
+                            _gmi_emit_nvidia.emit_kernel(stmt, kernel=False))
+                    except _gmi_emit_nvidia.NvidiaUnsupported as _xe:
+                        _device_fallbacks.append(
+                            f'{_as_str(stmt.name)}: {_xe}')
                 _nested_pushed = []
                 _prefix = f"{stmt.name}::"
                 for _qn, _info in self._nested_async_api.items():
@@ -28877,7 +29061,12 @@ def gen_module_impl(self, stmts: list):
         # not need the header, but the sidecar's own definitions call through
         # it and reading them in the order they are used is worth more than
         # the dependency they do not have. The star-unpack-of-a-conditional
-        # is the same shape as the coroutine shim just below.
+        # is the same shape as the coroutine shim just below. The NVIDIA
+        # arm keys on `_device_parts` as well as the launch metadata: a
+        # sidecar is emitted for parts alone (an exported `.func`, a
+        # no-`len` `compile_info` entry -- round 12), and it calls the
+        # `mojo_cuda_*` runtime, whose declarations ride in on that header;
+        # without it the sidecar's own calls are undeclared.
         *( (['#include <fire_metal.h>',
              _gmi_device_glue.emit_launch_prototypes(_device_kernels_meta)]
             if _device_kernels_meta
@@ -28885,7 +29074,7 @@ def gen_module_impl(self, stmts: list):
            if getattr(self, '_gpu_target', 'metal') == 'metal'
            else (['#include <fire_cuda.h>',
                   _gmi_device_glue_nvidia.nvidia_emit_launch_prototypes(_device_kernels_meta)]
-                 if _device_kernels_meta
+                 if _device_kernels_meta or _device_parts
                  else [_gmi_device_glue_nvidia.nvidia_emit_introspection_prototypes()])),
         '#include <fire_sqlite3.h>',
         '#include <fire_zlib.h>',
@@ -29757,6 +29946,14 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
+    globals_list = []
+    _mo_acc_emitted = False
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals).
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
@@ -29838,6 +30035,14 @@ def gen_module_impl(self, stmts: list):
         globals_struct_lines.append("};")
         globals_struct_lines.append("")
 
+        if _mo_obj_name:
+            # `sys.modules`: this module's own live-globals accessors (see
+            # `_gmp_module_object_accessors`). Ride the same insert as the
+            # globals struct, so the accessors can see it.
+            globals_struct_lines.extend(
+                _gmp_module_object_accessors(_mo_obj_name, safe_name, globals_list))
+            _mo_acc_emitted = True
+
         for _gt in globals_list:
             gname = _as_str(_gt[0]); c_type = _as_str(_gt[1])
             _acc_sym = f'{safe_name}__mojo_global_get_{_c_field_name(gname)}'
@@ -29879,6 +30084,18 @@ def gen_module_impl(self, stmts: list):
             parts = parts[:insert_idx] + globals_struct_lines + parts[insert_idx:]
         else:
             parts.extend(globals_struct_lines)
+
+    if _mo_obj_name and not _mo_acc_emitted:
+        # A module with no globals of its own still has a module object:
+        # `sys.modules[__name__]` must answer it (an empty accessor pair is
+        # the honest answer -- CPython raises AttributeError for any name
+        # such a module does not bind, and this getter answers "miss").
+        _mo_lines = _gmp_module_object_accessors(_mo_obj_name, _mo_obj_safe, [])
+        insert_idx = _module_globals_insert_idx
+        if insert_idx is not None and insert_idx <= len(parts):
+            parts = parts[:insert_idx] + _mo_lines + parts[insert_idx:]
+        else:
+            parts.extend(_mo_lines)
 
     class_attr_decls = []
     class_attr_inits = []
@@ -30026,10 +30243,10 @@ def gen_module_impl(self, stmts: list):
         parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
-    if self.emit_struct_defs:
+    if self.emit_registration_functions:
         _emit_reflection_dispatch(self, parts)
 
-    if self.emit_struct_defs:
+    if self.emit_registration_functions:
         parts.append("static void _mojo_classattr_init (void);")
         parts.append('')
 
@@ -30262,7 +30479,7 @@ def gen_module_impl(self, stmts: list):
     parts.extend(func_parts)
     _gmp_emit_str_pool_registration(self, parts)
 
-    if (not self.emit_struct_defs) and self._struct_bases:
+    if (not self.emit_struct_defs) and self._struct_bases and self.emit_registration_functions:
         # TAG/BASES registration only, for an IMPORTED module compiled by a
         # throwaway temp_gen (`_compile_imported_module` passes
         # `emit_struct_defs=False`): the block below is skipped for it, so the
@@ -30287,12 +30504,12 @@ def gen_module_impl(self, stmts: list):
     _gmp_emit_class_registration(self, all_struct_defs, parts)
 
     _method_entries: list = []
-    if self.emit_struct_defs:
+    if self.emit_registration_functions:
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)
     _gmp_emit_classattr_reader(self, parts, _method_entries)
 
 
-    if self.emit_struct_defs:
+    if self.emit_registration_functions:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
         parts.append("static void _mojo_classattr_init (void)")
         parts.append("{")
@@ -30368,8 +30585,6 @@ def gen_module_impl(self, stmts: list):
     try:
         result = self._dedup_variadic_externs(_drop_unreferenced_unimpl_stubs(_drop_unreachable_repr_cluster(parts)))
     except Exception as e:
-        import sys
-        print(f"DEBUG: module_gen exception: {type(e).__name__}: {e}", file=sys.stderr)
         result = None
     if result is not None:
         try:
