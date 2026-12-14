@@ -8,7 +8,7 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent
+from fire_compiler import _ann_absent, _as_list
 import os
 import re
 
@@ -13427,11 +13427,11 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
     if _call_has_double_star_spread(node):
         _spread_pairs = _try_lower_closure_spread(gen, ci, fname_raw, node)
     if _spread_pairs is not None:
-        arg_pairs = _spread_pairs
+        arg_pairs = _as_list(_spread_pairs)
     else:
         _star_pairs = _try_expand_closure_star_args(gen, ci, fname_raw, node)
         if _star_pairs is not None:
-            arg_pairs = _star_pairs
+            arg_pairs = _as_list(_star_pairs)
         else:
             arg_pairs = [gen.lower_expr(a) for a in node.args]
         # Keyword arguments and omitted-with-default parameters bind here too,
@@ -13652,13 +13652,13 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     if _ci_here is not None and _call_has_double_star_spread(node):
         _spread_pairs = _try_lower_closure_spread(gen, _ci_here, fname_raw, node)
     if _spread_pairs is not None:
-        arg_pairs = _spread_pairs
+        arg_pairs = _as_list(_spread_pairs)
     else:
         _star_pairs = None
         if _ci_here is not None:
             _star_pairs = _try_expand_closure_star_args(gen, _ci_here, fname_raw, node)
         if _star_pairs is not None:
-            arg_pairs = _star_pairs
+            arg_pairs = _as_list(_star_pairs)
         else:
             arg_pairs = [gen.lower_expr(a) for a in node.args]
     # Pad missing positional args with the closure's own declared
