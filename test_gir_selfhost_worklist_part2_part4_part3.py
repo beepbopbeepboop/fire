@@ -322,7 +322,9 @@ def _part1_classification():
 def selfhost_half(out_dir: str, scratch: str, probe_tool: str = None) -> list:
     """Return a list of failure messages; empty when every shape probes clean.
 
-    Beyond rc/verdict, each shape's BINARY .ci (<out>/probe/<name>.ci,
+    Beyond rc/verdict (and the probe's per-shape UTF-8 token, which the
+    probe counts a failure whatever the verdict), each shape's BINARY
+    .ci (<out>/probe/<name>.ci,
     written by the probe) is classified with part1's classify_ci and must
     match part1's EXPECTED class -- a binary that prints `identical`
     while taking the wrong arm (decline read for a binder shape, or
@@ -351,15 +353,16 @@ def selfhost_half(out_dir: str, scratch: str, probe_tool: str = None) -> list:
         capture_output=True, text=True)
     verdicts = {}
     for line in probe.stdout.splitlines():
-        m = re.match(r'^(\S+)\s+rc=(-?\d+)\s+\S+\s+(identical|DIFFERENT)', line)
+        m = re.match(r'^(\S+)\s+rc=(-?\d+)\s+(\S+)\s+(identical|DIFFERENT)',
+                     line)
         if m:
-            verdicts[m.group(1)] = (int(m.group(2)), m.group(3))
+            verdicts[m.group(1)] = (int(m.group(2)), m.group(3), m.group(4))
     fails = []
     for name in all_programs:
         if name not in verdicts:
             fails.append('%s: probe reported no verdict line' % name)
             continue
-        rc, verdict = verdicts[name]
+        rc, utf8, verdict = verdicts[name]
         ci_path = os.path.join(out_dir, 'probe', name + '.ci')
         if os.path.isfile(ci_path):
             with open(ci_path, encoding='utf8', errors='replace') as f:
@@ -371,10 +374,19 @@ def selfhost_half(out_dir: str, scratch: str, probe_tool: str = None) -> list:
         else:
             cls = 'MISSING-CI'
             markers = 'pop=? get=? ext=?'
-        print('%-42s rc=%d %s class=%s expected=%s %s'
-              % (name, rc, verdict, cls, expected[name], markers))
+        print('%-42s rc=%d %s %s class=%s expected=%s %s'
+              % (name, rc, utf8, verdict, cls, expected[name], markers))
         if rc != 0 or verdict != 'identical':
             fails.append('%s: rc=%d verdict=%s' % (name, rc, verdict))
+        if utf8 != 'utf8-ok':
+            # The probe counts BAD-UTF8 a failure whatever the verdict
+            # (selfhost_probe.py: `verdict == 'DIFFERENT' or utf8 !=
+            # 'utf8-ok'`), so the token is checked per shape here rather
+            # than left to the probe's exit code: the shape-less rc check
+            # below is suppressed whenever any other shape already
+            # failed, which would hide this shape's BAD-UTF8 entirely.
+            fails.append('%s: binary .ci is %s, expected utf8-ok'
+                         % (name, utf8))
         if cls != expected[name]:
             fails.append('%s: binary .ci classified %s, expected %s (%s)'
                          % (name, cls, expected[name], markers))

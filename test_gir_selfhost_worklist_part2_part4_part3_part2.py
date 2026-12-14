@@ -20,6 +20,12 @@ not binary evidence and no real binary is involved):
 - one shape pop+get (AMBIG bytes)            -> failure naming the shape
 - one shape's verdict line missing           -> failure naming the shape
 - one shape DIFFERENT                        -> failure naming the shape
+- one shape verdict present but no .ci       -> failure naming the shape
+  (MISSING-CI: an identical verdict never substitutes for the binary .ci)
+- one shape BAD-UTF8 but identical verdict   -> failure naming the shape
+  (the real probe counts BAD-UTF8 a failure whatever the verdict, and
+  the test must not rely on the probe's exit code side channel, which
+  its shape-less check suppresses whenever any other shape fails)
 
 Run:
     python3 tools/memslot.py --gb 8 --label gir-p243p2-pin -- \\
@@ -80,12 +86,15 @@ def main():
             ci = 'mojo_dict_pop_str(a, b) mojo_dict_get_str(a, b)\\n'
         else:
             ci = CI_FOR_CLASS[cls]
-        with open(os.path.join(work, name + '.ci'), 'w') as fh:
-            fh.write(ci)
+        if not (case == 'noci' and name == 'forward_wrap'):
+            with open(os.path.join(work, name + '.ci'), 'w') as fh:
+                fh.write(ci)
         verdict = 'DIFFERENT' if (case == 'different'
                                    and name == 'forward_wrap') else 'identical'
+        utf8 = 'BAD-UTF8' if (case == 'badutf8'
+                               and name == 'forward_wrap') else 'utf8-ok'
         print('%-28s rc=%-4d %s %s (%d diff lines)'
-              % (name, 0, 'utf8-ok', verdict, 0))
+              % (name, 0, utf8, verdict, 0))
     return 0
 
 
@@ -106,6 +115,12 @@ def source_shape_failures() -> list:
     funcs/28 with "object is not subscriptable" before `_has_kwp`. The
     capture now takes the pair's ctype and value as scalar strings (`_kwt` /
     `_kwv`) via direct reads, and the decline helper returns the VALUE alone.
+    The helper must likewise not destructure a pair out of `arg_pairs`
+    (`_spr_t, _spr_v = arg_pairs[i]`, the pre-round-8 spelling): a tuple
+    destructure copies each element as a tagged word in the compiled
+    compiler (the expander's own layout-tuple comment names the refusal),
+    so each pair is read through the direct `arg_pairs[i][0]`/`[1]`
+    subscripts instead.
     """
     with open(EMIT_CALLS, encoding='utf8') as f:
         tree = ast.parse(f.read(), EMIT_CALLS)
@@ -132,6 +147,13 @@ def source_shape_failures() -> list:
             if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple):
                 fails.append('_decline_spread_dict_pair returns a tuple pair at '
                              'line %d' % node.lineno)
+            if isinstance(node, ast.Assign) \
+                    and any(isinstance(t, ast.Tuple) for t in node.targets) \
+                    and isinstance(node.value, ast.Subscript) \
+                    and isinstance(node.value.value, ast.Name) \
+                    and node.value.value.id == 'arg_pairs':
+                fails.append('_decline_spread_dict_pair destructures an '
+                             'arg_pairs pair at line %d' % node.lineno)
     return fails
 
 
@@ -159,6 +181,8 @@ def main() -> int:
         ('ambig', 'dict_literal_only'),
         ('missing', 'forward_wrap'),
         ('different', 'forward_wrap'),
+        ('noci', 'forward_wrap'),
+        ('badutf8', 'forward_wrap'),
     ]
     fails = source_shape_failures()
     if fails:
