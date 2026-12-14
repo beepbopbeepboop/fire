@@ -16883,7 +16883,11 @@ def _spread_default_value(gen, dflt, ptype: str) -> str:
     callee prints it as a bool and not as `0`."""
     _dtp, _dval = gen._default_expr_to_pair(dflt, param_ctype=ptype)
     if gimple_ctypes.TypeLattice.is_bool(_dtp) and gimple_ctypes.TypeLattice.is_word(ptype):
-        return f"{gen._rt_call('int64_t', 'mojo_box_from_bool', [f'(int64_t){_dval}'])}"
+        # Through `_call_expr` with a typed pair, not a bare `(int64_t)<dval>`
+        # text argument: a constant default (`= False`) spelled as a cast
+        # expression is not a GIMPLE call operand ("invalid argument to gimple
+        # call"), it must reach the call as an SSA temp.
+        return f"{gen._call_expr('int64_t', 'mojo_box_from_bool', [('int64_t', gen._to_int64(_dtp, _dval))])}"
     return f"{_dval}"
 
 
@@ -18138,7 +18142,7 @@ def _free_fresh_args_of_local_call(gen, fname_raw: str, fname, node, arg_pairs) 
     ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs)
 
 
-def _imported_overload_home_module(gen, fname_raw: str):
+def _imported_overload_home_module(gen, fname_raw: str) -> str:
     """The ABSOLUTE module that DEFINES the overloads a `from <module> import <fname_raw>`
     statement of this module names (a relative import such as `from ._macos import f` is
     followed to its defining module through any package re-export), or None. A wildcard or

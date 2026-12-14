@@ -706,6 +706,13 @@ class AssignStmt:
     # a declaration is not a read — see its `_node`), and anything else that
     # needs to tell a module alias from a module-level assignment.
     is_alias: bool = False
+    # True for a PEP 695 `type NAME = expr` statement (parsed as an `is_alias`
+    # AssignStmt, see `_parse_stmt`). CPython evaluates the right-hand side
+    # lazily, on first `.__value__` access, so module-init lowering must NOT
+    # evaluate it: the RHS routinely names a typing form (`Literal[...]`) that
+    # is not a runtime function. The name is still bound/declared (and
+    # harvested as a type alias); only the eager evaluation is skipped.
+    is_type_stmt: bool = False
 
 @dataclass
 class AugAssignStmt:
@@ -10765,6 +10772,27 @@ class Parser:
                     raise SyntaxError(
                         f"{self._loc(t)}`alias` must bind a name with `=`")
                 inner.is_alias = True
+                return inner
+        # `type NAME = expr` / `type NAME[T] = expr` (PEP 695, Python 3.12+)
+        # is a soft-keyword type-alias statement whose value is evaluated
+        # LAZILY by CPython. Left unrecognised it parsed as the expression
+        # statement `type` followed by an eager `NAME = expr` assignment, so a
+        # module like 3.15's `_colorize` (`type BackgroundStyle =
+        # Literal["dark", "light"]`) executed `typing.Literal[...]` at module
+        # init and the stdlib dylib exported an undefined `_typing_Literal`
+        # (every binary then aborted at load). Same shape and same marker as the
+        # `alias` declaration above: the AssignStmt alone, `is_alias`, so no
+        # consumer evaluates the right-hand side as a runtime value.
+        if t.kind == "NAME" and t.value == "type":
+            nxt, nxt2 = self._peek(1), self._peek(2)
+            if nxt.kind == "NAME" and nxt2.kind in ("ASSIGN", "LBRACKET"):
+                self._advance()  # consume 'type'
+                inner = self._parse_stmt()
+                if not isinstance(inner, AssignStmt):
+                    raise SyntaxError(
+                        f"{self._loc(t)}`type` must bind a name with `=`")
+                inner.is_alias = True
+                inner.is_type_stmt = True
                 return inner
         if t.kind == "NAME" and t.value == "__enum":
             return self._parse_struct()

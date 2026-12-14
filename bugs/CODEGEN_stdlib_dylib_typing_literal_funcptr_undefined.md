@@ -165,3 +165,16 @@ link path, since both concern undefined references from the stdlib dylib.
   passes. Done-when for full fix: `_colorize` top level completes
   (dataclass-fields defect above, then `Theme()`/`set_theme` at import),
   repro prints `13`, named test passes — then delete this doc.
+
+### Status 2026-12-15 (GIR build lane, `gir-build`)
+
+Independent finding on the same symptom: the host `python3` is 3.15.2, whose `_colorize.py`
+carries a PEP 695 `type BackgroundStyle = Literal[...]` statement. The parser evaluated it
+eagerly at module init, which is where `typing.Literal` was referenced as a function value.
+`fire_compiler.py` now parses `type NAME[...] = expr` as a lazy alias (`is_type_stmt`, not
+evaluated at init; covered by `test_gir_build_gimple_operands.py`). With it, `test_tsolve.py`
+passes (the four ErasedAdoption/ErasedGetitem tests that aborted at load).
+`build_stdlib_dylib.py` also leaves `_colorize` and `warnings` out of the driver dylib when
+`argparse` does not compile, so the compiled `_colorize` top level (the `__dataclass_fields__`
+defect recorded above) is not reached. That is a workaround for the load abort, NOT the fix
+for the dataclass-fields defect: the done-when above is unchanged, so this doc stays.

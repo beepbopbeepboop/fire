@@ -5810,7 +5810,10 @@ def _gen_toplevel(gen, toplevel_stmts: list) -> str:
     gen._frame_enter_module()
     try:
         for stmt in toplevel_stmts:
-            gen.gen_stmt(stmt)
+            # A PEP 695 `type X = ...` statement binds a lazily evaluated
+            # alias: its right-hand side is never run at module init.
+            if not (isinstance(stmt, AssignStmt) and stmt.is_type_stmt):
+                gen.gen_stmt(stmt)
             # AFTER the statement is lowered: a `globals()` inside this
             # statement must see only the names bound by earlier ones (see
             # `emit_infra.lower_module_globals_read`).
