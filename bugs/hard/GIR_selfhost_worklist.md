@@ -227,3 +227,19 @@ the live part docs (part 4/5/6/7/8/9 families and their leaves in `bugs/` and `b
 still await their `SELFHOST_OUT` probe verdicts. The next round that can move this file is the
 integrator's binary build: build once from master, run the part proving tests listed above,
 record each verdict on its own part doc, and only then prune lines here.
+
+## Status — 2026-12-14 (gir-fix lane): mojoc135 regression (250/293 vs mojoc122 279) diagnosed, three fixes landed unbuilt; no new binary
+
+Binary mojoc135 (master ae87d62da) lost 29 programs. Causes, found by lldb on the binary (details in
+gir-artifacts/patches/fix.md): (1) `_compute_exc_descendants`' new untyped `for key in descendants:
+descendants[key]` -> `KeyError: None` on every class program (types.py, typed rewrite); (2) the compiled
+`gen_print`'s `part_nodes` list has static elem prior 'p', so `_slot_kind_derive` stamped a struct slot 'p',
+`mojo_list_get_boxed` returned a str box and `isinstance(node, CallExpr)` failed: wrong multi-arg print lowering
+(runtime/fire_runtime.c `_slot_kind_derive`, struct word with prior 'p' -> 'i'); (3) `compiler_source_dir`'s
+`os.environ.get('MOJO_HOME','')` ternary was boxed and `abspath` returned cwd, so annotated-parameter programs
+died reading `<cwd>//fire_compiler.py` (module_loader.py, one-arg get). funcs/28 not diagnosed.
+Not closed: all three gir-fix builds (mojoc140-142, master bc0cf6c9b + these fixes) failed in the gcc client unit
+with funcs_shared.py ClosureLoader `var_decl`/`component_ref` "non-trivial conversion" (upstream a20n237's
+unmasked locus; the `ClosureLoader.gen` diagnosis in CODEGEN_selfhost_build_gcc_failures.md is wrong: renaming the
+field changed nothing). Last candidate (hoist `_parsed` to module-level `_CLOSURE_PARSED`) is unbuilt. Corpus
+count after fixes: not measured.
