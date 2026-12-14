@@ -134,9 +134,9 @@ released by this worker). Worktree
    `test_gir_selfhost_worklist_part2_part{1,2,3,4}*.py` reference halves), and —
    since cpp_core changed with no behaviour intent — byte-identical `.ci` for
    funcs/28 before/after the cpp_core edits on the reference compiler.
-5. On full pass: delete this doc (from `bugs/xhard/`), run
+5. On full pass: delete this doc (from `bugs/hard/`), run
    `python3 tools/dangling_doc_refs.py --ratchet` until clean (pre-existing
-   violations citing `CODEGEN_prelude_sort_is_not_resolved.md` in emit_calls.py /
+   violations naming the prelude-sort-resolved bug in emit_calls.py /
    test_linked_list_check_bounds.py were already present at park time — not this
    doc's), and drop/keep the `test_suite.py` census entry per landing convention.
 
@@ -150,3 +150,126 @@ released by this worker). Worktree
 - Memslot queue contention this round was severe (~3h to admission for gb30;
   gb8 reproduction ~1.5h). Budget that on resume.
 - Nothing was left uncommitted by the checkpoint except this doc move/commit.
+
+## Status (2026-12-13, xhard-resume a20n72): step 1 cleared, root cause in tree, self-host probe build-wall-blocked
+
+Branch `work/a20n72-gir-selfhost-worklist-part2`. Move commit `cbf56e94b`
+(this doc `bugs/xhard/` -> `bugs/hard/`, alone). The parked checkpoint
+`8a6ae0370` is an ancestor of master HEAD at spawn, so its fire.py async
+hoist (fire.py:1530) and cpp_core temp fixes are already landed; nothing
+from it was re-applied.
+
+### Step 1 (unverified `_cpp_yield_from` / cpp_core refusal) — MEASURED CLEAR
+
+- Light direct compile of `mojo/backend_gimple/cpp_core.py`
+  (`compile_to_gimple(src, do_imports=False)`, under memcap gb8): **OK**,
+  output len 14878633, sha256 `fa47965a0bab81ee...`, peak 0.6 GB. No
+  refusal at `_cpp_yield_from`, `_cpp_async_for_stmt`,
+  `_cpp_receiver_ctype`, or `_cpp_materialize_generator_handle_arg` — a
+  whole-file compile exercises the classifier for every function, so the
+  parked candidate list is covered, not just the first two sites.
+- Same light compile of the consumer `mojo/backend_gimple/emit_calls.py`:
+  **OK**, len 22727745, sha256 `3af515333afc5358...`, peak 0.6 GB.
+- Same light compile of the root `fire.py` (the parked async-hoist file):
+  **OK**, len 929628, sha256 `b5d657e95d54453a...`, peak 0.2 GB.
+- Same light compile of `gimple_codegen.py`: **OK**, len 2733291,
+  sha256 `4454783dd45e194c...`, peak 0.6 GB.
+- Same light compile of `mojo/backend_gimple/emit_stmts.py` (the parked
+  refusal-frame file): **OK**, len 10855422, sha256
+  `d3a6dda36bf095f7...`, peak 0.5 GB. (Light compiles are a
+  compile-stage proxy only; they do not prove the linked binary's
+  runtime behaviour — that is the probe in step 2 below.)
+- Upstream fix that supersedes the parked flag restructure:
+  `972057a90` "cpp_core api locals typed" — `api` locals are always dicts
+  (`{} = not found`, `_yf_module_api: dict = {}`, `_or_empty` resolve
+  helpers). No code change was needed or made for step 1 in this slice.
+
+### Acceptance item 3 — which value was subscripted, and why (measured in tree)
+
+The absent `**` pair. In `_expand_sole_spread_into_fixed_slots`
+(emit_calls.py:15479-15504) `_kwp` starts as untyped `None` (the word 0);
+the compiled compiler's `_kwp is not None` read **true** for a call with
+no `**` spread, and the guarded `_kwp[0]` subscripted that word — funcs/28
+`add3(*args)` -> "object is not subscriptable" (`fca35dff23` "spread kwp
+flag": `_has_kwp` presence flag). The twin site
+`_bind_spread_vararg_call` (emit_calls.py:16831-16849) held the `**`
+mapping the same way (`_kw_pair[0]` in `mojo_word_subscript`) and now
+uses typed strings + `_has_kw` flag (`70e005550`). Both fixes predate the
+park; the self-hosted verdict on them is the only unmeasured piece.
+
+### Reference halves measured this slice
+
+- Done-when test reference half: `test_gir_selfhost_worklist_part2.py`
+  under memcap gb8 prints `PASS: reference path matches CPython` then the
+  designed `FAIL: SELFHOST_OUT is unset ...` (child exit 1). Reference
+  `fire.py run` == CPython on funcs/28, stdout + exit.
+- Reference `--dump-full` on funcs/28 (memcap gb8, child exit 0): `.ci`
+  is 57982 bytes, sha256 `b991807e391c7204c38785e50ce3497772d4e272ed43113b2d310f970b414cb0`,
+  byte-identical across two runs (`cmp` clean). This is the baseline a
+  future code fix must preserve byte-for-byte where it claims no
+  behaviour change.
+- Reference compiled-and-run (`fire.py build`, memcap gb8): build exit 0,
+  peak 1.0 GB (1 stdlib module skipped: argparse), **but the built
+  binary crashes before `main`** in the stdlib dylib initializer —
+  `AttributeError: __dataclass_fields__` via `_colorize_Theme_no_colors`
+  / `_colorize_Argparse_no_colors`, exit 1, no funcs/28 output. That is
+  the a20n58 `_colorize` area landed after the parked round (which
+  measured this same build+run == CPython on its older base), not a
+  funcs/28 spread defect; it is recorded here only because it blocks
+  compiled-run halves on this HEAD. The interpreter reference above and
+  the `--dump-full` probe path are unaffected.
+- `tools/dangling_doc_refs.py --ratchet` after the move + this Status:
+  clean, zero-new (the parked step-5 sentence that named a deleted doc
+  now names the prelude-sort-resolved bug instead).
+
+### Self-host build — enqueued, NOT admitted (build wall)
+
+- Enqueued under memslot gb30 (`--minutes 240`, label
+  `a20n72-gir-part2-selfhost`, ticket #2870 at enqueue, 25 ahead) running
+  `selfhost_probe.py build <absolute build/selfhost-a20n72>` (log:
+  `build/selfhost-a20n72-build.log`, relative to the worktree).
+  Admission is gated by the machine-wide system cap: system used read
+  107-121 GB of the 120 GB cap while the head gb30 ticket (another lane,
+  waiting ~3h) had not been admitted either. After 489s waited with no
+  admission movement, the lane killed its own ticket's exact pid tree
+  (SIGTERM, verified gone from `memslot.py status`) rather than leaving
+  an orphan to spend a future gb30 slot in a dead worktree; re-enqueue
+  with the step-1 command below. No sibling binary was used as evidence
+  (different tree; the cas fingerprint also bakes in the
+  build-source-dir, so a sibling binary is a different artifact).
+- Funcs/28 under a binary built from THIS tree therefore remains
+  UNMEASURED. This is a queue/system-cap stall, recorded honestly; it is
+  not a probe failure.
+
+### One named candidate for the probe round (NOT measured, NOT changed)
+
+`_fwd_kw_pair` (emit_calls.py:17740, read at :17790) still uses the
+`None` + `is not None` shape for the forwarded `**` dict in
+`_lower_named_call`'s padding loop — the same pattern the two measured
+sites above abandoned. funcs/28's callees (`add3`, `label`) have no
+`**kwargs` slot, so this branch cannot be funcs/28's trigger; do not
+change it on speculation. The probe round below must include a
+`**kwargs`-callee-without-`**`-forward shape (e.g. `def g(a, **k)` called
+as `g(*[1])` and `g(1)`) before touching it.
+
+### Exact next steps (probe round, in order)
+
+1. Re-enqueue the gb30 self-host build (the a20n72 ticket was killed at
+   slice end, above; check `tools/memslot.py status` first anyway):
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label a20n72-gir-part2-selfhost -- python3 tools/memcap.py --limit-gb 30 --time-limit-min 240 -- python3 tools/selfhost_probe.py build <absolute>/build/selfhost-a20n72`
+   (absolute out dir: relative paths resolve inside the probe temp dir).
+2. Run the Done-when test: `SELFHOST_OUT=<absolute>/build/selfhost-a20n72 python3 tools/memcap.py --limit-gb 8 -- python3 test_gir_selfhost_worklist_part2.py`
+   PASS = reference half + probe `identical`, no `object is not
+   subscriptable`. Also probe the `_fwd_kw_pair` shape above.
+3. If DIFFERENT or the crash sentence appears: lldb breakpoint on
+   `mojo_word_subscript` under `<binary> --dump-full <funcs/28 copy>`;
+   record the word, runtime kind, and index; fix scoped to
+   `lower_call_args` / `_expand_sole_spread_into_fixed_slots` /
+   `_bind_spread_vararg_call` (flag pattern, as at :15484/:16836).
+4. If a code fix lands: byte-identical reference `.ci` for funcs/28
+   before/after (behaviour-preserving parts), `python3 tools/suite.py
+   stdlib` exit 0 with skip/U counts not increased, sibling part2 tests'
+   reference halves. No compiled-path code was touched in the a20n72
+   slice, so stdlib was not owed by it.
+5. On full PASS: delete this doc from `bugs/hard/` in the fix commit and
+   run `python3 tools/dangling_doc_refs.py --ratchet` to zero-new.
