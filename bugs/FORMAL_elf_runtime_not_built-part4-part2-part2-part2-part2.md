@@ -202,7 +202,9 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   (binutils `ld/lexsup.c` `ld_options[]`: `u` and `Ur` only; an unknown
   option is `fatal`), and lld's ELF driver has only `-u`. The measured
   argv, the source evidence, the exact fix and the pin that must be added
-  are in `bugs/FORMAL_elf_dylink_darwin_only_undefined_flag.md`, filed
+  are in the Darwin-only-`-U` filing (doc since deleted; its fix landed as
+  `aa4223885`, pin `test_force_undefined_follows_the_linker` in
+  `test_formal_elf_dylink_command.py`), filed
   rather than edited because `build_stdlib_dylib.py` and the umbrella
   (`bugs/hard/FORMAL_elf_runtime_not_built.md`) are held by the live
   external claim `a20n195-formal-elf-runtime-not-built`
@@ -214,9 +216,9 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   now also excluded by the pin above: the file the harness produces is one
   the kernel will load.
 - Exact next steps, in order (Linux x86_64 only; do not target arm64):
-  1. Fix the Stage-A link flag per
-     `bugs/FORMAL_elf_dylink_darwin_only_undefined_flag.md` (its owner's
-     lane) and land its pin in `test_formal_elf_dylink_command.py`.
+  1. Fix the Stage-A link flag per the Darwin-only-`-U` filing (DONE on
+     master as `aa4223885`, its doc deleted with the fix) and its pin landed
+     in `test_formal_elf_dylink_command.py`.
   2. `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
      -> `5/5`; that is part4-part1-part3-part3's leaf, not this one.
   3. `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
