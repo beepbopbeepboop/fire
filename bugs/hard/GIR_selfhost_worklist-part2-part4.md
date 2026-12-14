@@ -687,3 +687,145 @@ Remaining measured gaps, NOT pinned in the test file:
   `mojo_dyn_cm_exit_exc` file arm) was not measured on either engine.
 - Round-2 checkpoints have no stdlib-suite verdict yet (step 4).
 - No verification was run solely for this park, per the park directive.
+
+## Status (2026-12-13, xhard-resume a20n92): kwonly-after-pack binder gap + capturing pins landed; self-host verdict still admission-blocked
+
+Verdict: real partial fix (outcome 2). Branch
+`work/a20n92-gir-selfhost-worklist-part2-pa`; unpark move `e29014122`
+(`git mv` bugs/xhard -> bugs/hard, alone), this fix+Status commit on
+top. The doc is NOT deleted: the Done-when self-hosted half still has
+no binary measurement (build admission facts below).
+
+### Landed state re-verified on current master (PARKED step 1)
+
+All four PARKED checkpoints and their enablers are ancestors of the
+resume HEAD (`git merge-base --is-ancestor`, measured):
+`ceacf8f18` (spread family), `73dfdc089` (dyn-cm port), `a96a9bb70`
+(unknown_decl_check v2), `66a707efc` (capturing capture-splitting),
+plus `9cca6c7ca` (fire.py async-runtime port) and `a6ab8d09e`
+(upstream self-host recovery). Do not re-land any of them.
+
+Reference-level re-measurement of the capturing family (capturing a
+LOCAL, `k = 10` in the enclosing body; plain / star-literal / spread /
+explicit-kw / spread-only / no-star / in-method, typed and untyped
+forms): interpreter and reference compiler match CPython on every
+shape, confirming `66a707efc`'s capture-splitting on this HEAD. The
+two PARKED gaps reproduce (below).
+
+### Fix landed: keyword-only parameter between pack and `**kw` binds by name
+
+The PARKED `cap_kwonly_spread` gap (`def gen(n, *xs, b=5, **kw)` +
+`gen(2, 3, **{"b": 7, "a": 1})`, capturing) is fixed in
+`_try_lower_call_with_dict_spreads` (`mojo/backend_gimple/emit_calls.py`):
+
+- Root cause: the trailing-stars guard declined whenever the pack slot
+  index was `< len(param_names)`, so a kwonly name after `*xs` declined
+  and the generator-start positional fallback packed the spread DICT
+  into `*xs` (measured before: `12, 3, <heap ptr>, 5, 0` where CPython
+  prints `12, 3, 7, 1`). On a plain free function the same decline
+  leaked `b` into `**kw` as well (`len(kw)==2`, measured).
+- The binder now computes `_name_slots` -- each param name's C slot,
+  skipping the pack (`_var_slot`) and dict (`kwslot`) slots -- and the
+  explicit-keyword loop, spread fill loop, final unbound-slot loop and
+  plain-defaults alignment all index through it. Identity for the
+  previously admitted trailing-stars shapes. Name lists still carrying
+  a `*` spelling, and any name/slot count mismatch, decline as before
+  (before anything is lowered).
+- Measured after: capturing kwonly `12,3,7,1`; free generator kwonly
+  `2,3,7,1`; plain-function kwonly `1|1|7|1` then default `1|1|5|1` --
+  all CPython's output.
+- Generated C for `tools/pydiff_corpus/funcs/28_star_double_star_unpack.py`
+  is BYTE-IDENTICAL before/after this change (temp-worktree baseline
+  at `e29014122`, `compile_to_gimple` both sides, `cmp` identical).
+
+### Pins added (`test_gir_selfhost_worklist_part2_part4.py`, +10 shapes)
+
+Capturing plain / star-literal / spread / explicit-kw / spread-only /
+no-star-spread / in-method (the PARKED step-3 minimum, plus the rest
+of the measured family), `capturing_kwonly_spread`,
+`generator_kwonly_spread`, and `plain_kwonly_after_pack_spread`.
+Compiler-half shapes: 49 total (was 39).
+
+### `cap_param` dispositioned OUT of this doc (measured, with locus)
+
+Capturing an enclosing PARAMETER (not a local) still fails with NO
+spread involved, so it is not this doc's `**` scope:
+
+- Typed form builds, then the exe raises at runtime:
+  `TypeError: main() missing 1 required positional argument:
+  '__capsrc_seed'` -- coro's capture rewrite adds the hidden
+  `__capsrc_<name>` parameter to the enclosing function
+  (`mojo/middle/coro.py`, `__capsrc_` at :10504,
+  `_apply_nested_async_capture` at :11107) but the `main()` call site
+  never supplies it.
+- Untyped form build-refuses instead, in
+  `_nested_generator_start_arg_pairs` (`emit_calls.py:1877`): the
+  nested-closure path demands exactly `user_n` positional args, which
+  a `*args`/`**kw` callee's plain call does not have.
+- Next step for its own lane: thread the `__capsrc_` handle at the
+  enclosing function's call sites in coro's capture-plan parameter
+  branch, or teach the nested-closure arg assembly the pack/dict
+  filling the generator-start path already has. Not pinned here (no
+  shape passes to pin).
+
+### Measured this round (reference compiler; no binary verdict -- below)
+
+- All 49 doc-test shapes (6 + 43 family): interpreter == CPython and
+  `fire.py build`+run == CPython on every shape. Oracle note: the
+  typed generator shapes need a CPython with deferred annotation
+  evaluation (3.14+) while executables built by 3.14/3.15 currently die
+  at startup in the pre-existing stdlib-dylib `_colorize` /
+  `__dataclass_fields__` initializer breakage (reproduced this round
+  with a trivial `print(42)`; also measured by the a20n84 lane), so
+  the shapes were measured with a 3.12-built compiler/dylib against a
+  3.15 CPython oracle. Under a single 3.12 interpreter the doc test
+  itself reads: reference half PASS (6/6), compiler half FAIL only on
+  the typed-annotation shapes' CPython-oracle rows (compiled outputs
+  all correct) -- the same rows that fail on the pre-change tree.
+- Covering spread tests: `test_dict_spread_missing_required` 15/15,
+  `test_dict_spread_unexpected_key` 6/6,
+  `test_dict_spread_method_call` 12/12,
+  `test_gir_selfhost_worklist_part8_part1` 3/3 OK,
+  `test_interp_double_star_spread_binding` 8/8 under the default
+  interpreter (5/8 under 3.12, oracle-message rows only).
+- Doc ratchet (`tools/dangling_doc_refs.py --ratchet`): output
+  byte-identical at the move commit and after this fix (zero NEW
+  citations from this slice; the red rows are pre-existing, including
+  sibling docs citing this doc's pre-move `xhard/` path).
+- `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`: exit 0 --
+  `stdlib-syntax` PASS (peak 4.3 GB), `stdlib-dylib` registry-DISABLED,
+  not run. This also discharges the PARKED step-4 stdlib debt.
+
+### Self-host build: admission-blocked, no probe verdict claimed
+
+A gb30 build from this tree was enqueued (`tools/memslot.py --gb 30
+--minutes 120`, absolute out dir under this worktree's `build/`):
+ticket 3001, 10 ahead at enqueue with system used 105.2 GB against
+the 120 GB cap; after ~20 min it stood 5 ahead (heads holding process
+through). The wrapper tree (bash + memslot, each pid identified by
+`ps` before SIGTERM) was killed by exact pid; ticket 3001 is gone
+from the ledger and no `mojo_selfhost` binary was produced. Per the
+PARKED staging, the dyn-cm (73dfdc089) and unknown-decl v2 (a96a9bb70)
+ports are on master, so the post-rebuild ladder starts at stage (c)
+-- but that is UNVERIFIED until a build actually runs. No probe
+verdict, bound-by-name reading, or `_kwp` value is claimed.
+
+### Exact remaining steps (integrator, in order)
+
+1. When the memslot FIFO clears (system used at or below ~90 GB, the
+   gb30 tickets ahead gone): rebuild from this branch tip with an
+   ABSOLUTE out dir, `tools/memslot.py --gb 30 --minutes 120 -- python3
+   tools/selfhost_probe.py build <abs-dir>`. Ladder x3: trivial
+   two-line program, a `with open()`-reading program, `--dump-full`
+   on a small file; classify any first failing stage (PARKED staging;
+   `a6ab8d09e` is the per-locus port source).
+2. Probe the six shapes + `funcs/28` with `selfhost_probe.py probe -v`,
+   recording bound-by-name vs declined per shape (static reading: all
+   six bind by name; confirm or correct from the binary).
+3. `SELFHOST_OUT=<abs-dir> python3
+   test_gir_selfhost_worklist_part2_part4.py` must pass all three
+   halves (needs the `_colorize` dylib breakage fixed upstream of it,
+   or an interpreter pairing whose oracle and dylib both work).
+4. Only then delete this doc (from `bugs/hard/`) in the same commit
+   and run `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW
+   citations. `cap_param` stays dispositioned out above regardless.
