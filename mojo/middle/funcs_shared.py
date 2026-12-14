@@ -4027,6 +4027,17 @@ def _selfhost_files_key(_files: list[str]) -> str:
 _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
 
+def _closure_candidate_paths(gen, ref: str, importer_path: str) -> list:
+    """`gen._module_candidate_paths_from(ref, importer_path)`, called from a
+    module-level function so `ClosureLoader` keeps `self.gen` an opaque word.
+    A member call on `self.gen` inside the class made the compiled field scan
+    type the FIELD `GimpleGen *` while `__init__`'s unannotated parameter and
+    temps stayed `int64_t`: gcc `non-trivial conversion` in `var_decl` /
+    `component_ref` (funcs_shared.py:4050/4066) once the closure's
+    `GimpleGen` was visible (a20n237 locus 1b)."""
+    return gen._module_candidate_paths_from(ref, importer_path)
+
+
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
     (bugs/hard/GIR_type_solver.md, 2.3).
@@ -4057,7 +4068,7 @@ class ClosureLoader:
 
     def resolve(self, ref: str, importer_path: str):
         """A ModuleFile for `ref` as the compile would load it, or None (external)."""
-        for path in self.gen._module_candidate_paths_from(ref, importer_path):
+        for path in _closure_candidate_paths(self.gen, ref, importer_path):
             if os.path.exists(path):
                 if path.endswith('.mojoc'):
                     return None
