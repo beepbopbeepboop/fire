@@ -103,3 +103,53 @@ fast tier.
 - If the binary fails in a way that is not this bug (a gcc conflict in the self-host build, a crash
   outside the literal lowering), that is a different doc — check `bugs/CODEGEN_selfhost_build_gcc_failures.md`
   first, and file only if it is not already covered.
+
+## Status — 2026-12-13 (lane a20n234-gir-selfhost-worklist-part4-pa, branch `work/a20n234-gir-selfhost-worklist-part4-pa`, base `70f644689`)
+
+PARTIAL / BLOCKED: the reference half is green fresh on this tree; the
+binary half is blocked by the fleet-wide self-host build failure
+(`bugs/CODEGEN_selfhost_build_gcc_failures.md`, `link_inline` locus open).
+No `identical` probe verdict was observed, so this doc and its parts are
+retained, not deleted. No code was changed this round.
+
+Reference half (fresh runs, all exit 0):
+
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (one predicate,
+  consumers agree).
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS 4/4 (`ipnb`, `n`,
+  `bb`, `ii`).
+- `test_gir_selfhost_worklist_part4_part3_part3.py`: PASS (`_bool_valued`
+  keys by name text).
+- `test_gir_selfhost_worklist_part4_part3_part3_part1.py`: PASS.
+- `test_gir_selfhost_worklist_part4_part3_part3_part2.py`: PASS 7/7 +
+  corpus (`n`, `b`, `b`, `ipnb`, `n`, control `o`, `ii`; corpus row
+  sequence `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`).
+- `test_rowless_list_repr.py`: PASS.
+- `test_ptr_registry.py --group kinds_table`: PASS 4/4.
+- Pydiff vs CPython: `tools/pydiff.py
+  tools/pydiff_corpus/strings/19_repr_containers.py` → `1 programs: OK 1`,
+  exit 0.
+- Done-when test without `SELFHOST_OUT` fails as designed, not skipped:
+  `FAIL: SELFHOST_OUT is unset...`, exit 1.
+- `test_mixed_kind_name_representation.py` not run this round: the
+  machine was not quiet (other lanes' memslot holds present), and the
+  Acceptance above makes that guard conditional on quiet for exactly
+  this reason.
+
+One gb30 self-host build attempt (this lane's single attempt,
+`tools/memslot.py --gb 30 --minutes 60 -- tools/selfhost_probe.py build <dir>`):
+FAILED, child exit 1, peak 18.1 GB, no `mojo_selfhost` produced. First
+error, verbatim with temp paths redacted: `failed to compile link-mode
+inline-module cpp unit: g++-mp-15 failed on
+<tmp>/link_inline_module.cpp (exit 1)`, then
+`link_inline_module.cpp:376:18: error:
+'__mgco_contextlib__run_word_Awaiter' was not declared in this scope`
+(in `_mojoasync_AsyncExitStack___aexit___impl`). This is the known
+`link_inline` locus from the blocker doc (measured at :376 here), not a
+literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
+the five shapes from, and no sibling/CAS binary was substituted.
+
+Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+lands a tree-built `mojo_selfhost`, run the Done-when command above,
+record the five binary readings per shape in this Status, and only then
+delete this doc plus its parts in the passing commit.
