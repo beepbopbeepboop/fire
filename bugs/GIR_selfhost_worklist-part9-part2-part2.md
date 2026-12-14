@@ -218,3 +218,62 @@ itself is seconds once the binary exists.
     clean (and keep the parent test until part3, per the contradiction noted
     above).
   - Not run, by lane scope: gate / bootstrap / native / full check.
+- 2026-12-14 (a20n303 round 6; branch `work/a20n303-gir-selfhost-worklist-part9-pa`;
+  base `4de5eec93`): reference half re-run fresh and green; binary half still
+  blocked — a fresh gb30 build from this tree is RED at this base, so the
+  ladder binary half, the four-pair `chain`, and the funcs32 probe were not
+  run (no sibling/CAS binary used), and this doc plus the parent hard doc
+  are NOT deleted. No compiler code changed this round (docs-only), so no
+  stdlib/test_gimple verdict is owed.
+  - Ancestor state verified at base: fix `0df15425b` and its landing
+    `879acb224` are ancestors of HEAD. The a20n304 scan fix `b4c7e0669`
+    (present on the master tip refs, absent from this tree) is NOT an
+    ancestor of HEAD. The green-build measurement taken at the
+    `879acb224` baseline therefore does not reproduce from this tree.
+  - Reference: `test_gir_selfhost_worklist_part9_part2_ladder...test_reference_ladder`
+    PASS (1 test, 1.849 s, exit 0); `python3 tools/pydiff.py
+    tools/pydiff_corpus/funcs/32_recursion_accumulator.py` -> `1 programs: OK 1`,
+    exit 0. The named test with `SELFHOST_OUT` unset still FAILs only naming
+    that variable, by design — the binary half not run, not a reference failure.
+  - Build attempts from this tree (gb30, absolute out dir, no nested memcap
+    beyond memslot's own, flags never used as the out dir): attempt 1, the
+    prescribed 60-minute form, was killed by the tool's 3600 s timeout
+    mid-compile after admission (memcap reported signal 15 and NOT accounted
+    — no peak, no verdict taken from it). Attempt 2, the 120-minute
+    under-load form with everything else identical: exit 1, peak 19.4 GB
+    under the 30 GB ceiling, no `mojo_selfhost` produced (out dir empty).
+    Generation again began with the emit_calls refusal (twice):
+    `'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound
+    to a container or pointer value ... cannot also hold a value of another
+    C type; ... refused`, followed by `Compilation failed: module_aliases.py`.
+  - 134 strict gcc error lines (echoed source lines excluded). First real
+    gcc errors verbatim (paths relative):
+    `mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0'`;
+    `:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast`;
+    `mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'?`;
+    `:4893:10` `mojo_middle_resolve_shared__is_none_literal_9f63a2` implicit likewise;
+    `mojo/backend_gimple/emit_stmts.py:937:12` `..._emit_exprs__const_int_fold_text_ba2192` implicit likewise;
+    `:1846:11` `..._emit_methods__is_frame_expr_ba2192` implicit likewise.
+    By file: module_gen 61, emit_stmts 44, methods_shared 10, emit_methods 7,
+    emit_resolve 5, emit_funcs 5, cpp_core 2.
+  - Locus comparison vs round 5: per-file counts are identical except
+    funcs_shared drops from 2 strict errors to 0 (the `0df15425b` locus is
+    closed at this base); the implicit/conflicting cross-module family and
+    the emit_calls `full_arg_pairs` refusal head are unchanged. This is the
+    post-`879acb224` regression window the a20n304 lane owns (`b4c7e0669`
+    scan fix named above, not in this tree); not cherry-picked or bisected
+    here (docs-only slice; the build-red path is the prescribed outcome).
+  - Ratchet at base, unchanged by this round: one pre-existing over-baseline
+    file (the part4-part3 sibling doc citing the deleted CODEGEN selfhost
+    doc) — zero new citations from this round; nothing here cites that
+    deleted doc by path.
+  - Exact next steps once a tree containing `b4c7e0669` (integrator rebase/
+    landing) is in hand: fresh gb30 build from that tree, part1 ladder both
+    halves plus the four-pair `chain` (digits:acc, flatten:acc,
+    flatten:items, sum_to:acc) all identical, then this part's funcs32
+    `identical` test; only on observed `identical` delete this doc and the
+    parent hard doc in the same commit, with the citation repairs mapped
+    this round (part1 sibling doc, hard README row, doc-refs regression pin
+    that opens this doc) and the dangling-refs ratchet at zero new (keep the
+    parent test until part3, per the contradiction noted above).
+  - Not run, by lane scope: gate / bootstrap / native / full check.
