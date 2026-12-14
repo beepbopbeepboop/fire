@@ -66,3 +66,107 @@ bites.
 `wide_expr`, `wide_recv`, and `list_literal_index` elaborate to completion
 (`PROVED`, or `PROVED` with a counted hole named), and no generated proof in
 the corpus is rejected by the `-M` ceiling.
+
+## Status
+
+- 2026-12-13, branch `work/a20n216-formal-x86-endtoend-memory-cei`
+  (base `d0b3d0951`): real partial progress -- this doc's own remaining
+  stem (`wide_recv`) gains the pins the earlier round on the unlanded
+  branch `work/a20bn-formal-x86-endtoend-me` drafted, adapted to the
+  current tree. No heavy Lean run was started; the sole remainder is
+  the integrator's alone measurement below. The doc stays open: the
+  Done-when above is not met for any of the three stems.
+- Ancestor check against this base (prior rounds' pins for THIS doc):
+  LANDED here -- the split (`c6d0a7102`), part 2's peak-measurement
+  harness (`ec3abeed2`; its same-message twin `90ca2d918` is NOT an
+  ancestor and is superseded by `ec3abeed2`, do not land it), part 3's
+  per-proof ceiling mechanism + `wide_recv` entry (`467c5bbba`), and
+  the over-8GB sibling's root pin (`862df32bf`, that doc's locus, not
+  duplicated here). NOT ancestors, dispositions: `65f92a36a`
+  (`wide_recv` freshness/ceiling pins, on `work/a20bn-...`) is adapted
+  and lands this round (below) rather than cherry-picked, because the
+  ceiling file and `PROOF_MEMORY_MB` have since gained the over-8GB
+  root tests and the `bigbody_proof` entry (`21bdafe6d`, `e6697b3a0`).
+  `32f33a43c` / `46b1db534` (`list_literal_index` entered at 6144 MB
+  from a refused record) stay SUPERSEDED by the 2026-12-11
+  refused-record decision; do not land them.
+- Per-stem disposition on this tree:
+  - `wide_expr`: owned by the over-8GB part-4 chain. Its committed
+    record (peak 7987 MB, rc 1, 2026-12-10) carries no `text_sha256`
+    and measures pre-split text; the fresh alone measurement and the
+    FIT/GAP/REFUSED branch are that chain's integrator steps, not
+    re-stated here.
+  - `list_literal_index`: no longer a memory-ceiling failure. Its
+    committed record (rc 1, peak 4813 MB under the 8192 harness limit)
+    is a heartbeat exhaustion, owned by
+    `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`;
+    its refused record correctly backs no table entry. Nothing in
+    this doc's scope remains for this stem until that doc moves.
+  - `wide_recv`: this doc's own remaining stem. Its record (peak
+    6349 MB, rc 1, ran_at 2026-11-24, wall 2831.49 s, no `error`, no
+    `text_sha256`) predates both harness fields and the 2026-12-11
+    refused-record policy, so `_pinning_records` exempts it and its
+    grandfathered 8192 entry could drift unnoticed. Landed this
+    round, in `test_formal_lean_proof_memory_ceiling.py`:
+    `test_wide_recv_record_is_fresh` (RED by design until the
+    re-measurement: the committed record has no fingerprint),
+    `test_wide_recv_freshness_accepts_a_record_of_the_current_text`
+    (green; proves the check accepts the current text), and
+    `test_wide_recv_ceiling_matches_policy` (green; pins 8192 while
+    the record is refused -- asserted equal to
+    `proof_ceiling_mb(6349)` as a recorded coincidence, not a
+    derivation -- and switches branch-complete to the generic policy
+    on a clean record, failing by design if the derived ceiling
+    differs). `formal/lean.py`'s `PROOF_MEMORY_MB` comment now names
+    these pins.
+- Suite memclass (checked, NOT re-classed): `formal-x86-endtoend`
+  carries its measured 6.1 GB peak into the `module` class (24 GB,
+  3.9x by `--list`, not over-provisioned). No peak is taken from this
+  round: the job is a counted `expect=` failure, not a PASSED run,
+  so `--apply-peaks` would not trust a peak from it (only PASSED
+  runs >= 2 s count), and no record in `formal/proof_memory_peaks.json`
+  backs a suite class. Any future move is via
+  `python3 tools/suite.py --apply-peaks build/suite.log` from a real
+  gate log, or not at all.
+- Exact integrator sequence to close this doc (alone on the box; the
+  `wide_expr`/`list_literal_index` halves ride their sibling docs'
+  own sequences and must land first or in the same landing):
+  1. `wide_recv`: `python3 tools/memslot.py --gb 8 --minutes 160
+     --label wide-recv-remeasure -- python3
+     tools/measure_proof_peaks.py wide_recv` (the harness runs `lean`
+     under `-M 8192`; ~47 minutes wall on the recorded run). Commit
+     ONLY the resulting `formal/proof_memory_peaks.json` record --
+     never hand-written, never re-classed without that measured
+     peak -- then take exactly one branch: clean rc 0 makes
+     `test_wide_recv_ceiling_matches_policy` apply the generic policy
+     (entry at `proof_ceiling_mb(peak)` when it fits under
+     `CEILING_MAX_MB`, absence otherwise; a derived value other than
+     8192 fails the pin by design, so the re-derivation lands
+     deliberately with the `formal/lean.py` comment reworked);
+     refused rc != 0 backs no entry whatever the peak, and the
+     grandfathered 8192 is re-decided in that commit, not silently.
+     Either way the fresh record carries `text_sha256` and a named
+     `error` or rc 0, turning `test_wide_recv_record_is_fresh` green
+     and naming `wide_recv`'s corpus failure mode under its entry,
+     which the current rc-1 record literally does not record.
+  2. Rerun the ceiling test file: green on this stem's three tests
+     is necessary, not sufficient -- the doc closes only when all
+     three stems elaborate to completion per the sibling sequences.
+     Only then delete this doc in the same commit, run
+     `python3 tools/dangling_doc_refs.py --ratchet`, and regenerate
+     any index citing it.
+- Verification this round (all under `tools/memslot.py --gb 8`):
+  baseline ceiling file 17 passed / 6 failed (the pre-existing
+  freshness reds on the sibling stems: `wide_expr` x2,
+  `list_literal_index` and `bigbody_proof` freshness against drifted
+  emitter text, and the over-8GB root conjunction's two subtests);
+  after this round, ceiling file + `test_measure_proof_peaks`:
+  45 passed / 7 failed, the seventh being the new wide_recv
+  freshness red -- the six pre-existing reds unchanged, none
+  introduced elsewhere. The three new tests by name: freshness red
+  at the missing fingerprint, the other two green. Suite memclass
+  checks (`job_class_covers_its_measured_peak`,
+  `job_class_covers_the_peak_the_last_run_recorded`, both
+  `--apply-peaks` tests): 4 passed. No emitter, peaks-record or
+  `tools/suite.py` change; no memclass re-classed; no harness
+  record hand-written.

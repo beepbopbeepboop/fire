@@ -8,8 +8,12 @@ Every generated proof was checked under the single corpus ceiling
 proof (`wide_expr`, `wide_recv`, `list_literal_index`) its own `-M` without
 raising the default for everyone.
 
-The fix: one table `PROOF_MEMORY_MB` (example stem -> MB) plus the ONE resolver
-`proof_memory_mb(proof_path)`, which every `mem_mb is None` path consults.
+The fix: one table `PROOF_MEMORY_MB` (example stem -> MB) plus the ONE lookup,
+`proof_memory_mb_for_stem(stem)`, reached as `proof_memory_mb(proof_path)` for a
+proof FILE and directly by stem for a caller holding proof TEXT (the x86
+end-to-end corpus, prerequisite (b) of
+FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3); every
+`mem_mb is None` path consults it.
 
 The test monkeypatches `formal.lean.run_lean` so NO Lean process is started; it
 records the argv `run_lean` is called with (reconstructed from `lean_flags`).  It
@@ -130,6 +134,23 @@ class TestPerProofMemoryCeiling(unittest.TestCase):
     # ------------------------------------------------------------------
     # (e) the verdict key changes with the ceiling for the same proof bytes
     # ------------------------------------------------------------------
+
+    def test_for_stem_resolver_is_the_one_table_lookup(self):
+        # Prerequisite (b) pin: the corpus holds proof TEXT, not a file, so it
+        # resolves by stem.  Both entry points must be the ONE dict lookup --
+        # a second mapping here is how an entry gets read at one ceiling by
+        # the file path and another by the corpus.
+        L.PROOF_MEMORY_MB["wide_expr"] = 8192
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"), 8192)
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.proof_memory_mb(self.proof_path))
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.proof_memory_mb("some/dir/wide_expr.lean"))
+        L.PROOF_MEMORY_MB.pop("wide_expr", None)
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.LEAN_MEMORY_MB)
+        self.assertEqual(L.proof_memory_mb_for_stem("wide_expr"),
+                         L.proof_memory_mb(self.proof_path))
 
     def test_proof_verdict_key_changes_with_ceiling(self):
         # Explicit 6144 vs 8192 on identical proof bytes.
@@ -391,7 +412,12 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         before its peak may decide anything: a peak above the fit line
         (> 6554 MB) keeps the stem out of `PROOF_MEMORY_MB`, where the
         resolver falls back to `LEAN_MEMORY_MB`; a peak that fits requires
-        the entry at exactly the derived ceiling.
+        the entry at exactly the derived ceiling. A REFUSED record
+        (`returncode` != 0) requires the stem absent whatever its peak --
+        the decision is `formal.lean.entry_ceiling_mb(rec)`, the one rule
+        the 2026-12-11 part-2 decision states, and the regression
+        `test_refused_record_backs_no_entry_whatever_its_peak` pins that
+        third outcome.
 
         Branch-complete on purpose, so a later fit does not leave this
         passing vacuously. RED until the fresh measurement of the split text
@@ -409,12 +435,13 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         rec = record["wide_expr"]
         self._check_record_fresh("wide_expr", rec)
         peak = rec["peak_rss_mb"]
-        ceiling = L.proof_ceiling_mb(peak)
+        ceiling = L.entry_ceiling_mb(rec)
         if ceiling is None:
             self.assertNotIn(
                 "wide_expr", L.PROOF_MEMORY_MB,
-                "wide_expr needs more than %d MB (peak %d MB); it must stay "
-                "out of the table" % (L.CEILING_MAX_MB, peak))
+                "wide_expr's record backs no entry (returncode %r, peak "
+                "%d MB); it must stay out of the table"
+                % (rec.get("returncode"), peak))
             self.assertEqual(L.proof_memory_mb("wide_expr.lean"),
                              L.LEAN_MEMORY_MB)
         else:
@@ -425,6 +452,149 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                 % (L.PROOF_MEMORY_MB.get("wide_expr"), ceiling, peak,
                    L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
             self.assertEqual(L.proof_memory_mb("wide_expr.lean"), ceiling)
+
+    def test_refused_record_backs_no_entry_whatever_its_peak(self):
+        """Regression: a REFUSED fresh record must not be read as a FIT.
+
+        Before `entry_ceiling_mb` the per-stem policy tests decided the
+        entry by `proof_ceiling_mb(peak)` alone, so a run Lean REFUSED
+        after dying at a low peak (a heartbeat timeout at 5000 MB, say --
+        `proof_ceiling_mb(5000)` is 6656) became a FIT and the strict test
+        demanded a `PROOF_MEMORY_MB` entry derived from a peak that is how
+        far the proof got, not what it costs. That is the mistake the
+        part-2 decision (2026-12-11) removed `list_literal_index`'s 6656
+        entry for, and it contradicts the rule this same file already
+        applies through `_pinning_records` (only `returncode` 0 records
+        pin the table) and the `formal/lean.py` policy comment.
+
+        Fails before the fix: `entry_ceiling_mb` did not exist, so a
+        caller had only `proof_ceiling_mb(peak)` to decide the entry by.
+        Pure Python; no record or Lean is touched.
+        """
+        refused = {"returncode": 1, "peak_rss_mb": 5000,
+                   "error": "maximum heartbeats exceeded"}
+        self.assertIsNone(
+            L.entry_ceiling_mb(refused),
+            "a refused record backs no entry, even at a peak that derives "
+            "one (5000 MB -> %r)" % L.proof_ceiling_mb(5000))
+        # The same peak backs that ceiling only when the run ELABORATED
+        # the file, so the branch above is the refusal's doing, not a
+        # dead rule.
+        self.assertEqual(
+            L.entry_ceiling_mb({"returncode": 0, "peak_rss_mb": 5000}),
+            L.proof_ceiling_mb(5000))
+        # An elaborated run past the ceiling maximum still backs none.
+        self.assertIsNone(
+            L.entry_ceiling_mb({"returncode": 0, "peak_rss_mb": 7987}))
+
+    def test_wide_recv_record_is_fresh(self):
+        """Bug FORMAL_x86_endtoend_memory_ceiling.
+
+        `wide_recv` is the third stem of the root memory-ceiling bug and the
+        only one with no freshness pin: its committed record (peak 6349 MB,
+        rc 1, ran_at 2026-11-24) predates the harness's `text_sha256`
+        fingerprint AND its `error` field, so nothing checks its peak
+        against the current emission -- and the emitter has changed many
+        times since (the split-chain infra, the peel/hmem naming, the
+        hcnt{k} fix). Mirrors `test_wide_expr_record_is_fresh`: freshness is
+        the record's `text_sha256` equaling the sha256 of the text
+        regenerated here. RED until the integrator's alone re-measurement
+        (`python3 tools/measure_proof_peaks.py wide_recv`, ~47 minutes wall
+        at 8 GB on the recorded run) is committed; a light worker must not
+        start it. The record must come from the harness, never hand-edited:
+        a fingerprint written by hand would pass this check while measuring
+        nothing.
+        """
+        record = self._record()
+        self.assertIn("wide_recv", record,
+                      "formal/proof_memory_peaks.json has no wide_recv record")
+        self._check_record_fresh("wide_recv", record["wide_recv"])
+
+    def test_wide_recv_freshness_accepts_a_record_of_the_current_text(self):
+        """The check's other direction, mirroring the wide_expr one: a
+        synthetic record carrying the current text's fingerprint passes
+        `_check_record_fresh`. The real record is stale until the
+        re-measurement is committed (test_wide_recv_record_is_fresh says
+        so); this proves the red above is the missing fingerprint, not a
+        broken comparison."""
+        record = self._record()
+        rec = dict(record["wide_recv"])
+        rec["text_sha256"] = self._current_text_sha("wide_recv")
+        self._check_record_fresh("wide_recv", rec)
+
+    def test_wide_recv_ceiling_matches_policy(self):
+        """Bug FORMAL_x86_endtoend_memory_ceiling.
+
+        `wide_recv`'s 8192 entry PREDATES the 2026-12-11 policy (a refused
+        record backs no entry -- the rule that removed
+        `list_literal_index`'s 6656): its only record is refused (rc 1, no
+        `error`, no `text_sha256`), so `_pinning_records` exempts it and
+        until this test NOTHING pinned the entry -- it could drift, or be
+        deleted by a blind application of the refused-record rule, with
+        every test still green. `formal/lean.py`'s comment records the
+        decision to leave it as-is: re-deriving it is a behavior change
+        owned by this stem's own measurement line. This test pins exactly
+        that state, branch-complete:
+
+        - Refused record (today): the grandfathered entry stands at 8192,
+          which happens to equal `proof_ceiling_mb(peak)` for the refused
+          peak -- pinned as a coincidence of the recorded numbers, NOT as
+          a derivation (a refused peak is how far Lean got, not what the
+          proof costs). Both facts are asserted so a change to either the
+          entry or the policy arithmetic is loud.
+        - Clean record (`returncode` 0, after the re-measurement lands):
+          the generic policy takes over -- entry at
+          `proof_ceiling_mb(peak)`, or absence when that exceeds
+          `CEILING_MAX_MB` -- and if the derived value differs from 8192
+          this test fails BY DESIGN: re-derivation is the behavior change
+          the lean.py comment defers, and it must land with its pin
+          reworked, not silently.
+        """
+        record = self._record()
+        self.assertIn(
+            "wide_recv", record,
+            "formal/proof_memory_peaks.json has no wide_recv record; "
+            "measure it with `python3 tools/measure_proof_peaks.py "
+            "wide_recv` (alone, under memslot).")
+        rec = record["wide_recv"]
+        if rec.get("returncode") != 0:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_recv"), 8192,
+                "wide_recv's grandfathered 8192 entry changed: it predates "
+                "the refused-record policy and re-deriving it is a behavior "
+                "change owned by this stem's measurement line (see the "
+                "comment on PROOF_MEMORY_MB in formal/lean.py). Update "
+                "that comment and this pin together, on purpose.")
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_recv"),
+                L.proof_ceiling_mb(rec["peak_rss_mb"]),
+                "wide_recv's entry no longer equals proof_ceiling_mb of "
+                "its recorded peak (%d MB): the grandfathered value was "
+                "exactly the policy derivation from that peak. If the "
+                "record or the policy arithmetic changed, re-derive the "
+                "entry deliberately and rework this pin."
+                % (rec["peak_rss_mb"],))
+            self.assertEqual(L.proof_memory_mb("wide_recv.lean"), 8192)
+            return
+        peak = rec["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        if ceiling is None:
+            self.assertNotIn(
+                "wide_recv", L.PROOF_MEMORY_MB,
+                "wide_recv needs more than %d MB (peak %d MB); it must "
+                "stay out of the table" % (L.CEILING_MAX_MB, peak))
+            self.assertEqual(L.proof_memory_mb("wide_recv.lean"),
+                             L.LEAN_MEMORY_MB)
+        else:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_recv"), ceiling,
+                "PROOF_MEMORY_MB['wide_recv'] is %r, expected %d (peak %d "
+                "MB * %.2f, ceil_to_512, floor %d). The clean record "
+                "means the grandfathered entry must now be re-derived at "
+                "exactly this value."
+                % (L.PROOF_MEMORY_MB.get("wide_recv"), ceiling, peak,
+                   L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+            self.assertEqual(L.proof_memory_mb("wide_recv.lean"), ceiling)
 
     def test_bigbody_record_is_fresh(self):
         """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.

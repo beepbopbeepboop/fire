@@ -5676,6 +5676,7 @@ UNREGISTERED = {
     'test_import_try_except_arm_alternation.py': _STANDALONE_TEST_REASON,
     'test_in_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
     'test_inline_module_qualifier_empty_key.py': _STANDALONE_TEST_REASON,
+    'test_instance_module_object_links_sidecar.py': _STANDALONE_TEST_REASON,
     'test_interp_double_star_spread_binding.py': _STANDALONE_TEST_REASON,
     'test_join_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
     'test_minmax_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
@@ -5745,6 +5746,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part4_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4_part3_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4_part3_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part3_part3_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4_part4.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part5.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part6.py': _GIR_WORKLIST_PART_REASON,
@@ -5766,6 +5768,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part9_funcs32.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_part2_ladder.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part9_part3.py': _GIR_WORKLIST_PART_REASON,
     # The QA_formal_postcheckin lane's peak-row pin (2026-12-13 replan): the
     # `formal-doc-truth` row of MEASURED_PEAK_GB must carry a post-fix
