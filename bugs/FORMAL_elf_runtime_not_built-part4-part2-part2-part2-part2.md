@@ -415,3 +415,24 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     the execution half cannot be observed here. Verdict unchanged: neither
     ACTIVATED (no exec-refusal evidence exists) nor VOID (needs part1's green
     Linux run).
+- 2026-12-14 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  back-ported to this branch the one Linux-path blocker that master already
+  carries, so the branch can reach Stage A on a Linux runner without relying
+  on master's copy; doc stays open, sole remainder still Linux x86_64):
+  * Ported master's `aa4223885` (`_dylink` emits ld64's `-Wl,-U,<sym>` only
+    on Darwin and `-Wl,--undefined=<sym>` elsewhere) together with its pin
+    `test_formal_elf_dylink_command.py::test_force_undefined_follows_the_linker`.
+    On this branch before the fix the pin failed `36/38` with exactly both
+    Linux `force_undefined` checks red (`_dylink` returned
+    `['gcc','-shared','-fPIC','-o',...,'-Wl,-U,malloc']`, which GNU ld / lld-ELF
+    reject as an unknown option); after the fix it passes `38/38`. On this
+    branch `runtime_dylib` always passes `force_undefined=['malloc']`, so
+    without this port even a Linux runner could not execute the Done-when
+    command's first `compile_formal(fmt="elf")` on this branch's tree.
+  * Re-measured under `tools/memslot.py --gb 8` after the port, all exit 0:
+    `test_formal_elf_dylink_command.py` `38/38`;
+    `test_formal_elf_runtime_run.py` prints the execution-half SKIP line then
+    `10/10 checks passed` (host-independent half only, still NOT the Done-when).
+  * Verdict unchanged: neither ACTIVATED nor VOID; the Done-when command still
+    requires a Linux x86_64 host, which this `Darwin arm64` worker does not
+    have.
