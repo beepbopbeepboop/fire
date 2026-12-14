@@ -309,3 +309,23 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   `bugs/COMPILE_FAIL_Tools_scripts_summarize_stats.md`. Done-when
   unchanged: full run-side p13, then delete this doc and the LAND doc
   together with the ratchet.
+- 2026-12-14 (lane a20n382-land-codegen-stdlib-dylib-typi, round 6, branch
+  `work/a20n382-land-codegen-stdlib-dylib-typi`): PARTIAL — locus (1) of
+  the round-5 remainder landed; the doc stays open. Client-TU
+  `warnings.simplefilter(...)` now resolves the `_py_warnings` re-export
+  home in link mode (host Lib roots appended in candidate paths for
+  dylib-member names only, `emit_resolve._dylib_member_host_roots`) and
+  lowers to the definer's extern instead of the module-not-compiled
+  marker stub; the `sys.modules["warnings"]` handle delegates its
+  from-imported names (fn symbol / class tag / live home cell via the
+  width-aware module-global registry + new
+  `mojo_module_global_try_set`), scoped to member TU × member home.
+  Pin `test_p15_client_warnings_calls_resolve_and_handle_delegates`
+  (compile shape + linked run: direct call reaches the definer and is
+  caught as its own `TypeError`; handle reads/writes land in the
+  definer's cells). Driver rebuild 0 skips; `stdlib-syntax` exit 0;
+  `gimple` job pass; header scan 102/0 after the sanctioned census
+  `--fix`. Remaining, in order: the definer's `isinstance(lineno, int)`
+  on word-0 (proven-int parameter locus), `_py_warnings`' scalar-stubbed
+  `_wm.*` internal calls (module-handle typing locus), and the
+  `conflict_handler=''` locus on its own doc. Done-when unchanged.
