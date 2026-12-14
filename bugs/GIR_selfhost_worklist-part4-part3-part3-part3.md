@@ -220,7 +220,7 @@ implicit-declaration family, now dominant at this base), not a
 literal-lowering (`'i'`-slot) reading; no binary `.ci` exists to read
 the five shapes from, and no sibling/CAS binary was substituted.
 
-Next step unchanged: when `bugs/CODEGEN_selfhost_build_gcc_failures.md`
+Next step unchanged: when (the deleted CODEGEN self-host gcc-failures bug doc; fixed in 0df15425b)
 lands a tree-built `mojo_selfhost`, run the Done-when command above,
 record the five binary readings per shape in this Status, and only then
 delete this doc plus its parts in the passing commit.
