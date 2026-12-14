@@ -76,23 +76,24 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
     (a real C++ object, e.g. one with coroutine frames/exception tables,
     generally needs a C++-aware final link even though every OTHER object
     on the line is ordinary -fgimple C)."""
-    import tempfile
-    wd = tempfile.mkdtemp(prefix='mojo_drv_')
-
     ckey = cas.module_key(c_code, [], gcc, objflags)
 
     def _client():
-        cf, of = os.path.join(wd, 'client.c'), os.path.join(wd, 'client.o')
-        open(cf, 'w').write(c_code)
-        r = subprocess.run([gcc, *objflags, '-c', '-o', of, cf],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            # The compiler's own words, and the unit kept on disk: a bare
-            # CalledProcessError says only that gcc failed.
-            errs = [l for l in r.stderr.splitlines() if ': error:' in l]
-            raise BuildFailed(f"compiling the client unit {cf} failed:\n"
-                              + '\n'.join(errs[:20] or r.stderr.splitlines()[-20:]))
-        return open(of, 'rb').read()
+        with cas.StagingDir('mojo_drv_') as wd:
+            cf, of = os.path.join(wd, 'client.c'), os.path.join(wd, 'client.o')
+            open(cf, 'w').write(c_code)
+            r = subprocess.run([gcc, *objflags, '-c', '-o', of, cf],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                # The compiler's own words travel in the exception: a bare
+                # CalledProcessError says only that gcc failed. The unit
+                # itself is scratch and is removed on the way out — a failed
+                # build included; MOJO_KEEP_SCRATCH=1 keeps it at `cf` for a
+                # by-hand retry.
+                errs = [l for l in r.stderr.splitlines() if ': error:' in l]
+                raise BuildFailed(f"compiling the client unit {cf} failed:\n"
+                                  + '\n'.join(errs[:20] or r.stderr.splitlines()[-20:]))
+            return open(of, 'rb').read()
 
     client_o = cas.get_or_build(ckey, '.o', _client)[0]
 
@@ -136,14 +137,13 @@ def _build_client_cpp_object(cpp_code: str, gcc: str, objflags) -> bytes:
     key = cas.module_key(cpp_code, [], gxx, _CPP_FLAGS)
 
     def _build_fn():
-        import tempfile
-        wd = tempfile.mkdtemp(prefix='mojo_drv_cpp_')
-        cf = os.path.join(wd, 'client_async.cpp')
-        of = os.path.join(wd, 'client_async.o')
-        open(cf, 'w').write(cpp_code)
-        subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', of, cf], check=True,
-                       capture_output=True)
-        return open(of, 'rb').read()
+        with cas.StagingDir('mojo_drv_cpp_') as wd:
+            cf = os.path.join(wd, 'client_async.cpp')
+            of = os.path.join(wd, 'client_async.o')
+            open(cf, 'w').write(cpp_code)
+            subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', of, cf], check=True,
+                           capture_output=True)
+            return open(of, 'rb').read()
 
     return cas.get_or_build(key, '.o', _build_fn)[0]
 
@@ -186,15 +186,14 @@ def _compile_optional_unit(unit, src, plain, gcc):
     key = cas.module_key(open(src).read(), [], gcc, plain + (unit, cc) + ccf)
 
     def _build_fn():
-        import tempfile as _tf
-        wd = _tf.mkdtemp(prefix='mojo_optrt_')
-        obj = os.path.join(wd, 'x.o')
-        r = subprocess.run([cc, *plain, *ccf, '-c', '-o', obj, src],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            raise BuildFailed(
-                optional_unit_compile_failed(unit, src, r.stderr))
-        return open(obj, 'rb').read()
+        with cas.StagingDir('mojo_optrt_') as wd:
+            obj = os.path.join(wd, 'x.o')
+            r = subprocess.run([cc, *plain, *ccf, '-c', '-o', obj, src],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise BuildFailed(
+                    optional_unit_compile_failed(unit, src, r.stderr))
+            return open(obj, 'rb').read()
 
     return cas.get_or_build(key, '.o', _build_fn)[0]
 
@@ -298,12 +297,11 @@ def compile_program(input_file, src, output=None, run=True,
             _key = cas.module_key(open(_p).read(), [], gcc, _plain + (_cs,))
 
             def _mk(_p=_p):
-                import tempfile as _tf
-                _d = _tf.mkdtemp(prefix='mojo_coro_')
-                _o = os.path.join(_d, 'x.o')
-                subprocess.run([gcc, *_plain, '-c', '-o', _o, _p], check=True,
-                               capture_output=True)
-                return open(_o, 'rb').read()
+                with cas.StagingDir('mojo_coro_') as _d:
+                    _o = os.path.join(_d, 'x.o')
+                    subprocess.run([gcc, *_plain, '-c', '-o', _o, _p], check=True,
+                                   capture_output=True)
+                    return open(_o, 'rb').read()
 
             objects.append(cas.get_or_build(_key, '.o', _mk)[0])
 
@@ -323,12 +321,11 @@ def compile_program(input_file, src, output=None, run=True,
         _key = cas.module_key(open(_p).read(), [], gxx, _cpp_flags + ('fire_async_runtime.cpp',))
 
         def _mk_async(_p=_p, _cpp_flags=_cpp_flags, gxx=gxx):
-            import tempfile as _tf
-            _d = _tf.mkdtemp(prefix='mojo_async_')
-            _o = os.path.join(_d, 'x.o')
-            subprocess.run([gxx, *_cpp_flags, '-c', '-o', _o, _p], check=True,
-                           capture_output=True)
-            return open(_o, 'rb').read()
+            with cas.StagingDir('mojo_async_') as _d:
+                _o = os.path.join(_d, 'x.o')
+                subprocess.run([gxx, *_cpp_flags, '-c', '-o', _o, _p], check=True,
+                               capture_output=True)
+                return open(_o, 'rb').read()
 
         objects.append(cas.get_or_build(_key, '.o', _mk_async)[0])
         needs_cxx = True

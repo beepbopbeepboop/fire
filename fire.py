@@ -1291,6 +1291,7 @@ def jit_compile_and_execute(input_file: str, src: str, opt_flag=None, debug_flag
     
     Returns True on success, False on failure.
     """
+    jit = None
     try:
         from jit.arm64 import ARM64JIT
         jit = ARM64JIT(opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu,
@@ -1301,6 +1302,12 @@ def jit_compile_and_execute(input_file: str, src: str, opt_flag=None, debug_flag
         import traceback
         traceback.print_exc(file=sys.stderr)
         return False
+    finally:
+        # The JIT's scratch dir (mojo_jit_*) is removed here: the REPL path
+        # (run_jit_repl) already calls cleanup() after its loop; a one-shot
+        # JIT run used to leak the directory per invocation.
+        if jit is not None:
+            jit.cleanup()
 
 def link_executable(objs, exe_file, extra_ldflags=None, cxx=False):
     """Run the final link step for an executable — factored out of

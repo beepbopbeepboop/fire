@@ -63,7 +63,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` | `a20-formal-elf-runtime-not-built-part4`, `a20-formal-elf-runtime-not-built-part4 [opencode-a20]` | FORMAL ELF: a literal-returning word-shaped helper ELF image runs and exits with the interpreter's value (Linux runner) |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | `a20bc-formal-elf-runtime-not`, `a20bc-formal-elf-runtime-not [opencode-a20]` | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md` | `a20be-formal-elf-runtime-not`, `a20be-formal-elf-runtime-not [opencode-a20]` | FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only) |
-| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
+| `bugs/xhard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
 
 ### `formal/lean` — 11 documents, 11 claimed
 
@@ -99,6 +99,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | `a20bt-formal-x86-endtoend-me`, `a20bt-formal-x86-endtoend-me [opencode-a20]` | two proofs still exceed the 8192 MB ceiling |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | `a20bo2-formal-x86-endtoend-m`, `a20bo2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no`, `a20ao2-formal-elf-runtime-no [opencode-a20]` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
+| `bugs/xhard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md` | `a20bi-formal-eval-eq-mojo-br` | FORMAL eval_eq bridge frame-carry part3 — PARKED cold-resume record (2026-12-13) |
 
 ---
 

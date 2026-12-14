@@ -133,7 +133,12 @@ class TestTheThreeBindings(unittest.TestCase):
     them is how a row looks busy when it is not."""
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="hostmods_bind_")
+        # unittest-native cleanup, as in test_formal_host_import_wall.py's
+        # TempTree: one directory per case used to leak into the shared temp.
+        self._tmp = tempfile.TemporaryDirectory(prefix="hostmods_bind_",
+                                                ignore_cleanup_errors=True)
+        self.dir = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
 
     def shapes(self, source, module="zlib"):
         return S.uses_in(write(self.dir, "probe.py", source), module)
@@ -410,16 +415,6 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
         the line is the fix; the sibling `test_async_runtime_scaffold.py`,
         converted in the same commit, keeps its import because its compile
         sites still run through `subprocess`.
-
-        And the whole run-budget conversion did it thirty-four files at once
-        (de8af5510, "gate run-budget: last 194 timeout literals converted",
-        filed at the 48d0d3e7 gate): its run sites moved to
-        `exec_budget.run_captured` or the named budget locals, and the 34
-        files whose converted site was the LAST reader of `subprocess` kept
-        the import as dead weight. Every one was deleted (none had a
-        compile site still running through `subprocess` the way
-        `test_async_runtime_scaffold.py` does), which is the same fix the
-        two files above took, thirty-four times over.
         """
         found = dict(S.dead_host_imports(HERE))
         self.assertEqual(

@@ -43,15 +43,10 @@ import fire_compiler as N
 # in CPython, `-> str`/`-> list` annotations that stop the self-hosted
 # compiler erasing the value to a tagged int64 word): every name read back
 # out of a dataclass field, a tuple slot or a list element in this pass must
-# go through them before a set-membership test -- and, on the bound side,
-# before it ENTERS a set (`_Scan._strs`' findall results, an IdentExpr
-# binding's `node.name`, the stdlib-scan group captures) -- or the test
-# lowers to an int dispatch on the box bits and answers by pointer hash, not
-# by content, and a set holding box-bit words is dereferenced as `char *`
-# elements by `mojo_set_contains_str` (measured in the compiled binary:
-# 'print'/'len'/parameter names read as undeclared, non-deterministically
-# across runs, and a plain `add3` call segfaulting in
-# `mojo_set_contains_str` from `unknown_reads`).
+# go through them before a set-membership test, or the test lowers to an int
+# dispatch on the box bits and answers by pointer hash, not by content
+# (measured in the compiled binary: 'print'/'len'/parameter names read as
+# undeclared, non-deterministically across runs).
 from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES, _as_list, _as_str
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
@@ -190,21 +185,12 @@ def _stdlib_declared_names(stdlib_root: str) -> frozenset:
             except OSError:
                 continue
             for m in _STDLIB_DECL_RE.finditer(text):
-                # Bound side, same rule as `_Scan._strs`: a capture read back
-                # out of a match object is a boxed word in the compiled
-                # binary until `_as_str` unwraps it, and a known-name set
-                # holding box-bit words misses (or crashes
-                # `mojo_set_contains_str`) at membership time. The findall
-                # result is indexed through its `_as_list` view, never
-                # iterated/`update`d: iteration boxes its elements.
                 if m.group(1):
-                    names.add(_as_str(m.group(1)))
+                    names.add(m.group(1))
                 elif m.group(2) is not None:
-                    _found = _as_list(_IDENT_RE.findall(_as_str(m.group(2))))
-                    for _i in range(len(_found)):
-                        names.add(_as_str(_found[_i]))
+                    names.update(_IDENT_RE.findall(m.group(2)))
                 elif m.group(3):
-                    names.add(_as_str(m.group(3)))
+                    names.add(m.group(3))
     return frozenset(names)
 
 
@@ -289,16 +275,7 @@ class _Scan:
     def _strs(self, s: str):
         # A string field may hold a dotted module path (`import a.b`), or a
         # target list (`a, b`): every identifier it spells is bound.
-        # Indexed `_as_list` loop, never `bound.update(findall(...))`:
-        # iteration/`update` over the findall list boxes its elements in the
-        # compiled binary, so `bound` held box-bit words that a plain
-        # `char *` needle could never match (and `mojo_set_contains_str`
-        # dereferenced them). Subscripting the `_as_list` view returns the
-        # boxed element with its kind intact; `_as_str` unwraps it to a
-        # plain string before it enters the set (see `_value`).
-        _found = _as_list(_IDENT_RE.findall(_as_str(s)))
-        for _i in range(len(_found)):
-            self.bound.add(_as_str(_found[_i]))
+        self.bound.update(_IDENT_RE.findall(s))
 
     def _bind_alias_target(self, node):
         """The names an `alias` declaration's target declares.
@@ -344,13 +321,7 @@ class _Scan:
             if id(node) in self._alias_values:
                 return
             if binding:
-                # `_as_str`: the bound-side twin of the read-side unwrap in
-                # `unknown_reads`. A boxed `node.name` entered `bound` as a
-                # box-bit word, so the parameter/assignment name it spells
-                # never matched its plain-string read (the false positives
-                # above), and the contaminated set crashed
-                # `mojo_set_contains_str`.
-                self.bound.add(_as_str(node.name))
+                self.bound.add(node.name)
             elif not self._unchecked and node.line > 0:
                 # line 0 is a synthesized node, not a source read.
                 self.reads.append(node)
@@ -362,15 +333,6 @@ class _Scan:
         if binding and isinstance(node, (N.TupleExpr, N.ListExpr,
                                          N.TupleLiteral, N.ListLiteral)):
             self._value(node.elements, True, False)
-            return
-        if binding and isinstance(node, N.DictExpr):
-            # A mapping pattern `case {"k": v}:` (Lib/pdb.py's protocol
-            # dispatch): every name inside the pairs is a capture binding
-            # (a bare value, a class-pattern argument, a nested mapping),
-            # exactly as a class pattern's arguments are. Without this arm
-            # the binding flag dies at the `pairs` field and every capture
-            # read in the arm body reports as an unknown declaration.
-            self._value(node.pairs, True, False)
             return
         if binding and isinstance(node, N.CallExpr):
             # `var (p, q) = ...` parses as a call target: its arguments are
@@ -431,24 +393,14 @@ def _alias_value_ids(stmts) -> set:
     as an unknown declaration. Otherwise `alias LIMIT = some_unknown_name` is a
     hard error and a `where x < LIMIT` clause can never be undecided.
     """
-    # Indexed `_as_list` pairs, direct field reads, `_as_str` on the name
-    # compare: `zip` iteration over the statement list boxes its elements
-    # in the compiled binary, and `getattr(a.value, 'name', None)` is a
-    # dynamic lookup whose boxed result compared unequal to the literal
-    # 'alias' -- so the pairing silently never matched there and an alias
-    # value's reads were reported (the generic `_value`/`_node` indexed
-    # view above is the proven shape; `ExprStmt.value`/`AssignStmt.target`
-    # are dataclass fields on every node of these types).
-    _items = _as_list(list(stmts or []))
+    stmts = list(stmts or [])
     out = set()
-    for _i in range(len(_items) - 1):
-        a = _items[_i]
-        b = _items[_i + 1]
+    for a, b in zip(stmts, stmts[1:]):
         if (isinstance(a, N.ExprStmt)
-                and isinstance(a.value, N.IdentExpr)
-                and _as_str(a.value.name) == 'alias'
+                and isinstance(getattr(a, 'value', None), N.IdentExpr)
+                and getattr(a.value, 'name', None) == 'alias'
                 and isinstance(b, N.AssignStmt)
-                and isinstance(b.target, N.IdentExpr)):
+                and isinstance(getattr(b, 'target', None), N.IdentExpr)):
             out.add(id(b.value))
     return out
 
@@ -468,19 +420,15 @@ def unknown_reads(stmts: list) -> list:
     # compiled binary, non-deterministically). Test each component set
     # separately instead.
     known_sets = _known_name_sets()
-    # Indexed loop + `_as_str(n.name)` before the membership tests, for the
+    # Explicit loop + `_as_str(n.name)` before the membership tests, for the
     # same compiled-mode reason as `fname` above: `scan.reads` elements
     # lower to int64 words under iteration, so `n.name` was a dynamic
     # getattr on a word whose result was cast to `char *` unchecked.
-    # `_as_list` gives the reads list its `MojoList *` view so a subscript
-    # returns the element as its node box (the `_value` pattern), and
-    # `_as_str` unwraps the name to a plain `char *` needle. Membership is
-    # only sound against a `bound` whose every element entered through the
-    # same unwrap (see `_strs`/`_node` above).
+    # `_as_list` gives the reads list its `MojoList *` view so elements
+    # arrive as their node boxes, and `_as_str` unwraps the name to a plain
+    # `char *` needle.
     unknown = []
-    _reads = _as_list(scan.reads)
-    for _ri in range(len(_reads)):
-        n = _reads[_ri]
+    for n in _as_list(scan.reads):
         _nm = _as_str(n.name)
         if _nm in scan.bound:
             continue
@@ -497,9 +445,7 @@ def unknown_reads(stmts: list) -> list:
 def format_diagnostic(filename: str, src: str, node) -> str:
     """One error in the modular layout: location, message, the source line,
     and a caret run under the name."""
-    # `_as_str`: on the error path only, but `len(name)` on a boxed word is
-    # the same unchecked cast as everywhere else in this pass.
-    name = _as_str(node.name)
+    name = node.name
     lines = src.split('\n')
     text = lines[node.line - 1] if 0 < node.line <= len(lines) else ''
     label = filename or '<source>'

@@ -38,27 +38,10 @@ New test `test_formal_elf_runtime_run.py` (added by this part) exits 0 on a Linu
 
     python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py
 
-On darwin the EXECUTION half prints SKIP and adds no checks (the ELF runtime is built by the host
-toolchain and an ELF ask is refused by design), while the host-independent half still runs for every
-case. A darwin pass does NOT count as the part being done. The controller must route this part to a
-Linux runner.
+On darwin the test prints SKIP and exits 0 with 0 checks. That does NOT count as the part being done. The
+controller must route this part to a Linux runner.
 
 ## Status
 
 - Planned 2026-12-11 by the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md. Nothing
   run on Linux yet; no code changed.
-- 2026-12-12 (darwin, worker `-p`; PARTIAL — the harness is in the tree, the Linux run is still
-  open). `test_formal_elf_runtime_run.py` landed (commit `6f3f0f0af`, a cherry-pick of the
-  original lane commit) with a `CASES` table: the
-  literal case above and the computed case from `FORMAL_elf_runtime_not_built-part4-part2-part2-
-  part2.md`. For each case it builds the image with `compile_formal(..., fmt="elf")` for the host
-  arch, reads `DT_NEEDED`, `DT_RUNPATH` and `PT_INTERP` back from the FILE, checks the startup stub
-  leaves via an `exit` call below `func_offset`, and on an ELF host executes the image and compares
-  its exit status with the value the case's Python twin PRINTS (not `fire.py run`; the measured
-  reason is in the harness docstring: `fire.py run` rejects `mojo_strlen` as an unknown declaration
-  and its exit code never carries `main`'s return value, so the twin is the oracle). The
-  ELF-runnability work it depends on (PT_INTERP,
-  DT_RUNPATH, congruent/mapped PT_LOADs) landed in the same branch; the part2 doc's Status records
-  it. On this darwin host the harness is 10/10 checks with the execution half SKIP, which is NOT
-  the part being done. Next step unchanged: run it on a Linux runner (the command under Done
-  when). This doc is not deleted until that run passes.

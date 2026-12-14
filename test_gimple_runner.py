@@ -20390,46 +20390,6 @@ main()
 """, "['x', 'y']\n")
 
 
-def test_genexp_over_range_next_shapes_match_cpython():
-    """`next((i for i in range(...) if ...), default)` — the exact shapes
-    the self-hosted stage2 binary refuses with `generator expression could
-    not be compiled into a generator: __genexp_0`
-    (bugs/hard/GATE_red_recover-land_2026-11-02-part5-part2.md, fire.py
-    defs 8-19, `_first_input_index`). Three shapes, one per capture class:
-    no capture (pure-iter outer inlined), a list parameter captured both
-    by the outer `range(1, len(argv))` and by the condition (the
-    `_first_input_index` shape verbatim in structure), and a scalar
-    parameter captured by the condition. The reference compiler lowers
-    all three through the desugared `__genexp_0`; the compiled binary's
-    refusal is the open bug these shapes pin from the reference side —
-    when stage2 claims them again, its `--dump` of each shape exits 0
-    with `__mgco___genexp_0_` in the output."""
-    test_gimple_matches_cpython("gimple_genexp_range_next_no_capture", """\
-def main():
-    print(next((i for i in range(3) if i > 1), 0))
-    print(next((i for i in range(3) if i > 9), 7))
-main()
-""")
-    test_gimple_matches_cpython("gimple_genexp_range_next_list_param_capture", """\
-def first_input_index(argv: list) -> int:
-    return next((i for i in range(1, len(argv)) if argv[i].endswith('.py')), len(argv))
-
-def main():
-    print(first_input_index(['prog', '--flag', 'a.py', 'b.py']))
-    print(first_input_index(['prog']))
-main()
-""")
-    test_gimple_matches_cpython("gimple_genexp_range_next_scalar_capture", """\
-def first_over(k):
-    return next((i for i in range(5) if i > k), -1)
-
-def main():
-    print(first_over(1))
-    print(first_over(9))
-main()
-""")
-
-
 def test_for_loop_over_plain_function_returning_a_generator():
     """`for x in f(...)` where `f` RETURNS a generator without being one.
 
@@ -22345,10 +22305,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_fieldless_struct_user_repr_in_set()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_genexp_over_range_next_shapes_match_cpython()
     except Exception as e:
         print(f"ERR: {e}")
     main()

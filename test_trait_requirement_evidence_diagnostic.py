@@ -13,21 +13,21 @@ import elaborate
 from gimple_codegen import compile_to_gimple
 
 
-def _write(src):
-    d = tempfile.mkdtemp(prefix='trait_req_ev_')
-    p = os.path.join(d, 't.mojo')
-    with open(p, 'w') as fh:
-        fh.write(src)
-    return p
-
-
 def _compile(src, do_imports=False):
-    p = _write(src)
-    try:
-        compile_to_gimple(src, do_imports=do_imports, filename=p)
-    except Exception as e:
-        return f'{type(e).__name__}: {e}', e
-    return None, None
+    # The source file lives in a scratch dir for the duration of the compile
+    # only: the compiler reads it back off disk DURING the call, and one
+    # directory per case used to accumulate in the shared temp (the old
+    # _write handed the path to the caller, which had no way to clean it).
+    with tempfile.TemporaryDirectory(prefix='trait_req_ev_',
+                                     ignore_cleanup_errors=True) as d:
+        p = os.path.join(d, 't.mojo')
+        with open(p, 'w') as fh:
+            fh.write(src)
+        try:
+            compile_to_gimple(src, do_imports=do_imports, filename=p)
+        except Exception as e:
+            return f'{type(e).__name__}: {e}', e
+        return None, None
 
 
 def _assert_err(src, msg, triggers=None):

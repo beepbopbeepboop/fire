@@ -126,12 +126,21 @@ if __name__ == '__main__':
         print('PASS ' + name)
         return 0
 
+    def _xmodexp_case():
+        # The tmp_path stand-in for the pytest-style case: a real tempdir for
+        # the duration of the call, removed on the way out (the bare mkdtemp
+        # inside the lambda leaked one directory per run into the shared
+        # temp, with no reference left to clean it).
+        with tempfile.TemporaryDirectory(prefix='xmodexp_',
+                                         ignore_cleanup_errors=True) as d:
+            return test_call_initialized_global_export_takes_callee_return_type(
+                pathlib.Path(d))
+
     _cases = [
         ('test_stdlib_checkout_prefers_new_modular_when_both_exist',
          lambda: test_stdlib_checkout_prefers_new_modular_when_both_exist()),
         ('test_call_initialized_global_export_takes_callee_return_type',
-         lambda: test_call_initialized_global_export_takes_callee_return_type(
-             pathlib.Path(tempfile.mkdtemp(prefix='xmodexp_')))),
+         _xmodexp_case),
     ]
     _failed = sum(_run(_n, _f) for _n, _f in _cases)
     if _failed:

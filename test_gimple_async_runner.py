@@ -9,7 +9,9 @@ promise_type/extern "C" API (_start/_is_done/_value/_destroy, no `_resume`
 — see gimple_codegen.GimpleGen._gen_cpp_async_unit's docstring) instead of
 the generator one.
 """
+import atexit
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -60,6 +62,28 @@ ASYNC_RUNTIME_CPP = os.path.join(RUNTIME_DIR, 'fire_async_runtime.cpp')
 _PASS = 0
 _FAIL = 0
 
+# Scratch dirs that outlive the call that made them: _build_async_program
+# RETURNS the linked exe's path and callers run it AFTER the call returns, so
+# the directory cannot be removed on the way out. Registered for removal at
+# process exit instead — the bare mkdtemp this replaces leaked one directory
+# per build into the shared temp forever (measured 2026-12-13: 3.3k
+# `mojo_async_runner_*` dirs); process-exit removal bounds it to one run.
+_PROC_SCRATCH: list = []
+
+
+def _scratch_dir(prefix: str) -> str:
+    d = tempfile.mkdtemp(prefix=prefix)
+    _PROC_SCRATCH.append(d)
+    return d
+
+
+def _drop_proc_scratch():
+    for d in _PROC_SCRATCH:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+atexit.register(_drop_proc_scratch)
+
 
 def _build_async_program(mojo_src: str) -> str:
     """Compile mojo_src (which must contain at least one Step-B-supported
@@ -77,7 +101,7 @@ def _build_async_program(mojo_src: str) -> str:
             "expected a non-empty generated .cpp — this source doesn't "
             "actually contain a Step-B-supported async function")
 
-    wd = tempfile.mkdtemp(prefix='mojo_async_runner_')
+    wd = _scratch_dir('mojo_async_runner_')
     c_path = os.path.join(wd, 'prog.c')
     cpp_path = os.path.join(wd, 'prog_async.cpp')
     with open(c_path, 'w') as f:

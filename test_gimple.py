@@ -6962,7 +6962,9 @@ def main():
 
     _run_isolated(lambda: test_generator_forward_consumption_chain_compiles_via_cpp_path(), 'test_generator_forward_consumption_chain_compiles_via_cpp_path (line 3774)')
 
-    # A generator body calling an UNRESOLVABLE callee — a Python
+    # A generator body calling an UNRESOLVABLE callee — a nested `def`
+    # local to the generator that CAPTURES an enclosing local (this
+    # scalar coroutine-body model has no closure compilation), a Python
     # builtin with no coroutine-body lowering (map/filter), or a
     # foreign-module struct constructor — must refuse honestly via
     # _UnsupportedGeneratorShape, NOT emit a bare undeclared C++
@@ -6973,16 +6975,8 @@ def main():
     # standalone `static` C++ helper — see
     # `generator_nested_noncapturing_helper_compiles_via_cpp_path` below
     # and `_cpp_compile_nested_sync_helpers`.)
-    # A nested `def` that CAPTURES an enclosing local is no longer refused:
-    # it compiles via the C++ companion as `_mojogen_outer_h_helper(x,
-    # scale)` (the captured value passed as an explicit argument), so this
-    # is now a supported-shape pin, not a refusal pin. Build-and-run was
-    # probed correct (`2\n4\n` = CPython) when the refusal pin went stale.
-    def test_generator_capturing_nested_helper_compiles_via_cpp_path():
-        global _PASS, _FAIL
-        import gimple_codegen
-        name = "generator_capturing_nested_helper_compiles_via_cpp_path"
-        src = """\
+    with _force_cpp_coro():
+        test_raises("generator_unresolved_callee_honest_refusal", """\
 def outer(items):
     scale = len(items)
     def helper(x):
@@ -6993,42 +6987,7 @@ def outer(items):
 def main():
     for x in outer([1, 2]):
         print(x)
-"""
-        try:
-            with _force_cpp_coro():
-                c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(src)
-        except Exception as e:
-            print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
-            _FAIL += 1
-            return
-        if "_mojogen_outer_h_helper(section, scale)" not in cpp_code:
-            print(f"FAIL  {name}: expected the capturing nested helper to "
-                  "compile via the C++ companion as "
-                  "`_mojogen_outer_h_helper(section, scale)`")
-            _FAIL += 1
-            return
-        if not _gxx_syntax_ok(cpp_code):
-            print(f"FAIL  {name}: g++ rejected the companion .cpp")
-            _FAIL += 1
-            return
-        with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
-            f.write(c_code); c_path = f.name
-        try:
-            r_c = subprocess.run(
-                [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
-                capture_output=True, text=True)
-            if r_c.returncode == 0:
-                print(f"PASS  {name}")
-                _PASS += 1
-            else:
-                print(f"FAIL  {name}: gcc rejected the .c")
-                for line in r_c.stderr.splitlines():
-                    print(f"      {line}")
-                _FAIL += 1
-        finally:
-            os.unlink(c_path)
-
-    _run_isolated(lambda: test_generator_capturing_nested_helper_compiles_via_cpp_path(), 'test_generator_capturing_nested_helper_compiles_via_cpp_path')
+        """, "Unsupported shape(s): outer: a call to unresolved callee 'helper(...)'")
 
     # A STR-KEYED subscript in a generator body whose subject is not a
     # declared container (an untyped parameter here) is a mapping lookup:
@@ -7912,7 +7871,7 @@ def main():
     # variadic FIXME extern stub with no definition anywhere). Asserts the
     # .c/.ci output calls _resume/_value directly (no reference to a bare,
     # undefined `next (...)` C symbol) and signals exhaustion via the same
-    # mojo_exc_set_empty()/mojo_raise() StopIteration convention
+    # mojo_exc_type_set()/mojo_raise() StopIteration convention
     # `raise StopIteration` already uses elsewhere in this file, not a
     # novel signaling scheme.
     def test_generator_next_on_assigned_var_compiles_via_cpp_path():
@@ -7942,11 +7901,10 @@ def main():
                   "_resume(g)/_value(g) calls")
             _FAIL += 1
             return
-        if 'mojo_raise ()' not in c_src or 'mojo_exc_set_empty' not in c_src:
+        if 'mojo_raise ()' not in c_src or 'mojo_exc_type_set' not in c_src:
             print(f"FAIL  {name}: expected the exhaustion path to signal "
-                  "StopIteration via mojo_exc_set_empty()/mojo_raise(), "
-                  "same as `raise StopIteration` elsewhere (the runtime "
-                  "`mojo_exc_set_empty` wraps `mojo_exc_type_set`)")
+                  "StopIteration via mojo_exc_type_set()/mojo_raise(), "
+                  "same as `raise StopIteration` elsewhere")
             _FAIL += 1
             return
         # A bare, unresolved CALL SITE to the generic `next` extern stub
@@ -10652,7 +10610,7 @@ def main():
         print(s)
 main()
 """,
-        "_mojogen_build__render__esc_start"), 'nested_generator_needing_the_cpp_companion_is_refused_by_name')
+        "_mojogen_render_start"), 'nested_generator_needing_the_cpp_companion_is_refused_by_name')
 
     # The SAME shape on the C++ backend (`MOJO_CORO=cpp`, the escape
     # hatch), which the assertion above does not reach: the guard it
@@ -11187,7 +11145,7 @@ def g(n: int):
         Two structs, because the fix is deliberately conservative and BOTH
         halves are load-bearing: `P` defines `__repr__` and must reach it,
         while `Q` does not and must KEEP the generated field-dump dispatch —
-        a fix that simply deleted `_mojo_dispatch_repr_owned` would pass the first
+        a fix that simply deleted `_mojo_dispatch_repr` would pass the first
         assertion and leave every struct without a `__repr__` unprintable."""
         global _PASS, _FAIL
         name = "user_defined_dunder_repr_is_called"
@@ -11214,7 +11172,7 @@ def main():
             print(f"FAIL  {name}: repr(p) did not call the real P___repr__")
             _FAIL += 1
             return
-        if '= _mojo_dispatch_repr_owned (' not in body:
+        if '= _mojo_dispatch_repr (' not in body:
             print(f"FAIL  {name}: repr(q), for a struct with no user "
                   f"__repr__, no longer routes through the generated "
                   f"field-dump dispatch")
@@ -17847,12 +17805,8 @@ main()
     # Asserted as the emitted TEXT and not only as "it compiles": a `len()`
     # that stopped routing through the registries at all would also compile,
     # and would be the `mojo_list_len`-reads-a-string's-bytes bug that
-    # `_len_of_boxed` exists to fix. `len(info)` now takes the dyn/mixed arm
-    # straight to the runtime `mojo_len_word` (the runtime checks the
-    # registries, incl. bytes, itself), so `mojo_len_word` is in the
-    # must-have list for that reason — the former inline
-    # `mojo_is_registered_bytes`/`mojo_is_registered_dict` checks are gone
-    # from the emitted text, not from the dispatch.
+    # `_len_of_boxed` exists to fix. `mojo_is_registered_bytes` is in the
+    # must-have list for that reason.
     _run_isolated(lambda: test_c_shape("len_of_a_local_declared_from_None_is_cast_into_its_int64_t_copy", """\
 def outer(names, table):
     def visit(node, caller):
@@ -17870,7 +17824,8 @@ def main():
     t = {"a": [1, 2, 3]}
     print(outer("a", t))
 main()
-""", ["mojo_len_word", "int64_t info;"],
+""", ["mojo_is_registered_bytes", "mojo_is_registered_dict", "mojo_len_word",
+      "int64_t info;"],
        ["int info;", "int64_t _t = info;"]), 'len_of_a_local_declared_from_None_is_cast_into_its_int64_t_copy')
 
 

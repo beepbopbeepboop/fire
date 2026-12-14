@@ -13,6 +13,7 @@ compared with the expected text, which was checked against CPython.
 """
 import os
 import re
+import subprocess
 import sys
 import unittest
 

@@ -211,15 +211,10 @@ class TestBridgeSimpset(unittest.TestCase):
         a frame fact now cites a named lemma, so an unreferenced `_mem_frame`
         is dead weight and this pins that none is emitted.
 
-        Also pinned here: `bigbody`'s generated text stays within its
-        measured ceiling (1 181 443 bytes on current master, re-measured
-        when the extended-register step lemmas for rows 95-103 landed
-        after the replan -- 24a119ba0, merged in 7fffa8e1e; temp-worktree
-        generation measured 1 144 416 bytes at the stack9 merge
-        d5386e0b3 and 1 181 443 at 7fffa8e1e, with still no uncited
-        `_mem_frame` emitted), and `ifonly`, `elif3` and `condassign` still
-        generate.  Generation only; the Lean verdict is
-        `TestTheNestedMergeWalkTypechecks`.
+        Also pinned here: `bigbody`'s generated text stays within the ceiling
+        the replan fixed (1 149 819 bytes, the master figure), and `ifonly`,
+        `elif3` and `condassign` still generate.  Generation only; the Lean
+        verdict is `TestTheNestedMergeWalkTypechecks`.
         """
         text = _read(self.proofs["bigbody"])
         frames = re.findall(r"^theorem (\w+)_mem_frame \(", text, re.M)
@@ -233,8 +228,8 @@ class TestBridgeSimpset(unittest.TestCase):
                     "cites it")
         size = len(text.encode())
         self.assertLessEqual(
-            size, 1181443,
-            f"bigbody generates {size} bytes, over the 1 181 443 ceiling")
+            size, 1149819,
+            f"bigbody generates {size} bytes, over the 1 149 819 ceiling")
         for name in ("ifonly", "elif3", "condassign"):
             with self.subTest(program=name):
                 self.assertIsNone(self.errors[name])
@@ -554,51 +549,48 @@ class TestBridgeSimpset(unittest.TestCase):
         left `¬arm64_adds_flags (st.x20 + st.x21) (if …) …` -- a false
         decidable residual `native_decide` reports as a spurious
         counterexample, so the whole `bigbody` proof was refused at
-        `-M 8192` (peak record rc=1).  Each guard's carried fact set is
-        therefore cumulative along the chain: guard b<20+4k> carries
-        facts 1..k+2.  The stack9 nested-walk form restates each carried
-        `hv_k` as a bound lemma `hb_k : (st).x{19+k} ≤ 1` (proved by
-        `rw [hv_k]`) before the `bv_decide` closer, in place of the
-        original `try simp only [hv...]` citation; the cont_K terminal's
-        peel-first shape is pinned in
-        `TestMultiFactDeadGuardBounds`.  Generation only (seconds).
+        `-M 8192` (peak record rc=1).  Each guard's `hv` set is therefore
+        cumulative along the chain: guard b<20+4k> cites `hv_1..hv_{k+2}`.
+        The split branch and the cont_K terminal also close their mem
+        reads with the `toNat_sub`-normalizing discharger (over the
+        opaque entry `sp`, plain `omega` treats each `toNat` as an atom
+        and cannot discharge the byte-range side conditions).
+        Generation only (seconds).
         """
         text = _read(self.proofs["bigbody"])
+        lines = text.split("\n")
         expected = {20: [1, 2], 24: [1, 2, 3], 28: [1, 2, 3, 4],
                     32: [1, 2, 3, 4, 5], 36: [1, 2, 3, 4, 5, 6]}
         for bi, want in sorted(expected.items()):
             with self.subTest(guard=bi):
-                start = text.index(f"have hguard_{bi} : ¬")
-                arm = text[start:text.index(f"exact absurd hc_{bi}", start)]
-                got = [(int(k), int(reg)) for k, reg in re.findall(
-                    r"have hb_(\d+) : \(st\)\.x(\d+) ≤ 1 := by", arm)]
+                start = next(i for i, l in enumerate(lines)
+                             if f"have hguard_{bi} :" in l)
+                block = lines[start:start + 8]
+                m = re.search(r"try simp only \[([^\]]*)\]",
+                              "\n".join(block))
+                self.assertIsNotNone(
+                    m, f"hguard_{bi} cites no hv facts")
+                got = [int(x) for x in
+                       re.findall(r"hv_(\d+)", m.group(1))]
                 self.assertEqual(
-                    got, [(k, 19 + k) for k in want],
-                    f"hguard_{bi} carries hb_{[k for k, _ in got]}; the "
-                    f"flag it tests was set along the guard chain, whose "
-                    f"carried values are hv_{want}")
-                for k in want:
-                    self.assertIn(
-                        f"rw [hv_{k}]", arm,
-                        f"hguard_{bi}'s hb_{k} does not cite hv_{k}")
+                    got, want,
+                    f"hguard_{bi} cites hv_{got}; the flag it tests was "
+                    f"set along the guard chain, whose carried values are "
+                    f"hv_{want}")
+                body = "\n".join(block)
                 self.assertIn(
-                    "try simp (disch := first | decide | omega) "
-                    "[mem_read_after_write_u64", arm,
+                    "simp (disch := (try simp only [UInt64.toNat_sub, "
+                    "UInt64.toNat_ofNat]; omega)) only "
+                    "[mem_read_after_write_u64", body,
                     f"hguard_{bi}'s split branch does not close its mem "
-                    "reads with the first/decide/omega discharger")
-                self.assertIn(
-                    "all_goals first | done | native_decide | "
-                    "(try simp only [arm64_adds_flags, "
-                    "arm64_subs_flags, arm64_matches_condition]; "
-                    "bv_decide)", arm,
-                    f"hguard_{bi} does not close with the multi-fact "
-                    "bv_decide closer over its hb bounds")
-        term = [l for l in text.split("\n") if "by_cases hc_s1" in l]
+                    "reads with the toNat-normalizing discharger")
+        term = [l for l in lines if "by_cases hc_s1" in l]
         self.assertTrue(term, "bigbody emitted no cont_K terminal")
-        self.assertTrue(
-            term[0].rstrip().endswith("<;> simp +decide [*]"),
-            "the cont_K terminal's final case split does not close with "
-            "`simp +decide [*]` after the peel-first terminal simp")
+        self.assertIn(
+            "only [mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+            "mem_read_two_writes_same] <;> decide", term[0],
+            "the cont_K terminal's final case split does not close its "
+            "mem reads with the toNat-normalizing simp + decide")
 
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):

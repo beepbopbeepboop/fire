@@ -1671,7 +1671,6 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
     try:
         import cas
         import subprocess
-        import tempfile
     except Exception as e:
         gimple_ctypes._debug_note('cannot compile link-mode inline-module cpp unit '
                     '(import failure)', e)
@@ -1689,27 +1688,29 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
         key = cas.module_key(cpp_code, [], gxx, cpp_flags)
 
         def _build_fn():
-            wd = tempfile.mkdtemp(prefix='mojo_linkmod_cpp_')
-            cf = os.path.join(wd, 'link_inline_module.cpp')
-            of = os.path.join(wd, 'link_inline_module.o')
-            with open(cf, 'w') as f:
-                f.write(cpp_code)
-            # Not `check=True`: that raises a CalledProcessError whose str() is
-            # only the argv and "returned non-zero exit status 1", and the
-            # compiler's own message (the ONLY thing that says what is wrong
-            # with the generated C++) lives in its captured stderr. That is how
-            # a real mistyped imported-module parameter surfaced eight lines
-            # later at link as "Undefined symbols ... _mojogen_*" instead of
-            # naming itself. Carry the stderr into the note; the `.cpp` also
-            # stays on disk at `cf` for a by-hand retry.
-            r = subprocess.run([gxx, *cpp_flags, '-c', '-o', of, cf],
-                               capture_output=True, text=True)
-            if r.returncode != 0:
-                _msg = (r.stderr or r.stdout or '').strip()
-                raise RuntimeError(
-                    f'{gxx} failed on {cf} (exit {r.returncode}):\n{_msg}')
-            with open(of, 'rb') as f:
-                return f.read()
+            with cas.StagingDir('mojo_linkmod_cpp_') as wd:
+                cf = os.path.join(wd, 'link_inline_module.cpp')
+                of = os.path.join(wd, 'link_inline_module.o')
+                with open(cf, 'w') as f:
+                    f.write(cpp_code)
+                # Not `check=True`: that raises a CalledProcessError whose str() is
+                # only the argv and "returned non-zero exit status 1", and the
+                # compiler's own message (the ONLY thing that says what is wrong
+                # with the generated C++) lives in its captured stderr. That is how
+                # a real mistyped imported-module parameter surfaced eight lines
+                # later at link as "Undefined symbols ... _mojogen_*" instead of
+                # naming itself. Carry the stderr into the note. The `.cpp` is
+                # scratch like every staging dir: removed on the way out, failure
+                # included; MOJO_KEEP_SCRATCH=1 keeps it at `cf` for a by-hand
+                # retry.
+                r = subprocess.run([gxx, *cpp_flags, '-c', '-o', of, cf],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    _msg = (r.stderr or r.stdout or '').strip()
+                    raise RuntimeError(
+                        f'{gxx} failed on {cf} (exit {r.returncode}):\n{_msg}')
+                with open(of, 'rb') as f:
+                    return f.read()
 
         obj, _hit = cas.get_or_build(key, '.o', _build_fn)
         return obj
