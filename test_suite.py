@@ -5743,6 +5743,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part1_part2_part4.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2_part2.py': _GIR_WORKLIST_PART_REASON,
