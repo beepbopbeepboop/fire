@@ -180,6 +180,38 @@ def test_named_list_receiver_is_not_freed_and_pop_still_shrinks_it():
     _assert_not_freed_by_the_read(lines, args[0])
 
 
+def test_get_preserves_struct_pointer_value_with_string_default():
+    # `dict.get(k, 'char *')` on a dict whose value domain is a struct
+    # pointer (known non-scalar) must return the stored object pointer on a
+    # hit, not its decimal address. `mojo_cstr_or_int_str` on the raw word
+    # turned the pointer into the string "4386977824", so the consumer's
+    # `isinstance`/field read saw text instead of the object: the compiled
+    # compiler's `gen.var_types.get(name, 'char *')` fed `_elem_name` a
+    # text pointer and emitted the wrong loop-target cast in funcs/32.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    var_types = {}
+    var_types['x'] = Type('int64_t')
+    vt = _elem_name(var_types.get('x', 'char *'))
+    print(vt)
+    print(vt == 'int64_t')
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
+
+
 def test_runtime_get_and_pop_read_the_same_values_as_cpython():
     # The freed displays are read by the lookup/pop before the free: a linked
     # 1000-iteration run prints the CPython answers, including a pop that

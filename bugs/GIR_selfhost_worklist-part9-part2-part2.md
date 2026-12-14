@@ -304,3 +304,62 @@ itself is seconds once the binary exists.
     part3.
   - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
     stdlib compile (no compiled-path code changed).
+- 2026-12-14 (round 10; branch `work/bug-gir-selfhost-worklist-part9-part2-pa-4`,
+  inherited base `443d52136`): REAL PARTIAL FIX landed at the compiled-compiler
+  divergence that makes `funcs/32` DIFFERENT. The doc stays open only for the
+  from-tree binary rebuild/probe; no doc deleted.
+  - Measured with the existing binaries (no build run; gb8 memslot only):
+    (a) the available master-ish `a20n381-selfhost` binary (from `8e2ccbae4`,
+    which predates the gir-fix merge) crashes on funcs/32 with `IndexError` in
+    `Summarizer.resolve_name` — the `_Mod.names` / list-field collision already
+    fixed on master by `a53b82ebb`/`d4fd6c6e8`, both absent from this branch;
+    (b) the gir-fix `mojoc153` binary (06:42, includes those fixes) compiles
+    funcs/32 rc=0 but its `.ci` DIFFERS from the reference. The diff is one
+    lowering choice in `flatten`'s dict arm: reference emits the key as
+    `void *` then `int64_t` word (`_shadow1_x = _t60`), `mojoc153` emits
+    `_shadow1_x = (char *) _t58;` (all later differences are temp numbering
+    downstream of the two missing casts).
+  - Root cause: `_ldm_get_lookup` (`mojo/backend_gimple/emit_methods.py`)
+    widened a `dict.get(k, 'char *')` result to `char *` when the value domain
+    was non-string, and passed the HIT word through `mojo_cstr_or_int_str`.
+    For a non-scalar pointer/struct value domain (the compiler's own
+    `gen.var_types.get(var, 'char *')` in `_gen_for_dict`, whose values are
+    interned `Type` objects) that runtime call stringifies the object pointer
+    to its decimal address, so `_elem_name` in the compiled compiler sees text
+    instead of the `Type` and `TypeLattice.is_word(vt)` is False: the compiled
+    compiler picks the wrong dict-arm cast and emits `(char *) _t58` into an
+    `int64_t` variable. Fix: only scalar/word value domains take the
+    `mojo_cstr_or_int_str` path; non-scalar pointer/struct domains keep the raw
+    pointer bits through a two-step `void *` cast (same rule for a pointer
+    default beside a scalar/unknown domain). No change to the reference path's
+    semantics.
+  - Regression pin (fails before, passes after):
+    `test_dict_get_list_pop_free_fresh_receiver.py::test_get_preserves_struct_pointer_value_with_string_default`.
+    Before: prints `4305785520` / `False` (the `Type('int64_t')` object pointer
+    as decimal text). After: prints `int64_t` / `True`. The full file (10
+    tests, including the linked dict.get/pop runtime test) PASS under
+    `tools/memslot.py --gb 8`.
+  - Reference half unchanged: `fire.py --dump-full` on funcs/32 `cmp`-identical
+    before/after (81,259 bytes in this working dir), and
+    `Funcs32Selfhost.test_reference_param_chain_rows_and_dump_determinism`
+    PASS under gb8. No stdlib compile/test_gimple run here (integrator gates
+    after landing); this is a compiled-path change so stdlib compile is owed.
+  - Exact next steps for the integrator, in order: rebuild from a tree with
+    this fix (gb30 `selfhost_probe.py build`, absolute out dir); confirm
+    `probe` on funcs/32 reports `identical` (the lowering fix should remove the
+    only semantic diff, leaving the two new word casts); run
+    `SELFHOST_OUT=<dir> python3 -m unittest
+    test_gir_selfhost_worklist_part9_funcs32`; on observed `identical` delete
+    this doc and `bugs/hard/GIR_selfhost_worklist-part9-part2.md` in one commit,
+    run `python3 tools/dangling_doc_refs.py --ratchet`, and keep the parent
+    `test_gir_selfhost_worklist_part9.py` until part3 lands.
+  - Residual (not fixed, noted for the same lowering family): a `dict.get(k,
+    'char *')` on a dict whose value domain is a scalar `int64_t` WORD that
+    actually holds a struct pointer still goes through `mojo_cstr_or_int_str`
+    and stringifies that pointer (repro: `pick(d, k): return d.get(k, 'char *')`
+    with `d` a function parameter; the known-word path cannot distinguish an
+    int from an object pointer and the int-with-string-default tests rely on
+    the conversion). The funcs32 path uses a non-scalar pointer value domain,
+    which this round fixed.
+  - Not run, by lane scope: gb30 build, gate / bootstrap / native / full check,
+    stdlib compile.
