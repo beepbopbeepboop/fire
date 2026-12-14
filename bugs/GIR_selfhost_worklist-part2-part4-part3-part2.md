@@ -61,3 +61,49 @@ state and whatever verdicts it has, and reports PARTIAL.
   `_expand_sole_spread_into_fixed_slots` and the fix is confined to it.
 - Unknown-parameter-names decline (`_kwnames` None) is deliberately left as the
   visible gcc arity error. No `funcs/28` shape reaches it, so it is not a part.
+
+## Status 2026-12-13 (a20n211 lane — reference green, single build attempt red in the known fleet gcc family, nothing deleted)
+
+Branch `work/a20n211-gir-selfhost-worklist-part2-pa`, base `15c70a22a`. No code
+touched this round (Status only), so no compiled-path gate (stdlib-syntax /
+test_gimple baseline) is triggered. The doc's Done-when still binds: no probe
+has recorded `identical`, so this doc is NOT deleted.
+
+Measured fresh on this tree today:
+
+- Reference/compiler halves of the named test, `SELFHOST_OUT` unset, under an
+  8 GB memslot: `PASS: reference, 6 shapes match CPython`,
+  `PASS: compiler, 28 shapes match CPython` (the 6 `funcs/28` shapes plus the
+  22 decline shapes), then `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by
+  design) — not evidence about a binary.
+- pydiff vs CPython: `python3 tools/pydiff.py
+  tools/pydiff_corpus/funcs/28_star_double_star_unpack.py` under an 8 GB
+  memslot: `1 programs: OK 1`, peak 0.3 GB, exit 0.
+- Blocker check first, per instructions: on master at measurement time
+  (`7128b505c`) `bugs/CODEGEN_selfhost_build_gcc_failures.md` is unchanged
+  (no fix landed, no Status superseding it); the a20n196 lane still owns it.
+  Two other gb30 builds (including the blocker owner's) were already running
+  on this machine during this round.
+
+One build attempt this round (the only one; reference was green first), with
+an honest provenance note: this lane first invoked
+`tools/selfhost_probe.py build --help` (the probe has no `--help`; `--help`
+was taken as the out-dir), which started an unreserved dump. It was
+identified by a `ps` tree walk and stopped by SIGTERM on its exact pids
+(own wrapper only); no `mojo_selfhost` was produced and its output is not
+gb30 evidence. Its captured output did reach gcc and showed, verbatim, the
+same first error of the tracked family:
+
+    link_inline_module.cpp:374:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope
+
+No second attempt was made: a further gb30 build would have been a second
+build this round and a third simultaneous 30 GB reservation. This is the
+fleet-wide blocker in `bugs/CODEGEN_selfhost_build_gcc_failures.md`; do not
+re-bisect it here and never substitute a sibling/CAS binary.
+
+Next step, unchanged: once `CODEGEN_selfhost_build_gcc_failures` lands its
+fix, build once under a gb30 memslot (no nested memcap), then require
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
+to exit 0 with all 28 probe verdicts `identical` and rc=0; only then delete
+this doc in the same commit and run the dangling-refs ratchet so it gains
+zero new citations.
