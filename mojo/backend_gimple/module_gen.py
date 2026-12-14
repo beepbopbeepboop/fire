@@ -2775,19 +2775,24 @@ def _ctor_sym(self, base: str) -> str:
     mangled instance name from no_mangle as the suffix to ensure uniqueness
     across instances of the same template."""
     _mn = _as_str(getattr(self, 'module_name', '') or '')
+    _cands = [_mn] if _mn != '' else []
     if _mn == '':
         # For generic instances (no_mangle set), use the mangled name as suffix
         _extra_nm = getattr(self, '_extra_no_mangle', None)
         if _extra_nm and len(_extra_nm) > 0:
             # Use the first mangled name as the unique suffix
-            _mn = sorted(_extra_nm)[0]
-        else:
-            _fn = _as_str(getattr(self, '_current_filename', '') or '')
-            if _fn != '':
-                _mn = os.path.splitext(os.path.basename(_fn))[0]
-    if _mn == '':
-        return base
-    return base + '_' + re.sub(r'[^a-zA-Z0-9_]', '_', _mn.lstrip('.'))
+            _cands.append(_as_str(sorted(_extra_nm)[0]))
+    _fn = _as_str(getattr(self, '_current_filename', '') or '')
+    if _fn != '':
+        _cands.append(os.path.splitext(os.path.basename(_fn))[0])
+    # A candidate that sanitizes to nothing (all dots) is no suffix at all:
+    # fall through to the next candidate instead of emitting the bare name
+    # plus a trailing underscore, which every such module would share.
+    for _c in _cands:
+        _sfx = re.sub(r'[^a-zA-Z0-9_]', '_', _as_str(_c).lstrip('.'))
+        if _sfx != '':
+            return base + '_' + _sfx
+    return base
 
 
 def _virt_method_param_ctypes(gen, callee, fallback, alt_key='') -> list:

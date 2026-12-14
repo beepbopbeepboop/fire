@@ -437,6 +437,56 @@ def main() raises:
         _PASS += 1
 
 
+def test_ctor_sym_suffix_falls_through_past_empty_candidates():
+    """`_ctor_sym`'s per-module suffix falls through a candidate that
+    sanitizes to nothing instead of emitting a trailing-underscore name.
+
+    The self-hosted binary's root `GimpleGen` reaches `_ctor_sym` with an
+    all-dots candidate (module name or first no-mangle name), where the
+    reference reaches it with an empty one and falls back to the source
+    basename; every GIR probe then differed by the four registration
+    names alone (`__mojo_register_getattr_` vs `..._m1`). A dots-only
+    candidate is no suffix at all, so the next candidate (the mangled
+    generic name, else the file stem) must win. Generic instances keep
+    their mangled-name suffix: it sanitizes non-empty and is reached
+    first exactly as before."""
+    global _PASS, _FAIL
+    name = 'ctor_sym_suffix_falls_through_past_empty_candidates'
+    import mojo.backend_gimple.module_gen as gmg
+    gen = gimple_codegen.GimpleGen()
+    gen._current_filename = '/x/m1.mojo'
+    cases = [
+        ('', set(), '_m1'),
+        ('', {'.'}, '_m1'),
+        ('', {'foo_int'}, '_foo_int'),
+        ('.', set(), '_m1'),
+        ('pkg.mod', set(), '_pkg_mod'),
+    ]
+    problems = []
+    for module_name, extra, want in cases:
+        gen.module_name = module_name
+        gen._extra_no_mangle = set(extra)
+        got = gmg._ctor_sym(gen, '__mojo_register_getattr')
+        if got != '__mojo_register_getattr' + want:
+            problems.append(
+                f'module_name={module_name!r} extra={extra!r} -> {got!r}, '
+                f'want __mojo_register_getattr{want}')
+    gen.module_name = ''
+    gen._extra_no_mangle = set()
+    gen._current_filename = ''
+    got = gmg._ctor_sym(gen, '__mojo_register_getattr')
+    if got != '__mojo_register_getattr':
+        problems.append(f'no candidate -> {got!r}, want the bare name')
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
 def test_scalar_fill_list_element_type_is_proven():
     """A `List(length=n, fill=Scalar[X](...))` local's element type is
     provable from its own bracket (`List[Scalar[DType.int8]]`), so a
@@ -18731,6 +18781,8 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_ctor_sym_suffix_falls_through_past_empty_candidates,
+                  'ctor_sym_suffix_falls_through_past_empty_candidates')
     _run_isolated(test_scalar_fill_list_element_type_is_proven,
                   'scalar_fill_list_element_type_is_proven')
     _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,
