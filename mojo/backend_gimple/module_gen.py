@@ -8686,7 +8686,10 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     excluding the receiver (the registry's bound), a generator/async
     definer (its csym has no plain body to call -- the plain row's
     `_generator_api`/`_async_value_api` checks, plus the
-    `_generator_method_api` (struct, name) key), a `@staticmethod` (its C
+    `_generator_method_api` (struct, name) key), a prototype-only method
+    (its definition-site body was refused in this TU, so the csym is
+    declared but never defined here and naming it would dangle), a
+    `@staticmethod` (its C
     function takes no receiver slot to prepend), a float/double-typed
     DEFAULTED parameter (no word spelling), and a non-literal default
     (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:

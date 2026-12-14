@@ -11760,6 +11760,58 @@ def main():
             print(f"PASS  {name}")
             _PASS += 1
 
+    def test_method_sig_registration_never_names_a_prototype_only_symbol():
+        """The bound-method signature registration constructor takes the
+        ADDRESS of every row's method symbol, so a row naming a
+        prototype-only method (its definition-site body was refused in
+        this TU -- `FastDiv.__rtruediv__`, whose `mulhi` overload reads a
+        type-parameter-dependent field) is an eager data reference to an
+        undefined symbol: every binary linking that TU then aborts at
+        dyld load, which is how the flagged-`re.compile` client printed
+        nothing. The row must be declined for such a method, exactly as
+        the class-table and getattr-arm emitters already skip
+        `_prototype_only_syms`. Pinned as the invariant over the real
+        `std/utils/fast_div.mojo` unit: every symbol a registration row
+        names has a DEFINITION in the same emitted C, and at least one
+        row exists (the emitted siblings stay registered)."""
+        global _PASS, _FAIL
+        name = "method_sig_registration_never_names_a_prototype_only_symbol"
+        import module_loader as _ml
+        import re as _re2
+        if not os.path.isdir(_ml.STDLIB_PATH):
+            print(f"SKIP  {name} (no stdlib)")
+            return
+        path = os.path.join(_ml.STDLIB_PATH, 'std', 'utils', 'fast_div.mojo')
+        try:
+            with open(path, encoding='utf-8', errors='replace') as _fh:
+                _src = _fh.read()
+            c_src = compile_to_gimple(_src, do_imports=False, filename=path)
+        except Exception as e:
+            print(f"FAIL  {name}: compile failed: {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        refs = _re2.findall(r'mojo_method_sig_register\s*\(\(void \*\)(\w+)', c_src)
+        problems = []
+        if not refs:
+            problems.append('no method-sig registration rows emitted (vacuous)')
+        _lines = c_src.splitlines()
+        for _sym in refs:
+            _def = False
+            for _i, _l in enumerate(_lines):
+                if _re2.search(r'\b' + _re2.escape(_sym) + r'\s*\(', _l) \
+                        and not _l[0].isspace() and _l.rstrip().endswith(')') \
+                        and _i + 1 < len(_lines) and _lines[_i + 1].strip() == '{':
+                    _def = True
+                    break
+            if not _def:
+                problems.append(f'registration names undefined symbol {_sym}')
+        if problems:
+            print(f"FAIL  {name}: {'; '.join(problems)}")
+            _FAIL += 1
+        else:
+            print(f"PASS  {name}  ({len(refs)} rows, all defined)")
+            _PASS += 1
+
     def test_set_field_read_off_a_boxed_receiver_is_a_set_not_a_list():
         """`st.fs_x = gen._fresh_vals` (a `set` field read off an untyped
         `gen`) was lowered as a `MojoList *` -- the boxed-field fallback took
@@ -17942,6 +17994,7 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_no_compiler_module_defines_a_function_twice(), 'test_no_compiler_module_defines_a_function_twice (line 12710)')
     _run_isolated(lambda: test_import_line_modules_matches_the_regex_it_replaced(), 'test_import_line_modules_matches_the_regex_it_replaced (line 12711)')
     _run_isolated(lambda: test_flagged_re_compile_is_not_lowered_as_the_bare_pattern(), 'test_flagged_re_compile_is_not_lowered_as_the_bare_pattern (line 12712)')
+    _run_isolated(lambda: test_method_sig_registration_never_names_a_prototype_only_symbol(), 'test_method_sig_registration_never_names_a_prototype_only_symbol')
     _run_isolated(lambda: test_set_field_read_off_a_boxed_receiver_is_a_set_not_a_list(), 'test_set_field_read_off_a_boxed_receiver_is_a_set_not_a_list')
     _run_isolated(lambda: test_recompiling_a_struct_does_not_multiply_its_method_overloads(), 'test_recompiling_a_struct_does_not_multiply_its_method_overloads')
     _run_isolated(lambda: test_bracket_mentions_matches_the_regex_it_replaced(), 'test_bracket_mentions_matches_the_regex_it_replaced (line 12713)')

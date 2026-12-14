@@ -6,6 +6,73 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n407 round 2 — PARTIAL: the a20n399 regression in `test_gimple.py` is fixed; factory pin advances to an inherited-getattr locus)
+
+Branch `work/a20n407-compile-fail-tools-scripts-sum` (base `e8cc867c2`,
+on `c23ea6f50`/`d7ff88511`). The parent-measured regression
+(`test_gimple.py` 503/1, `flagged_re_compile_is_not_lowered_as_the_bare_pattern`
+printing nothing) is root-caused and fixed at its generating locus —
+NOT the `_overload_suffix` tiering, the kwargs arm or the registry
+defaults (all three candidates measured innocent):
+
+- **Locus:** the a20n399 definer registration constructor takes the
+  ADDRESS of every row's method symbol. For a prototype-only method —
+  one whose definition-site body was refused in the defining TU and so
+  is declared there but never defined (`FastDiv.__rtruediv__`: its
+  `mulhi` overload reads a type-parameter-dependent field) — that is an
+  eager data reference to an undefined symbol, and every binary linking
+  the stdlib dylib aborted at dyld load
+  (`symbol not found in flat namespace
+  '_std_utils_fast_div_FastDiv___rtruediv__'`, measured in the fresh
+  dylib's `nm -u` and in `__mojo_register_method_sigs_std_utils_fast_div`'s
+  literal-pool load). The new emitter was the fourth symbol-address
+  emitter and the only one missing the `_prototype_only_syms` skip the
+  other three already make (class tables, classattr reader, reflection
+  getattr arms in `module_gen.py`).
+- **Fix:** `_gmp_method_sig_row` declines a row whose csym is in
+  `_prototype_only_syms` (declines list in its docstring updated in the
+  same edit). Emitted siblings keep their rows (FastDiv still registers
+  `__init__`/`__rdiv__`/`__rmod__`/`__divmod__`/`write_to`).
+- **Pin:** `test_method_sig_registration_never_names_a_prototype_only_symbol`
+  in `test_gimple.py` (over the real `std/utils/fast_div.mojo` unit:
+  every registration-named symbol has a definition in the same emitted
+  C, and at least one row exists).
+
+Verification (memslot gb8 named jobs; cached builds only, no
+`--no-cache`): `test_gimple.py` direct **505 passed, 0 failed** (the
+504/0 baseline plus the new pin; `flagged_re_compile...` PASS);
+`tools/suite.py stdlib-syntax` exit 0; dylib driver rc 0, 0 `skip`
+lines, 253 modules, export table 1350/1351 (sole undefined is the
+pre-existing `HelpFormatter._iter_indented_subactions` generator);
+header scan 102/0 (no headers changed); probes file 31 passed with the
+sole pre-existing p9 failure (documented excluded in the a20n399
+entry). No gate/bootstrap/native/full-check run (owner's call).
+
+Factory pin `test_argparse_argumentparser_cross_unit_runs`: the
+client binary now LOADS and ArgumentParser construction binds the
+correct `conflict_handler='error'` default. The a20n399-recorded
+`__py_warnings__deprecated_736984` dyld abort did not manifest in this
+round's fresh builds (the rebuilt dylib defines
+`__py_warnings__deprecated_ab3516` with no `736984` reference); that
+tier-determinism mechanism is untouched by this fix and remains
+sequenced below. First failure is now verbatim
+`ValueError: invalid conflict_resolution value: 'error'` raised in
+`_ActionsContainer._get_handler` — its
+`getattr(self, '_handle_conflict_' + self.conflict_handler)` misses:
+`_mojo_getattr_ArgumentParser` carries no arms for the inherited
+`_get_handler`/`_handle_conflict_error`/`_handle_conflict_resolve`
+(those arms exist in `_mojo_getattr__ActionsContainer`), so dynamic-tag
+dispatch on an `ArgumentParser` instance falls through. This locus was
+masked in round 12 behind the `''` value and is the next step.
+
+Remaining, in order: (1) the inherited-method getattr-arms locus
+above; (2) the warnings signature-hash determinism locus (latent,
+order-dependent — not reproduced in this round's builds);
+(3) factory pin prints `hello`, recording following loci
+(`add_argument` dispatch, `parse_args`, Namespace reads) verbatim;
+(4) this doc's Done-when (real `summarize_stats.py` output ==
+CPython on the fixture, incl. Counter).
+
 ## Status (2026-12-14, lane a20n399 — PARTIAL: closing-sequence steps 1–3 landed + pin p21 green; factory pin now blocked at the next locus, a pre-existing warnings signature-hash determinism defect)
 
 Branch `work/a20n399-compile-fail-tools-scripts-sum` (base
