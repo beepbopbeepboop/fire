@@ -235,3 +235,33 @@ the part being done; the run must happen on a Linux runner.
   - Linux step and deletion cascade unchanged from the entries above:
     on a Linux host the bind command must exit 0 printing
     `5/5 checks passed`; the darwin SKIP here does not count as done.
+- 2026-12-14 (branch `work/a20n368-formal-elf-runtime-not-built-p`, HEAD =
+  master `7f6d66b5f`, 0 ahead / 0 behind; round-6 refresh, doc stays open,
+  no code changed): Linux execution is still the sole remainder.
+  - Ancestors re-verified vs master: `704e9d578`, `f240fbe91`, `37647af49`,
+    `cb29f79e2`, `48e0f4552`, `a5d20eb1b`, `7d382b79d`, `d957543ac`, and the
+    `-U` fix `aa4223885` landed by `d62b10b67` are all ancestors of HEAD.
+  - Re-measured at HEAD under `python3 tools/memslot.py --gb 8` on this
+    darwin/arm64 worker (no docker/podman/colima/lima/qemu on PATH, no
+    `~/.lima`): bind prints `SKIP host container is 'macho', not ELF`,
+    `0/0 checks passed`, exit 0 -- not done and not claimed as a pass.
+    Neighbours identical to round 5, all exit 0:
+    `test_formal_elf_runtime_run.py` 11/11 (execution half SKIP),
+    `test_formal_elf_needed_roundtrip.py` 142/142,
+    `test_formal_elf_exit_status.py` 47/47,
+    `test_formal_elf_runtime_bind_wiring.py` 9/9,
+    `test_formal_runtime_manifest_elf.py` 8/8,
+    `test_formal_elf_dylink_command.py` 38/38.
+  - Only drift since round 5 (`d957543ac`): docstring count bumps in
+    `formal/build.py` (1223/599 -> 1229/604, at `_runtime_library_for`) and
+    `build_stdlib_dylib.py` (1103 -> 1109, at `runtime_export_entries`);
+    `tools/suite.py` dropped the `runtimediff` `disabled=` marker, shifting
+    the ELF registrations up one line -- wiring `:4590`, exit-status `:4595`,
+    needed-roundtrip `:4599`, bind `:4604`, run `:4609`, `check` appends
+    `:6532-6536` (bind still `tiny`, darwin 0/0 SKIP noted). Stage A-D lines
+    unchanged (`formal/build.py:1300,22384,22433,22481,22635`;
+    `formal/elf.py:622,849,1087,1133`; `build_stdlib_dylib.py:2656,2732`).
+    `python3 tools/dangling_doc_refs.py --ratchet` exits 0. No
+    compiled-path files were touched, so no stdlib compile was owed.
+  - Linux step and deletion cascade unchanged: on a Linux host the bind
+    command must exit 0 printing `5/5 checks passed`.
