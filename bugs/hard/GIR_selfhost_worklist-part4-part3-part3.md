@@ -543,3 +543,140 @@ PARKED item-4 stdlib debt owed after `06829d369` on this HEAD):
     exit 0 — 1 passed (stdlib-syntax, 105.6 s, peak 4.4 GB),
     1 disabled (stdlib-dylib, on its own gate doc, not run)
 
+## Status (2026-12-13, a20n227-gir-selfhost-worklist-part4-pa) — reference half fresh; binary probe still owed
+
+Verdict this round: partial (binary-probe part of Done-when not yet
+observed). No code changed. This doc is NOT deleted: Done-when requires
+`SELFHOST_OUT=<built dir> python3 test_gir_selfhost_worklist_part4_part3.py`
+passing against a binary built from this tree, and no such binary was
+observed this round. Claim `a20n227-gir-selfhost-worklist-part4-pa`,
+branch `work/a20n227-gir-selfhost-worklist-part4-pa`, base HEAD
+`c0420eb41` (verified equal to `master` at branch point).
+
+### Ancestor checks against master (measured this round)
+
+All verified ancestors of both HEAD and `master`
+(`git merge-base --is-ancestor`):
+
+- `7477c2c07` — bool-name `_bool_valued` text keying + part-3 model test.
+- `06829d369` — `_SELFHOST_SIGS` `jit_compile_and_execute` arity 6->7 +
+  `test_gimple.py` guard pin. Re-verified directly this round: sig row
+  7 params (`_Bool` return) = `inspect.signature(fire.jit_compile_and_execute)`
+  7 params.
+- `d6c9a9042` — part 1, one shared `is_none_literal_expr` predicate.
+- `210674c0d` + landing `4c14a5ecd` — child
+  `part3-part3-part2` pin (a20n218, closed full, doc deleted). Its pin
+  `test_gir_selfhost_worklist_part4_part3_part3_part2.py` is on disk and
+  passes below. Sibling child `part3-part3-part1` is held by lane
+  a20n224; untouched here.
+
+Current arm locations on this HEAD (supersede earlier estimates):
+`_list_literal_slot_kind` `mojo/backend_gimple/emit_exprs.py:13228`
+(`'n'` arm at `:13229`, bool arm via `is_python_bool_expr` at `:13245`,
+fallthrough at `:13247`); `_literal_slot_kinds` at `emit_exprs.py:13553`;
+`is_none_literal_expr` `mojo/middle/exprtypes.py:1013`;
+`is_python_bool_expr` `exprtypes.py:1026`; `_record_bool_valued`
+`mojo/backend_gimple/emit_stmts.py:523`; `_SELFHOST_SIGS`
+`gimple_codegen.py:554`, jit row at `:672`.
+
+### Reference half, run fresh this round
+
+    python3 test_gir_selfhost_worklist_part4_part3_part1.py
+    PASS: is_none_literal_expr is one definition, consumers agree, truth table holds
+    python3 test_gir_selfhost_worklist_part4_part3_part2.py
+    PASS mixed-none-bool ['ipnb'] / nested-none ['n'] / bool-pair ['bb'] / int-control ['ii']
+    python3 test_gir_selfhost_worklist_part4_part3_part3_part2.py
+    PASS none-single ['n'] / true-single ['b'] / name-bound-bool ['b'] /
+    mixed-none-bool ['ipnb'] / dict-nested-none ['n'] /
+    none-name-control ['o'] / int-control ['ii'] /
+    corpus-19_repr_containers ['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']
+    python3 test_gir_selfhost_worklist_part4_part3_part3.py
+    PASS: _bool_valued keys by name text on both sides
+    python3 test_rowless_list_repr.py
+    PASS rowless_list_repr
+    python3 test_ptr_registry.py --group kinds_table
+    Results: 4 passed, 0 failed
+
+Reference-vs-CPython on the corpus (programmatic comparison):
+`python3 fire.py run tools/pydiff_corpus/strings/19_repr_containers.py`
+vs `python3` on the same file — both exit 0, stdout identical, stderr
+identical.
+
+Done-when test without a binary, by its own design:
+
+    python3 test_gir_selfhost_worklist_part4_part3.py   (SELFHOST_OUT unset)
+    FAIL: SELFHOST_OUT is unset. This test needs a built self-hosted
+    compiler (tools/selfhost_probe.py build <dir>) and must not skip.
+    exit 1
+
+### Binary probe
+
+One gb30 build attempt was enqueued under `tools/memslot.py`
+(label `a20n227-gir-selfhost-worklist-part4-pa`, ticket 3913). At
+enqueue the ledger read `reserved 90.0 GB, free 6.0 GB` with three gb30
+holds ahead (a sibling build, an unattributed `python3`, and
+`a20n221-whole-dump`), so the ticket sat WAIT behind them. Its outcome
+is recorded in the follow-up entry on this branch. No sibling or CAS
+binary is treated as proof for this tree (the self-host fingerprint
+folds in the build source dir). The fleet-wide known blocker
+`bugs/CODEGEN_selfhost_build_gcc_failures.md` (round 1 landed; round 2
+in flight in lane a20n221) is the expected gcc-red locus if admission
+produces diagnostics; record the first errors verbatim and do not
+delete this doc unless the probe observes `identical` with `ipnb`/`n`
+rows.
+
+### Exact remaining steps (unchanged decision table)
+
+1. Admit/build once from this tree: `python3 tools/memslot.py --gb 30
+   --minutes 240 --label <label> -- python3 tools/selfhost_probe.py
+   build <abs-out-dir>`, then probe `19_repr_containers.py` plus the
+   single shapes `[None]` -> `n`, `[True]` -> `b`, `x = True; [x]` -> `b`,
+   `[1, "two", None, True]` -> `ipnb`.
+2. `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`
+   must pass in the fixing commit; then delete this doc in the same
+   commit and run `python3 tools/dangling_doc_refs.py --ratchet` to
+   zero NEW.
+3. Failure branches: `[x]`=`i` only -> `_bool_valued` reach mismatch
+   (`exprtypes.py` lookups vs `emit_stmts.py:523` record side);
+   `[True]`=`i` -> bare `BoolLiteral` arm in `is_python_bool_expr`;
+   `[None]`=`i` -> `'n'` arm (`emit_exprs.py:13229` ->
+   `exprtypes.py:1013`); singles right, composite wrong -> slot order
+   in `_literal_slot_kinds` (`emit_exprs.py:13553`). Do not touch
+   `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE` unless the runtime
+   row alone cannot carry a shape.
+
+### Build outcome (same round, follow-up to the entry above)
+
+The gb30 attempt above was admitted after its WAIT (ticket 3913;
+ceiling 30.0 GB) and ran to completion: `build failed`, child exit 1,
+peak 18.1 GB, build exit 1, out dir empty — no `mojo_selfhost` was
+produced, so no probe verdict exists and Done-when is NOT met. This
+doc stays open. First gcc/g++ diagnostics, verbatim (paths shortened
+to file:line form):
+
+    link_inline_module.cpp:376:18: error: '__mgco_contextlib__run_word_Awaiter' was not declared in this scope
+      376 |         co_await __mgco_contextlib__run_word_Awaiter{__mgco_contextlib__run_word_impl (w).h};
+
+in `_mojoasync_AsyncExitStack___aexit___Task ..._impl(int64_t, int64_t, int64_t, int64_t)`,
+from `g++-mp-15` on the link-mode inline-module cpp unit (exit 1).
+Subsequent diagnostics in the generated closure, verbatim:
+
+    emit_nvidia.py:110:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_init'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:452:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_finish'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter___init__'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1389:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_note_param'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__compare'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1389:97: error: unexpected RHS for assignment before ';' token
+    emit_nvidia.py:1456:10: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_target_ctype'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__param_type'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1456:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_check_store'; did you mean 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__elem_type'? [-Wimplicit-function-declaration]
+    emit_nvidia.py:1478:3: error: implicit declaration of function 'mojo_backend_gimple_emit_nvidia_NvidiaEmitter__f8_check_operation'; did you mean 'mojo_backend_gimple_emit_metal_MetalEmitter__f8_check_operation'? [-Wimplicit-function-declaration]
+    myinterpreter.py:9237:1: error: invalid types in conversion to integer
+    myinterpreter.py:9288:1: error: invalid types in conversion to integer
+    myinterpreter.py:11983:1: error: invalid types in conversion to integer
+
+These loci belong to the fleet blocker lane
+(`bugs/CODEGEN_selfhost_build_gcc_failures.md`, round 2 in flight in
+lane a20n221), not to this doc: do not fix them here, and do not
+treat any sibling binary as proof. Once that blocker lands, redo
+step 1 of "Exact remaining steps" from a fresh master and delete this
+doc only in the commit where `19_repr_containers.py` probes
+`identical`.
+
