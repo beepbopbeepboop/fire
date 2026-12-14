@@ -166,3 +166,60 @@ fix, build once under a gb30 memslot (no nested memcap), then require
 to exit 0 with all 28 probe verdicts `identical` and rc=0; only then delete
 this doc in the same commit and run the dangling-refs ratchet so it gains
 zero new citations.
+
+## Status 2026-12-14 (a20n299 lane, round 4 — fresh gb30 build red at a new locus, nothing deleted)
+
+Branch `work/a20n299-gir-selfhost-worklist-part2-pa`, base `756dfcf8e`.
+No code touched this round (Status only), so no compiled-path gate
+(stdlib-syntax / test_gimple baseline) is triggered. The doc's Done-when
+still binds: no `mojo_selfhost` was produced, so no probe has recorded
+`identical`, and this doc is NOT deleted.
+
+Breakthrough check first: `879acb224` (the commit at which the self-host
+build was measured green) is an ancestor of this tree's HEAD
+`756dfcf8e` (`git merge-base --is-ancestor` true). The fresh build from
+THIS tree is nevertheless red, at a locus that is not any family named
+in round 3: the contextlib Awaiter name from rounds 2-3 does not appear
+in this build's output at all (count 0).
+
+One build attempt this round (the only one):
+`tools/memslot.py --gb 30 --minutes 60 -- python3 tools/selfhost_probe.py
+build <absolute-out-dir>` (no nested memcap, out-dir absolute).
+Result: `build failed`, exit 1, peak 20.0 GB, no `mojo_selfhost`
+produced in the out-dir. The first errors, verbatim (path prefixes
+stripped):
+
+    # ERROR: compiling imported module 'mojo.backend_gimple.emit_calls' from mojo/backend_gimple/emit_calls.py: 'full_arg_pairs' (in _lower_outer_closure_call, line 13455): a name bound to a container or pointer value (container value of C type 'MojoList *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type; no representation holds both; refused
+
+The same refusal is then reported again identically, after which the
+gcc stage cascades from the missing `emit_calls` module. First gcc
+errors, verbatim (path prefixes stripped):
+
+    mojo/backend_gimple/cpp_core.py:7835:12: error: implicit declaration of function 'mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0' [-Wimplicit-function-declaration]
+    mojo/backend_gimple/cpp_core.py:7835:10: error: assignment to 'MojoList *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+    mojo/backend_gimple/emit_resolve.py:4418:10: error: implicit declaration of function 'mojo_backend_gimple_emit_exprs__target_names_9f63a2'; did you mean 'mojo_backend_gimple_emit_resolve__bare_name_target_names_9f63a2'? [-Wimplicit-function-declaration]
+    mojo/backend_gimple/emit_resolve.py:4418:8: error: assignment to 'MojoSet *' from 'int' makes pointer from integer without a cast [-Wint-conversion]
+
+Locus, read (not bisected this round): `full_arg_pairs` in
+`_lower_outer_closure_call` (`mojo/backend_gimple/emit_calls.py:13453-13455`)
+is bound to a list concatenation
+`[(<env_struct> *, _build_outer_closure_env(gen, ci))] + arg_pairs` on
+the env branch and to plain `arg_pairs` on the other branch. Between
+the green `879acb224` and HEAD `756dfcf8e` the commits touching the
+compiled call path include `2e6305b70` (landed as `828400795`;
+`emit_calls.py` +8 lines in `_pop_spread_param`, plus changes in
+`emit_funcs.py` / `emit_infra.py` / `emit_methods.py`) — causation is
+NOT established here; the 13455 refusal itself is not in that commit's
+`emit_calls.py` hunk. No sibling/CAS binary was substituted.
+
+Next step: discriminate the `full_arg_pairs` type refusal at
+`emit_calls.py:13455` in `_lower_outer_closure_call` (whether it is new
+at HEAD vs `879acb224`, and which inference change between them binds
+`arg_pairs`/`full_arg_pairs` to both `MojoList *` and a tagged
+generator word), fix it on the compiled path with the stdlib-syntax +
+test_gimple baseline checks that a compiled-path touch owes, then
+rebuild once under a gb30 memslot (no nested memcap) and require
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
+to exit 0 with all 28 probe verdicts `identical` and rc=0; only then
+delete this doc in the same commit and run the dangling-refs ratchet
+so it gains zero new citations.
