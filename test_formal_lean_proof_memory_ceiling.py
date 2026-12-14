@@ -336,11 +336,39 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         `text_sha256` equaling the sha256 of the text regenerated here. A red
         result means the record is stale and the re-measurement has not been
         committed yet -- the doc's "Done when" names exactly that moment.
+
+        The fingerprint is not the whole of the Acceptance: the record must
+        also be one the harness can have written (`validate_record`, the
+        fixed `-M 8192` limit, an aware-UTC `ran_at`) -- the schema check
+        `test_bigbody_record_is_fresh` applies to its stem. A hand-written
+        record carrying the right fingerprint but an invented peak would
+        otherwise turn this test green while saying nothing about what
+        Lean cost, and any fit decision reading that peak would be built
+        on it. Nothing else checks the COMMITTED file against that
+        contract.
         """
         record = self._record()
         self.assertIn("wide_expr", record,
                       "formal/proof_memory_peaks.json has no wide_expr record")
-        self._check_record_fresh("wide_expr", record["wide_expr"])
+        rec = record["wide_expr"]
+        self._check_record_fresh("wide_expr", rec)
+        import measure_proof_peaks as M
+        try:
+            M.validate_record("wide_expr", rec)
+        except ValueError as exc:
+            self.fail(
+                "the committed wide_expr record is not a record the "
+                "harness can have written (%s). Its peak must come from a "
+                "`python3 tools/measure_proof_peaks.py wide_expr` run, "
+                "never hand-written." % exc)
+        self.assertEqual(rec["mem_limit_mb"], M.MEM_LIMIT_MB,
+                         "wide_expr is measured under a fixed -M %d MB"
+                         % M.MEM_LIMIT_MB)
+        ran = datetime.datetime.fromisoformat(rec["ran_at"])
+        self.assertIsNotNone(
+            ran.tzinfo,
+            "the wide_expr record's ran_at (%r) carries no UTC offset; "
+            "the harness writes an aware UTC stamp" % rec["ran_at"])
 
     def test_freshness_accepts_a_record_of_the_current_text(self):
         """The check's other direction: a record carrying the current text's
@@ -573,6 +601,118 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                          L.LEAN_MEMORY_MB,
                          "with no entry the stem falls back to the corpus "
                          "default")
+
+    def _over8gb_root_blocker(self, stem, rec, table):
+        """Why `stem` still blocks the over8GB root Done-when, or None.
+
+        The root doc's Done-when is a conjunction over BOTH stems
+        (`wide_expr` and `list_literal_index`): each elaborate to
+        completion, and no generated proof is rejected by the `-M`
+        ceiling. That is stronger than either per-stem ceiling policy
+        test: a clean record whose peak needs more than
+        `CEILING_MAX_MB` satisfies the policy (absent from the table)
+        but still leaves the stem rejected under the corpus default, so
+        it blocks the root; a refused record blocks it whatever its
+        peak, because a refused run backs no entry at all. Pure Python
+        over a record dict and a table dict, so the synthetic test below
+        pins every outcome before a heavy measurement depends on it.
+        """
+        rc = rec.get("returncode")
+        if rc != 0:
+            return ("%s's record is refused (returncode %r, error %r): "
+                    "the over8GB root Done-when requires elaboration to "
+                    "completion, and a refused peak is how far Lean got "
+                    "before it died, not what the proof costs -- it backs "
+                    "no entry whatever its peak"
+                    % (stem, rc, rec.get("error")))
+        peak = rec["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        if ceiling is None:
+            # 6554 is the fit line: the largest peak whose derived
+            # ceiling fits CEILING_MAX_MB (pinned by
+            # test_bigbody_registration_boundary).
+            return ("%s elaborated but needs more than %d MB (peak %d MB, "
+                    "%d MB over the 6554 MB fit line): under the corpus "
+                    "default it is still rejected by the -M ceiling, so "
+                    "the root Done-when is not met until a cost reduction "
+                    "fits it" % (stem, L.CEILING_MAX_MB, peak, peak - 6554))
+        if table.get(stem) != ceiling:
+            return ("PROOF_MEMORY_MB[%r] is %r, expected %d from its clean "
+                    "peak %d MB" % (stem, table.get(stem), ceiling, peak))
+        return None
+
+    def test_over8gb_root_both_stems_elaborate_and_fit(self):
+        """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB (the root doc).
+
+        The per-stem tests pin each half separately; this is the root's
+        own conjunction, so the integrator cannot mistake one stem's
+        fresh record for the root being done. RED by design today, at
+        exactly the pre-existing freshness gates: `wide_expr`'s record
+        has no `text_sha256` (pre-split, pre-hoist text) and
+        `list_literal_index`'s fingerprint no longer matches the current
+        emitter. It turns green only when BOTH stems carry a fresh
+        record of a run that elaborated (returncode 0) at a peak that
+        fits the ceiling policy -- see `_over8gb_root_blocker` for the
+        refused and over-fit outcomes, each of which keeps it red with
+        its own reason named.
+        """
+        record = self._record()
+        for stem in ("wide_expr", "list_literal_index"):
+            with self.subTest(stem=stem):
+                self.assertIn(
+                    stem, record,
+                    "formal/proof_memory_peaks.json has no %s record; "
+                    "measure it with `python3 tools/measure_proof_peaks.py "
+                    "%s` (alone, under memslot)." % (stem, stem))
+                rec = record[stem]
+                if stem == "list_literal_index":
+                    self._check_record_fresh(
+                        stem, rec, min_ran_at=LITERAL_FIX_COMMIT_UTC)
+                    self._check_verdict_acceptable(stem, rec)
+                else:
+                    self._check_record_fresh(stem, rec)
+                blocker = self._over8gb_root_blocker(
+                    stem, rec, L.PROOF_MEMORY_MB)
+                self.assertIsNone(blocker, blocker)
+
+    def test_over8gb_root_blocker_distinguishes_outcomes(self):
+        """The root Done-when reading, pinned with synthetic records.
+
+        Refused backs no entry whatever its peak or table state; a clean
+        fitting peak needs the entry at exactly the derived ceiling; a
+        clean over-fit peak blocks with its gap over the 6554 MB fit
+        line named. The 7987 MB figure below is arithmetic on the
+        boundary, not a verdict on the stale committed record (which
+        has no fingerprint and is refused, so it decides nothing).
+        """
+        fit = {"returncode": 0, "peak_rss_mb": 5000}
+        cases = (
+            ("refused fitting peak, no entry", "wide_expr",
+             {"returncode": 1, "peak_rss_mb": 5000,
+              "error": "... maximum heartbeats reached"}, {}, "refused"),
+            ("refused fitting peak, entry present", "wide_expr",
+             {"returncode": 1, "peak_rss_mb": 5000,
+              "error": "... maximum heartbeats reached"},
+             {"wide_expr": 6656}, "refused"),
+            ("clean fitting peak, no entry", "wide_expr", fit, {},
+             "expected 6656"),
+            ("clean fitting peak, right entry", "wide_expr", fit,
+             {"wide_expr": 6656}, None),
+            ("clean fitting peak, wrong entry", "wide_expr", fit,
+             {"wide_expr": 8192}, "expected 6656"),
+            ("clean over-fit peak", "wide_expr",
+             {"returncode": 0, "peak_rss_mb": 7987}, {}, "1433"),
+        )
+        for label, stem, rec, table, needle in cases:
+            with self.subTest(label):
+                blocker = self._over8gb_root_blocker(stem, rec, table)
+                if needle is None:
+                    self.assertIsNone(blocker, blocker)
+                else:
+                    self.assertIsNotNone(
+                        blocker, "%s: expected a blocker naming %r"
+                        % (label, needle))
+                    self.assertIn(needle, blocker)
 
     def test_bigbody_ceiling_matches_policy(self):
         """`bigbody_proof` ceiling registration, per the measured record.
