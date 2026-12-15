@@ -2213,6 +2213,40 @@ instead.  Pinned in layer 25 (both archs, Int control beside the
 Template shape) so a future f-string landing fails it loudly.
 No f-string code changed this round.
 
+Round 26 wrap-up (a20n491, loci 1–7 above): `hw` discharged in
+chain-conclusion form; multi-site distinct-callee non-leaf follow
++ halt-after-leaf-call; trap-stop structure on both disjunction
+shapes; direct call-base readbacks + instantiations; name-valued
+stores + struct-param holder readbacks; name- and call-arrived
+list elements (emitter door + proof ties); `f"{t}"` boundary
+measured.  Final counts on the finished tree (own fresh runs,
+gb8): readback layers 1–25 + dead-binding test PASS (peak
+4.2 GB); `TestCallProofs` + `TestX86TemplateTie` PASS (23 tests
+by loader count on this tree — 21+2, also 23 at the r25 baseline
+tree `ac3f132e6`, so delta zero against the recorded 25);
+`test_formal_run.py` t-string set PASS=177 FAIL=0 (175 baseline
++ 2 new both-arch element rows); `dangling_doc_refs --ratchet`
+clean (no file gained a citation).  No gate/bootstrap/native/
+full check (owner's call); touches are formal-only except the
+two emitters' additive subscript-base arms and the shared
+`list_element_template_base` helper, covered by the run rows.
+
+Still open here, in order: entry-state transport of the
+discharged instantiations (a `templatePinned`-agreement lemma
+over the argument-setup segment — the callee ENTRY state's
+`TemplateAt` is not yet stated); the same-callee-twice
+duplicate-target follow (return-address map step 2) and halts
+behind source conditionals inside followed callees; the
+trap-stop terminal proper (guard-premise forced walk) with it
+the straight-line div shape; bound direct `.value` reads
+(`x = mk(n).interpolations[0].value`, and the list-element
+twin) — no registered term for a call base; one-field
+param-holder and param-as-entry emitter classification (the
+proof arrivals arm exists; the emitter doors do not classify a
+bare param base); `f"{t}"` with the general f-string programme;
+and the ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
