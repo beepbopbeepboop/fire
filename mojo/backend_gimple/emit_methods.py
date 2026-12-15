@@ -12968,9 +12968,17 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     _pairs_s = list(arg_pairs)
     _kinds_s = list(arg_kinds)
     _kw_dict_s: dict = {}
+    _kw_exprs_s: dict = {}
     for _kn_s, _kv_s in node.kwargs:
         _kw_dict_s[_gmm_as_str(_kn_s)] = gen.lower_expr(_kv_s)
-    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s))
+        _kw_exprs_s[_gmm_as_str(_kn_s)] = _kv_s
+    # The expression map is what lets `_pack_kwargs_dict` store a
+    # None/bool written keyword through the shared dict store's
+    # node-decided arm: without it `c=False` packed with
+    # `mojo_dict_set_int(0)` and read back through the consumer's
+    # boxed dict read as the plain int 0 (`1|None|0` for CPython's
+    # `1|None|False`, measured on `calc.show3(*args, b=None, c=False)`).
+    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s, _kw_exprs_s))
     _pairs_s.append(_kw_pair_s)
     _kinds_s.append('dstar')
     _saved_kwargs_s = node.kwargs
