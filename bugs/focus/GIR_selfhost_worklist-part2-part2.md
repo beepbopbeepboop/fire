@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part2-part1, GIR_selfhost_worklist-part2-part2-part2
+SPLIT: none open — part1 closed (`51a2237de`); part2 closed by probe-identical in the a20n437 round (this commit); both child docs deleted.
 
 # GIR self-host worklist part 2 part 2: the list-literal spread arm of `lower_call_args`
 
