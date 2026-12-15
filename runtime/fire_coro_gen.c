@@ -966,12 +966,20 @@ __mojo_gen_throw(int64_t gen, int64_t exc_type, int64_t exc_msg, int64_t exc_obj
     return 0;
 }
 
+/* Drop a coroutine's scheduler-table entries when its handle is
+   destroyed/closed (fire_async_sched.c, Option B step 1). Weak: this TU
+   also links without fire_async_sched.c (standalone/scaffold links), and
+   a hard reference broke those links before (see the dyn-registry note
+   above) -- an absent symbol simply skips the forget. */
+__attribute__((weak)) extern void __mojo_async_forget_coro(MojoCoro *);
+
 void
 __mojo_gen_destroy(int64_t gen)
 {
     MojoGen *g = (MojoGen *)(uintptr_t)gen;
     if (!g) return;
     mgen_reg_del(gen);
+    if (__mojo_async_forget_coro) __mojo_async_forget_coro(g->coro);
     __mojo_coro_destroy(g->coro);
     free(g);
 }
@@ -1034,6 +1042,13 @@ __mojo_gen_close(int64_t gen, int64_t ge_type)
     mojo_exc_msg_set(0);
     mojo_exc_obj_set(0);
     mojo_exc_pending_set(0);
+    /* The throw resumed the coro out of any park, so scheduler entries
+       naming it (a futwait/taskwait recorded before close) are stale:
+       drop them visibly to every copy sharing the tables -- a later
+       wakeup must never ready_push this coro behind the caller's back.
+       (A coro that yielded again under GeneratorExit is likewise no
+       longer parked on whatever it awaited when close() found it.) */
+    if (__mojo_async_forget_coro) __mojo_async_forget_coro(g->coro);
     g->done = 1;
     return ignored;
 }

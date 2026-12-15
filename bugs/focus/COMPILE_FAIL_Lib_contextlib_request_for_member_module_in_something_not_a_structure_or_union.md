@@ -1,3 +1,187 @@
+## 2026-12-15 (a20n483 round) — (1) Option B step 1 LANDED (shared MojoSchedState, mechanism proven two-copy with baseline negative control); parking pin flipped to `7` but stays red HERE pre-boundary on the `_warnings` closure artifact (discriminated precisely, both closures); full-file LINK CLOSED both modes — doc stays open for the `_warnings` gap + cpp generation locus only
+
+Commits: census `73ad6d11c`, Option B `e5b88e463`, pin flip
+`c182da557`. Base `f1578972a` (a20n468 loci `1048e5656`/`e4359d1ea`
+verified ancestors, census section below).
+
+### (1) Cross-scheduler parking — Option B step 1 landed; asyncio-level proof blocked pre-boundary by `_warnings`
+
+**The merge (chosen reading: round-6 Option B, step 1).**
+`runtime/fire_async_sched.c`'s private statics (ready queue,
+timers, reactor regs + kq/epoll fd, `g_futwaits`,
+`g_tasks`/`g_taskwaits`) are hoisted into one `MojoSchedState`
+published by `__mojo_sched_state_publish` and resolved init-once
+via `dlsym(RTLD_DEFAULT)` (the dyn-registry convergence precedent),
+copy-local zero-initialised fallback for standalone links. The
+`g_*` names survive as macros onto the state's fields, so every
+access site keeps identical semantics; only storage moved. The
+C++ scheduler's containers stay unshared (round-6 reading). New
+`__mojo_async_forget_coro` (drop a coro from every table) is
+called weak-linked from `__mojo_gen_destroy`/`__mojo_gen_close`
+in `runtime/fire_coro_gen.c`, so a closed coro's park entries drop
+visibly to all copies (round-6 cancellation locus, destroy/close
+paths).
+
+**Mechanism proof (this host, discriminating):**
+`test_coro_sched_shared_state.py` compiles `fire_async_sched.c`
+into BOTH an exe copy and a dylib copy, parks a coro on a Future
+in the exe copy's drive, then notifies from the DYLIB copy:
+post-B PASS (`wakes parked coro (value=42)` + `forget_coro blocks
+wakeup`, 2/2); the same harness on pristine baseline runtime
+fails `cross-copy notify did not wake (resumed=0)`. Standalone
+fallback green: `test_coro_runtime.py` 20/20 (async-sched links
+sched.c WITHOUT the gen layer — copy-local path exercised).
+
+**Discrimination of the asyncio-level surface (verbatim, both
+trees measured in a detached pristine worktree + this tree):**
+the pinned parking shape NEVER reaches the parking boundary on
+current trees, under either the 3.15 or the 3.14 stdlib closure,
+pre- or post-B (identical outcomes):
+
+| shape | stack-switch | cpp |
+|---|---|---|
+| PARKING (pin shape) | RUN rc1 `No module named '_warnings'` (exe `drive_once`/`__mojo_async_run_until_complete` → dylib `mojo_raise`) | BUILD refusal by name (`Unsupported shape(s): main_async ... got CallExpr`) |
+| CONTROL (trivial asyncio.run) | RUN `7` | RUN `7` |
+| SS_FUTURE_TASK (create_task+Future, pure SS) | RUN rc1 `NotImplementedError: asyncio.create_task: module 'asyncio' is not compiled into this binary` | RUN rc1 TypeError not-awaitable |
+| METHOD_CLOSURE (pin shape) | RUN rc1 `_warnings` (same artifact) | BUILD refusal by name (same text) |
+
+So: SS parking = generation OK, dies at RUN on a **runtime
+artifact** — compiled `warnings.py`'s top-level
+`try: from _warnings import ... except ImportError:` escapes its
+except clause in compiled code (the `_warnings` C accelerator is
+absent by design; `fire_runtime.c` already strong-defines the
+`_acquire_lock`/`_release_lock` primitives for exactly this). The
+trivial control proves asyncio itself is fine; the artifact fires
+only on the cpp-nested-closure entry path. cpp parking = a
+**compiler refusal** at generation (eligibility locus in
+`main_async`, separate from scheduling). Neither surface is the
+scheduler merge's doing or its remaining blocker at the mechanism
+level; both are now pinned by name.
+
+Pin flip (`c182da557`): SS parking check now expects `7` ==
+CPython (red HERE for the `_warnings` reason only, recorded in
+the pin); new cpp generation-refusal check passes. Pin census
+post-B: **36 pass / 4 fail** — the 4 are exactly the baseline set
+(method SS `_warnings`, method cpp refusal ×2, parking SS
+`_warnings`); fails did not grow.
+
+**Exact remaining steps for (1), in order:**
+1. Close the `_warnings` closure gap (separate stdlib-coverage
+   bug): compiled `warnings.py`'s `except ImportError` around
+   `from _warnings import ...` must catch the compiled-mode
+   module-missing raise (exception-tag matching for
+   ModuleNotFoundError at compiled try scopes, or a runtime
+   `_warnings` stub module). When it lands, the flipped SS
+   parking pin is the e2e proof (`7`); re-run the pin file on a
+   healthy closure and expect 37+/0 in this doc's shapes.
+2. cpp eligibility for the parking shape's `main_async`
+   (`await inner(fut)` through the method-closure value is
+   generation-refused under cpp while SS composes) — compiler
+   locus, untouched by the scheduler merge.
+3. Round-6 follow-ups only if measured shapes demand them:
+   cross-sleep (SS work sleeps, cpp setter completes),
+   cross-task (cpp create_task, SS awaits it), cancel-parked
+   beyond destroy/close (e.g. Task.cancel paths). The shared
+   tables make these visible across copies by construction;
+   measure before any queue merge.
+
+### (4) Full-file LINK caveat — CLOSED (both modes)
+
+3.14 `contextlib.py` generated both modes (`do_imports=False`;
+SS ci 302,284 B + cpp 120,876 B, cpp-mode ci 286,949 B + cpp
+127,102 B — a20n468 sizes reproduced). Both TUs syntax-clean
+(`gcc-mp-15 -fgimple`, `g++-mp-15 -std=c++20`, 0 errors, all
+four). Both TUs then **compile to objects and LINK clean**
+(generated ci.o + cpp.o + runtime objects incl. post-B
+`fire_async_sched.o`, rc=0 both modes; the generated `.ci`
+defines `_main` itself — a stub main was a duplicate-symbol
+error, recorded) and the linked exes **run rc=0**. Caveat,
+stated honestly: this is the singleton-TU link the census
+measurements always used; the production per-module dylib path
+re-confirms below (254 modules, 0 skips). Item (4) is closed.
+
+### Verification (this round)
+
+    test_coro_sched_shared_state.py -> 2/2 PASS (baseline negative
+      control: cross-copy FAIL resumed=0, measured)
+    test_coro_runtime.py -> 20/20 PASS (copy-local fallback links)
+    test_regress_codegen_contextlib_inner_default_backend.py ->
+      36 passed, 4 failed == baseline-identical set (see above);
+      fails did not grow vs a20n468's 35/4 (the +1 pass is the new
+      cpp parking-refusal pin)
+    test_gimple.py (fresh direct run) -> 529 passed, 0 failed
+      == prescribed baseline 529/0 (Δ0)
+    compile_stdlib.py -> 610 passed, FAILED: 0 (0 unexpected)
+    build_stdlib_dylib.py -> rc0, 254 modules, skip count 0
+      (cas hits=14 misses=2: the two post-B runtime objects)
+    contextlib.py 3.14: generation + syntax + object + LINK +
+      run rc0, both modes (above)
+    tools/dangling_doc_refs.py --ratchet -> rc0 (no gains)
+
+No gate/bootstrap/native/full-check run (lane directive). No
+compiler .py files changed (runtime C + tests only), so no
+self-host proxy is owed for this round; the runtime objects are
+exercised by every build above.
+
+## 2026-12-15 (a20n483 census, commit-before-code) — base measured; (1) parking surface + full-file LINK verdict are this round's loci
+
+Base: `f1578972ab3e450d19c409ff9e8683038fa58335` on
+`work/a20n483-compile-fail-lib-contextlib-re`, host python3 =
+3.15.2 (`/opt/homebrew/.../python3.15`, stdlib
+`.../Versions/3.15/lib/python3.15`); the 3.14 file used for the
+full-file measurements is
+`/Users/mrs/net/Python-3.14.6/Lib/contextlib.py` (present).
+
+Ancestry of the a20n468 loci (`git merge-base --is-ancestor`,
+all yes): census `330adc69b`, SS leg `1048e5656`
+("capturing nested defs in async bodies compose on stack-switch
+(a20n468 L1+L3-SS)"), cpp leg `e4359d1ea` (a20n468 L2+L3-cpp).
+Items (2)/(3)/(4-syntax) below are landed on this base; this
+round's scope is exactly item (1) cross-scheduler parking (the
+round-6 Option B shared-state plan below) and the full-file
+LINK caveat (generation + syntax clean on both modes per
+a20n468 census; LINK never attempted as an entry).
+
+Parking re-measurement plan (verbatim pin shape,
+`test_cross_scheduler_parking_stays_loud`), both backends:
+generation via `compile_to_gimple_with_cpp(do_imports=False)`
+under `coro.pinned(...)`, plus `fire.py build` + run under
+`MOJO_CORO=stackswitch` and `MOJO_CORO=cpp` (memslot gb8), plus
+the pin file's existing SS check. a20n468 recorded the surface
+on this 3.15 host as a baseline-identical `_warnings` runtime
+death (not the 3.14-host loud `did not complete`); this round
+discriminates compiler refusal vs runtime artifact precisely:
+a trivial `asyncio.run` control on the same host/base separates
+"the shape is refused" from "the shape's stdlib closure dies
+before main".
+
+Option B locus census (round-6 plan, verified present on base):
+SS scheduler statics in `runtime/fire_async_sched.c`
+(`g_ready` :46, `g_timers` :71, `g_futwaits` :140,
+`g_tasks`/`g_taskwaits` in the same file), the bounded
+SS<->C++ drain alternation in
+`__mojo_async_run_ss_gen` (`runtime/fire_coro_gen.c` :409-418),
+the dlsym registry precedent (`__mojo_gen_dyn_register` /
+`mojo_dyn_resolve`, `fire_coro_gen.c`), and the C++
+priority-queue storage in `runtime/fire_async_runtime.cpp`
+(never share those container objects across images per the
+round-6 reading: step 1 shares at least the WAKE TABLES,
+copy-local fallback for standalone links).
+
+Full-file LINK plan: generate both TUs for the 3.14
+`contextlib.py` (both modes, `do_imports=False`), syntax-check
+(re-confirm a20n468), then attempt a real link of the generated
+TUs with the runtime objects the tree's own link path uses
+(the same objects `fire.py build` links for a tiny program),
+and record the verdict (links / undefined symbols named / gcc
+errors named) verbatim — generation-only is not a LINK pass.
+
+Baselines for this round: `test_gimple.py` 529/0 (fresh-delta
+only); pin file `test_regress_codegen_contextlib_inner_default_backend.py`
+35 pass / 4 baseline-identical fails (method-closure SS
+`_warnings`, method-closure cpp refusal + exception twin,
+parking `_warnings`) must not grow.
+
 ## 2026-12-15 (a20n468 round) — (3) COMPOSED both backends (alias/direct/returned + variadic twins == CPython); (2) verified end-to-end; (4) syntax-clean; (1) parking still the named programme — doc stays open for (1) + full-file LINK caveat
 
 Commits: census `330adc69b`, SS leg `1048e5656`, cpp leg
