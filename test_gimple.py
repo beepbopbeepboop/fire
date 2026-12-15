@@ -19110,6 +19110,8 @@ main()
                   'instance_with_call_method_invoked_through_word')
     _run_isolated(test_bound_method_stored_in_list_keeps_callable_word,
                   'bound_method_stored_in_list_keeps_callable_word')
+    _run_isolated(test_local_copy_of_dispatch_read_keeps_none_evidence,
+                  'local_copy_of_dispatch_read_keeps_none_evidence')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20974,6 +20976,95 @@ def test_bound_method_stored_in_list_keeps_callable_word():
             return
         c_file = os.path.join(td, 'items.c')
         exe = os.path.join(td, 'items.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_local_copy_of_dispatch_read_keeps_none_evidence():
+    """`nargs = action.nargs; if nargs is None:` asks the box kind.
+
+    `_get_nargs_pattern` copies the field into a local first; the copy
+    came from `_mojo_dispatch_getattr` (erased receiver), whose temp
+    was only marked dyn, so the local's word compare (`== 0`) answered
+    "not None" for the shared None box, fell to the integer-format
+    else-branch, and the pattern never matched (the factory pin's
+    positional stayed in extras). The dispatch arms now mark the read
+    temp maybe-none under the same member-name evidence as the
+    compare-site arm (`_member_word_none_evidence`), and the fact
+    travels across the copy. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "local_copy_of_dispatch_read_keeps_none_evidence"
+    src = (
+        'class Act(object):\n'
+        '    def __init__(self, nargs=None):\n'
+        '        self.nargs = nargs\n'
+        '\n'
+        'class Store(Act):\n'
+        '    def __init__(self):\n'
+        '        super(Store, self).__init__()\n'
+        '\n'
+        'class Fmt(object):\n'
+        '    def fmt(self, action, default_metavar):\n'
+        '        nargs = action.nargs\n'
+        '        if nargs is None:\n'
+        '            result = "none-branch"\n'
+        '        elif nargs == "?":\n'
+        '            result = "opt-branch"\n'
+        '        else:\n'
+        '            formats = ["%s" for _ in range(nargs)]\n'
+        '            result = "else:%d" % len(formats)\n'
+        '        return result\n'
+        '\n'
+        'def main():\n'
+        '    xs = []\n'
+        '    xs.append(Store())\n'
+        '    a = xs[0]\n'
+        '    f = Fmt()\n'
+        '    print(f.fmt(a, "X"))\n'
+        '    print(f.fmt(Store(), "X"))\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nargs2.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'nargs2.c')
+        exe = os.path.join(td, 'nargs2.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
