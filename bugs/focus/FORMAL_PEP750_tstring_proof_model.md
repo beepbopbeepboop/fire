@@ -1689,6 +1689,107 @@ shape still refuses cleanly ("no proof was generated") — the
 ident scan governing one-field holders is unchanged
 (round 23), recorded remainder.
 
+### 2026-12-15 (twenty-fifth round, a20n478 census): ancestry of (a)–(d) re-verified; every remaining programme re-measured verbatim, both archs
+
+Census on branch `work/a20n478-formal-pep750-tstring-proof-mo`
+at HEAD `95fcf54a0` (focus-lane resume; no code changed yet this
+round):
+
+- **Ancestry**: `f780077b9` (the a20n454 (a)–(d) land) and every
+  commit below are ancestors of HEAD (`git merge-base
+  --is-ancestor`): (a) `a814adc87`, (b) `89661136d`, (c)
+  `b965df30a`, (d) `87ab3a341`; `dd1cb2882`, `4bc6a8084`,
+  `0c68f4f8c`, `3c6440635`, `900a428c2`, `16f213af0`, `7a3e8aab0`,
+  `aa863e090`, `1fc8ead15`, `dca2f6357`, `211405511`, `c0e63f81c`,
+  `2c9d78921`, `998da2f11`, `3d7ba223b`, `c75657d26`, `a36c8fecf`,
+  `c709c1a34`, `b33100e0d`.  PARKED item 4 remains stale (round
+  23 landed it); round 24's (a)–(d) are the last landed loci.
+- **Measured this round** (proof level, `compile_formal(prove=True,
+  check=False)`, both archs; "generator's own word" = the tail after
+  that phrase, verbatim):
+  - P1 TemplateAt instantiation: param-caller (literal and
+    via-name) and helper-return via-name — arm64 refuses with the
+    P3 walk word below (identical plain control, P3); x86_64
+    generates with the CONDITIONAL generic readbacks only
+    (`f_template_param_read_*` / `main_template_read_*` /
+    `main_template_return_read_*` present, no instantiation
+    theorem discharging the hypothesis at the call site).
+  - P2 forwarding: literal arg — both archs refuse "model: a
+    t-string literal in VALUE position has no value in the
+    semantic model"; via-name arg — both archs refuse "model: `t`
+    is a Template value read as a word; only gated interpolation
+    `.value` reads have a model term".  Field-returning helper
+    (free function `return s.t` and method `return self.t`) —
+    both archs refuse at the EMITTER: "main: 'u.strings' is a
+    field access through 'u', and this path has no way to say
+    what 'u' holds" (the call-bound `u` has no construction
+    evidence, so `_is_template_base` cannot classify it — an
+    emitter locus before any proof question).
+  - P3 arm64 walk non-leaf: plain control (`f` calls `printf`,
+    `main` returns `f(n)`) — arm64 refuses, x86_64 generates.
+    Verbatim (arm64): "universal theorem: a call into the same
+    image cannot be followed by this walk, and the callee at
+    0x10000078c is not a straight-line leaf, because it calls OUT
+    of the image at 0x10000080c, so the run stops there and the
+    theorem becomes reachability of that call — which the
+    callee's own return address cannot also be, because the two
+    answers are about different terminals."
+  - P5 container: direct `[t"..."][0].strings[0]` — generates
+    both archs with NO readback (halt-only, pinned round 20).
+    Bound list (strings and `.value` reads) — both archs refuse:
+    "model: a ListExpr has no value in the semantic model".
+  - P6 trap-stop: straight-line `10 // n` before a call — arm64
+    refuses "universal theorem: CFG decomposition unsupported
+    for this function shape … the call at … targeting … (OUTSIDE
+    this export's own range …)"; x86_64 generates.  Div in one
+    arm — arm64 generates the trap-WEAKENED disjunction
+    (`main_call_or_return`, `none => True`), no theorem stating
+    reachability OF the trap stop.
+  - One-field readback: construction form proves both archs
+    (word-form `main_template_field_read_s_t_0`).  Store form —
+    both archs refuse "model: a t-string literal in VALUE
+    position …" (the emitter door (d) builds; the proof fold
+    refuses the store's literal — note layer 16's pin still
+    expects the pre-(d) emitter word "field access through" and
+    is stale on this tree).  Name-valued framed store — both
+    archs refuse with the same VALUE-position word at the
+    stored name's binding.  No-construction holder — both archs
+    refuse at the emitter: "main: 's' has no home".
+  - `str(t)` proof term: `printf("%s", str(t))` and `repr(t)` —
+    both archs refuse VALUE position (the gated scan does not
+    see through the str/repr call).  Bound `x = str(t)` — both
+    archs refuse "model: call to `str` has no model in this
+    image".  `print(str(t))` — GENERATES both archs with a
+    `_template_read_` (the print ctx gates the name through the
+    call).  Literal `printf("%s", str(t"n={n}"))` — generates
+    both archs halt-only, no Template def/readback (the literal
+    scan does not see through `str()`; never read as a tie).
+    `f"{t}"` — both archs refuse at the f-string lowering
+    ("an f-string literal on line 3 is refused on this path: its
+    value is its INTERPOLATED text, and this path has no buffer
+    to compose one in"), the general f-string programme.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close): 1. TemplateAt instantiation threading
+(call-site composition of the chain conclusion with the callee
+readback; the honest citation for a TemplateReturn CallView
+contract). 2. Forwarding/field helper-return compositions
+(gated return-of-parameter; emitter classification for a
+call-bound Template base). 3. Arm64 walk non-leaf intra-image
+follow (return-address map over a callee that calls out).
+4. Per-element container tie (direct-element readback event +
+bound-list sentinel discipline).  5. One-field store readback
+(the ident scan's store arm) + name-valued store gating.
+6. `str(t)` proof term (gated through str/repr in printf, as
+print already gates).  7. Trap-stop terminal theorem proper.
+Items are attempted in this order; a programme that measures
+as not closable this round is landed as FULL STRUCTURE (scans,
+statements, wiring, pinned refusals) with `sorry` ONLY at a
+ledgered `lib/Scaffold.lean` leaf, or recorded bounded with its
+verbatim refusal — never silently dropped.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
