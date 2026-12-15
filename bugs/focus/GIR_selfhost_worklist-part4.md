@@ -721,3 +721,84 @@ closing deletion sequence above. Verdict this round:
 **partial** (locus D landed + build green twice; binary clause
 blocked at compiled construction, precisely named). This doc
 must not be deleted on a green build alone.
+
+## Status (2026-12-15, a20n471: ancestry re-checked; sole gb30 build RED at 63123f506 on a new int-conversion signature — probes not runnable, doc stays)
+
+Ancestry re-checked at round start and again at conclusion
+(`git merge-base --is-ancestor`): HEAD was `63123f506` == master;
+`c4450e721` (prototype-spelling fix) and `aa0015aa2` (predecessor's
+locus-D gate, kept master-side by the `63123f506` land) are both
+ancestors of master. Master moved mid-round to `27deb359c`
+(a20n458 DONE land plus the gate-gimple-lint / fstring integrates;
+the diff to this tree touches `emit_exprs.py`, `emit_infra.py`,
+`infra_infer.py` and `runtime/fire_runtime.c` among the compiled
+path). Lane a20n470's compiled-output fix `ac0b60267` (mojo_set_copy
+runtime-kind dispatch; `GimpleGen` `arch` /
+`emit_registration_functions` None-sentinel parameters
+unannotated) exists on its own branch only: NOT an ancestor of
+master and NOT an ancestor of HEAD at the concluding re-check,
+and its own message records its gb30 repro/probes as still owed.
+So the ctor-family locus remains a20n470's, not duplicated here.
+
+Census of descendants re-verified this round: zero
+`GIR_selfhost_worklist-part4-part*.md` docs and zero part5 docs
+remain (`find bugs`), and every closing commit in the 2026-12-14
+census table above (`71dac765a`, `a8f8df18b`, `278a1f8bf`,
+`d6c9a9042`, `8c3188e35`, `eeb3582ba`, `8ee031ff6`, `210674c0d`,
+`5b145633b`, `8192ee09e`, plus code `2924d6b45` / `7477c2c07`) is
+an ancestor of HEAD. This umbrella is the only part-4 doc left.
+
+Fresh reference half this round (memslot gb8): `tools/pydiff.py`
+over strings/17, 19, 20 — `3 programs: OK 3` against CPython
+(peak 0.9 GB, exit 0); `test_gir_selfhost_worklist_part4.py` with
+`SELFHOST_OUT` unset FAILS (exit 1) by design.
+
+Sole gb30 build MEASURE this round (`tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`,
+no nested memcap, no sibling/CAS binary, no `--no-cache`):
+**exit 1, peak 17.6 GB, no `mojo_selfhost` produced**. This
+contradicts the predecessor's lane-tree greens (`aa0015aa2`,
+`5d2dab269`, pre-merge): at the landed `63123f506` tree the build
+is RED, on a signature distinct from both a20n452's ec65 link-red
+(zero undefined dispatch/repr symbols here) and a20n460's locus-D
+conflicting-types red (zero `fire.ci` diagnostics here). Verbatim:
+7 `error:` diagnostics, all `passing argument 3 of
+'myinterpreter_Interpreter__is_instance' makes pointer from
+integer without a cast [-Wint-conversion]`, at
+`myinterpreter.py:4706` (columns 58 and 60), `:4752` (column 65),
+`:4775` (columns 61 and 65) and `:6061` (column 61) — four call
+lines passing a string-literal class name to
+`Interpreter._is_instance(self, obj, class_name)`
+(`myinterpreter.py:8110`), where the compiled caller types
+argument 3 as an integer against the definition's pointer
+parameter. Whether the a20n458 integrates now on master
+(`63123f506..27deb359c`) clear this quoting is UNVERIFIED: no
+second gb30 was taken this round (sole-build rule), and that
+range does not touch `myinterpreter.py`.
+
+Probes strings/17, 19, 20 therefore could not be taken this
+round (no binary). The last recorded probe verdict stands
+unchanged from the a20n460 entry above: `17` DIFFERENT (31 diff
+lines), `19` DIFFERENT (57), `20` DIFFERENT (51), every line
+registration-constructor family, kinds counts 1/2/4 matching the
+reference. No identical claim is made.
+
+Exact closing sequence: (1) a20n470 lands its fix on master
+(the `ac0b60267` locus or its successor) and the int-conversion
+build-red above is cleared — rebuild on master at or after
+`27deb359c` plus that fix; if `:4706/:4752/:4775/:6061` still
+diagnose, fix argument-3 typing at those call sites / the
+`_is_instance` signature on its owning lane, not here; (2) one
+fresh sole gb30 build from that master, absolute out dir;
+(3) probes strings/17, 19, 20 all `identical` (not merely
+build-green) with `mojo_repr_list_kinds (` counts 1/2/4, plus
+`SELFHOST_OUT=<out> python3 test_gir_selfhost_worklist_part4.py`;
+(4) only then delete this doc in the same commit, drop its
+hard-index row and its token in the parent SPLIT line, rewrite
+inbound citations to name the bug and the closing commit, and
+run the dangling-refs ratchet to zero-NEW. Verdict: **partial**
+(ancestry + census + reference half + sole build measurement
+landed; binary clause blocked first by the int-conversion red,
+then by the unlanded a20n470 ctor fix). This doc must not be
+deleted on reference-path results or on the predecessor's
+lane-tree greens. No production code touched this round.
