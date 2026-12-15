@@ -896,6 +896,25 @@ def _resolve_overload(gen, candidates: list, args: list, kwargs: list | None) ->
         kwarg_names.append(_kn0)
     survivors = []
     for _c0 in candidates:
+        # A `**kwargs` parameter absorbs arbitrary keyword names: the
+        # by-name filter and the arity upper bound must not decline the
+        # candidate for them, or the caller falls back to plain positional
+        # lowering and the written keywords are dropped outright while the
+        # surplus positionals bind raw into the `*args`/`**kwargs` C slots
+        # (`self.add_argument('-h', '--help', action='help', ...)` against
+        # `def add_argument(self, *args, **kwargs)` emitted the two strings
+        # cast to MojoList*/MojoDict* and dropped action/default/help —
+        # the factory pin's next locus after the kwargs-slot fix).
+        # min_arity is the only remaining judgment for such a candidate.
+        _has_dstar = False
+        for _pn0 in _c0['param_names']:
+            if _as_str(_pn0).startswith('**'):
+                _has_dstar = True
+                break
+        if _has_dstar:
+            if _c0['min_arity'] <= call_arity:
+                survivors.append(_c0)
+            continue
         if not (_c0['min_arity'] <= call_arity and call_arity <= _c0['max_arity']):
             continue
         _allok = True

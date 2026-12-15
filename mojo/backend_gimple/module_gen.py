@@ -5643,6 +5643,8 @@ def _gmi_hoist_nested_structs(self, stmts: list) -> list:
             _fn_scoped.add(_h_bare)
             out.append(_h_node)
             _gmi_record_fn_scoped_param_types(self, _h_bare, found[_h_i][2])
+            if len(found[_h_i]) > 4 and found[_h_i][4]:
+                self._nested_struct_parent[_h_bare] = _as_str(found[_h_i][4])
             continue
         _h_base = _h_bare + '__' + _h_encl
         _h_new = _h_base
@@ -5657,6 +5659,8 @@ def _gmi_hoist_nested_structs(self, stmts: list) -> list:
         _h_node.name = _h_new
         out.append(_h_node)
         _gmi_record_fn_scoped_param_types(self, _h_new, found[_h_i][2])
+        if len(found[_h_i]) > 4 and found[_h_i][4]:
+            self._nested_struct_parent[_h_new] = _as_str(found[_h_i][4])
     # The alias keys need the FINAL struct names, because a method's enclosing
     # key contains the name of the class it belongs to — so they are computed
     # on a SECOND walk, after the renames above have landed. The two walks
@@ -8792,9 +8796,12 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     (its definition-site body was refused in this TU, so the csym is
     declared but never defined here and naming it would dangle), a
     `@staticmethod` (its C
-    function takes no receiver slot to prepend), a float/double-typed
-    DEFAULTED parameter (no word spelling), and a non-literal default
-    (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:
+    function takes no receiver slot to prepend), and a float/double-typed
+    DEFAULTED parameter (no word spelling). A non-literal default does
+    NOT decline the row: the parameter registers with has=0 (no word
+    default stated) so by-name binding of supplied keywords still works
+    (see `_gmp_method_sig_default_word` for the spellings it can state).
+    Boxing mirrors the plain row:
     the `_param_box_names` / `_param_box_defaults` / `_param_kind_names`
     / `_param_none_defaults` rows, consulted under every key a method
     registers under (bare method name, `Struct_method`, that plus the
@@ -8912,7 +8919,20 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
             _pn in _kind_names and _is_word_slot,
             _none_d and _is_word_slot, _struct_names)
         if _w is None:
-            return None
+            # A non-literal default (a module global like
+            # `_HelpAction.__init__`'s `dest=SUPPRESS`) has no word
+            # spelling usable at load time, but declining the WHOLE row
+            # also loses the parameter NAMES — and by-name binding of the
+            # supplied keywords is the row's whole job (a keyword call
+            # through the bound value then dropped the dict entirely and
+            # called positional-only). Register the name with no default
+            # (has=0): the bound-kw core pads a missing such parameter
+            # with the 0 word, exactly what an unregistered callee's
+            # short call reads from its argument registers today, while
+            # supplied keywords bind by name as they should.
+            _words.append('(int64_t)0')
+            _has.append(0)
+            continue
         _words.append(_w)
         _has.append(1)
     return (_csym, _names, _words, _has)
@@ -9865,14 +9885,19 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
     Scope, deliberately narrow: only a TU that is itself a monolithic-
     dylib CPython member (`build_stdlib_dylib.CPYTHON_DYLIB_MODULES` --
     `warnings` today, the module whose handle `_py_warnings`' machinery
-    reads back) AND only names whose home is also a member get arms.
-    Every other TU keeps today's miss exactly: the same walk over a
-    stdlib TU's from-imports was measured to break five cold TU compiles
-    through the registration side effects above, and no other consumer
-    of a re-exporting module handle is on record. Unresolvable names
-    keep today's miss too. Wildcard imports are not expanded (their
-    name set is the home's `__all__` at run time, which this
-    compile-time walk does not model)."""
+    reads back) AND only names whose home is also a member get FUNCTION
+    and VARIABLE arms. Every other TU keeps today's miss for those:
+    the same walk over a stdlib TU's from-imports was measured to break
+    five cold TU compiles through the registration side effects above.
+    STRUCT arms are the exception: they answer a bare type-tag literal
+    (no declaration, no registration, no symbol reference), so they are
+    emitted for any TU whose home struct resolves — measured consumer:
+    `shutil` (a member) reading `os.stat_result` through the os package
+    handle, where the re-exporting TU is stdlib `std/os/__init__.mojo`
+    (not a member) and the home is `.fstat` (likewise not a member, but
+    in the same link). Unresolvable names keep today's miss too.
+    Wildcard imports are not expanded (their name set is the home's
+    `__all__` at run time, which this compile-time walk does not model)."""
     decls: list = []
     arms: list = []
     fallbacks: list = []
@@ -9886,8 +9911,7 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
     except Exception:
         _members = []
     _tu = _as_str(tu_mod or '').lstrip('.')
-    if _tu not in _members and _tu.split('.')[-1] not in _members:
-        return decls, arms, fallbacks
+    _tu_member = _tu in _members or _tu.split('.')[-1] in _members
     for _st in (stmts or []):
         if not isinstance(_st, gimple_ctypes.FromImportStmt):
             continue
@@ -9909,8 +9933,9 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 # import binding until a rebind stores (`warnings._lock`
                 # = `_py_warnings`' RLock while its `_Lock()` rebind sits
                 # in the now-failing `_warnings` try). Function/struct
-                # homes keep the own field alone.
-                if _local in fb_seen:
+                # homes keep the own field alone. Member TUs only (the
+                # fallback delegates to a home cell; see the docstring).
+                if not _tu_member or _local in fb_seen:
                     continue
                 _fbhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _fbhome:
@@ -9924,15 +9949,20 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 continue
             _get = ''
             _set = ''
-            # Function home first (the name most re-exports carry).
+            # Function home first (the name most re-exports carry) --
+            # member TUs only (see the docstring scope): a non-member TU
+            # keeps today's miss for functions and falls through to the
+            # side-effect-free struct arm below.
             _csym = None
             _definer = ''
             _def_name = ''
             _fs = None
-            try:
-                _found = funcs_shared.module_member_function_csym(gen, _mod, _orig)
-            except Exception:
-                _found = None
+            _found = None
+            if _tu_member:
+                try:
+                    _found = funcs_shared.module_member_function_csym(gen, _mod, _orig)
+                except Exception:
+                    _found = None
             if _found is not None:
                 _csym = _as_str(_found[0])
                 _definer = _as_str(_found[1])
@@ -9942,7 +9972,7 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
             # not a dylib member keeps today's miss (see the docstring).
             _home_member = (_definer.lstrip('.') in _members
                             or _definer.lstrip('.').split('.')[-1] in _members)
-            if (_csym and _home_member
+            if (_csym and _tu_member and _home_member
                     and _csym not in _C_RESERVED_FUNCS
                     and _csym not in (getattr(gen, 'imported_symbols', None) or {})):
                 # Declared without registering (see the docstring): the
@@ -10011,12 +10041,10 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 except Exception:
                     _home = None
                 if _home:
-                    _hm2 = _as_str(_home[0]).lstrip('.')
-                    if _hm2 in _members or _hm2.split('.')[-1] in _members:
-                        _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
-                    else:
-                        continue
-            if not _get:
+                    # No member gate (see the docstring): a bare tag
+                    # literal references nothing, so any TU may answer it.
+                    _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
+            if not _get and _tu_member:
                 _vhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _vhome:
                     _hvm = _vhome.lstrip('.')
@@ -12296,6 +12324,47 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                         _inh_method_names.add(_as_str(_m_r.name))
                 for _b_r in (_bases_map_r.get(_cur_r) or ()):
                     _stack_r.append(_as_str(_b_r))
+            # SUBCLASS-defined names, the mirror image: a base method
+            # calling `self.<name>()` where <name> lives only on a
+            # subclass (`_ActionsContainer.add_argument` ->
+            # `ArgumentParser._get_validation_formatter`) virtual-
+            # dispatches on the runtime tag; minting a phantom FIELD for
+            # the name made the callable-field call arm read the
+            # never-set slot and raise AttributeError instead. A name a
+            # subclass's own methods ASSIGN is already a field from the
+            # write pass above (per-struct), so instance shadowing keeps
+            # its slot on the subclass; on THIS struct the name is a
+            # method, never a field.
+            for _desc_name in _def_nodes_r:
+                if _as_str(_desc_name) == _as_str(s.name):
+                    continue
+                _seen_d = set()
+                _stack_d = [_as_str(_b) for _b in (_bases_map_r.get(_as_str(_desc_name)) or ())]
+                _is_desc = False
+                while _stack_d:
+                    _cur_d = _stack_d.pop()
+                    if _cur_d in _seen_d:
+                        continue
+                    _seen_d.add(_cur_d)
+                    if _cur_d == _as_str(s.name):
+                        _is_desc = True
+                        break
+                    for _b_d in (_bases_map_r.get(_cur_d) or ()):
+                        _stack_d.append(_as_str(_b_d))
+                if _is_desc:
+                    _sd_d = _def_nodes_r.get(_as_str(_desc_name))
+                    if _sd_d is not None:
+                        for _m_d in (_sd_d.methods or ()):
+                            _inh_method_names.add(_as_str(_m_d.name))
+            # This struct's OWN nested classes (`class _Section` inside
+            # HelpFormatter, retained on `nested_structs`): a
+            # `self._Section(...)` read is the nested class VALUE, not a
+            # field — minting a phantom slot for it made the read raise
+            # AttributeError on the never-set presence bit. The nested
+            # class is hoisted to module scope and answered by the
+            # nested-struct read/call arms (`_nested_struct_parent`).
+            for _nn_s in (getattr(s, 'nested_structs', None) or []):
+                _inh_method_names.add(_as_str(getattr(_nn_s, 'name', '')))
             for method in s.methods:
                 read_fields = {}
                 _gmi_collect_self_reads(_method_names, method.body, read_fields)
@@ -19489,6 +19558,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             # Read by the compiled path's `_merge_struct_inheritance`.
             'base_qualifiers': 'MojoList *',
             'keywords': 'MojoList *',
+            'nested_structs': 'MojoList *',
             # `where_clause` is the same shape as FunctionDef's (None / one
             # expression / a list) and takes the same boxed word.
             'where_clause': 'int64_t',

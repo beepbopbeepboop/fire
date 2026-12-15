@@ -2082,6 +2082,54 @@ int64_t mojo_dc_construct_words(int64_t tag, int64_t n,
     return fn(l, (MojoDict *)kw);
 }
 
+/* Plain compiled-struct construction through a bare type-tag word (the
+ * class value `register('action', 'help', _HelpAction)` stored and
+ * `action_class(**kwargs)` later called in argparse): allocate through
+ * the alloc-by-tag registry the home TU loaded, then bind `__init__` by
+ * NAME through the bound-method signature registry (positional words
+ * first, then the kw dict by parameter name, then the registered
+ * default). No `__init__` in the class table: an empty call still
+ * constructs (the alloc word is the instance, as a C struct's
+ * zero-initialised layout is its default construction); arguments to a
+ * class with no `__init__` are CPython's TypeError, mirroring
+ * `mojo_classobj_call`. */
+static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth);
+
+int mojo_tag_construct_registered(int64_t tag)
+{
+    for (int i = 0; i < _n_alloc_by_tag; i++)
+        if (_alloc_by_tag_tab[i].tag == tag) return 1;
+    return 0;
+}
+static int64_t _tag_construct_impl(int64_t tag, int64_t n_pos,
+                                   const int64_t *pos, void *kw)
+{
+    int64_t obj = mojo_struct_alloc_by_tag(tag);
+    int64_t init = 0;
+    if (!obj) return 0;
+    if (_class_lookup(tag, "__init__", &init, 0)) {
+        MojoBoundMethod bm;
+        bm.fn = (void *)(intptr_t)init;
+        bm.self = (void *)(intptr_t)obj;
+        bm.boxes = 0;
+        bm.nboxes = 0;
+        mojo_bound_method_call_kw(&bm, kw, n_pos, (int64_t *)pos);
+    } else if (n_pos > 0 || (kw && mojo_dict_len((MojoDict *)kw))) {
+        mojo_raise_type_error((char *)"this class takes no arguments");
+    }
+    return obj;
+}
+int64_t mojo_tag_construct_words(int64_t tag, int64_t n,
+                                 int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                 int64_t a4, int64_t a5, int64_t a6, int64_t a7,
+                                 void *kw)
+{
+    int64_t words[8];
+    words[0] = a0; words[1] = a1; words[2] = a2; words[3] = a3;
+    words[4] = a4; words[5] = a5; words[6] = a6; words[7] = a7;
+    return _tag_construct_impl(tag, n, words, kw);
+}
+
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
  * each word-sized global cell in its `_<mod>_globals` struct at load
  * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
@@ -5640,8 +5688,27 @@ MojoVarargFn *mojo_vararg_fn_new(void *fn, void *self, int64_t n_fixed, int64_t 
 /* `callable(x)` for a word of unknown kind: a function value is the exact
  * address of a symbol in a loaded image (dladdr's dli_saddr), a vararg-wrapped
  * function or a bound method. A string, a container, a box, an int and a
- * heap pointer are none of those. */
+ * heap pointer are none of those. A bare registered struct TAG is one more:
+ * it denotes the class itself, and classes are callable (construction
+ * through the alloc-by-tag / dataclass-builder registries `mojo_dyn_call`
+ * consults for tag-range words) — argparse's `callable(action_class)` on
+ * the `_HelpAction` tag its registry dict stored answered 0 here and
+ * raised "unknown action <tag>". The alloc table is populated by load-time
+ * constructors, so it answers before any instance of the class exists
+ * (the `_reg_struct_tag` note lands only on first allocation). */
 int mojo_is_callable_word(int64_t v) {
+    if (v <= 0) return 0;
+    /* Tag registries first, before the small-value guard below: a
+     * program-mode class tag is a small sequential int (67 in the pin),
+     * and `mojo_dyn_call` already treats tag-range words as classes, so
+     * `callable()` must agree with the call dispatch it guards. The
+     * collision this admits — an int argument exactly equal to a
+     * registered tag answers callable — is the same ambiguity every
+     * tag check in this file already accepts. */
+    if (_pr_has(&_reg_struct_tag, (uint64_t)v)) return 1;
+    for (int i = 0; i < _n_alloc_by_tag; i++)
+        if (_alloc_by_tag_tab[i].tag == v) return 1;
+    if (mojo_dc_construct_registered(v)) return 1;
     if (v < 65536) return 0;
     if (mojo_is_vararg_fn((void *)(intptr_t)v) || mojo_is_bound_method((void *)(intptr_t)v))
         return 1;
@@ -6053,6 +6120,8 @@ int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw
  * see MojoVarargFn) binds the pair itself; a plain function pointer or bound
  * method takes the arguments positionally, and a keyword it cannot bind is a
  * TypeError rather than silently dropped. Arities 0..5. */
+static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth);
+
 int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 {
     /* A compiled class VALUE called through a variable: the word is the
@@ -6064,6 +6133,23 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     if (fn > 0 && fn < (1LL << 31)) {
         int64_t _dc = _dc_construct_by_tag(fn, args, kw);
         if (_dc) return _dc;
+        /* A plain compiled struct tag (no dataclass builder): allocate
+         * through the alloc-by-tag registry the home TU loaded, then bind
+         * `__init__` by NAME through the bound-method signature registry
+         * (`mojo_bound_method_call_kw` — positional words first, then the
+         * kw dict by parameter name, then the registered default).
+         * argparse's `action_class(**kwargs)` reaches here with the
+         * `_HelpAction` tag its registry dict stored; calling the tag as
+         * a function pointer segfaulted at the tag address. A tag with no
+         * alloc registration keeps the dispatch below unchanged. */
+        if (mojo_tag_construct_registered(fn)) {
+            int64_t _n = args ? mojo_list_len(args) : 0;
+            int64_t _pos[24];
+            int64_t _np = _n < 24 ? _n : 24;
+            for (int64_t i = 0; i < _np; i++)
+                _pos[i] = mojo_list_get_int(args, i);
+            return _tag_construct_impl(fn, _np, _pos, kw);
+        }
     }
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
@@ -10622,11 +10708,25 @@ static _PtrReg _reg_moduleobj;
 typedef int (*_MojoModuleAttrGet)(char *, int64_t *);
 typedef int (*_MojoModuleAttrSet)(char *, int64_t);
 
+typedef struct _MojoModuleGetterChain {
+    _MojoModuleAttrGet get;
+    _MojoModuleAttrSet set;
+    struct _MojoModuleGetterChain *next;
+} _MojoModuleGetterChain;
+
 typedef struct _MojoModuleRec {
     char *name;
     _MojoModuleAttrGet get;
     _MojoModuleAttrSet set;
     MojoModuleObj *handle;
+    /* Earlier registrations of the SAME module name, newest first. The
+     * dylib build names modules by file stem, so a package `__init__`
+     * and its namesake submodule register under one name (`os`:
+     * `std/os/__init__.mojo` carrying the re-export arms, then
+     * `std/os/os.mojo` carrying its own functions) — last-wins would
+     * silently drop the package's arms (`os.stat_result` missed).
+     * The accessor walks newest-to-oldest until one answers. */
+    _MojoModuleGetterChain *chain;
 } _MojoModuleRec;
 static _MojoModuleRec *_mojo_module_tab;
 static int _n_mojo_modules, _cap_mojo_modules;
@@ -10673,6 +10773,7 @@ void mojo_register_module_object(const char *name,
         r->name = strdup(name);
         r->get = 0;
         r->set = 0;
+        r->chain = 0;
         r->handle = (MojoModuleObj *)calloc(1, sizeof *r->handle);
         r->handle->magic = MOJO_MODULEOBJ_MAGIC;
         r->handle->name = r->name;
@@ -10681,6 +10782,16 @@ void mojo_register_module_object(const char *name,
             _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
         mojo_dict_set_int(_mojo_sys_modules_dict, r->name,
                           (int64_t)(intptr_t)r->handle);
+    }
+    if ((get && r->get && r->get != get) || (set && r->set && r->set != set)) {
+        _MojoModuleGetterChain *prev =
+            (_MojoModuleGetterChain *)malloc(sizeof(_MojoModuleGetterChain));
+        if (prev) {
+            prev->get = r->get;
+            prev->set = r->set;
+            prev->next = r->chain;
+            r->chain = prev;
+        }
     }
     if (get) r->get = get;
     if (set) r->set = set;
@@ -10717,15 +10828,23 @@ static _MojoModuleRec *_mojo_module_rec_of(void *obj)
 int _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out)
 {
     _MojoModuleRec *r = _mojo_module_rec_of(obj);
-    if (!r || !r->get) return 0;
-    return r->get(attr, out);
+    _MojoModuleGetterChain *c;
+    if (!r) return 0;
+    if (r->get && r->get(attr, out)) return 1;
+    for (c = r->chain; c; c = c->next)
+        if (c->get && c->get(attr, out)) return 1;
+    return 0;
 }
 
 int _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val)
 {
     _MojoModuleRec *r = _mojo_module_rec_of(obj);
-    if (!r || !r->set) return 0;
-    return r->set(attr, val);
+    _MojoModuleGetterChain *c;
+    if (!r) return 0;
+    if (r->set && r->set(attr, val)) return 1;
+    for (c = r->chain; c; c = c->next)
+        if (c->set && c->set(attr, val)) return 1;
+    return 0;
 }
 
 /* `sys.warnoptions`: the process-wide list CPython populates from -W
@@ -20271,6 +20390,8 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
     return 0;
 }
 
+static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
@@ -20289,6 +20410,17 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
     { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
+    /* Cross-TU dispatchers: every compiled unit registers its own
+     * tag-table dispatch (`mojo_register_getattr_dispatch`), but a
+     * TU-local dispatch fallthrough lands HERE, not in
+     * `mojo_getattr_any` — so a struct defined in another TU (the
+     * dylib's `shutil._TerminalSize` read from argparse's TU) missed
+     * every table and raised AttributeError despite its home dispatch
+     * being registered. Consult the registry before raising; the
+     * lookup's reentrancy guard keeps a dispatcher's own fallthrough
+     * back into this function from recursing. */
+    { int _found; int64_t _dw = _getattr_any_lookup(obj, attr, &_found);
+      if (_found) return _dw; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
@@ -29841,16 +29973,24 @@ void mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *))
  * whether any registered unit or the class-object table had `attr`. */
 static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
 {
-    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; return _cw; } }
+    /* Reentrancy guard: a TU dispatcher's fallthrough lands in
+     * `mojo_obj_getattr`, which now consults this lookup too — without
+     * the guard the consult re-enters the iteration already running and
+     * recurses through the same dispatchers forever. */
+    static int _lookup_active = 0;
+    if (_lookup_active) { *found = 0; return 0; }
+    _lookup_active = 1;
+    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _lookup_active = 0; return _cw; } }
     int saved = _mojo_getattr_nothrow;
     _mojo_getattr_nothrow = 1;
     for (int i = 0; i < _n_getattr_dispatchers; i++) {
         _mojo_getattr_missed = 0;
         int64_t r = _getattr_dispatchers[i](obj, attr);
-        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; return r; }
+        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _lookup_active = 0; return r; }
     }
     _mojo_getattr_nothrow = saved;
     *found = 0;
+    _lookup_active = 0;
     return 0;
 }
 int64_t mojo_getattr_any(void *obj, char *attr)

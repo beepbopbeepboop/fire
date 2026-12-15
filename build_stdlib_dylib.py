@@ -592,7 +592,19 @@ def _excluded_platform(fname: str) -> bool:
 # dylib-linked binary aborted at load. It compiles under the real-Lib
 # relaxed rule in `compile_module_to_c` below (its one nested generator is
 # stubbed rather than refusing the whole module).
-CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings', '_py_warnings')
+# `shutil` is argparse's `HelpFormatter.__init__` width fallback
+# (`import shutil; shutil.get_terminal_size().columns` when width is
+# None — the default every `ArgumentParser(...)` construction reaches
+# through `_get_validation_formatter`): without it that call went through
+# an undefined lazy stub and segfaulted at address 0 inside
+# `HelpFormatter.__init__` (measured on the factory pin). It is a
+# SURGICAL member: the host Lib file's toplevel is not load-safe in this
+# link (it reads `os.stat_result` through a module marker at load) and
+# drags stat/fnmatch/posix markers with it, so `stdlib_modules` prefers
+# the tree-local `runtime/dylib_members/shutil.py`, which provides only
+# `get_terminal_size` (the one entry point argparse calls).
+CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings', '_py_warnings',
+                         'shutil')
 
 
 def _cpython_lib_roots() -> list:
@@ -666,6 +678,17 @@ def stdlib_modules() -> list:
             if fname.endswith('.mojo') and not _excluded_platform(fname):
                 modules.append(os.path.join(dirpath, fname))
     for _member in CPYTHON_DYLIB_MODULES:
+        # A tree-local member source (`runtime/dylib_members/<name>.py`)
+        # wins over the host Lib file: the surgical members (today
+        # `shutil`, whose full Lib file drags its import closure and a
+        # load-unsafe toplevel into the link for the one
+        # `get_terminal_size` argparse needs) ship a minimal
+        # load-safe source here instead of the host file.
+        _shim = os.path.join(HERE, 'runtime', 'dylib_members',
+                             _member + '.py')
+        if os.path.exists(_shim):
+            modules.append(_shim)
+            continue
         _mp = _cpython_lib_module_path(_member)
         if _mp:
             modules.append(_mp)
@@ -3078,7 +3101,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1114
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1116
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it
