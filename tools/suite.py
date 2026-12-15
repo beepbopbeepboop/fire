@@ -6694,6 +6694,11 @@ test('fresh-return-transitivity',
           'call (direct, local-bound and two-hop wrappers credited; '
           'identity/decorated/cyclic callees decline)')
 BUCKETS['check'].append('fresh-return-transitivity')
+test('mkrf-cache-presence',
+     [PY, 'test_mkrf_cache_presence.py'], mem='tiny',
+     desc="module_gen _mkrf_round reads its memo by presence, not "
+          ".get-is-None (compiled miss sentinel reached len())")
+BUCKETS['check'].append('mkrf-cache-presence')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '

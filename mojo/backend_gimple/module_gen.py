@@ -29466,8 +29466,17 @@ def gen_module_impl(self, stmts: list):
             # `_pair_key`, not the tuple `(id(body), id(sibling_lifted))`: a tuple key
             # hashes by its heap address once self-hosted, so every lookup missed.
             _k = _pair_key(str(id(body)), str(id(sibling_lifted)))
-            _kinds = _mkrf_cache.get(_k)
-            if _kinds is None:
+            # Presence test, NOT `.get(...) is None`: on the compiled path
+            # an untyped dict `.get()` miss answers an int word, not the
+            # None box, so `is None` was False for every first call and
+            # `len(_kinds)` below raised `TypeError: object of type 'int'
+            # has no len()` -- the self-hosted binary died in this round
+            # on any module defining a function (measured on the binary:
+            # `__mkrf_round__mkrf` -> `mojo_len_word`). The sibling
+            # `_mk_round` above already uses the presence shape.
+            if _k in _mkrf_cache:
+                _kinds = _mkrf_cache[_k]
+            else:
                 _kinds = _infer_multi_kind_return(
                     self, body, params, callee_set, _cg, sibling_lifted)
                 _mkrf_cache[_k] = _kinds
