@@ -80,6 +80,36 @@ def test_two_hop_transitive_bytes_is_fresh():
         '    return mk2(s)\n', "mk3") is True
 
 
+def test_three_hop_transitive_bytes_is_fresh():
+    assert _fresh_verdict(
+        'def mk(s: str) -> bytes:\n'
+        '    return s.encode()\n'
+        '\n'
+        'def mk2(s: str) -> bytes:\n'
+        '    return mk(s)\n'
+        '\n'
+        'def mk3(s: str) -> bytes:\n'
+        '    return mk2(s)\n'
+        '\n'
+        'def mk4(s: str) -> bytes:\n'
+        '    return mk3(s)\n', "mk4") is True
+
+
+def test_chain_past_four_names_declines():
+    # The accumulated fresh chain (threaded through _summarize_params too,
+    # a20n456) caps at 4 names: a six-hop wrapper declines instead of
+    # recursing without bound (the uncapped ping-pong measured 80 analyze
+    # levels and RecursionError on fire_compiler.py).
+    src = ('def mk(s: str) -> bytes:\n'
+           '    return s.encode()\n')
+    prev = "mk"
+    for i in range(2, 8):
+        src += ('\ndef mk%d(s: str) -> bytes:\n'
+                '    return %s(s)\n' % (i, prev))
+        prev = "mk%d" % i
+    assert _fresh_verdict(src, "mk7") is False
+
+
 def test_direct_transitive_list_display_is_fresh():
     assert _fresh_verdict(
         'def mk() -> List[Int]:\n'

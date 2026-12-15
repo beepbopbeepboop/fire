@@ -302,8 +302,10 @@ def _is_fresh_returning_call(node, funcs, methods, structs, chain: list) -> bool
       - a callee already on `chain` (the names `_analyze_returns_fresh` is
         currently proving, innermost last) declines, so direct and mutual
         recursion terminate as "not proven" instead of recursing forever;
-      - the chain is capped at 8 hops (`_summarize_params` caps its own
-        chain at 2 the same way): deeper wrapper chains simply leak.
+      - the chain is capped at 4 names (`_summarize_params` caps its own
+        chain at 2 the same way, and the two chains are threaded through
+        each other -- see `_summarize_params`): deeper wrapper chains
+        simply leak.
       - the callee must pass the FULL analysis, so this module's existing
         refusals carry across the hop untouched: async/generator/decorated
         callees, a path falling off the end or returning None/a parameter/
@@ -316,7 +318,7 @@ def _is_fresh_returning_call(node, funcs, methods, structs, chain: list) -> bool
     if not isinstance(node.func, N.IdentExpr):
         return False
     _nm = _as_str(node.func.name)
-    if _nm == '' or _nm in chain or len(chain) >= 8:
+    if _nm == '' or _nm in chain or len(chain) >= 4:
         return False
     if not funcs or _nm not in funcs:
         return False
@@ -506,7 +508,7 @@ def _resolve_callee(func, funcs, methods):
     return None
 
 
-def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None) -> str:
+def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None, fresh_chain=None) -> str:
     """'|'-joined names of `callee`'s parameters that PROVABLY do not escape
     it, by the same escape rules this module applies to a local: analysing
     the callee's own body with its parameters treated as ordinary names, a
@@ -544,6 +546,14 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     sub = _FuncFacts()
     sub.memo = memo
     sub.visiting = visiting + [key]
+    # The fresh-return chain crosses this boundary too (a20n456): a scan
+    # here reaches `_is_fresh_returning_call` at its assignment site, which
+    # recurses into `_analyze_returns_fresh`; without inheriting the
+    # caller's chain (and appending this callee), an analyze<->summarize
+    # ping-pong reset both guards at every hop and recursed until
+    # `RecursionError` compiling fire_compiler.py (80 analyze levels
+    # measured). One accumulated chain bounds the pair together.
+    sub.fresh_chain = (fresh_chain or []) + [key]
     sub.structs = structs or {}
     _prescan_struct_binds(callee.body, sub)
     for stmt in callee.body:
@@ -607,7 +617,7 @@ def _scan_operand(op, read_only_position: bool, facts: _FuncFacts, funcs, method
 
 
 def _param_is_nonescaping(callee, pname: str, funcs, methods, facts: _FuncFacts) -> bool:
-    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs)
+    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs, facts.fresh_chain)
     return pname in summary.split('|')
 
 
@@ -1622,7 +1632,7 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
         hold for the callee too (a wrapper around an identity callee, a
         decorated callee, or a callee with a non-fresh return path declines);
         a callee already on the `chain` being proved declines, as does any
-        chain past 8 hops.
+        chain past 4 names.
     """
     _fn_name = _as_str(fn.name)
     if _fn_name in chain:
