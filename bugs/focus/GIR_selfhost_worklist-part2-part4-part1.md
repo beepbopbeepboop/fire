@@ -383,3 +383,28 @@ Related, deliberately not filed here: a `**` spread into a callee that has ONLY 
 `_kwp` fallback/operand path owned by `GIR_selfhost_worklist-part2-part4-part3.md` (its Status
 covers fixed-parameter callees), so it belongs there; the interpreter's `*args` list-vs-tuple packing
 difference on the same shape is a separate interpreter conversion issue, visible there.
+
+## Status (2026-12-14, lane a20n439: ancestors verified, reference half fresh PASS, sole gb30 build queued)
+
+Branch `work/a20n439-gir-selfhost-worklist-part2-pa`, HEAD and master both at
+`0f4fd130e` at census. Prior round commits verified ancestors of HEAD:
+`ac5b16bc6` (binder tagged/zero-param round), `54ad2e73f` (bound-side
+`_as_str` in `unknown_decl_check.py`), and fleet-green `3169f082c`. No
+production code touched this round yet; no binary verdict claimed yet.
+
+Fresh reference measurement on this tree: the named pin's reference half
+(`fire.py run` == CPython on all four Goal shapes) PASS 4/4, no failures.
+
+Remaining (this lane, in order): the sole from-tree build
+`python3 tools/memslot.py --gb 30 --minutes 240 --label a20n439-gir-part2-pa -- python3 tools/selfhost_probe.py build <ABS dir>`
+(launched 2026-12-14; queued in the memslot FIFO behind sibling builds),
+then `SELFHOST_OUT=<ABS dir> python3 test_gir_selfhost_worklist_part2_part4_part1.py`
+in full — every shape must probe `identical` rc=0. If all four are identical
+and the doc's terms are met, delete this doc in the same commit (repairing
+the SPLIT line in `GIR_selfhost_worklist-part2-part4.md`, the census line in
+`GIR_selfhost_worklist-part2-part4-part2.md`, and the `bugs/hard/README.md`
+row, naming the closing commit) and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW. If a shape is
+DIFFERENT at this doc's owned locus (binder success path), fix + pin +
+re-probe in this assignment (compiled-path verification: stdlib-syntax
+exit 0, `test_gimple` vs baseline 506/0).
