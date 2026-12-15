@@ -3626,6 +3626,13 @@ char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_
  * _word inspects a tagged word's runtime kind. Both return a fresh string. */
 char *mojo_percent_c_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
 char *mojo_percent_c_str(const char *spec, int64_t dyn1, int64_t dyn2, char *s);
+/* `%c` of a bytes %-format: one raw byte (an int in [0,256) or a single-byte
+ * bytes/bytearray), space-padded to the width. The result is a fresh
+ * MojoBytes (never a char *, so a NUL byte survives); the _bytes entry point
+ * takes a statically-typed MojoBytes * operand and _word inspects a tagged
+ * word's runtime kind. */
+MojoBytes *mojo_percent_c_bytes(const char *spec, int64_t dyn1, int64_t dyn2, MojoBytes *b);
+MojoBytes *mojo_percent_c_bytes_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
 char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
 char *mojo_str_strip_chars(char *str, char *chars);
