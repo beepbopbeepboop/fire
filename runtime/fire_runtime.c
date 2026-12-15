@@ -27346,7 +27346,14 @@ int64_t mojo_fnptr_call_padded(void *fp, int64_t n, int64_t *args)
  * array, whose stack storage dies when the constructor returns); the
  * default words are copied in too. The copies live for the process. */
 typedef struct { void *fn; int64_t n_params; const char **names;
-                 int64_t defaults[24]; int64_t has_default[24]; } _MethodSig;
+                 int64_t defaults[24]; int64_t has_default[24];
+                 /* Variadic shape derived at registration from the marker
+                  * names: slot (excluding the receiver) of the `*args`
+                  * pack (`*` name) and of the `**kwargs` dict (`**` name),
+                  * -1 when absent. A bound call through a vararg method
+                  * packs surplus positionals into the pack slot instead
+                  * of binding them raw across the C slots. */
+                 int64_t vararg_at; int64_t kwslot_at; } _MethodSig;
 static _MethodSig *_method_sig_tab = 0;
 static int64_t _method_sig_cap = 0;
 static int64_t _method_sig_n = 0;
@@ -27395,6 +27402,13 @@ void mojo_method_sig_register(void *fn, int64_t n_params, const char **names,
         if (defaults) e->defaults[i] = defaults[i];
         if (has_default) e->has_default[i] = has_default[i];
     }
+    e->vararg_at = -1;
+    e->kwslot_at = -1;
+    for (int64_t i = 0; i < n_params; i++) {
+        if (!copy[i]) continue;
+        if (strcmp(copy[i], "*") == 0) e->vararg_at = i;
+        else if (copy[i][0] == '*' && copy[i][1] == '*') e->kwslot_at = i;
+    }
 }
 
 int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)
@@ -27410,13 +27424,42 @@ int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, 
     if (total > 24) total = 24;
     int64_t v[25];
     v[0] = (int64_t)(intptr_t)bm->self;
-    for (int64_t i = 0; i < total; i++) {
-        if (i < n_pos) v[i + 1] = pos[i];
-        else if (e && i < n_params && kw && e->names[i]
-                 && mojo_dict_contains((MojoDict *)kw, (char *)e->names[i]))
-            v[i + 1] = mojo_dict_get_boxed((MojoDict *)kw, (char *)e->names[i]);
-        else if (e && i < n_params && e->has_default[i]) v[i + 1] = e->defaults[i];
-        else v[i + 1] = 0;
+    if (e && (e->vararg_at >= 0 || e->kwslot_at >= 0)) {
+        /* Variadic callee: fixed slots bind positionally/by name as
+         * below, surplus positionals pack into the `*args` list (tagged
+         * words preserved, the direct-call convention), and the
+         * `**kwargs` slot (when registered) receives the keyword dict
+         * itself. Without this a bound call into `add_argument(self,
+         * *args, **kwargs)` bound the first positional raw into the
+         * list slot and dropped the rest. A `**kwargs`-only row (no
+         * pack slot) takes the same branch minus the packing. */
+        total = n_params;
+        MojoList *pack = mojo_list_new();
+        if (e->vararg_at >= 0)
+            for (int64_t i = e->vararg_at; i < n_pos; i++)
+                mojo_list_append_word(pack, pos[i]);
+        for (int64_t i = 0; i < total; i++) {
+            if (i == e->vararg_at) { v[i + 1] = (int64_t)(intptr_t)pack; continue; }
+            if (i == e->kwslot_at) {
+                v[i + 1] = (int64_t)(intptr_t)(kw ? kw : mojo_dict_new());
+                continue;
+            }
+            if (i < n_pos && (e->vararg_at < 0 || i < e->vararg_at)) v[i + 1] = pos[i];
+            else if (kw && e->names[i]
+                     && mojo_dict_contains((MojoDict *)kw, (char *)e->names[i]))
+                v[i + 1] = mojo_dict_get_boxed((MojoDict *)kw, (char *)e->names[i]);
+            else if (e->has_default[i]) v[i + 1] = e->defaults[i];
+            else v[i + 1] = 0;
+        }
+    } else {
+        for (int64_t i = 0; i < total; i++) {
+            if (i < n_pos) v[i + 1] = pos[i];
+            else if (e && i < n_params && kw && e->names[i]
+                     && mojo_dict_contains((MojoDict *)kw, (char *)e->names[i]))
+                v[i + 1] = mojo_dict_get_boxed((MojoDict *)kw, (char *)e->names[i]);
+            else if (e && i < n_params && e->has_default[i]) v[i + 1] = e->defaults[i];
+            else v[i + 1] = 0;
+        }
     }
     switch (total + 1) {
     case 1: return ((int64_t (*)(int64_t))fn)(v[0]);

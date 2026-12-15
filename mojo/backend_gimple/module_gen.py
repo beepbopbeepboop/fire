@@ -8845,10 +8845,15 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     names excluding the receiver and a bare `*`; the signature is what
     `mojo_bound_method_call_kw` binds a packed kwargs dict against, so
     REQUIRED parameters register too (no defaults row alone can state
-    `_ActionsContainer.__init__`'s four). Declines, each a shape the
-    word-ABI registry cannot state honestly: a named `*args`/`**kwargs`
-    anywhere (the C slots pack them mid-list), more than 24 parameters
-    excluding the receiver (the registry's bound), a generator/async
+    `_ActionsContainer.__init__`'s four). A named `*args` registers as
+    the bare `*` marker name and a `**kwargs` as its `**`-prefixed name
+    (the C slots pack them mid-list, exactly where the markers sit):
+    the bound-kw core derives the pack/kwslot slots from the markers
+    and packs surplus positionals itself (a20n427 — declining these
+    rows bound the first positional raw into the pack slot). Declines,
+    each a shape the word-ABI registry cannot state honestly: more
+    than 24 parameters excluding the receiver (the registry's bound;
+    markers count as their C slots), a generator/async
     definer (its csym has no plain body to call -- the plain row's
     `_generator_api`/`_async_value_api` checks, plus the
     `_generator_method_api` (struct, name) key), a prototype-only method
@@ -8924,8 +8929,11 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
         _pn_s = _as_str(_pn_raw)
         if _pn_s == '*':
             continue
-        if _pn_s.startswith('*'):
-            return None
+        if _pn_s.startswith('*') and not _pn_s.startswith('**'):
+            # Named `*args`: the bare `*` marker name at its slot (the
+            # bound-kw core derives the pack slot from it).
+            _all_names.append('*')
+            continue
         _all_names.append(_pn_s)
     if len(_all_names) < 2:
         return None
