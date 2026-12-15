@@ -715,7 +715,7 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
  * the runtime raisers store the same shape so the two producers agree.
  * The class name belongs only to the uncaught form ("Unhandled
  * exception: TypeError: x", CPython's traceback last line), which
- * `mojo_raise` rebuilds from the tag through `_mojo_exc_class_name`.
+ * `mojo_raise` rebuilds from the tag through `mojo_exc_class_name`.
  * That mapping lives in this one place so no raiser can pair a message
  * with the wrong class name. A tag with no entry (a user-defined
  * exception class, whose crc32 tag this runtime cannot name) prints
@@ -739,7 +739,34 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
 #define _MOJO_EXC_TAG_RUNTIMEERROR 1631794787
 #define _MOJO_EXC_TAG_CANCELLEDERROR 760980751
 
-static const char *_mojo_exc_class_name(int64_t tag)
+/* Runtime tag -> class name. Builtins the runtime itself raises are in the
+ * switch; compiled exception classes register their own (tag, name) pair in
+ * their module constructor via mojo_exc_class_register, so a program's
+ * `class MyError(Exception)` can be named through the same lookup. */
+typedef struct { int64_t tag; const char *name; } _MojoExcNameRec;
+static _MojoExcNameRec *_mojo_exc_names = NULL;
+static int _mojo_exc_names_n = 0;
+static int _mojo_exc_names_cap = 0;
+
+void mojo_exc_class_register(int64_t tag, const char *name)
+{
+    if (!tag || !name || !*name) return;
+    for (int i = 0; i < _mojo_exc_names_n; i++)
+        if (_mojo_exc_names[i].tag == tag) return;
+    if (_mojo_exc_names_n == _mojo_exc_names_cap) {
+        int ncap = _mojo_exc_names_cap ? _mojo_exc_names_cap * 2 : 64;
+        _MojoExcNameRec *nt = (_MojoExcNameRec *)realloc(
+            _mojo_exc_names, sizeof(*nt) * (size_t)ncap);
+        if (!nt) return;
+        _mojo_exc_names = nt;
+        _mojo_exc_names_cap = ncap;
+    }
+    _mojo_exc_names[_mojo_exc_names_n].tag = tag;
+    _mojo_exc_names[_mojo_exc_names_n].name = name;
+    _mojo_exc_names_n++;
+}
+
+const char *mojo_exc_class_name(int64_t tag)
 {
     switch (tag) {
         case _MOJO_EXC_TAG_EXCEPTION:             return "Exception";
@@ -760,8 +787,20 @@ static const char *_mojo_exc_class_name(int64_t tag)
         case _MOJO_EXC_TAG_RUNTIMEERROR:          return "RuntimeError";
         case _MOJO_EXC_TAG_CANCELLEDERROR:        return "CancelledError";
         case MOJO_STRUCT_ERROR_TAG:               return "struct.error";
-        default:                                  return NULL;
+        default:                                  break;
     }
+    for (int i = _mojo_exc_names_n - 1; i >= 0; i--)
+        if (_mojo_exc_names[i].tag == tag) return _mojo_exc_names[i].name;
+    return NULL;
+}
+
+/* The type-name spelling `type(e).__name__` uses for a handler-bound exception:
+ * the registered/builtin class name for its tag, or "Exception" when the tag
+ * names no class this program knows (a lenient untagged raise). Never NULL. */
+char *mojo_exc_type_name(int64_t tag)
+{
+    const char *n = mojo_exc_class_name(tag);
+    return (char *)(n ? n : "Exception");
 }
 
 static void _raise_runtime_error(const char *msg)
@@ -955,7 +994,7 @@ void mojo_raise(void)
          * (`raise StopIteration`). The stored message is the bare detail
          * (`str(e)`), so the class name is rebuilt from the tag here —
          * the one place the uncaught form is printed. */
-        const char *cls = _mojo_exc_class_name(mojo_exc_type_get());
+        const char *cls = mojo_exc_class_name(mojo_exc_type_get());
         const char *msg = mojo_exc_msg_get();
         if (cls && msg && *msg)
             fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);
@@ -1110,17 +1149,8 @@ void mojo_set_argv(int argc, const char **argv) {
      * so an untyped `for a in sys.argv` read `a` as a boxed int and
      * `remaining.append(a)` stored it under the int kind; then `x in <that
      * list>` (fire.py's `'--dump-full' in sys.argv` after the argv rebind)
-     * skipped every slot and the dump flags were never stripped.
-     * Each element is also REGISTERED as a string: the OS argv pointers
-     * are neither codegen-pooled literals nor runtime allocations, so
-     * without registration `mojo_boxed_is_str` answered no for every
-     * argv word — `len(arg)` raised "object of type 'int' has no len()"
-     * and `print(arg)` printed the raw address integer (a20n467:
-     * summarize_stats' parsed `inputs` elements). Registration is
-     * idempotent and the pointers outlive the process (the OS owns
-     * them), so there is nothing to release. */
+     * skipped every slot and the dump flags were never stripped. */
     for (int i = 0; i < argc; i++) {
-        mojo_str_register((char *)argv[i]);
         mojo_list_append_str_kinded(_mojo_argv_list, argv[i]);
     }
 }
@@ -27750,21 +27780,6 @@ int mojo_bound_method_is_vararg(MojoBoundMethod *bm)
     _MethodSig *s = _method_sig_slot(bm->fn, _method_sig_cap, _method_sig_tab);
     if (s->fn != bm->fn) return 0;
     return s->vararg_at >= 0 || s->kwslot_at >= 0;
-}
-
-int mojo_bound_method_has_sig(MojoBoundMethod *bm)
-{
-    /* 1 when the bound callee has ANY registered method-signature row
-     * (a20n467): `mojo_bound_method_call_N` must then route through
-     * `mojo_bound_method_call_kw`, which pads registered defaults for
-     * the slots the call site did not supply. Registered rows decline
-     * variadic/generator/async/>24/float-default shapes at emission
-     * (module_gen's registration), so a row's presence is exactly the
-     * "the kw core can bind this callee correctly" signal; no row
-     * keeps the arity-direct call byte-identical. */
-    if (!bm || !bm->fn || !_method_sig_tab) return 0;
-    _MethodSig *s = _method_sig_slot(bm->fn, _method_sig_cap, _method_sig_tab);
-    return s->fn == bm->fn;
 }
 
 int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)

@@ -2120,13 +2120,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     (_gwins, _imp_home, _imp_field, _imp_fields, _imp_pending,
      _global_owner_mod) = bare_global_read_plan(gen, name)
     if _gwins:
-        # Record that THIS function has read `name` through the module-global
-        # route. A later bare-name assignment to the same name in this
-        # function routes its store to the same globals field only when this
-        # set holds the name (BUG-2026-018 read-then-write parity, e.g.
-        # `_passed = _passed + 1`); a write-only local binding stays local.
-        if not getattr(gen, '_in_toplevel_gen', False):
-            gen._func_global_reads.add(_as_str(name))
         return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name)
     ctype = gen._type_of(name)
     # membership + subscript, NOT `gen._c_names.get(name, name)` — on the
@@ -3289,6 +3282,16 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
 
     Answers None for anything it cannot classify (so the caller keeps the
     existing tag-only path)."""
+    # `type(e).__name__` where `e` is an `except ... as e` binding: the bound
+    # value is the exception's message text (a `char *`), whose static type
+    # would classify as "str". The caught class is the tag snapshotted at
+    # handler entry (see `_emit_except_handler`), named through the runtime's
+    # tag registry (builtins there, compiled user classes registered by their
+    # module constructor).
+    if (isinstance(arg, gimple_ctypes.IdentExpr)
+            and _as_str(arg.name) in (getattr(gen, '_except_as_name_tags', None) or {})):
+        _etag = _as_str(gen._except_as_name_tags[_as_str(arg.name)])
+        return 'char *', gen._rt_call('char *', 'mojo_exc_type_name', [f"{_etag}"])
     # A LITERAL's Python type is certain whatever its C spelling is, and it has
     # no side effects, so it is answered without lowering: `True` is an
     # `int64_t` 1, whose word classifies as "int" — `type(True).__name__`

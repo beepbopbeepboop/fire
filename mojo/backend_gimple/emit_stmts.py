@@ -575,11 +575,11 @@ def _mirror_own_global_bool(gen, name, value) -> None:
     (`module_gen._gmp_seed_own_global_bools`) ran before any function body
     was lowered, and a store that rebinds the global afterwards -- a
     `global`-declared store, a toplevel store, or the AssignStmt global-
-    routing branch's read-then-write store (`g = g + 1` in a function whose
-    name is this module's global) -- has to clear (or set) the record the
-    same way `_record_bool_valued` clears `_bool_valued`, or
-    `def f(): global g; g = 7; print(g)` would still print False from the
-    seed's `g = False`.
+    routing branch's bare-name write (`g = 5` in a function whose name is
+    this module's global -- the write-through routing) -- has to clear (or
+    set) the record the same way `_record_bool_valued` clears
+    `_bool_valued`, or `def f(): global g; g = 7; print(g)` would still
+    print False from the seed's `g = False`.
 
     The set is mutated through the `_as_set` view and keyed by the name's
     TEXT for the same reasons as `_bool_valued` (see `_record_bool_valued`).
@@ -640,7 +640,7 @@ def _record_bool_valued(gen, name: str, value) -> None:
         # `global`-declared name inside a function. (The AssignStmt
         # global-routing branch mirrors its own store at the write site --
         # `_mirror_own_global_bool` there -- which also covers the
-        # read-then-write bare-name store.) A LOCAL bind
+        # bare-name write-through of a global-shaped local.) A LOCAL bind
         # of a global-shaped name (no `global` declaration) is not a
         # rebind under Python scoping and is left alone -- the read side's
         # `var_types` gate already refuses the record for it.
@@ -2422,7 +2422,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # bare-name write to an own global no local shadows), decided NOW,
         # before the keep-box arm below can declare a shadowing local and
         # change the answer.
-        _will_global_store = ginf.bare_write_targets_global(gen, _as_str(tname))
+        _will_global_store = (
+            _as_str(tname) in gen._global_var_types
+            and (gen._in_toplevel_gen
+                 or tname in gen._func_declared_globals
+                 or (tname not in gen.var_types
+                     and getattr(gen, '_global_to_module', {}).get(tname) in (
+                         None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
         # A box-holding global destination keeps the box: unwrapping a None
         # box with `mojo_box_word` below stores the bare word 0 in the
         # field, and every later read (now marked a box read by the seeded
@@ -2604,10 +2610,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         folded = gen._try_const_fold_str(node.value)
         if folded is not None:
             gen._const_str_locals[_pair_key(gen.current_func_name, tname)] = folded
-        # Write to module struct when `global x` was declared in this function,
-        # at module scope, or for a bare-name assignment whose RHS already
-        # read this module's global during this function's lowering (the
-        # BUG-2026-018 read-then-write parity shape `_passed = _passed + 1`).
+        # Write to module struct when `global x` was declared in this function.
         # Always target THIS module's own struct (self._current_module_ctx),
         # never `_global_to_module.get(tname)` — that map is a SHARED,
         # whole-tree, "first module to claim this bare name wins" map, so
@@ -2618,14 +2621,20 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # cross_contamination_via_imported_stmts.md's write-side addendum).
         # A `global tname` statement unambiguously means THIS function's
         # own enclosing module's global under real Python scoping.
+        # A bare-name write whose name is THIS module's own global and that
+        # no local/param shadows routes to the globals struct too — same
+        # interpreter-parity fix as _write_dest's (BUG-2026-018): the read
+        # half of `_passed + 1` already resolved to the module global while
+        # this write used to create a dead local, so check()/assert_* in
+        # test_framework.mojo silently lost every increment under --jit.
         # Ownership guard mirrors the IdentExpr read path exactly
         # (_global_to_module is None or ours), so this can never redirect a
         # genuine local into some OTHER inlined module's same-named global.
-        # A write-only binding of a global-shaped name stays a LOCAL: with no
-        # prior global read in this function, Python scoping and fire.py's
-        # interpreter both bind a fresh local and leave the module global
-        # untouched.
-        if ginf.bare_write_targets_global(gen, tname):
+        if (((tname in gen._func_declared_globals
+                or (tname not in gen.var_types
+                    and getattr(gen, '_global_to_module', {}).get(tname) in (
+                        None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
+                and tname in gen._global_var_types):
             safe_module = gimple_ctypes._c_field_name(gen._current_module_ctx or "root")
             field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(tname)}"
             # The struct field's REAL declared C type can differ from the
@@ -2648,10 +2657,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # bool record (`_own_global_bool`) describing what the field now
             # holds, so a later bare read of the name formats True/False off
             # the value actually stored. Covers the `global`-declared store
-            # AND this branch's read-then-write bare-name store (the
-            # read-then-write arm of the gate above) — the write is the
-            # event, so the mirror belongs here rather than predicted at the
-            # `_record_bool_valued` call earlier in this method.
+            # AND this branch's bare-name write-through of a global-shaped
+            # local (the second disjunct of the gate above) — the write is
+            # the event, so the mirror belongs here rather than predicted at
+            # the `_record_bool_valued` call earlier in this method.
             _mirror_own_global_bool(gen, tname, node.value)
             return
         # Genuine module-scope statement (we're generating THIS module's own
@@ -7218,11 +7227,16 @@ def _gen_stmt_MultiAssignStmt(gen, node):
             # module's own struct directly (self._current_module_ctx),
             # not `_global_to_module.get(tname)` — see
             # _gen_stmt_AssignStmt's identical branch for why.
-            if ginf.bare_write_targets_global(gen, tname):
-                # Same routing as _gen_stmt_AssignStmt's branch above: a
-                # declared/toplevel store or the BUG-2026-018 read-then-write
-                # parity shape lands on this module's globals struct; a
-                # write-only bare-name binding stays a local.
+            if (((tname in gen._func_declared_globals
+                    or (tname not in gen.var_types
+                        and getattr(gen, '_global_to_module', {}).get(tname) in (
+                            None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
+                    and tname in gen._global_var_types):
+                # Same BUG-2026-018 interpreter-parity extension as
+                # _gen_stmt_AssignStmt's branch above (un-shadowed bare-name
+                # writes to this module's own globals land on the globals
+                # struct, matching both the IdentExpr read path and the
+                # interpreter's dynamic scope chain).
                 safe_module = gimple_ctypes._c_field_name(gen._current_module_ctx or "root")
                 field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(tname)}"
                 gtype = gen._global_dst_ctype(tname)
@@ -8942,6 +8956,9 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     restore_c_name = None
     was_except_as_char = False
     added_except_as = False
+    bound_except_tag = False
+    had_except_tag = False
+    restore_except_tag = None
     had_var_type = False
     restore_var_type = None
     # `_as_str`, not the bare call result: `_handler_bind_name` has
@@ -9008,6 +9025,16 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             if not was_except_as_char:
                 gen._except_as_names.add(bind_name)
                 added_except_as = True
+            # Snapshot the caught exception's type tag while it is the live
+            # exception: `type(e).__name__` reads it (the bound value is the
+            # message `char *`, which would otherwise classify as "str"), and
+            # a nested handler in this body can overwrite `_mojo_exc_type`.
+            had_except_tag = bind_name in gen._except_as_name_tags
+            restore_except_tag = gen._except_as_name_tags.get(bind_name)
+            _etag_tmp = gen._new_temp('int64_t')
+            gen._rt_into(_etag_tmp, 'mojo_exc_type_get', [])
+            gen._except_as_name_tags[bind_name] = _etag_tmp
+            bound_except_tag = True
 
         # Bind through a fresh, guaranteed-unique C temp rather than
         # declaring `handler.name` itself as a plain local: GCC's raw
@@ -9183,6 +9210,11 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             del gen.var_types[bind_name]
         if added_except_as:
             gen._except_as_names.discard(bind_name)
+        if bound_except_tag:
+            if had_except_tag:
+                gen._except_as_name_tags[bind_name] = restore_except_tag
+            else:
+                gen._except_as_name_tags.pop(bind_name, None)
     if _exc_obj_bound:
         gen._exc_obj_names.discard(bind_name)
 
