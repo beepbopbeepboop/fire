@@ -780,7 +780,7 @@ def _arg_is_bare_value(text: str) -> bool:
     return bool(text) and _BARE_VALUE_RE.fullmatch(text) is not None
 
 
-def instantiate(src: str, name: str, args) -> tuple:
+def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
     `args` is the consumer's own spelling of the type arguments, in bracket
@@ -788,6 +788,20 @@ def instantiate(src: str, name: str, args) -> tuple:
     before anything is substituted: a bracket with the wrong arity is not an
     instantiation of this template, and mangling it anyway would publish a
     symbol whose body was built from a parameter the source never bound.
+
+    `bare_inferred` is the PROVENANCE of the arguments (step-22-c round 5,
+    locus 1): True only when `args` were inferred from a BARE call's declared
+    argument types (`_bare_call_demand`), never for a bracket the consumer
+    wrote. It lifts exactly one refusal — a bare literal bound to a FUNCTION
+    template's VALUE parameter — and only after the declaration-kind check
+    below has confirmed every bare literal sits in a value parameter's
+    position. The default (bracketed provenance) keeps that refusal, which is
+    what keeps `widen[3]`/`tile[2, 3]` non-demands in `value_demands_for`:
+    the local comptime-specialization machinery owns the bracketed call, and
+    a bare call has no bracket for it to read, so the bare-inferred spelling
+    is the one that needs a boundary symbol. Admission turns on provenance
+    alone, uniformly for every name (round 4's decision: no
+    `sqrt`/`count_leading_zeros` list).
 
     **A VARIADIC parameter is exempt from the exact count, and only it.**
     `split_variadic_params` is the one reader of the distinction; this function
@@ -928,7 +942,7 @@ def instantiate(src: str, name: str, args) -> tuple:
     bare = [i for i, a in enumerate(args) if i < len(fixed)
             and _arg_is_bare_value(a)]
     if bare:
-        if kind == KIND_FN:
+        if kind == KIND_FN and not bare_inferred:
             # NO per-name exception here -- decided 2026-12-14 (step-22
             # verdicts-c round 4).  A `sqrt`/`count_leading_zeros` special
             # case stood here (commit efe3d942d): it raised byte-identical
@@ -950,6 +964,14 @@ def instantiate(src: str, name: str, args) -> tuple:
             # its body uses) must be refused by name of that construct, not
             # by the function's.  Pinned by
             # `test_no_sqrt_or_count_leading_zeros_name_exception`.
+            #
+            # Round 5 (a20n465) threaded that provenance: this raise now
+            # fires only for the BRACKETED provenance (`bare_inferred` False,
+            # the default every bracket reader still asks with).  A
+            # bare-INFERRED tuple falls through to the declaration-kind
+            # check below, which admits it only when every bare literal
+            # binds a VALUE parameter — so a bare-inferred `1` for a type
+            # parameter still refuses, with that check's sentence.
             raise MonomorphError(
                 f"{name}[{', '.join(args)}] is a comptime specialization of a "
                 f"FUNCTION template, and a value specialization of a function "
@@ -1185,7 +1207,10 @@ def _display_text(expr, values) -> str:
 
 
 def _bracketed_calls_pair(consumer_src: str) -> tuple:
-    """`(type-arg map, permissive map)` for `consumer_src`, derived once.
+    """`(type-arg map, permissive map, bare-inferred map)` for
+    `consumer_src`, derived once.  The third map is the bare-INFERRED subset
+    of the first (step-22-c round 5): the provenance `instantiate` asks for
+    before it admits a bare literal for a function template.
 
     The ONE walk behind `all_instantiation_calls` and `all_bracketed_calls`:
     they read the SAME top-level statements with the SAME scope bindings and
@@ -1231,6 +1256,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
             module_level.add(name)
         typed: dict = {}
         permissive: dict = {}
+        bare_inferred: dict = {}
         tnames = set(template_names(consumer_src))    # once, not per call node
         for st in stmts:
             values = _names_bound_in(st) \
@@ -1259,8 +1285,17 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
                             consumer_src=consumer_src)
                         if inferred:
                             typed.setdefault(bname, set()).add(inferred)
+                            # The bare-INFERRED subset of `typed`, kept apart
+                            # because it is the ONLY provenance `instantiate`
+                            # admits a bare literal for a FUNCTION template
+                            # under (step-22-c round 5): a bracketed call that
+                            # produced the same tuple is the local
+                            # specialization machinery's, and merging the two
+                            # here would admit `widen[3]` by the back door.
+                            bare_inferred.setdefault(bname, set()).add(inferred)
         return ({k: tuple(sorted(v)) for k, v in typed.items()},
-                {k: tuple(sorted(v)) for k, v in permissive.items()})
+                {k: tuple(sorted(v)) for k, v in permissive.items()},
+                {k: tuple(sorted(v)) for k, v in bare_inferred.items()})
     return _derived_from_source("all_instantiation_calls", consumer_src, derive)
 
 
@@ -1300,6 +1335,21 @@ def all_bracketed_calls(consumer_src: str) -> dict:
     without giving up the `Tagged[Int, 0]` case.
     """
     return {k: list(v) for k, v in _bracketed_calls_pair(consumer_src)[1].items()}
+
+
+def bare_inferred_calls(consumer_src: str) -> dict:
+    """`{base name: sorted([(arg, …), …])}` — the BARE calls in
+    `consumer_src` to templates `consumer_src` itself declares whose type
+    arguments were inferred from declared argument types (`_bare_call_demand`).
+
+    The provenance half of `all_instantiation_calls`: every entry here is also
+    there, but the converse is false — a bracketed `Pair[Int]()` is in the
+    first map and not here.  `instantiate_all` asks this map (for an imported
+    template, `inferred_demands_for`'s result, which is the same reader over
+    another module's templates) which demands it may admit a bare literal for
+    under a FUNCTION template; everything else keeps the bracketed refusal.
+    """
+    return {k: list(v) for k, v in _bracketed_calls_pair(consumer_src)[2].items()}
 
 
 #: A type-argument spelling an ANNOTATION reader will carry into a demand: a
@@ -1745,8 +1795,15 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
     # `count_leading_zeros` exception; see the decision at the bare-value
     # refusal in `instantiate`).  The local machinery owns the BRACKETED call,
     # not this bare one, so treat any such refusal as "not a demand" here.
+    # The test is asked with THIS call's provenance (`bare_inferred=True`,
+    # step-22-c round 5): a bare call has no bracket for the specialization
+    # machinery to read, so a bare literal inferred for a function template's
+    # VALUE parameter — the `isnan` shape (`DType.float32`, `1`) — is admitted
+    # here and published as a boundary symbol by `instantiate_all`, which is
+    # handed the same provenance.  Every other refusal (a literal in a TYPE
+    # parameter's position, arity, bounds) still reads as not-a-demand.
     try:
-        instantiate(module_src, base, tuple(inferred))
+        instantiate(module_src, base, tuple(inferred), bare_inferred=True)
     except MonomorphError:
         return None
     return tuple(inferred)
@@ -2053,6 +2110,20 @@ def own_demands(module_src: str) -> dict:
     return want
 
 
+def own_bare_inferred_demands(module_src: str) -> dict:
+    """`{template: [(arg, …), …]}` — the bare-INFERRED subset of
+    `own_demands(module_src)`: what this module asks of its OWN templates by
+    a bare call whose arguments were inferred from declared types.
+
+    Handed to `instantiate_all` beside `own_demands` (step-22-c round 5) as
+    the provenance under which a bare literal for a function template's
+    value parameter is admitted.  A subset by construction —
+    `bare_inferred_calls` is read off the same walk `demands` merges into
+    `own_demands`, and only ever names this module's own templates.
+    """
+    return bare_inferred_calls(module_src)
+
+
 def demap_from(made) -> dict:
     """`{(base, (type arg, …)): mangled}` from `instantiate_all`'s FIRST list.
 
@@ -2112,7 +2183,7 @@ def publish_source(mangled: str, concrete: str) -> str:
 
 
 def instantiate_all(module_src: str, wanted: dict,
-                    record: bool = False) -> tuple:
+                    record: bool = False, bare_inferred=()) -> tuple:
     """`([(template, mangled, args, path), …], [(name, args, reason), …])`.
 
     The whole of what both callers need, in one place, because the two halves of
@@ -2136,12 +2207,30 @@ def instantiate_all(module_src: str, wanted: dict,
 
     `record` publishes the failures in `_FAILED_DEMANDS`, and only the UNIT's own
     half passes it (`formal/imports.py::_own_instantiations`).
+
+    `bare_inferred` is the subset of `wanted` demanded by a BARE call —
+    `{template: [(arg, …), …]}` (an iterable of `(template, args)` pairs is
+    also accepted) — and a demand in it is handed to `instantiate` with
+    bare-inferred provenance, the only provenance under which a bare literal
+    for a FUNCTION template's value parameter is admitted (step-22-c round
+    5).  `wanted`'s own shape is unchanged, so `demands_key`, the library-free
+    edge rule and every merge over it read the same table they always did;
+    provenance travels beside it because the artifact a bare-inferred and a
+    bracketed demand publish for the same `(name, args)` is the same body
+    under the same mangled name, while ADMITTING it is not.
     """
+    if isinstance(bare_inferred, dict):
+        bare_pairs = {(n, tuple(a)) for n, aa in bare_inferred.items()
+                      for a in aa}
+    else:
+        bare_pairs = {(n, tuple(a)) for n, a in (bare_inferred or ())}
     made, failed = [], []
     for name in sorted(wanted or {}):
         for args in sorted(wanted[name]):
             try:
-                mangled, concrete = instantiate(module_src, name, args)
+                mangled, concrete = instantiate(
+                    module_src, name, args,
+                    bare_inferred=((name, tuple(args)) in bare_pairs))
             except MonomorphError as e:
                 failed.append((name, tuple(args), str(e)))
                 continue

@@ -492,3 +492,83 @@ Open loci carried into this round, in round 4's order:
 Baselines on master at census (given, to be re-checked at close):
 `test_gimple` 517/0, `test_formal_run` PASS=1451 FAIL=0. No code touched
 this census commit.
+
+## 2026-12-15 (round 5, locus 1): bare-inferred value-function admission landed — imported `probe_nan(x)` builds and runs; bracketed and generic spellings still refuse
+
+Round 3's design, implemented. `formal/monomorph.py::instantiate` gains a
+`bare_inferred` provenance flag (default False = bracketed): the `KIND_FN`
+bare-literal refusal now fires only under bracketed provenance, and a
+bare-INFERRED tuple falls through to the declaration-kind check, which
+admits it only when every bare literal binds a VALUE parameter (a literal
+in a TYPE parameter's position still refuses with that check's sentence).
+Provenance is threaded, not merged away: `_bare_call_demand` asks its
+admission test with `bare_inferred=True`; `_bracketed_calls_pair` derives
+a third map (`bare_inferred_calls`) holding the bare-inferred subset of
+the typed walk; `instantiate_all` takes the subset beside `wanted`
+(`{template: [args]}` or `(template, args)` pairs) and hands each demand
+its own provenance. In `formal/imports.py`, `instantiation_demands` keeps
+its public shape (the wrapper over the new
+`_instantiation_demands_with_provenance`, whose second table is the
+bare-inferred subset per declaring module, intersected with the
+consumer-struct filter's survivors); the three publishing sites ask the
+provenance form — `imported_template_instantiations` (importer's demap),
+`_own_instantiations` (own templates, via
+`monomorph.own_bare_inferred_demands`), and `build_module_dylib` (new
+`demands_bare_inferred` parameter, merged level-by-level in `below` and
+into `mine_bare` beside the importer's set, handed to
+`_instantiated_sources`), with `formal/build.py`'s `_resolve_imports`
+carrying the same pair into its `build_module_dylib` call. `wanted`'s
+shape is unchanged everywhere, so `demands_key` (provenance is not part
+of artifact identity: same `(name, args)` publishes the same body under
+the same mangled name), the library-free edge rule, and every merge read
+the table they always did. `value_demands_for` still asks with the
+default provenance, so bracketed `widen[3]`/`tile[2, 3]` stay
+non-demands.
+
+Measured before/after on this base (both architectures, identical):
+imported bare `probe_nan(x)` with `x: Scalar[DType.float32]` — refused
+before, builds and prints 7 after; same-module bare still prints 7;
+same-module bracketed still refuses (explicit-parameter-list);
+imported bracketed still refuses (tuple-index subscript); generic caller
+`wrap[dtype]`/`Scalar[dtype]` still refuses, its tail carrying the
+qualified bracket promise (round 3's text, grep-verified present and the
+unqualified form absent). Unit level: `sqrt`, `count_leading_zeros`,
+`isnan`, `probe_nan` and a `widen` control all instantiate under
+`bare_inferred=True` and refuse identically under the default;
+`("1", "1")` for `probe_nan` refuses under the flag as a TYPE-parameter
+binding; `instantiate_all` makes the demand beside its provenance and
+fails it without.
+
+Pins (`test_formal_monomorph.py`, both registered, both architectures
+where a build is involved):
+`test_a_bare_inferred_value_function_instantiation_builds_and_runs`
+(CPython differential for the concrete bare shape; bracketed and generic
+neighbours refused) and
+`test_bare_inferred_provenance_admits_a_value_function_uniformly` (unit
+uniformity above). `test_the_bracket_workaround_is_qualified_to_types`
+now reads its refusal off the generic caller (the concrete bare call it
+used to use builds since this locus); `test_no_sqrt_or_count_leading_zeros_name_exception`
+and the bare-SIMD pins keep their default-provenance assertions verbatim.
+
+Verification (all under memslot gb8): `test_formal_monomorph.py`
+PASS=77 FAIL=3 (+2 new pins over round 4's PASS=75; the same three
+pre-existing failures, identity-checked by direct calls: package
+re-export demand, non-conforming-struct refusal wording, constants-only
+module); `test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_imports.py` PASS=84
+FAIL=14 with the identical 14 names reproduced on a disposable clean
+worktree at census base `6cf9a52e0` (removed after) — zero delta. No
+compiled-path (gimple) file was touched — `formal/monomorph.py`,
+`formal/imports.py`, `formal/build.py` are formal-path tooling — so no
+stdlib compile is owed for this locus, as in rounds 2–4.
+
+### Remaining, in order
+
+1. Origin inference + function-typed-parameter return reading for row 29
+   (`keep[T, origin: Origin, //]`; measured next).
+2. Row 31's real site: a concrete instantiation of `_write_float` itself
+   before the bare-`isnan` admission reaches the file.
+3. Row 27: comptime-parameter iteration.
+4. Row 33: by-reference frame receivers, then existential
+   monomorphisation.
+5. Rows 23, 24, 25, 28, 30, 32: true limits as before.
