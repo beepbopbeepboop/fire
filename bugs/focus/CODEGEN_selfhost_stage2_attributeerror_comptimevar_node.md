@@ -676,3 +676,93 @@ sibling/CAS binary as proof, no `--no-cache`); (4) binary dump of
 `selfhost_probe.py probe` `identical` verdicts + reference
 `--dump fire_compiler.py` exit 0 sanity.
 
+### Addendum 2026-12-15 (a20n462 build round): sole gb30 build FAILS at gcc compile on the conflicting-types family — ec65 link family CLEARED, binary half blocked by a NEW named external locus, doc stays
+
+Sole fleet-form build from this tree (bonus: base `dc5c085f8` +
+the pin commit above, doc-only delta):
+`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n462-build -- python3 tools/selfhost_probe.py build
+<abs-worktree>/build/selfhost-a20n462`, no nested memcap, no
+sibling/CAS binary as proof, no `--no-cache`.
+**BUILD_RC=1, peak 17.4 GB, no `mojo_selfhost` produced**
+(out dir empty; log `build/selfhost-a20n462-build.log` in this
+worktree, 610,630 lines).
+
+This is NOT the ec65 link signature — the linker never ran:
+
+- gcc failed compiling the generated whole-closure TU
+  (`Compilation failed:` at the log head), so there is no
+  undefined-symbol block: the only
+  `Undefined symbols:`/`symbol(s) not found for architecture
+  arm64: _` hits in the log are source comments
+  (`build/selfhost-a20n462-build.log` lines 194203/193471).
+  Zero errors name the ec65 dispatch family
+  (`__mojo_dispatch_*` etc.): the `f08ffd1dd` fix DID clear
+  that family on this base (ancestry step 1 above; contrast
+  a20n457's addendum: 67 undefined `__mojo_*` symbols at
+  link, peak 15.9 GB).
+- Instead: **415 `error: conflicting types for ...` lines,
+  233 unique symbols** (counted from the log this round),
+  every one a first-parameter `GimpleGen *` vs `void *`
+  spelling disagreement between a previous declaration and
+  a definition. First instance verbatim, IDENTICAL to
+  a20n459's first instance:
+
+      mojo/middle/rt_call.py:457:13: error: conflicting types for
+      'mojo_backend_gimple_emit_infra__emit_cf_6b5e66'; have
+      'void(void *, char *, char *, char *, int64_t)'
+      mojo/backend_gimple/emit_resolve.py:84:13: note: previous
+      declaration of 'mojo_backend_gimple_emit_infra__emit_cf_6b5e66'
+      with type 'void(GimpleGen *, char *, char *, char *, int64_t)'
+
+Corroboration, not a new claim: lane a20n459 measured this
+exact wall independently on base `f780077b9` and recorded it
+in `bugs/focus/GIR_selfhost_worklist-part2-part2.md`
+(Status 2026-12-15 build round: BUILD_RC=1, peak 17.2 GB,
+415 conflicting-types lines, 233 unique symbols, same first
+instance) — that Status explicitly named "sibling gb30 builds
+a20n461/a20n462 ... corroboration pending". This build is
+that corroboration. Its discrimination stands: the mismatch
+locus is the prototype/definition self-parameter spelling
+machinery (`funcs_shared` home-struct adoption /
+`module_gen` prototype emission; candidate introducer
+`a39b3261e` locus D, named candidate only, not proven).
+No cas.py bug is proven or claimed (build reached real gcc;
+no `--no-cache` used). No production code changed in this
+lane, so no stdlib/test_gimple delta is owed or claimed.
+
+Reference-half sanity re-measured this round (memslot gb8,
+scratch cwd): `python3 <tree>/fire.py --dump
+<tree>/fire_compiler.py` → exit 0, peak 0.3 GB,
+`fire_compiler.ci` 10,378,453 bytes (non-empty),
+`fire_compiler.ast` 2,191,171 bytes, 0 `KeyError` lines in
+the log. So Locus 3's reference half stays CLEAN; the binary
+half (`./mojo_selfhost --dump fire_compiler.py`, every
+`selfhost_probe.py probe` `identical` verdict) remains
+unmeasurable — no binary exists from this base.
+
+Verdict this round: **partial** (pin locus closed
+18/18 and committed `40d5356c1`; ec65 family discriminated
+CLEARED at the build stage; binary locus blocked by the
+named external conflicting-types block owned by
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md`).
+Step 5's gate clause remains separately external under
+`bugs/gate-bootstrap-stage2-dumps.md` (bugs/ root, still
+`disabled=` in `tools/suite.py`). This doc is NOT deleted:
+Done-when criterion 2 (full bootstrap chain) is unmet and
+criterion 1's binary half is unmeasured.
+
+Exact closing sequence, updated: (a) the conflicting-types
+locus lands on master (owner doc above); re-verify ancestry
+against the then-base; (b) re-run the pin (exact Done-when
+command, gb8) — must stay 18/18; (c) sole gb30 fleet-form
+build, absolute out dir — binary must appear as
+`<ABS-out>/mojo_selfhost`; (d) binary `--dump
+fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
+plus `selfhost_probe.py probe` `identical` verdicts;
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
+and runs `make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete this
+doc in the same commit and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
