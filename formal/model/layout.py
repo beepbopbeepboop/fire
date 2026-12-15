@@ -2487,6 +2487,24 @@ def refuse_module_level_mlir_templates(stmts) -> None:
     architectures cannot name different limits for one construct — the failure
     `limit_comptime_over_a_runtime_parameter` is pinned against.
 
+    **A PARAMETRIC binding is exempt, and `AnyOrigin` is why.** `comptime
+    AnyOrigin[*, mut: Bool] = Origin[_mlir_origin=__mlir_attr[…]]()` (step-22
+    rows 37/40) is a TEMPLATE, not a value a use site reads: the walk above
+    refused it at the binding as if it were a concrete `comptime` constant,
+    which made a parametric spelling the first construct of
+    `std/origin/__init__.mojo` even though the concrete MLIR bindings behind
+    it (`ImmStaticOrigin`, `OriginSet`) are the blockers. A parametric
+    `ComptimeVarStmt` (`comptime_params` non-empty) is never folded by
+    `collect_module_symbols` — its initializer does not fold, so its site is
+    `comptime` with no value and no read can substitute a word for it — and
+    every USE of it passes through the function-body walk, where it is
+    refused at the use (a bare read does not fold to a compile-time constant;
+    a bracketed instantiation calls a name this unit does not compile, so
+    the brackets cannot be bound — both measured, both architectures, for
+    the shape above). Exempting the declaration therefore cannot fabricate
+    a value; it stops naming a template as the binding that has no word.
+    Concrete bindings are refused exactly as before.
+
     It refuses only what is still unanswerable. `mlir_template_refusal` is the
     one reader both the backends and this function ask, and it now returns None
     for a `#kgen.param.expr<…>` target query this build can answer — so
@@ -2509,6 +2527,10 @@ def refuse_module_level_mlir_templates(stmts) -> None:
     for st in stmts:
         value = getattr(st, "value", None)
         if value is None or not isinstance(st, F.ComptimeVarStmt):
+            continue
+        if getattr(st, "comptime_params", None):
+            # A parametric binding (`AnyOrigin[*, mut: Bool]`, step-22 row 37):
+            # a template, exempted for the reasons in the docstring above.
             continue
         for node in iter_templates_preorder(value):
             why = mlir_template_refusal(node)
@@ -2812,9 +2834,11 @@ def _function_valued_comptime_params(fn) -> frozenset:
 #: A name outside the table is not claimed to be anything. The MLIR-backed
 #: entries (`AnyOrigin`, `UnsafeAnyOrigin`, `UntrackedOrigin`,
 #: `ImmStaticOrigin`, and the aliases defined through them) are the ones
-#: whose module cannot build here at all -- its module-level `AnyOrigin`
-#: binding is an MLIR attribute template refused at the binding (step-22
-#: row 37) -- which is the builtin-origin gap row 40's refusal now names
+#: whose module cannot build here at all -- its concrete module-level
+#: `ImmStaticOrigin`/`OriginSet` bindings are MLIR templates refused at
+#: those bindings (step-22 row 37; the parametric `AnyOrigin[*, mut]`
+#: template is exempt at the binding walk, it is not the blocker) --
+#: which is the builtin-origin gap row 40's refusal now names
 #: instead of calling the name an undecidable bare name.
 BUILTIN_ORIGIN_ALIASES = {
     "ImmOrigin": "Origin[mut=False]",
@@ -3048,9 +3072,11 @@ _UNRESOLVABLE_NAME_SHAPES = (
 #: the name is spelled.
 _BUILTIN_ORIGIN_GAP = (
     " That is the builtin-origin gap (step-22 rows 37/40): "
-    "`std/origin/__init__.mojo` does not build on this path -- its "
-    "module-level `comptime` binding `AnyOrigin` is initialized from an MLIR "
-    "attribute template (`__mlir_attr[...]`) and is refused at that binding "
+    "`std/origin/__init__.mojo` does not build on this path -- its concrete "
+    "module-level `comptime` bindings (`ImmStaticOrigin`, `OriginSet`) are "
+    "initialized from MLIR templates (`__mlir_attr[...]`, `__mlir_type[...]`) "
+    "and are refused at those bindings (the parametric `AnyOrigin[*, mut]` "
+    "template is not the blocker) "
     "-- so no origin alias defined there has a binding this image can use. "
     "Making such a file build needs builtin origin bindings (opaque origin "
     "tokens for these aliases) or that MLIR-attribute lowering, not a "

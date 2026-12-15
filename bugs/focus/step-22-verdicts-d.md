@@ -3,11 +3,11 @@
 | # | file | verdict | message (first 100 chars) | reason / fix | commit |
 |---|------|---------|---------------------------|-------------|--------|
 | 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | the module-level comptime binding 'Never' is initialized from an MLIR type template: __mlir_type.`!k | module-level `comptime Never = __mlir_type.`!kgen.never``: an MLIR type, not a value |  |
-| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` is a method call on a generic value; the backend lowers a fixed set of methods and a trait-bound generic receiver has none |  |
+| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15); lowering the trait's method set per concrete instantiation remains the programme |  |
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
-| 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'AnyOrigin' is initialized from an MLIR attribute template: __mlir | module-level `comptime AnyOrigin = __mlir_attr[...]`: an MLIR attribute template, no MLIR on this path |  |
+| 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template: __mlir | module-level concrete `comptime ImmStaticOrigin = Origin[_mlir_origin=__mlir_attr[...]]()`: an MLIR attribute template, no MLIR on this path. The parametric `AnyOrigin[*, mut]` template is exempt at the binding walk (round 7, 2026-12-15) -- it was never the blocker; opaque origin tokens vs MLIR-attribute lowering remains the row-37 decision gating row 40 |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
-| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`, argument type unwritten). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
+| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`): the reader half landed round 6 (2026-12-15) -- `range` now reads `Float64` off `max - min` (operator-result arm) and `Float64` decomposes as `Scalar[DType.float64]`, so the bare call infers `("DType.float64", "1")`; admission of that bare-inferred value-parameter tuple is chunk c's provenance programme (see Status round 6). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a builtin origin alias (`std/origin/__init__.mojo` binds it to `Origin[_mlir_origin=__mlir_attr[...]]()`), now NAMED as such with the builtin-origin gap (rows 37/40) instead of an undecidable bare name (round 4, 25fc064bc). The refusal itself is unchanged: making the file build needs builtin origin bindings (opaque origin tokens) or the row-37 MLIR-attribute lowering. Size M, gated on row 37 | 25fc064bc |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
 
@@ -343,3 +343,318 @@ before/after + temp-worktree baseline line-diff described -- only row
 40's line differs. No compiled-path file was touched
 (`formal/model/layout.py` refusal text + its pins), so no stdlib-suite
 run was owed.
+
+## 2026-12-15 (round 5): census at `40c294dfa` -- ancestry verified, all 8 rows re-measured both architectures, no row moved (census commit, before any code)
+
+Lane `a20n466-step-22-verdicts-d` (branch
+`work/a20n466-step-22-verdicts-d`, base `40c294dfa`). Ancestry of
+every prerequisite this doc and the step-22 context name, verified
+with `git merge-base --is-ancestor` against HEAD (not trusted from
+the table above): `f62e67127` (row 38's re-export message),
+`400ce6db0` (row 39's field-type inference), `d37f7d208` (row 41's
+function-param classification), `25fc064bc` (row 40's origin-alias
+classification), `116b86409` (a20n455 landing: row 22's
+literal-isinstance fold `260c9cc8e` + row 17's fold-locals
+`eb82935c5`, both ancestors), and `dc5c085f8` (a20n450 interim
+landing: step22a locus 1 mixed-key dict refusal `f6b62cce0` +
+locus 3 name-bound tuple needles `8bd16be82`, both ancestors).
+Step22a locus 2 (parameter string concat) is NOT on this base: it is
+green only in a20n450's still-running lane, per chunk a's own
+"What remains" -- not a prerequisite this doc may assume. Chunk c's
+round-4 landing `5d4423980` (the `sqrt`/`count_leading_zeros` name
+exception dropped in `formal/monomorph.py::instantiate`) is likewise
+an ancestor; chunk c's remaining item 1 (provenance-threaded
+bare-inferred value-function admission) is still open there and is
+the same machinery row 39's `isnan` needs (see loci below).
+
+Siblings censused on this base (their docs not edited here): chunk a
+rows 1-11 stand as its table + locus 1/3 landings record; chunk b
+rows 12-22 stand with rows 17/22 advanced to their named walls
+(row 17: the `Float32` explicit-conversion programme; row 22:
+function-local imports, then tree-valued `ast`); chunk c rows 23-33
+stand with the round-4 remaining list (provenance threading, origin
+inference for row 29, row 31's concrete `_write_float`
+instantiation, row 27 comptime-parameter iteration, row 33
+by-reference frame receivers).
+
+**All eight rows re-measured fresh** on this tree with `fire.py
+build --formal --no-prove --backend=arm64` and `--backend=x86_64`,
+all sixteen builds inside ONE `tools/memslot.py --gb 8` reservation
+(peak 0.2 GB). Every row refuses on both architectures, and within
+each row the arm64 and x86_64 refusal lines are byte-identical.
+Every first construct is identical to round 4's reading; no row
+advanced and none regressed, so no new code locus is implied by the
+measurement itself -- the open loci are round 4's, restated precisely
+below as the work list for the code rounds that follow this census.
+
+| row | both-arch first construct (unchanged from round 4) |
+|---|---|
+| 34 | module-level comptime binding `Never` initialized from an MLIR type template (`__mlir_type.\`!kgen.never\``) |
+| 35 | `value.write_repr_to()` method call on a `T: Writable` generic receiver (`std/format/repr.mojo:29`) |
+| 36 | `_alloc_bytes`: `abort` binds `std.os` only by re-export (round 1's message); behind it `FormatStruct(writer, ...)` with `writer: Some[Writer]` (`alloc.mojo:741`) |
+| 37 | module-level comptime binding `AnyOrigin` initialized from an MLIR attribute template (`__mlir_attr[...]`) |
+| 38 | `_user_home_path`: `getpwnam` binds `std.pwd` only by re-export (round 1's message); chain `std.pwd` -> `._linux` -> `_DLCallable`'s `Pointer` (`std.memory` re-export); behind it the generic `stat[PathLike]` bare call (`os/fstat.mojo:179`) |
+| 39 | `_RandomState.random_float64`: bare `isnan(range)`, `range = max - min` with both operands `Float64` parameters -- type unwritten (round 3's doctrine locus) |
+| 40 | `Span[StaticString, ImmStaticOrigin]`, element 2 `ImmStaticOrigin` a builtin origin alias with no binding (row 37's gap) |
+| 41 | `_serialize_elements[serialize_fn, True]`, element 1 a function-valued comptime parameter (round 3's classification) |
+
+**Open loci, in the order the code rounds will take them.**
+
+1. Row 39 (and, sharing the machinery, row 38's `stat` and chunk
+   c's row 31): settle `range`'s type for the bare-call inference
+   reader. Exact locus: `formal/monomorph.py::_declared_types_in_scope`
+   Pass 2 + `_declared_type_of_expr` (the R1 "declarations only --
+   never from a body" doctrine round 3 recorded). The slice is an
+   operator-result arm restricted to operands whose declared types
+   are already in scope (same-typed arithmetic preserves the type;
+   comparison yields `Bool`; mixed widths refuse), with
+   positive/negative pins and a sweep baseline over the bare-call
+   programme's files. Admission of the resulting bare-inferred
+   demand must still go through chunk c's provenance rule (no
+   name-keyed exemption; the reader only *states* the demand).
+2. Rows 37/40: builtin origin bindings -- opaque origin tokens for
+   the `BUILTIN_ORIGIN_ALIASES` table's aliases (round 4,
+   `formal/model/layout.py`) so `ImmStaticOrigin` &c. fold as known
+   comptime tokens instead of missing words, vs the row-37
+   MLIR-attribute lowering. The decision is recorded in round 4;
+   the opaque-token arm is the bounded slice, and it must refuse
+   (not fold) wherever a token would have to materialize as a
+   runtime word.
+3. Row 34: the same opaque-token question for `Never`
+   (`__mlir_type.\`!kgen.never\``) at the module-level `comptime`
+   binding walk in `formal/model/layout.py` -- an opaque MLIR type
+   token binding vs lowering. Must refuse at every use that needs
+   a runtime word.
+4. Row 41: forward a function-valued comptime parameter through
+   the monomorph instantiation pipeline
+   (`_serialize_elements[serialize_fn=serialize_fn, compact=True]`
+   in `_serialize`) -- a comptime-parameter binding with no runtime
+   word, in `formal/monomorph.py`'s specialization machinery.
+5. Row 35: trait-bound generic-receiver lowering -- instantiate the
+   `Writable` method set (`write_repr_to`) per concrete receiver
+   type at `repr.mojo:29`, in the backend method tables both
+   architectures share.
+6. Row 36: the existential `Some[Writer]` is never bound (16e Q2,
+   B1) -- `FormatStruct(writer, ...)` at `alloc.mojo:741` needs
+   existential monomorphisation at its callers, behind the
+   `std.os`/`abort` re-export chain (round 1's message locus,
+   `formal/model/module.py` + `formal/build.py::_export_rule_for`).
+7. Row 38 remainder: the `std.pwd` -> `._linux` -> `_DLCallable`
+   `Pointer` chain publishes nothing on this path; behind
+   `getpwnam`, the `stat[PathLike]` bare call is locus 1's
+   programme at `os/fstat.mojo:179`.
+
+Rows 34/35/37 classification was verified precise in round 4 and
+re-confirmed by this census's first-construct readings; nothing in
+this round changes a table row. Baselines for this lane's deltas:
+`test_gimple` 517/0 and `test_formal_run` PASS=1451 FAIL=0 on this
+base; every code locus below is measured against those.
+
+## 2026-12-15 (round 7): locus 2 landed (template half) -- a parametric MLIR comptime binding is a template, not the blocker; row 37 now names the concrete `ImmStaticOrigin`
+
+**Locus 2, bounded arm.** `refuse_module_level_mlir_templates`
+(`formal/model/layout.py`, the ONE module-level walk both backends
+share via `formal/build.py:_prepare_functions`) refused every
+module-level `ComptimeVarStmt` whose initializer contains an MLIR
+template -- including PARAMETRIC bindings. Row 37's first construct
+was therefore `AnyOrigin`, whose binding is parametric
+(`comptime AnyOrigin[*, mut: Bool] = Origin[_mlir_origin=
+__mlir_attr[…]]()`): a template no use site reads as a value. The
+blockers behind it are the CONCRETE bindings (`ImmStaticOrigin`,
+`OriginSet`). Fix: a `ComptimeVarStmt` with non-empty
+`comptime_params` is exempt at the binding walk. Measured safe on
+both architectures: the parametric binding alone now builds (a
+template, exactly as a struct template's body builds
+uninstantiated); a bare read of it still refuses ("does not fold to
+a compile-time constant" -- `collect_module_symbols` records it as
+a `comptime` site with no value, so nothing fabricates a word for
+it); a bracketed instantiation still refuses at the use ("calls a
+name this unit does not compile, so the brackets cannot be bound");
+a concrete MLIR binding still refuses at the binding. No fabricated
+word is reachable through the exemption.
+
+**Row 37 re-measured live** (both architectures, identical):
+`origin/__init__.mojo` now refuses at the module-level comptime
+binding `ImmStaticOrigin` (concrete, `__mlir_attr[…]`), no longer at
+the parametric `AnyOrigin` template. Row 40's gap clause
+(`_BUILTIN_ORIGIN_GAP`) corrected to say so -- it previously asserted
+the `AnyOrigin` binding "is refused at that binding", which this
+round makes false. **What remains for rows 37/40 is the decision
+itself:** opaque origin tokens (admitting the concrete
+`ImmStaticOrigin`/`OriginSet` MLIR bindings as compile-time tokens
+that refuse wherever a runtime word would be needed, and binding
+origin parameters in the specialization pipeline) vs MLIR-attribute
+lowering. That is the programme round 4 named, size M, and it is
+not a classification slice -- recorded here as the genuine blocker,
+with the template half now landed so the programme starts at the
+concrete bindings.
+
+**Tests run 2026-12-15 (round 7).** New pins
+`test_formal_run.py::parametric_comptime_mlir_template_binding_builds_as_a_template`,
+`..._instantiated_still_refuses`, `..._read_bare_still_refuses`: all
+PASS both architectures, with the two pre-existing concrete pins
+(`limit_module_level_comptime_mlir_template`,
+`limit_module_level_comptime_nested_mlir_template`) still PASS, and
+the row-40/row-41 neighbours
+(`sub_multi_index_comptime_params_names_a_builtin_origin_alias`,
+`..._names_a_function_valued_parameter`) still PASS -- selected-case
+run under memslot gb8: PASS=127 FAIL=0 (including the always-run
+sub-suites). Live: `origin/__init__.mojo` refuses at
+`ImmStaticOrigin` on both architectures (above). No compiled-path
+file was touched (`formal/model/layout.py` refusal walk + its pins),
+so no stdlib-suite run was owed for this locus.
+
+## 2026-12-15 (round 6): locus 1 landed -- the declared-type reader settles `range` (row 39 reader half); admission is chunk c's provenance programme
+
+**Locus 1, as scoped in round 5 item 1, landed in
+`formal/monomorph.py` only.** Two measured arms, both reading
+declarations only (R1 preserved -- no body reading added):
+
+* **Operator-result arm** (`_declared_type_of_expr` rule 6 +
+  `_declared_types_in_scope` Pass 2): an operator expression whose
+  operand types are themselves read from declarations now states its
+  result type -- `+ - * & | ^` over two same-typed operands keep the
+  type, `<<`/`>>` keep the left operand's type, comparisons over
+  same-typed operands are `Bool`, `and`/`or` over `Bool` are `Bool`,
+  unary `-`/`+` keep the type, `not` is `Bool`. Mixed widths and a
+  literal beside a typed operand refuse (no promotion guessed);
+  `/`, `//`, `%`, `**` are excluded rather than guessed at. A
+  `var r = max - min` with no annotation now enters the scope table
+  as the operands' declared type, and an inline `isnan(max - min)`
+  argument reads the same way in `_bind_from_annotations`.
+* **Scalar-alias decomposition**: the SIMD/Scalar binder now applies
+  the closed `_SCALAR_ALIAS_DTYPES` table (every
+  `comptime X = Scalar[DType.…]` alias `std/simd.mojo` binds at
+  lines 120-240, measured, plus the `Byte = UInt8` chain) to an
+  alias-spelled annotation exactly as to the bracketed spelling:
+  `x: Float64` binds isnan's `dtype` to `DType.float64` at width 1,
+  where before it bound the whole alias name or nothing.
+
+Live, at decision level: row 39's exact shape (`var range = max -
+min` over `Float64` parameters, bare `isnan(range)`) now infers
+`("DType.float64", "1")`; the inline spelling infers the same;
+`Float32`/`Int32` alias arguments bind their dtypes; mixed widths
+(`Float64 - Float32`), a literal side (`a - 1.0`), and a generic
+caller over the enclosing template's own `T` all still infer
+nothing. **What this does not close:** `_rng.mojo` still refuses at
+`isnan` on both architectures (re-measured live this round, same
+message) -- now at the ADMISSION, not the unwritten type.
+`isnan[dtype: DType, width: SIMDLength, //]` is a comptime-VALUE
+parameter template, so `instantiate` refuses its bare-inferred
+tuple by design and `_bare_call_demand` reads that as not-a-demand;
+admitting it (uniformly, by provenance, no name list) is chunk c's
+remaining item 1, still open on master -- the genuine external
+block for row 39's build advance, named precisely so the next round
+starts from it rather than re-deriving it. Row 38's `stat` and chunk
+c's row 31 share that block; their reader halves are this round's
+arms.
+
+**Tests run 2026-12-15 (round 6).** New pin
+`test_formal_monomorph.py::test_a_bare_call_over_an_operator_result_binds_the_element_dtype`:
+PASS (row-39 shape, inline shape, alias shapes, mixed/literal/generic
+negatives, and the operator rules incl. the excluded `/`/`**` at
+decision level). Neighbours direct under memslot gb8, all PASS
+(12/12 with the pin): the SIMD dtype pin, the bare-SIMD build-and-run,
+the bracket-qualification pin, the no-name-exception pin, the
+argument-annotation inference, the still-refused generic, the keyword
+inference, the bare-local-construction refusal, round 2's field-type
+pin, the annotation-demand pin, and the aliased-import refusal.
+Live spot-check: `_rng.mojo` refuses at `isnan` on both architectures,
+unchanged text (above). No compiled-path file was touched
+(`formal/monomorph.py` + its test + this doc), so no stdlib-suite run
+was owed for this locus; the lane baselines (`test_gimple`,
+`test_formal_run`) are re-run once at the end of the lane's remaining
+loci, per the amortized-gate rule.
+
+## 2026-12-15 (round 8): locus 5 classification half landed (row 35 names the trait-bound receiver); remaining rows assessed to their genuine blockers; lane verification tallies
+
+**Locus 5, bounded arm (row 35).** The refusal for
+`value.write_repr_to(string)` (`std/format/repr.mojo:29`, receiver
+`value: T` of `repr[T: Writable]`) ended "...would be a guess about
+what it means on `'int'`" -- the kind machinery's default classification
+of an uninstantiated template parameter, asserted about a receiver the
+source declared as trait-bound generic. Fix: `receiver_trait_bound(fn,
+expr)` in `formal/model/methods.py`
+reads the declaration the AST carries (`comptime_params` +
+`comptime_param_annotations` + the parameter's annotation) and answers
+`(type_param, bound)` for a direct parameter receiver; both backends
+pass it (`receiver_trait=M.receiver_trait_bound(self._cur_fn, obj)`,
+arm64 and x86_64 alike) into the shared `value_method_refusal`, whose
+generic arm now names "the trait-bound generic parameter `T`, bounded
+by `Writable`" and states the method set is the bound's, instantiated
+per concrete type this path does not here have. Direct parameters
+only (a field/local derived from one is a different missing fact, not
+claimed); `AnyType`-only bounds say so. Live on both architectures:
+`repr.mojo` refuses with the trait-bound wording, no `'int'` guess.
+**What remains for row 35 is the lowering itself:** instantiating the
+`Writable` method set per concrete receiver type at the trait-bound
+call sites -- the programme, not a message slice.
+
+**Remaining rows, assessed this round to their named blockers (no
+bounded slice separated; each is recorded so the next round starts
+from measurement, per round 5's loci 3/4/6/7).**
+
+* Row 34 (`Never`/`EllipsisType`, concrete `__mlir_type` bindings):
+  same concrete-token programme as rows 37/40's remainder -- admitting
+  MLIR type/attribute bindings as opaque compile-time tokens that
+  refuse wherever a runtime word would be needed. Round 7 landed the
+  template half; the concrete half is the one remaining decision
+  (opaque tokens vs MLIR lowering), gating rows 34/37/40 together.
+  Message verified precise at census (round 5).
+* Row 41 (`_serialize_elements[serialize_fn=serialize_fn,
+  compact=True]`, `_serialize.mojo:132`): forwarding a function-valued
+  comptime parameter through specialization cloning
+  (`mojo/middle/comptime.py::specialization_name` is the recogniser
+  both backends ask; the clone must substitute the caller's comptime
+  parameter for the callee's, ultimately the concrete function at
+  `_serialize`'s instantiation site). Compiled-path-adjacent
+  (`mojo/middle/*`) -- a programme, correctly refused and precisely
+  classified since round 3.
+* Row 36: stops at `_alloc_bytes`'s `abort` (round 1's correct
+  `std.os` re-export message); behind it `FormatStruct(writer, ...)`
+  with `writer: Some[Writer]` (`alloc.mojo:741`) -- the existential is
+  never bound at `ThinAllocation.write_to`'s definition (16e Q2, B1);
+  binding it needs caller-side existential monomorphisation.
+* Row 38: stops at `_user_home_path`'s `getpwnam` (round 1's correct
+  message); the chain `std.pwd` -> `.pwd` -> `._linux` ->
+  `std.ffi` `_DLCallable`'s `Pointer` call publishes nothing on this
+  path, and behind `getpwnam` the generic `stat[PathLike]` bare call
+  (`os/fstat.mojo:179`) is admission-blocked by the same chunk-c
+  provenance programme as row 39 (its reader half is locus 1).
+
+**Lane verification (2026-12-15, one memslot gb8 reservation for the
+batch; tallies re-measured for formal-run/gimple the same day).**
+`test_formal_run.py` full: **PASS=1455 FAIL=0** -- baseline 1451 + 4,
+the four being this lane's new pins (3 parametric-template cases,
+round 7; 1 trait-bound receiver case, round 8), FAIL delta 0.
+`test_gimple.py` full: exit 0, 540 `PASS` lines / 0 `FAIL` measured on
+this tree (spawn baseline 517/0; no compiled-path file was touched by
+this lane -- `formal/*` tooling only -- and `test_gimple.py` imports
+only `formal.diagnostics` of the `formal/` tree, so the FAIL delta is
+0 by construction and by measurement). Neighbours: `test_formal_specialization.py`
+PASS=23 FAIL=0; `test_refusal_taxonomy.py` PASS (366/366 checks);
+`test_formal_monomorph.py` named neighbours 12/12 incl. locus 1's pin
+(list in round 6); selected `test_formal_run` cases for rounds 7-8
+PASS with FAIL=0 in both runs (127 and 122 including the always-run
+sub-suites). Live spot-checks both
+architectures: `repr.mojo` trait-bound wording (above),
+`origin/__init__.mojo` at `ImmStaticOrigin` (round 7), `_rng.mojo` at
+`isnan` admission (round 6). No `fire_compiler.py`/`gimple_codegen.py`/
+`module_loader.py`/`mojo/backend_gimple/*`/`mojo/middle/*` file was
+touched in any round of this lane, so no stdlib-suite run was owed;
+no gate/bootstrap/native/full-check was run (lane rules).
+
+**Doc disposition: stays open.** Rows 34/35/36/37/38/40/41 remain
+refused at their named blockers above, and row 39 at chunk c's
+provenance admission. This lane landed: locus 1 (row 39 reader:
+operator-result types + scalar-alias decomposition), locus 2 template
+half (rows 37/40: parametric MLIR bindings exempt, row 37 now names
+`ImmStaticOrigin`), locus 5 classification half (row 35 names the
+trait-bound receiver). The remaining work is three named programmes,
+in dependency order: (i) chunk c's provenance-threaded bare-inferred
+admission (unblocks row 39's build advance and row 38's `stat`
+behind its chain); (ii) the concrete MLIR-token decision -- opaque
+origin/type tokens vs lowering (rows 34/37/40); (iii) existential /
+trait-bound method-set instantiation (rows 35/36), with row 41's
+function-valued specialization forwarding beside (iii). Census,
+baseline and per-locus evidence are in rounds 5-8 above.

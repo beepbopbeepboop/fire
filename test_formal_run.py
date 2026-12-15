@@ -2298,6 +2298,71 @@ CASES = [
      "    return n\n",
      "refuse:module-level comptime binding 'Alias' is initialized from an "
      "MLIR attribute template", None),
+     # …but a PARAMETRIC binding is a template, not a concrete constant
+     # (step-22 row 37: `comptime AnyOrigin[*, mut: Bool] = Origin[...]()`
+     # was refused at the binding walk as if a use site read a value from
+     # it, which made the parametric spelling the first construct of
+     # `std/origin/__init__.mojo` while the concrete `ImmStaticOrigin`
+     # binding behind it is the blocker). Exempting the declaration is
+     # safe because nothing folds it: `collect_module_symbols` records it
+     # as a `comptime` site with no value, so a bare read is refused for
+     # not folding (third case) and a bracketed instantiation is refused
+     # at the use (second case) — on both architectures, measured. What
+     # builds is the template alone, exactly as a struct template's body
+     # builds uninstantiated.
+     ("parametric_comptime_mlir_template_binding_builds_as_a_template",
+      "struct W:\n"
+      "    var a: Int\n"
+      "comptime Alias[*, mut: Bool] = W(_mlir_origin=__mlir_attr[\n"
+      "    `#lit.origin<`, +mut._mlir_value, `>`\n"
+      "])\n"
+      "def main(n: Int) -> Int:\n"
+      "    return 0\n", 0, None),
+     ("parametric_comptime_mlir_template_instantiated_still_refuses",
+      "struct W:\n"
+      "    var a: Int\n"
+      "comptime Alias[*, mut: Bool] = W(_mlir_origin=__mlir_attr[\n"
+      "    `#lit.origin<`, +mut._mlir_value, `>`\n"
+      "])\n"
+      "def main(n: Int) -> Int:\n"
+      "    var x = Alias[mut=True]()\n"
+      "    return 0\n",
+      "refuse:calls a name this unit does not compile, so the brackets "
+      "cannot be bound", None),
+     ("parametric_comptime_mlir_template_read_bare_still_refuses",
+      "struct W:\n"
+      "    var a: Int\n"
+      "comptime Alias[*, mut: Bool] = W(_mlir_origin=__mlir_attr[\n"
+      "    `#lit.origin<`, +mut._mlir_value, `>`\n"
+      "])\n"
+      "def main(n: Int) -> Int:\n"
+      "    var x = Alias\n"
+      "    return 0\n",
+      "refuse:is a `comptime` binding declared at module level, and it "
+      "does not fold to a compile-time constant on this path", None),
+     # A trait-bound generic receiver is not "'int'" (step-22 row 35,
+     # `std/format/repr.mojo:29`): `value.write_repr_to(string)` on
+     # `repr[T: Writable](value: T)` reached the generic method refusal,
+     # which classified the uninstantiated template parameter by its
+     # default kind and said adding the method to a table "would be a
+     # guess about what it means on 'int'" -- a concrete type the source
+     # never wrote. The refusal now names the declaration the source DID
+     # write (`receiver_trait_bound` in `formal/model/methods.py`, fed by
+     # both backends): the receiver is the enclosing template's own
+     # trait-bound parameter, and the method set is the bound's,
+     # instantiated per concrete type. `refuse_without:` pins the 'int'
+     # guess absent, so the default-kind claim cannot quietly come back.
+     ("trait_bound_generic_receiver_method_refusal_names_the_trait",
+      "def show[T: Writable](value: T) -> Int:\n"
+      "    var s = String()\n"
+      "    value.write_repr_to(s)\n"
+      "    return 0\n"
+      "\n"
+      "def main(n: Int) -> Int:\n"
+      "    return 0\n",
+      "refuse_without:its receiver is the trait-bound generic parameter "
+      "`T`, bounded by `Writable`:would be a guess about what it means on",
+      None),
 
     # ── wave 5 (E1): two OVER-refusals, and a reworded reason ───────────────
     #
@@ -14876,8 +14941,9 @@ SUBSCRIPT_CASES = [
      # unresolvable bare name at all -- it is a builtin origin alias
      # `std/origin/__init__.mojo` binds to
      # `Origin[_mlir_origin=__mlir_attr[...]]()`, in a module that does not
-     # build here because its own `AnyOrigin` binding is an MLIR attribute
-     # template (row 37). The sentence used to call it a bare name with two
+     # build here because its concrete `ImmStaticOrigin` binding is an MLIR
+     # template (row 37; the parametric `AnyOrigin[*, mut]` template is
+     # exempt at the binding walk). The sentence used to call it a bare name with two
      # possible shapes, "cannot tell them apart", and then in the same breath
      # told the reader it was exactly the second shape -- and appended that
      # `arg.mojo` example to every bare-name refusal in the corpus. It is now

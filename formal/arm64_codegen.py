@@ -8906,7 +8906,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),
-            receiver_shape=M.receiver_shape(obj))
+            receiver_shape=M.receiver_shape(obj),
+            receiver_trait=M.receiver_trait_bound(self._cur_fn, obj))
         if reason is not None:
             raise CodegenError(reason)
         if e.kwargs:
