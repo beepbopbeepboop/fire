@@ -9393,14 +9393,26 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # A slot whose decision IS known is marked with the fact itself:
     # `_word_mark_mixed_field` for an imported method's mixed-field return
     # (see `_emit_call`), the tagged/mixed marks for the in-module paths.
+    # A name in `_dyn_word_locals` is the other unknown-kind case: a value
+    # word read out of a container (`for v in [0, 7]`, a comprehension target,
+    # a dict.values() slot, an untyped parameter), where None is the shared
+    # box exactly as the container-slot convention says. Unlike the erased
+    # pointer word above, such a value's bare 0 is the integer 0, so the
+    # box-kind read is right: `[1 for n in [0, 7] if n is None]` compared the
+    # element 0 with the word compare and printed `[1]` where CPython prints
+    # `[]`, and a None slot of dict.values() was missed at the same time.
+    _dyn_loc = (isinstance(_other_node, gimple_ctypes.IdentExpr)
+                and _as_str(_other_node.name)
+                in getattr(gen, '_dyn_word_locals', ())
+                or _as_str(_other) in getattr(gen, '_dyn_word_locals', ()))
     # Only an int word: a `char *` name keeps its NULL-pointer test below.
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
             and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
-                 or _none_default or _struct_union)
+                 or _none_default or _struct_union or _dyn_loc)
             and (not _ident or gen._word_is_tagged(_other)
                  or _for_tagged or _mixed_none or _maybe_none
-                 or _none_default or _struct_union)):
+                 or _none_default or _struct_union or _dyn_loc)):
         _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _cmp = '!= 0' if op in ('==', 'is') else '== 0'
         _t = gen._new_temp('_Bool')
@@ -9431,6 +9443,21 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _pt = gen._binop('_Bool', _psum,
                          '!=' if op in ('==', 'is') else '==', '0')
         return '_Bool', _pt
+    # An integer word with none of the boxing/unknown facts above is a plain
+    # integer, and no integer -- 0 included -- is None. The generic identity
+    # arm below compares the word with `mojo_box_word(mojo_box_none())`, which
+    # is 0, so `x is None` answered True for the integer 0 (a range/enumerate
+    # target, an unmarked call result, a loop-rebound int local). The two word
+    # conventions that really do spell None as the bare 0 are excluded: a
+    # refs-only word (`_word_is_refs_none`) and a merely-DYN erased pointer
+    # (`_word_is_dyn`), both of which keep their NULL/zero compare.
+    if (op in ('is', 'is not')
+            and gimple_ctypes.TypeLattice.is_int_word(_other_t)
+            and not gen._word_is_dyn(_other)
+            and not gen._word_is_refs_none(_other)):
+        _t = gen._new_temp('_Bool')
+        gen._cast_into(_t, '_Bool', '0' if op == 'is' else '1')
+        return '_Bool', _t
     return None
 
 
