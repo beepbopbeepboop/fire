@@ -1057,3 +1057,62 @@ part4 remain present and sibling-owned (census above).
    incl. part4-part3, all absent) AND step 4 passes on that
    tree; then delete this doc in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n518 census vs HEAD `29736992a`): walls ancestry-checked FIRST and stand; census refreshed, committed first
+
+Branch `work/a20n518-gir-selfhost-worklist-part2`, at master
+`29736992a` (`git rev-list --left-right --count HEAD...master` =
+0/0 at census; `HEAD` == `master` sha). No production code touched
+this round.
+
+### Binary-wall ancestry (checked FIRST, on master)
+
+- emit_loops x13 C-compile wall — **STANDS**. `git log
+  b44d5772e..HEAD -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (0 commits; `git rev-list --count b44d5772e..HEAD --
+  mojo/backend_gimple/emit_loops.py` = 0). Branch
+  `work/a20n493-gir-selfhost-compiled-output-d` tip is exactly
+  `85bff83a3` (`git rev-list --count
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` = 0;
+  `HEAD...` that branch = 151/0), so no follow-on emit_loops fix
+  exists on that branch either. `85bff83a3` itself IS an ancestor
+  of HEAD (landed), but it does not touch the emit_loops family.
+- `gen_module` int-len shape — **fixed4 verdict PENDING, sibling
+  build LIVE (read-only identification only)**. At census, `ps`
+  shows that lane's own fixed4 build alive: bash pid 35565 ->
+  memslot pid 35578 (`HOLD 30.0 GB pid 35578 job 48282
+  a20n493-build-fixed4`, 2987s in `memslot.py status`) ->
+  memcap pid 48282 -> probe pid 48284 -> gcc pid 69376 ->
+  `cc1` pid 69377 compiling `fire.ci` (elapsed 24:56, 99.4% CPU,
+  ~10 GB RSS). Its build log (read-only, 218 bytes) holds only
+  the memslot/memcap admission lines and its out dir
+  `build/selfhost-a20n493-fixed4/` is empty: no binary, no
+  verdict. This lane did not touch, wait on, or signal any of
+  those pids, and claims no fixed4 verdict here.
+- `_mojo_dup` dylib wall — **CLEARED**: `f08fd5e7d` verified
+  ancestor of HEAD (`git merge-base --is-ancestor`).
+- `_fwg_children` wall — **landed**: locus1 `1bc63a1c6` verified
+  ancestor of HEAD; locus4 `85bff83a3` also verified ancestor
+  (land `2e0a3be96` also ancestor). Fleet-green `3169f082c`
+  also verified ancestor. These ancestry facts do NOT clear
+  the emit_loops C-compile wall above, which is upstream of
+  any binary these fixes would run in.
+
+### Census (every part2 descendant vs HEAD; `ls bugs/focus` + ancestry)
+
+| stem | at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2-part1 | absent | `8bf0e85cf` (yes) | FULL-closed a20n433 |
+| part2-part3 | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| part2-part4-part1 | absent | `ccde47e27` (yes), land `1bb257593` (yes) | FULL-closed a20n439 |
+| part2-part4-part2 | absent | `51467edc4` (yes), land `a1ff4570b` (yes) | FULL-closed a20n438 |
+| part2-part2 | present | children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open (verified head line) | present; deletion owed by its own lane once its binary half dispositions |
+| part2-part4-part3 | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open (verified head line) | present; deletion owed by its own lane |
+| part2-part4 | present | SPLIT line records part1/part2 closures above | parent; stays until part4-part3 closes |
+| part2 (this umbrella) | present | — | stays until part2 + part4 (+part4-part3) close AND its own Done-when re-probed on this tree |
+
+`ls bugs/focus/GIR_selfhost_worklist-part2*` shows exactly
+part2-part2, part2-part4-part3, part2-part4 and this umbrella.
+All spawn-named stems accounted for; the a20n513 census is
+superseded by this one (same present/absent picture, refreshed
+against `29736992a`).
