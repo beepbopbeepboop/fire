@@ -2427,6 +2427,31 @@ docstrings still describe the pre-carry state for the DISCHARGE
 theorem itself (true of that theorem); the carry docstring
 states the transport honestly.
 
+Locus (2) same-callee-twice + conditional halt, attempted
+boundedly and NOT landed (a20n494 r27): lifting the
+duplicate-target check in `_same_image_call_plan` experimentally
+measured both halves.  Leaf duplicate (`return a(n) + a(n)`):
+generation dies in the walk — `unsupported same-image call
+continuation to 0x1000007ec` (`entry_bi in path` at the second
+entry: the first entry's blocks are still on the emit stack when
+the continuation reaches the second `BL`).  Non-leaf duplicate
+(`f` prints, called twice): generation SUCCEEDS with no
+duplicate theorem names, but the file is FALSE — Lean rejects it
+(`native_decide` decides the run-equals-`mojo` statement false):
+the shared callee's block certificates are parameterised by
+nothing, so the second entry is certified with the first site's
+return address.  That is precisely the hazard the refusal names,
+now measured rather than asserted.  The precise remaining
+programme: return-address-keyed block certificates (the walk's
+`emit_block` path must pop-or-parameterise a re-entered callee,
+and each entry's certificates must state their own `ret_to`) —
+the doc's step 2, unchanged.  Halt behind a conditional inside a
+followed callee keeps its verbatim refusal (census): accepting
+it needs a disjunction terminal INSIDE the callee walk, the same
+shape as locus (3)'s trap terminal.  No code changed for (2);
+the check and its refusals stand, pinned by the existing
+plan-unit and REFUSED-table pins.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
