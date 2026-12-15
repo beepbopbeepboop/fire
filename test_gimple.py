@@ -19122,6 +19122,8 @@ main()
                   'generator_lambda_word_param_and_classattr_default_padded')
     _run_isolated(test_generator_untyped_param_method_result_typed_by_unique_owner,
                   'generator_untyped_param_method_result_typed_by_unique_owner')
+    _run_isolated(test_generator_augassign_set_intersection_on_list_local,
+                  'generator_augassign_set_intersection_on_list_local')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21512,6 +21514,104 @@ def test_generator_untyped_param_method_result_typed_by_unique_owner():
     if 'OpcodeStats * hs' not in cpp_src:
         print(f"FAIL  {name}: local not declared OpcodeStats *; "
               f"cpp lines: {[l.strip()[:120] for l in cpp_src.splitlines() if ' hs' in l or 'hs =' in l]}")
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_generator_augassign_set_intersection_on_list_local():
+    """`names &= other` on a container local in a generator body
+    lowers to the runtime set intersection over
+    `mojo_set_from_iterable` conversions, converted back to the
+    target's declared list type.
+
+    summarize_stats' `iter_specialization_tables` intersects two
+    dict KeysViews (materialized as `MojoList *` locals):
+    `_GD_BIN_OPS` has no `&=` entry, so the generic augassign arm
+    emitted `names = names &= 0;` — g++: invalid operands of types
+    'MojoList*' and 'int' to binary 'operator&'. Syntax-only compile
+    pin (gcc .c, g++ .cpp) plus shape asserts; pre-fix the .cpp does
+    not compile. The build-and-run twin is
+    `test_augassign_intersection_on_word_receiver_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    global _PASS, _FAIL
+    name = "generator_augassign_set_intersection_on_list_local"
+    src = (
+        'class Table:\n'
+        '    def __init__(self, title: str, mode: int):\n'
+        '        self.title = title; self.mode = mode\n'
+        '\n'
+        'class Op:\n'
+        '    def __init__(self, data: dict):\n'
+        '        self._data = data\n'
+        '\n'
+        '    def get_names(self):\n'
+        '        return self._data.keys()\n'
+        '\n'
+        'def outer():\n'
+        '    def iter_tables(base_op: Op, head_op):\n'
+        '        names = base_op.get_names()\n'
+        '        if head_op is not None:\n'
+        '            other = head_op.get_names()\n'
+        '            names &= other\n'
+        '        for name in sorted(names):\n'
+        '            yield Table(name, 1)\n'
+        '\n'
+        '    a = Op({"x": 1, "y": 2, "z": 3})\n'
+        '    b = Op({"y": 1, "z": 2, "w": 3})\n'
+        '    for t in iter_tables(a, b):\n'
+        '        print(t.title)\n'
+        '    for t in iter_tables(a, None):\n'
+        '        print(t.title)\n'
+        '\n'
+        'outer()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    _bad = []
+    if 'mojo_set_intersection' not in cpp_src:
+        _bad.append("no mojo_set_intersection call")
+    if 'mojo_set_from_iterable' not in cpp_src:
+        _bad.append("no mojo_set_from_iterable operand conversion")
+    if 'names &= other' in cpp_src:
+        _bad.append("raw compound &= still emitted")
+    if _bad:
+        print(f"FAIL  {name}: " + '; '.join(_bad))
         _FAIL += 1
         return
     with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:

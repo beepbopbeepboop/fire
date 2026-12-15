@@ -12142,6 +12142,53 @@ def _cps_aug_assign(gen, s, declared: dict, indent: str) -> list[Instr]:
             return [_ln]
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "augmented assignment to an undeclared/non-simple target")
+    # Set-operator augmented assignment on a container local
+    # (`names &= opcode_head_stats.get_opcode_names()`): `_GD_BIN_OPS`
+    # has no `&=` entry, so the generic arm below emitted the raw
+    # compound operator (`names = names &= 0;` — g++: invalid operands
+    # of types 'MojoList*' and 'int' to binary 'operator&'), and a
+    # plain `names & val` BinaryOp is bitwise C++ on pointers too.
+    # The operands here are containers by declaration: `names` is a
+    # dict KeysView materialized as the `MojoList *` its method-return
+    # type resolves to, whose `&=` is set intersection in Python.
+    # Route through the runtime's set ops over
+    # `mojo_set_from_iterable` conversions (list/set/str words alike),
+    # converting the result back to the target's declared container
+    # type — `mojo_set_to_list` for a list local, the set itself for a
+    # set local, pointer bits for a word local. Integer bitwise
+    # augmented assignment (neither side container-typed) keeps the
+    # generic arm untouched. Mirrors the C-unit path, which lowers
+    # `&=` through the fake-BinaryOp set-op arm.
+    _set_base = s.op[:-1] if s.op.endswith('=') else None
+    if (_set_base in ('&', '|', '-', '^')
+            and s.target.name not in gen._cpp_mut_capture_names):
+        _tct = declared.get(s.target.name)
+        _vct = _cpp_expr_static_ctype(gen, s.value)
+        if (gimple_ctypes.TypeLattice.is_set(_tct)
+                or gimple_ctypes.TypeLattice.is_list(_tct)
+                or gimple_ctypes.TypeLattice.is_set(_vct)
+                or gimple_ctypes.TypeLattice.is_list(_vct)):
+            from mojo.ir.instr import ex_text as _ex_text, ex_var as _ex_var
+            _val = gen._cpp_expr(s.value)
+            _val_t = _val.show() if isinstance(_val, Ex) else _val
+            _nm = s.target.name
+            _sa = f"mojo_set_from_iterable((int64_t)(intptr_t)({_nm}))"
+            _sb = f"mojo_set_from_iterable((int64_t)(intptr_t)({_val_t}))"
+            if _set_base == '&':
+                _res = f"mojo_set_intersection({_sa}, {_sb})"
+            elif _set_base == '|':
+                _res = f"mojo_set_union({_sa}, {_sb})"
+            elif _set_base == '-':
+                _res = f"mojo_set_difference({_sa}, {_sb})"
+            else:
+                _res = (f"mojo_set_union(mojo_set_difference({_sa}, {_sb}), "
+                        f"mojo_set_difference({_sb}, {_sa}))")
+            if gimple_ctypes.TypeLattice.is_list(_tct):
+                _res = f"mojo_set_to_list({_res})"
+            elif not gimple_ctypes.TypeLattice.is_set(_tct):
+                _res = f"(int64_t)(intptr_t)({_res})"
+            return [_cpp_assign_line(
+                _ex_var(_nm), _ex_text(_res), indent)]
     op = gimple_ctypes._GD_BIN_OPS.get(s.op, s.op)
     val = gen._cpp_expr(s.value)
     name = s.target.name
