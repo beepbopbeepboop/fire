@@ -592,3 +592,44 @@ the fix against the then-base first:
    and the `bugs/hard/README.md:44` row — then
    `python3 tools/dangling_doc_refs.py --ratchet` to exit 0
    zero-NEW.
+
+## Status (2026-12-15, a20n459 ancestry + reference round on HEAD `f780077b9`): ec65 fix ancestors verified; reference half fresh PASS (3 shapes + both child pins); sole gb30 build queued next
+
+Interim commit landed before queueing the gb30 build because the
+memslot ledger was saturated for a 30 GB ticket at this point
+(reserved 80/96 GB, free 16 GB, one unrelated `WAIT 30.0 GB`
+ticket ahead, system used 82.0/120 GB).
+
+Ancestry re-check (`git merge-base --is-ancestor <h> HEAD`, HEAD
+`f780077b9`): `b563ef100` YES, `b1931a1a9` YES, land commit
+`f08ffd1dd` (a20n446 ec65 family cleared) YES, child closures
+`51a2237de` (part2-part2-part1) YES and `5415aa2cf`
+(part2-part2-part2) YES. The a20n449 external block is therefore
+gone on this base; the binary verdict for this tree is still owed
+(no binary built from this tree yet, no shape claimed
+`identical` here).
+
+Reference half re-verified fresh (memslot `--gb 8` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on 3
+  shapes`, then the designed `FAIL: SELFHOST_OUT is unset`
+  (child exit 1, peak 0.2 GB) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr), exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0.
+
+Exact next step (unchanged closing sequence above): queue the
+sole fleet-form build `python3 tools/memslot.py --gb 30
+--minutes 240 --label a20n459-p2p2-build -- python3
+tools/selfhost_probe.py build <abs-dir>` (no nested memcap, no
+sibling/CAS binary, no `--no-cache`), measure its link verdict
+directly, then ladder sanity, probe s1/s2/s3, and the Done-when
+test with `SELFHOST_OUT` set. Deletion + citer repair (parent
+SPLIT line in `bugs/focus/GIR_selfhost_worklist-part2.md:1`,
+sibling `...-part2-part4.md:15`, and the
+`bugs/hard/README.md:41` row — part1/part3 sibling docs no
+longer exist at HEAD) only on all-`identical`.
