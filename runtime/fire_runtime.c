@@ -1110,8 +1110,17 @@ void mojo_set_argv(int argc, const char **argv) {
      * so an untyped `for a in sys.argv` read `a` as a boxed int and
      * `remaining.append(a)` stored it under the int kind; then `x in <that
      * list>` (fire.py's `'--dump-full' in sys.argv` after the argv rebind)
-     * skipped every slot and the dump flags were never stripped. */
+     * skipped every slot and the dump flags were never stripped.
+     * Each element is also REGISTERED as a string: the OS argv pointers
+     * are neither codegen-pooled literals nor runtime allocations, so
+     * without registration `mojo_boxed_is_str` answered no for every
+     * argv word — `len(arg)` raised "object of type 'int' has no len()"
+     * and `print(arg)` printed the raw address integer (a20n467:
+     * summarize_stats' parsed `inputs` elements). Registration is
+     * idempotent and the pointers outlive the process (the OS owns
+     * them), so there is nothing to release. */
     for (int i = 0; i < argc; i++) {
+        mojo_str_register((char *)argv[i]);
         mojo_list_append_str_kinded(_mojo_argv_list, argv[i]);
     }
 }
@@ -27509,6 +27518,21 @@ int mojo_bound_method_is_vararg(MojoBoundMethod *bm)
     _MethodSig *s = _method_sig_slot(bm->fn, _method_sig_cap, _method_sig_tab);
     if (s->fn != bm->fn) return 0;
     return s->vararg_at >= 0 || s->kwslot_at >= 0;
+}
+
+int mojo_bound_method_has_sig(MojoBoundMethod *bm)
+{
+    /* 1 when the bound callee has ANY registered method-signature row
+     * (a20n467): `mojo_bound_method_call_N` must then route through
+     * `mojo_bound_method_call_kw`, which pads registered defaults for
+     * the slots the call site did not supply. Registered rows decline
+     * variadic/generator/async/>24/float-default shapes at emission
+     * (module_gen's registration), so a row's presence is exactly the
+     * "the kw core can bind this callee correctly" signal; no row
+     * keeps the arity-direct call byte-identical. */
+    if (!bm || !bm->fn || !_method_sig_tab) return 0;
+    _MethodSig *s = _method_sig_slot(bm->fn, _method_sig_cap, _method_sig_tab);
+    return s->fn == bm->fn;
 }
 
 int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)
