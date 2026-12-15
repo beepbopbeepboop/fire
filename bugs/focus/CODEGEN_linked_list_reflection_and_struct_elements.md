@@ -6,6 +6,100 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-15 locus 1 (a20n474): imported CopyCounter pinned in-tree; inference/materialization verified, location is in-tree-only by design
+
+`test_linked_list_copycounter_element.py` extended with the imported half
+(suite job `linked-list-copycounter-element`, unchanged registration):
+`from test_utils import CopyCounter` with bare `CopyCounter(10)` /
+`CopyCounter(copy=x)` / `LinkedList[CopyCounter]` iteration, compiled
+single-TU with the source path anchored under
+`STDLIB_PATH/test/collections/` (the `compile_stdlib.py` context; anchor
+is a path string, no file created in the stdlib tree -- resolution walks
+up from the path in `_resolve_test_relative_module`). Asserts no bare
+extern, `_alloc_CopyCounter` materialized, exact stdout `10/1/1/2/2`.
+PASS direct under memslot gb8, peak 0.2 GB, both halves. No compiler
+change was needed for the in-tree shape: imported-generic materialization
+and `_d2_ctor_args` inference already fire there (census probe). The
+out-of-tree erasure (same source from a scratch dir: no `_alloc_`,
+`AttributeError: value`) is the measured scoping of the stdlib-internal
+`test_utils` package -- real Mojo likewise resolves it only in-tree --
+recorded, not "fixed" by a global fallback. Remaining loci unchanged:
+Item 2 reflection, erased-Optional carrier, true `Some[Hasher]`,
+interpreter iteration.
+
+### 2026-12-15 census (a20n474, branch work/a20n474-codegen-linked-list-reflection, base 95fcf54a0): ancestry verified; all loci reproduced verbatim; link-mode _colorize blocker gone on this base
+
+Census only (this commit precedes any code). Ancestry (`git merge-base
+--is-ancestor` vs `95fcf54a0`): `bda402f8a` (check_bounds, closed),
+`9d908eda8` + `5df4a257a` (a20n58 `_colorize` partial landing),
+`0873d9797` (doc move back, a20n97 step0), `4d7a35a9d`/`fdbd89d32`/
+`f6149e90b`/`b42032796` (rounds 1-4 fixes), `a13c39616`, `768a778d6`,
+`7b096d2b7` (prelude-sort stack), `e8a7135b8` -- ALL ancestors. Pins
+present: `test_linked_list_copycounter_element.py`,
+`test_linked_list_hash_values.py`, `test_generic_struct_local_linked_list.py`,
+`test_linked_list_bracketed_iter.py`, `test_linked_list_iteration.py`,
+`test_linked_list_dunder_reversed.py`, `test_linked_list_reversed.py`,
+`test_linked_list_pop_values.py`, `test_linked_list_link_mode_builds.py`,
+`test_linked_list_check_bounds.py`, all suite-registered in `check`.
+
+Reproductions on this base (memslot gb8, reference/single-TU or link-mode
+`driver.compile_program` as stated; verbatim shapes from the pins):
+
+- Local `CopyCounter` pin: PASS (peak 0.3 GB).
+- Link-mode blocker UPDATE: `test_linked_list_pop_values.py` PASS in link
+  mode (peak 0.8 GB, binary built and ran). The 2026-12-13 entry's
+  dylib `_colorize` load crash ("every link-mode binary dies") no longer
+  reproduces on this base for this pin; link-mode run pins are therefore
+  re-verifiable end-to-end at the reference half. (The gb30 self-host
+  binary clause is separate: parent note says gb30 builds are currently
+  RED at gcc compile, `_is_instance` int-conversion x7, lane a20n470
+  owns -- not re-measured in this census; binary clauses below are
+  measured via the fleet-form gb30 route when reached, never assumed.)
+- Imported `CopyCounter` (`from test_utils import CopyCounter`, bare
+  `CopyCounter(10)`/`CopyCounter(copy=x)`, `LinkedList[CopyCounter]`
+  iteration): IN-TREE (probe file placed under the stdlib checkout's
+  `test/collections/`, the `compile_stdlib.py` context) materializes
+  `_alloc_CopyCounter_1_T_5_Int64_17_trivial_x005Fcopy_5_False`, no bare
+  extern, RUNS `10/1/1/2/2` single-TU -- imported-generic materialization
+  and `_d2_ctor_args` inference DO fire in-tree. OUT-of-tree (same source
+  from a scratch dir): no `_alloc_CopyCounter`, binary dies
+  `AttributeError: value` (element erased). So the imported gap is
+  location-only (`_resolve_test_relative_module` walk-up <=6 from the
+  compiled file, `mojo/middle/funcs_shared.py:2992`), not inference.
+  Note the stdlib's own `test/collections/test_linked_list.mojo` uses
+  `LinkedList[CopyCounter[]](CopyCounter(), ...)` in-tree.
+- Item 2 reflection: `print(Ctr(7))`, `repr`, `print(LinkedList[Int])`,
+  `print(LinkedList[Ctr])` all print `<llreflect.<S> object at 0x...>`
+  (single-TU run rc 0). `write_to` bodies lower `writer.write(...)` to
+  `int_write(writer, ...)` (file-handle arm, `emit_methods._lmc_file_handle`);
+  `FormatStruct` path stubs `_write_self_to()`/`params()`/`fields()`
+  (3 stub lines per TU). Locus unchanged: `module_gen._emit_reflection_dispatch`
+  `_erep` gate (line ~3634) honours only user `__repr__`.
+- True `Some[Hasher]`: custom `SumHasher(Hasher)` passed to
+  `l.__hash__(h)` -- `h.finish()` prints `0`, `hash(l)` prints the
+  replicated-AHasher word (`-2610848379663007685` signed). Reproduced.
+- Erased-Optional carrier: empty `LinkedList[Int]().maybe_pop()` prints
+  `0` (real Mojo: `None`); `.or_else(-1)` also stubbed/prints `0`
+  (`int64_t.or_else() stubbed`). Reproduced single-TU.
+- Interpreter: `fire.py run` on `for x in LinkedList[Int](1,2,3): print(x)`
+  never advances -- 6,946,816 lines of `0` in 20 s (timeout kill),
+  matching the round-4 measurement. `_LinkedListIter.__next__` body
+  (`self.curr = self.curr.value()[].next()`, Optional[Pointer] ref
+  return) is the suspect shape in `myinterpreter.py`'s pointer/Optional
+  handling; its own lane per prior entries.
+
+Order of attack this round (reference-half loci first, pin per locus,
+commit per green locus): (1) imported `CopyCounter` location/materialization
+in-tree pin at suite level; (2) Item 2 step (1)+(2) for a plain local
+`write_to` struct (string-accumulating writer word + `_mojo_repr_<S>`
+via `write_to`/`write_repr_to` when no `__repr__`), `FormatStruct`
+builder (3) only if (1)+(2) land; (3) interpreter iteration if a bounded
+locus presents. Erased-Optional carrier and true `Some[Hasher]`
+monomorphization stay as recorded unbounded designs unless a bounded
+locus appears during (1)/(2). Binary (self-host) clauses of any pin are
+measured via `tools/memslot.py --gb 30 -- tools/selfhost_probe.py build
+<ABS>` and reported precisely, per parent note on the current gb30 wall.
+
 ### 2026-12-13 resume (a20n97, branch work/a20n97-codegen-linked-list-reflection): CopyCounter narrowed to the IMPORTED struct; new local-shape pin; Item 2 locus pinpointed; link-mode runs blocked upstream
 
 Doc moved back `bugs/xhard/` -> `bugs/` (`0873d9797`, alone). No
