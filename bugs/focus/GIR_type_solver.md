@@ -1423,3 +1423,27 @@ S4-S6 unchanged.
   gcc-clean on this tree (0 errors) — the reverted default's code path. A fresh
   fleet build + probe at the reverted default is queued next on this lane; its
   verdict is recorded in a further entry.
+
+### 2026-12-15 (lane a20n451: fleet build at reverted default — link failure is pre-existing at base)
+- **Fleet build at the reverted default FAILED at link**, `tools/memslot.py
+  --gb 30 -- tools/selfhost_probe.py build <dir>` on this tree (HEAD
+  `3af89d2e8`): `ld: Undefined symbols for architecture arm64` —
+  `__mojo_dispatch_getattr/setattr/asdict/fields/is_dataclass/shallow_copy`,
+  `__mojo_repr_dict/list/set`, `__mojo_elem_repr_*` referenced from `fire.o`,
+  definitions absent. No binary, so no probe verdict can be taken on this base.
+- **Identical failure at the unchanged base.** The same fleet build in a
+  detached worktree at base `88064436c` (a20n443 land) failed at link with the
+  **byte-identical undefined-symbol set** (diff of the extracted symbol lists:
+  empty). So the link failure is pre-existing at this base on this machine —
+  external to this lane's loci (all flag-gated and inert at the reverted
+  default; the all-off closure dump is gcc-clean, above) — in the same
+  merge-regression territory as the parent baseline's a20n446-owned
+  string-as-address set (test_gimple 499 passed / 19 failed at claim time) and
+  the stdlib-dylib `__mojo_repr_dict` fixup error recorded earlier.
+- **Disposition.** Loci 1–2 stand (census, S6 loop targets, S4 prototype wiring
+  + narrowing — flag-gated, corpus-runtime-proven under opt-in, targeted tests
+  green). The flip is reverted with the bisect evidence above. Re-flip needs
+  (1) a linkable base (a20n446 set resolved and landed into this worktree's
+  base), then (2)–(4) the per-flag closure fixes named in the revert entry,
+  each proven by dump+gcc, then the fleet build + `identical` probe. This doc
+  stays open with those named blockers; nothing here is deleted.
