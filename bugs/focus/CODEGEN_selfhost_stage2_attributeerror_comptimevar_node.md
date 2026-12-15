@@ -864,3 +864,145 @@ clears `bugs/gate-bootstrap-stage2-dumps.md` and runs
 in the same commit and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
 
+## Status 2026-12-15 (a20n489): all four build walls CLEARED at ancestry+link (sole gb30 rc0, peak 20.0 GB) and pin/reference stay green, but the linked binary compiles NOTHING (`_fwg_children` family) — probe corpus 0/18 identical, binary `fire_compiler.py` dump rc1 with no `.ci`; criterion 2 still gate-disabled; doc stays (partial)
+
+Resume lane `a20n489-codegen-selfhost-stage2-attrib`, branch
+`work/a20n489-codegen-selfhost-stage2-attrib`, base HEAD
+`f1e74b1f8177b59fad6fbdda8d798b50be2feee1` (= master at claim).
+No production code is changed in this lane (bugs/focus only);
+this entry is the closable measurement + the exact remainder.
+
+Ancestry, re-verified with `git merge-base --is-ancestor <h> HEAD`
+before the build: `f08ffd1dd` (ec65) YES, `c4450e721`
+(prototype spelling) YES, `ac0b60267` (ctor locus) YES,
+`126e6bd29` (`_is_instance` `class_name: str`) YES, and the
+landing merge `c9de66bc4` YES. The annotation is present at
+`myinterpreter.py:8119`. Closing-sequence steps (a) of a20n481
+is therefore done; do not duplicate it here.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label a20n489-pin -- python3
+test_codegen_module_alias_function_value.py`: **PASS 18/18**,
+peak 0.3 GB, exit 0 — unchanged from a20n481.
+
+Sole gb30 fleet-form build from this tree (no nested memcap, no
+sibling/CAS binary as proof, no `--no-cache`):
+`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n489-build -- python3 tools/selfhost_probe.py build
+<abs-worktree>/build/selfhost-a20n489`
+(log `build/selfhost-a20n489-build.log` in this worktree).
+**BUILD_RC=0, peak 20.0 GB, `mojo_selfhost` produced**
+(21 MB). The linker ran and succeeded: steps (a)-(c) of the
+a20n481 sequence are closed at this base — contrast a20n462
+(415 conflicting-types, linker never ran), a20n481 (exactly 7
+`_is_instance` errors at gcc), a20n457 (67 undefined ec65
+symbols at link). No cas.py bug is proven or claimed (build
+reached real gcc/link; no `--no-cache` used).
+
+Binary half, measured on that sole binary — **RED, not
+identical**:
+
+- Binary dump: `mojo_selfhost --dump <tree>/fire_compiler.py`
+  (memslot gb8, scratch cwd): **rc=1, peak 0.3 GB**,
+  `compile_to_gimple failed: ` (blank message) then
+  `traceback.print_exc: module 'traceback' is not compiled
+  into this binary` / `Unhandled exception:
+  NotImplementedError: traceback.print_exc...`. **No
+  `fire_compiler.ci` produced** (only `fire_compiler.ast`
+  2,191,211 bytes and `fire_compiler.tok` 3,248,471 bytes);
+  0 `KeyError` lines literally, but the non-empty-`.ci` /
+  exit-0 clause is unmet. On the trivial `print(1)` program
+  the same binary's `--dump` names the underlying failure:
+  `compile_to_gimple failed: _fwg_children`.
+- Probe corpus: `python3 tools/memslot.py --gb 8 --label
+  a20n489-probe -- python3 tools/selfhost_probe.py probe
+  <abs-out> corpus` (log `build/selfhost-a20n489-probe.log`):
+  **PROBE_RC=1, 0 identical / 18 DIFFERENT** (peak 0.1 GB).
+  Verbatim stderr classes: 4x `AttributeError: _fwg_children`
+  (m1/m2/m4/m7; stack `GimpleGen_gen_module + 140` on the
+  trivial re-run, deterministic over 3 runs, `--dump-full`
+  rc=1), 12x `TypeError: object of type 'int' has no len()`,
+  1x `AttributeError: kind` (m3), 1x q4 rc=139
+  `BACKTRACE signal=11 ... mojo_tsolve_solve__Solver_run`.
+  So the linked binary currently compiles no program at all,
+  trivial included — this is not a probe-shape divergence.
+
+Discrimination: the four named build/link walls are CLEARED
+(above), but a compiled-output locus is OPEN and precedes
+every probe verdict. Candidate locus, measured at HEAD but
+NOT root-caused or fixed in this lane:
+`mojo/backend_gimple/module_gen.py:18535`
+(`_gmp_seed_global_dict_read_records`:
+`_gex_gdr_children = _gex_gdr._fwg_children` — a
+function-scoped module-alias member VALUE read taken from
+`emit_exprs`, whose definition is at
+`mojo/backend_gimple/emit_exprs.py:7563`; a call-form sibling
+read stands at `module_gen.py:18691`). Candidate introducer
+by `git log -S _fwg_children` on those files: `4766b6f51`
+(the global-dict-read seed) — candidate only, not proven.
+This contradicts a20n470's "probes identical / corpus 18/18"
+on its pre-merge base `63123f506`: the landing merge
+`c9de66bc4` brought 92 files of master (`91944e3ef..c9de66bc4`
+diff) that base did not have, `_fwg_children`'s seed walker
+among them, and no lane had re-measured probes on the merged
+tree until this round. The `TypeError: int has no len()`,
+`AttributeError: kind`, and q4 segfault shapes above are
+recorded verbatim and unattributed here (separate or
+downstream of the `_fwg_children` locus is for its owner to
+discriminate). Owner doc for compiled-output probe identity:
+`bugs/focus/GIR_selfhost_compiled_output_diverges.md` (its
+last Status is a20n470's, pre-merge-base probes) — not edited
+in this lane.
+
+Reference half re-measured fresh this round (memslot gb8,
+scratch cwd): `python3 <tree>/fire.py --dump
+<tree>/fire_compiler.py` → exit 0, peak 0.3 GB,
+`fire_compiler.ci` **10,374,719 bytes** (non-empty),
+`fire_compiler.ast` 2,191,171 bytes, 0 `KeyError` lines.
+Locus 3's reference half stays CLEAN at `f1e74b1f8`.
+
+Gate clause (criterion 2), checked without editing anything
+outside `bugs/focus/`: `bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py:3608`, and that doc (bugs/ root) still
+records its 2026-12-13 blockers (`fire.py`:
+`object is not subscriptable`; `myinterpreter.py`:
+`object is not an iterator` in the stage2 binary).
+Criterion 2 is therefore still externally gated, exactly as
+a20n481 recorded; no verdict is claimed for it here. Note
+`fire_compiler.py` is itself a `BOOTSTRAP_INPUTS` item
+(`tools/suite.py:258,339`), so this round's binary-dump red
+is inside that fanout's scope, not a side shape.
+
+Verdict this round: **partial** (ancestry step (a) closed,
+pin 18/18, sole gb30 build links rc0 at peak 20.0 GB —
+ec65 / prototype / ctor / `_is_instance` families all
+discriminated CLEARED at the build stage; reference dump
+clean and fresh). This doc is NOT deleted: Done-when
+criterion 2 (full bootstrap chain past
+`bootstrap-stage2-dumps` + `bootstrap-verify`
+byte-identical) is unmet, criterion 1's binary half is
+measured RED (0/18 identical, no `.ci` from the binary dump),
+and the gate clause remains disabled. No production code
+changed, so no stdlib/`test_gimple` delta is owed or claimed.
+
+Exact closing sequence, updated: (a) the compiled-output
+`_fwg_children` locus (and, if separate, the `int has no
+len()` / `kind` / q4 shapes) lands on master under its owner
+doc above; re-verify ancestry against the then-base first —
+do not duplicate a fix for `module_gen.py:18535` here;
+(b) re-run the pin (exact Done-when command, gb8) — must stay
+18/18, plus the trivial ladder (`print(1)` `--dump-full`
+rc=0) on the new binary; (c) sole gb30 fleet-form build,
+absolute out dir — binary must appear as
+`<ABS-out>/mojo_selfhost` (already true this round; redo it
+after (a), do not reuse this round's binary as proof);
+(d) binary `--dump fire_compiler.py` exit 0 + no `KeyError`
++ non-empty `.ci`, plus `selfhost_probe.py probe` `identical`
+verdicts; (e) gate owner clears
+`bugs/gate-bootstrap-stage2-dumps.md` and runs
+`make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete this
+doc in the same commit and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
