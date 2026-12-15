@@ -6717,6 +6717,13 @@ test('cpp-minted-field-presence-assign',
           'method carries its presence-set suffix (Instr.note form); '
           'the Instr+str form crashed asyncio.base_events standalone')
 BUCKETS['check'].append('cpp-minted-field-presence-assign')
+test('libc-dup-wrapper-mangling',
+     [PY, 'test_libc_dup_wrapper_mangling.py'], mem='tiny',
+     desc='a libc-named Mojo wrapper imported per-file (std.sys._libc dup/'
+          'dup2 into std.io/assert_aborts) is called under its mangled '
+          'home symbol at the definition types, never the orphan '
+          'mojo_dup spelling that aborted every dylib exe pre-main')
+BUCKETS['check'].append('libc-dup-wrapper-mangling')
 test('is-instance-arg-typing',
      [PY, 'test_is_instance_arg_typing.py'], mem='tiny',
      desc='an external <MojoClass>.interpreter._is_instance call passes '

@@ -2,6 +2,69 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (a20n503 fix, this lane's ONE locus: the
+`_mojo_dup` dylib-load wall FIXED; umbrella remainders
+bpayload/tokenlist/mock/headerregistry/yield-delegate untouched —
+doc stays for them).** Correction to the census entry below: this
+branch's base is `39536758b`, not `f753ddc71` (main-tree HEAD when
+the repro ran); `39536758b..f753ddc71` touches only `formal/*`
+(measured, 7 files), none of the backend files named here, so the
+census mechanism is identical on both.
+
+- **Root cause (two halves, both measured in the io TU):**
+  (1) `_func_mangleable` (`emit_funcs.py`) returned False at its
+  `_LIBC_DECLARED` short-circuit before the signature tier — and
+  in a per-file TU the `_imported_def_pts`/`_imported_src_def_pts`
+  tiers above it are unpopulated (store probed empty: no
+  `_register_sym` snapshot runs on the per-file path; the src tier
+  answers only for overloaded names), so the importer emitted the
+  `_safe_name` base `mojo_dup`. (2) The `_NEEDS_SELF_EXTERN` libc
+  pin (`emit_infra.py`) overwrote the recorded param types with
+  `['int']`, so even a mangled name would hash `_0197ef` against
+  the definition's `_9f63a2` (`['int64_t']` probed via
+  `overload_suffix_for`), and would declare the mangled symbol
+  `int ...(int)` against its `int64_t ...(int64_t)` definition.
+- **Fix:** the signature tier in `_func_mangleable` now outranks
+  the libc short-circuit for a name whose import entry names a
+  real defining module (a signature naming no module still keeps
+  the plain libc name; pure libc names are unchanged); the
+  `emit_infra` pin applies only when the name will NOT mangle
+  (`_func_mangleable` now, or the export evidence — signature from
+  a real named module — that the mangle gate below will read),
+  and the signature-sanitize skip keys off the same `_pin_applies`.
+  Covers the dup2 twin (`std/testing/assert_aborts.mojo`) and the
+  rest of the libc-named wrapper family by the same tiers.
+- **Pin:** `test_libc_dup_wrapper_mangling.py` (registered
+  `libc-dup-wrapper-mangling`, tiny/check): compiles `_libc.mojo`,
+  `io.mojo` and `assert_aborts.mojo` per-file and requires
+  definition + mangled extern + mangled call to agree, with no
+  bare `mojo_dup (` call or `_funcptr_mojo_dup` slot. Pre-fix the
+  io TU emitted exactly those orphans (probed verbatim); post-fix
+  PASS.
+- **Verified (memslot gb8, cached path):** written-kwarg control
+  prints `x`, rc0 (pre-fix rc134 dyld `_mojo_dup`); `nm -u` on the
+  rebuilt dylib clean of `_mojo_dup*` (only libc `_dup`/`_dup2`
+  remain undefined); `build_stdlib_dylib.py` **rc0, 254 modules,
+  0 skipped** (export 1351/1352, same 1 lazy undefined;
+  cas hits=14 misses=2 — genuine rebuild of the changed TUs, no
+  `--no-cache`); `test_gimple.py` **529 passed / 3 failed** vs a
+  fresh disposable-worktree base run at `39536758b` of **528/4** —
+  the 3 failures are verbatim-identical pre-existing base failures
+  (`int_dispatch_on_struct_ordinary_path`,
+  `every_ast_mutation_site_invalidates_the_walk_memo`,
+  `callable_return_type_survives_its_carrier`), i.e. Δ0 new
+  failures (the 4th base failure, `flagged_re_compile_*`, passed
+  in the fix run); header scan **81 passed / 21 failed / 102
+  checks, byte-identical at the disposable-worktree base run** —
+  the 21 are pre-existing quoted-figure drifts (FORMAL/build
+  texts vs `runtime_abi()`), Δ0, and no runtime header changed
+  here so no `--fix` is owed; `rt_sigs` regen byte-identical.
+  `test_suite.py`'s full self-test TIMED OUT queued behind fleet
+  55 GB sweeps (20 min memcap kill, no verdict — recorded, not
+  claimed); registry validation instead via `tools/suite.py
+  --list`: pin listed `[check,gate]`, mem tiny, in the 218-test
+  check bucket, registry loads clean.
+
 **Status 2026-12-15 (a20n503 census, this lane's ONE locus: the
 `_mojo_dup` dylib-load wall; umbrella remainders
 bpayload/tokenlist/mock/headerregistry/yield-delegate are other
