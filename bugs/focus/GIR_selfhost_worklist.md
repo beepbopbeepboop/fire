@@ -58,7 +58,8 @@ emitter and pinned by `test_gir_build_gimple_operands.py`:
    (`CPYTHON_DYLIB_MODULES`) from the host's Lib. 3.15's `_colorize` has `type X = Literal[...]`
    (PEP 695), which the parser read as the expression `type` plus an EAGER assignment, so module init
    referenced `typing.Literal` as a function: undefined `_typing_Literal`, every program aborted at
-   load (this is the cause of the deleted `CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined`).
+   load (the undefined-`_typing_Literal` load abort, closed with p10 in
+   `test_stdlib_dylib_lazy_undefined_refs_probes.py`).
    Fix: `_parse_stmt` parses `type NAME[..] = expr` as an `is_alias` AssignStmt with the new
    `is_type_stmt` flag; `_gen_toplevel` does not evaluate it (struct table entry added in module_gen).
 2. With that gone, `_colorize`'s module scope (`ANSIColors.__dict__.items()`) aborts at load in the

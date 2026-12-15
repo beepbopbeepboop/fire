@@ -317,8 +317,8 @@ Established this round (measured, not inferred):
   That is the compiled-dataclass `__dataclass_fields__` registration
   defect (fixed by `fbd90085e`, landed `1c1b478ff`; full `test_gimple.py`
   at the time 498 passed / 1 failed, the failure being this same startup
-  death) and
-  `bugs/focus/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`.
+  death) and the `_typing_Literal` undefined-funcptr load abort
+  (fixed by `9d908eda8`).
   The 2026-12-12 compiler 28/28 evidence above is prior-tree evidence,
   not re-claimed here. Until the colorize dylib defect lands, the
   compiler half (and any probe of a binary linking the same dylib)
@@ -346,9 +346,8 @@ Established this round (measured, not inferred):
 Exact integrator steps remaining (in order):
 
 1. **Sequence after the colorize dylib defect lands**
-   (`CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined`, the
-   compiled-dataclass `__dataclass_fields__` registration defect fixed
-   by `fbd90085e`). First re-run the hello-world control
+   (the compiled-dataclass `__dataclass_fields__` registration defect,
+   fixed by `fbd90085e`). First re-run the hello-world control
    (`print(1+2)` via `fire.py build` + run) on the merged tree: if it
    still dies in colorize startup, compiler/probe verdicts are masked
    and are not evidence about this bug either way.
@@ -553,7 +552,8 @@ Still open at this interim commit:
    `identical` rc=0 with binary classes as expected), DELETE this
    doc in the same commit, rewrite the four citers (parent SPLIT
    line, `bugs/hard/README.md` row,
-   `LAND-codegen-stdlib-dylib-typing-literal.md` path citation,
+   `LAND-codegen-stdlib-dylib-typing-literal` lane docs (deleted at
+   their close-out, a20n458),
    sibling part1 doc's citation-only line) and run
    `tools/dangling_doc_refs.py --ratchet` to exit 0 zero-NEW.
 
