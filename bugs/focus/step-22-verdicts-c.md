@@ -1176,3 +1176,35 @@ caller in the file are still refusals there by construction).
 
 1. Row 27 overloads 3–4: mixed-bracket imported-tuple demand admission +
    imported-generic classification in the multi-index predicate (above).
+
+### Round 7 final verification (memslot gb8/gb16 throughout)
+
+`test_formal_monomorph.py` PASS=85 FAIL=3 — baseline 83/3 plus this
+round's two new pins (existential unit, variadic build), the same three
+pre-existing failures by name (package re-export demand, non-conforming
+struct refusal wording, constants-only module).  Three further pins
+flipped consequent on locus 2 (callee-own-parameter, bracket
+qualification, bare-inferred generic caller — concretely-instantiated
+generic wrappers now build through their instantiated bodies; each flip
+keeps its refusal half where that half still stands: the unit reader
+refusal, the literal-argument refusal with the qualified tail verbatim).
+`test_formal_imports.py` PASS=87 FAIL=14 with the identical 14 names
+reproduced on a disposable clean worktree at census base `5a8363402`
+(removed after) — zero delta.  `test_formal_specialization.py` PASS=23
+FAIL=0; `test_refusal_taxonomy.py` 366/366;
+`test_formal_run.py` PASS=1475 FAIL=0 on this base (given baseline
+1472/0 at a20n485's base; +3 cases landed upstream between bases, zero
+failures — run under `--minutes 90` after a first gb16 attempt hit the
+20-minute memcap wall under machine load, a TIME failure not a verdict).
+Rows 27/29/31/33 re-swept both architectures: 29/31/33 unchanged CODEGEN
+with the census messages verbatim; row 27 ADVANCED — its first refusal
+is now overload 3's `tile: 'primary_tile_size_list' has no home…`
+(was overload 1/2's `tile_size_list`), i.e. the standalone file now
+compiles past overloads 1–2 and stops at the measured overload-3 wall
+above; no other-refusal shape, no sweep regression.
+`tools/dangling_doc_refs.py --ratchet` exit 0 (this doc stays: the
+overload 3–4 remainder and rows 23–25/28/30/32 true limits are open).
+No compiled-path (gimple) file was touched — `formal/monomorph.py`,
+`formal/imports.py`, `formal/build.py` are formal-path tooling — so no
+stdlib compile and no `test_gimple` delta are owed.  No
+gate/bootstrap/native/full-check run (lane rules).
