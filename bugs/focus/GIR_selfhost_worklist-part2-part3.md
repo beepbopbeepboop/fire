@@ -11,7 +11,7 @@ the `**` family is part 4. This part takes the tuple-slot arm,
 pair per slot.
 
 The other arms are separate parts and must not be touched here:
-`GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
+the unknown-arity `*x` arm (closed by cc5128556/80affbe4d),
 `GIR_selfhost_worklist-part2-part2.md` (list-literal spreads, `emit_calls.py:13184-13193`), and
 `GIR_selfhost_worklist-part2-part4.md` (the `**dict` binder, `emit_calls.py:331`).
 

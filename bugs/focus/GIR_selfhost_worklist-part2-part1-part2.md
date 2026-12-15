@@ -221,7 +221,7 @@ Cold-resume state. Read this section first; everything above it is intact histor
      record `w`, `i`, and whether `w` is the pair (MojoList header, len 2) or a list holding it; if it
      raises instead, break on `mojo_raise_type_error` and read frame-1 `x0`/`x1`. Record all three in
      this doc's Status (this is the Acceptance runtime half).
-  4. Only then choose part 3's fix (parent `bugs/focus/GIR_selfhost_worklist-part2-part1.md`): if the
+  4. Only then choose part 3's fix (parent part1, since closed by cc5128556/80affbe4d): if the
      probe passes, part 3 is a no-code-change close-out plus updating
      `test_gir_selfhost_worklist_part2_part1_part3.py`'s stale `ELEMENT_READ` to the fused load; if it
      raises, fix at the producer (`lower_call_arg_pairs`, emit_calls.py:13828) or consumer
@@ -313,8 +313,8 @@ elements at `x0`), and on `mojo_raise_type_error`/`mojo_raise_index_error`
 **Exact integrator steps, in order:**
 
 1. Fix the stage1 gcc failures at HEAD in the parent programme
-   (`bugs/focus/GIR_selfhost_worklist-part2-part1.md` PARKED item 1 is the
-   owner; its decisive first step is a stage1-only `fire.py build fire.py` on
+   (the parent part1 doc's PARKED item 1, since closed by cc5128556/80affbe4d,
+   is the owner; its decisive first step is a stage1-only `fire.py build fire.py` on
    clean master vs the suspect emission changes, then bisect). Do not start
    from this doc's test file.
 2. Rebuild: `tools/memslot.py --gb 30 --minutes 240 --label

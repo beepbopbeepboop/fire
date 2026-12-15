@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1, GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part3, GIR_selfhost_worklist-part2-part4
+SPLIT: GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part3, GIR_selfhost_worklist-part2-part4
 
 # GIR self-host worklist part 2: funcs/28 "object is not subscriptable" in lower_call_args
 
@@ -459,3 +459,53 @@ remain for their owning lanes' rounds.
 4. When the held leaf and both parents above are closed, delete
    this doc in that commit and run the dangling-refs ratchet to
    zero-new.
+
+## Status (2026-12-15, a20n433): part1 parent closed — both probe DIFFERENTs fixed on a from-tree binary; three unpinned neighbours recorded here
+
+Fix commits `cc5128556` and `80affbe4d` (branch
+`work/a20n433-gir-selfhost-worklist-part2-pa`). The part1 parent doc is
+deleted in the closing commit for this round (its SPLIT entry above is
+removed); step 2's chain-probe items are done, its shim item is recorded
+below as a remainder.
+
+- `method_var_spread` (`identical`, was 11 diff lines): `_exp` in
+  `_expand_method_unknown_spread` appended the boxed `mojo_word_subscript`
+  result, storing box pointers as type strings; the consumer unboxed once
+  and declared the three slot temps with the box-sentinel type. A
+  `str`-typed local for the element read (and `full_param_list: list`)
+  makes the compiled read unbox to the string value (`cc5128556`).
+- `method_vararg_spread` (`identical`, was 57 diff lines): traced on an
+  instrumented from-tree binary — dispatch found the star slot and aligned
+  names, but `ptypes_override=_exp` arrived as `None` inside
+  `_bind_spread_vararg_call` (keyword binding at the sibling-module call
+  site did not carry it compiled), so the binder fell back to the
+  free-function layout lookup, missed for the method, and declined to the
+  generic pack. Passed positionally (`80affbe4d`); `cc5128556` also splices
+  `'*'` at the fallback star index when candidate names arrive unspliced.
+- Verification: part1 Done-when test full PASS on the from-tree binary
+  (reference 6/6, compiler 59/59, self-hosted 6/6 `identical` rc=0);
+  reference `.ci` byte-identical before/after for both probe programs;
+  `test_gimple.py` 506/0; `tools/suite.py stdlib` PASS (`stdlib-syntax`
+  peak 4.4 GB, `stdlib-dylib` DISABLED by its doc switch). Discriminating
+  shapes measured on the pre-fix binary: free-function vararg spreads
+  `identical`, instance/static vararg spreads DIFFERENT — the method
+  candidate chain was the locus, as diagnosed.
+
+Remainders recorded here (measured BAD on the reference compiler this
+round; unpinned, no probe shape in the part1 test):
+
+1. Free-function written-kwargs spread: `show3(*args, b=None, c=False)`
+   compiles to `[1]|None|0` for CPython's `1|None|False` (container bound
+   as parameter 0). Locus: `_expand_sole_spread_into_fixed_slots` declines
+   on `node.kwargs`; `_lower_named_call` has already lowered the written
+   kwargs into `kwarg_dict` by the consumer call, so a shim must pack from
+   that dict (or run before it), mirroring the method shim in emit_methods
+   including its leftover-keyword arm for fixed callees.
+2. `print(*args)` with an unknown-arity list variable prints the list
+   (`[1, 2, 3]` for `1 2 3`). Locus: `_gen_print`'s compile-time parts list
+   (emit_infra) needs a runtime-loop arm for unknown containers.
+3. `len(*"ab")` answers `2` where CPython raises TypeError. Locus:
+   `_lower_builtin_len`'s unknown-container arm declines non-list types.
+
+Generator-method spreads measured MATCH this round (no longer a
+remainder). The `_fwd` neighbour above remains the part4 lane's.

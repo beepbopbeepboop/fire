@@ -10,7 +10,7 @@ the `**` family is part 4. This part takes the list-LITERAL spread arm,
 element.
 
 The other arms are separate parts and must not be touched here:
-`GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
+the unknown-arity `*x` arm (closed by cc5128556/80affbe4d),
 `GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`), and
 `GIR_selfhost_worklist-part2-part4.md` (the `**dict` binder, `emit_calls.py:331`).
 
