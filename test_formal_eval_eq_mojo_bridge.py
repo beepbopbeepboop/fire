@@ -212,12 +212,18 @@ class TestBridgeSimpset(unittest.TestCase):
         is dead weight and this pins that none is emitted.
 
         Also pinned here: `bigbody`'s generated text stays within its
-        measured ceiling (1 181 443 bytes on current master, re-measured
+        measured ceiling (1 181 450 bytes on current master, re-measured
         when the extended-register step lemmas for rows 95-103 landed
         after the replan -- 24a119ba0, merged in 7fffa8e1e; temp-worktree
         generation measured 1 144 416 bytes at the stack9 merge
         d5386e0b3 and 1 181 443 at 7fffa8e1e, with still no uncited
-        `_mem_frame` emitted), and `ifonly`, `elif3` and `condassign` still
+        `_mem_frame` emitted; re-measured at 95fcf54a0 (a20n475):
+        1 181 450 bytes, the +7 over 20e03cdd3's 1 181 443 being seven
+        one-byte hunks where linked-image offsets grew from three
+        digits to four (360/368/376 -> 1400/1408/1416) as the linked
+        image grew between 20e03cdd3 and 95fcf54a0 -- 28 replace hunks
+        total, no declaration added or removed, still no uncited
+        `_mem_frame`), and `ifonly`, `elif3` and `condassign` still
         generate.  Generation only; the Lean verdict is
         `TestTheNestedMergeWalkTypechecks`.
         """
@@ -233,8 +239,8 @@ class TestBridgeSimpset(unittest.TestCase):
                     "cites it")
         size = len(text.encode())
         self.assertLessEqual(
-            size, 1181443,
-            f"bigbody generates {size} bytes, over the 1 181 443 ceiling")
+            size, 1181450,
+            f"bigbody generates {size} bytes, over the 1 181 450 ceiling")
         for name in ("ifonly", "elif3", "condassign"):
             with self.subTest(program=name):
                 self.assertIsNone(self.errors[name])
