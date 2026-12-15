@@ -1951,14 +1951,34 @@ def imported_bindings(stmts) -> dict:
     defined = {st.name for st in (stmts or [])
                if isinstance(st, (F.FunctionDef, F.StructDef))}
     out: dict = {}
-    for st in stmts or []:
-        if not isinstance(st, (F.ImportStmt, F.FromImportStmt)):
-            continue
-        for bound, module, name in _model.import_bindings(st):
-            if (bound in defined or bound in out or not isinstance(bound, str)
-                    or not bound or not isinstance(name, str) or not name):
+
+    def _fold(block):
+        for st in block or []:
+            if isinstance(st, F.FunctionDef):
+                # A function-LOCAL import binds its name for the calls in
+                # that body, and a call site spells the local name: without
+                # this fold `from os.path import dirname as dn` inside a
+                # function left `dn` to resolve by itself and the build
+                # failed at the LINK AUDIT with a symbol nothing defines,
+                # while the plain local spelling (`dirname`) built by a
+                # flat-name coincidence. Measured on both architectures,
+                # step-22b round 10. The fold is file-wide, as
+                # `imported_module_bindings` below already folds local
+                # module imports: one alias table handed to the emitters,
+                # first binding wins, and a top-level definition still
+                # beats every import of the same name.
+                _fold(getattr(st, "body", None) or [])
                 continue
-            out[bound] = (module, name)
+            if not isinstance(st, (F.ImportStmt, F.FromImportStmt)):
+                continue
+            for bound, module, name in _model.import_bindings(st):
+                if (bound in defined or bound in out
+                        or not isinstance(bound, str)
+                        or not bound or not isinstance(name, str) or not name):
+                    continue
+                out[bound] = (module, name)
+
+    _fold(stmts)
     return out
 
 
