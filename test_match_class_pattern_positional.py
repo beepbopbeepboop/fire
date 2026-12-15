@@ -112,6 +112,46 @@ print(f(Op(3, 4)))
 """
 
 
+# A positional capture rebound to a wider/different kind must not
+# truncate into the attribute-typed slot (the class-pattern arm of
+# CODEGEN_match_capture_rebind_truncates): a bool field captured and
+# rebound to a str (read before the rebind too), an int field rebound
+# to a bigint.
+REBIND_SRC = """\
+class Op:
+    __match_args__ = ('n',)
+    def __init__(self, n: bool):
+        self.n = n
+
+def bool_then_str(x: Op):
+    match x:
+        case Op(n):
+            print("cap", n)
+            n = "hi"
+            print("str", n)
+        case _:
+            print("rest")
+
+class Num:
+    __match_args__ = ('n',)
+    def __init__(self, n: int):
+        self.n = n
+
+def int_then_big(x: Num):
+    match x:
+        case Num(n):
+            n = 3000000000
+            print("big", n)
+        case _:
+            print("rest")
+
+bool_then_str(Op(True))
+int_then_big(Num(3))
+"""
+
+REBIND_EXPECTED = "cap True\nstr hi\nbig 3000000000\n"
+
+
 def _interp(src: str, filename: str) -> str:
     wd = tempfile.mkdtemp(prefix='mojo_match_class_interp_')
     src_path = os.path.join(wd, filename)
@@ -167,6 +207,14 @@ def main() -> int:
         dup_detail = f"message was {e!s}"
     check("one name captured twice in a class pattern is refused",
           dup_refused, dup_detail)
+
+    interp_rebind = _interp(REBIND_SRC, 'match_class_rebind.py')
+    check("interpreter: capture rebind to wider/different kind",
+          interp_rebind == REBIND_EXPECTED, f"got {interp_rebind!r}")
+
+    compiled_rebind = _compiled(REBIND_SRC, 'match_class_rebind.py')
+    check("compiled: capture rebind to wider/different kind",
+          compiled_rebind == REBIND_EXPECTED, f"got {compiled_rebind!r}")
 
     print(f"\n{_PASS} passed, {_FAIL} failed")
     return 0 if _FAIL == 0 else 1

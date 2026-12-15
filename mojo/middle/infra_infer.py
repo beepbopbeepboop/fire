@@ -3826,6 +3826,32 @@ def _boxed_local_binding_kinds(gen, body: list) -> dict:
         elif isinstance(n, gimple_ctypes.VarDecl):
             nm = _as_str(getattr(n, 'name', ''))
             val = getattr(n, 'value', None)
+        elif isinstance(n, gimple_ctypes.MatchStmt):
+            # A bare capture binds like `name = subject`: record the
+            # subject's kind for the capture name, so a capture rebound to
+            # another kind inside the arm reads as the mixed binding it
+            # is. A bool-typed subject (a bool local) is 'bool' here even
+            # though `_param_value_binding_kind` only trusts literals.
+            for _mc in (getattr(n, 'cases', None) or []):
+                for _pat in (getattr(_mc, 'patterns', None) or []):
+                    if (isinstance(_pat, gimple_ctypes.IdentExpr)
+                            and _as_str(_pat.name) != '_'):
+                        _cnm = _as_str(_pat.name)
+                        _ck = _param_value_binding_kind(gen, n.subject)
+                        if _ck is None:
+                            try:
+                                _cqt = _as_str(gen._quick_type(n.subject))
+                            except Exception:
+                                _cqt = ''
+                            if gimple_ctypes.TypeLattice.is_bool(_cqt):
+                                _ck = 'bool'
+                            elif gimple_ctypes.TypeLattice.is_float(_cqt):
+                                _ck = 'float'
+                            elif gimple_ctypes.TypeLattice.is_cstr(_cqt):
+                                _ck = 'str'
+                        if _ck is not None:
+                            out.setdefault(_cnm, set()).add(_ck)
+            continue
         if not nm:
             continue
         k = _param_value_binding_kind(gen, val)
@@ -4241,6 +4267,12 @@ def _each_binding(body: list, include_defs: bool = False) -> list:
                     walk(getattr(h, 'body', None))
                 walk(getattr(s, 'else_body', None))
                 walk(getattr(s, 'finally_body', None))
+            elif isinstance(s, gimple_ctypes.MatchStmt):
+                # Case bodies bind this function's locals like any branch:
+                # without this the binding-kind overlays below could not
+                # see a capture rebound inside an arm.
+                for _mc in (getattr(s, 'cases', None) or []):
+                    walk(getattr(_mc, 'body', None))
     walk(body)
     return out
 

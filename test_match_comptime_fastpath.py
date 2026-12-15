@@ -304,6 +304,49 @@ f()
 '''
 EXPECT_CAPTURE_THEN_REBIND_INT = "cap True\nrebound 5\n"
 
+# A capture rebind to a wider or different kind must not truncate into
+# the subject-typed slot the capture declared (CODEGEN_match_capture_
+# rebind_truncates): an int capture rebound to a bigint or a str, a
+# bool-local capture rebound to int or str, each read BEFORE the rebind
+# as well as after. Pre-fix these printed the 32-bit truncation, a raw
+# address, or the bool word for the str value.
+SRC_CAPTURE_REBIND_WIDER = '''
+def f_bigint():
+    match 7:
+        case v:
+            v = 3000000000
+            print("bigint", v)
+def f_int_str():
+    match 7:
+        case v:
+            print("cap", v)
+            v = "hi"
+            print("str", v)
+def f_bool_int():
+    b = True
+    match b:
+        case v:
+            v = 5
+            print("boolint", v)
+def f_bool_str():
+    b = True
+    match b:
+        case v:
+            print("capb", v)
+            v = "hi"
+            print("boolstr", v)
+f_bigint()
+f_int_str()
+f_bool_int()
+f_bool_str()
+'''
+EXPECT_CAPTURE_REBIND_WIDER = (
+    "bigint 3000000000\n"
+    "cap 7\nstr hi\n"
+    "boolint 5\n"
+    "capb True\nboolstr hi\n"
+)
+
 # Guards that already answered correctly pre-fix and must not move: an
 # int-literal capture, `int(True)` (an int, prints `1`), bool local /
 # annotated / unannotated-parameter captures (True and False), a dict
@@ -421,6 +464,11 @@ def main() -> int:
                   "dict subscript, value pattern)",
                   SRC_BOOL_CAPTURE_CONTROLS,
                   EXPECT_BOOL_CAPTURE_CONTROLS) and ok
+    ok = run_case("Test 15: capture rebind to a wider/different kind "
+                  "(bigint and str over an int capture, int and str "
+                  "over a bool-local capture)",
+                  SRC_CAPTURE_REBIND_WIDER,
+                  EXPECT_CAPTURE_REBIND_WIDER) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All comptime-match fast-path cases passed.")

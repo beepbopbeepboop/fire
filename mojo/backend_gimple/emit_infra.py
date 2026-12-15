@@ -5924,6 +5924,15 @@ def _walk_func_stmts(stmts: list, visit, into_defs=False):
             _walk_func_stmts(eb, visit, into_defs)
         for h in (getattr(s, 'handlers', None) or ()):
             _walk_func_stmts(getattr(h, 'body', None), visit, into_defs)
+        # A `match` arm body is an ordinary statement list of THIS function:
+        # a capture rebound inside its arm (`case v: v = "hi"`) is a mixed
+        # binding exactly like a top-level rebind, and every scan built on
+        # this walker (the mixed-scalar / mixed-value box decisions) must
+        # see it -- MatchStmt has no `body` attr of its own, so without
+        # this the arm bodies were invisible and the capture kept the
+        # subject's declared type.
+        for _mc in (getattr(s, 'cases', None) or ()):
+            _walk_func_stmts(getattr(_mc, 'body', None), visit, into_defs)
 
 
 def _scalar_mixed_prescan(gen, body) -> tuple:
@@ -6020,6 +6029,8 @@ def mixed_container_locals(gen) -> set:
                 walk(eb)
             for h in (getattr(s, 'handlers', None) or []):
                 walk(getattr(h, 'body', None))
+            for _mc in (getattr(s, 'cases', None) or []):
+                walk(getattr(_mc, 'body', None))
     walk(gen._cur_func_body)
     # The annotation is the parameter's FIRST binding. A body that stores a
     # different container kind is the same "no single C type" case as a local
@@ -6179,6 +6190,74 @@ def mixed_scalar_locals(gen) -> set:
                     and s.value is not None
                     and getattr(s, 'type_ann', None) is None):
                 note(s.name, s.value)
+        elif isinstance(s, gimple_ctypes.MatchStmt):
+            # A bare capture binds the subject like an assignment of it,
+            # so its kind joins the capture name's kinds beside the arm
+            # body's rebinds (walked separately above): `case v: v = "hi"`
+            # over an int subject is the {int, str} mix the box exists
+            # for, exactly like `v = 7; v = "hi"`. Only parameters and
+            # module globals are excluded -- for those a bare pattern name
+            # is a value pattern and their slot is not this local box.
+            _cap_kind = _mixed_scalar_binding_kind(gen, s.subject,
+                                                   dict_val_types)
+            if _cap_kind is None:
+                try:
+                    _cap_qt = _as_str(gen._quick_type(s.subject))
+                except Exception:
+                    _cap_qt = ''
+                if gimple_ctypes.TypeLattice.is_bool(_cap_qt) \
+                        or gimple_ctypes.TypeLattice.is_int(_cap_qt):
+                    _cap_kind = 'int'
+                elif gimple_ctypes.TypeLattice.is_float(_cap_qt):
+                    _cap_kind = 'double'
+                elif gimple_ctypes.TypeLattice.is_cstr(_cap_qt):
+                    _cap_kind = 'str'
+            _skip = set(getattr(gen, 'func_param_names', None) or ())
+            for _gk in (getattr(gen, '_global_var_types', None) or {}):
+                _skip.add(_as_str(_gk))
+            for _mc in (getattr(s, 'cases', None) or ()):
+                _pstack = list(getattr(_mc, 'patterns', None) or [])
+                while _pstack:
+                    _p0 = _pstack.pop(0)
+                    if (isinstance(_p0, gimple_ctypes.BinaryOp)
+                            and _as_str(getattr(_p0, 'op', '')) == '|'):
+                        _pstack.insert(0, _p0.right)
+                        _pstack.insert(0, _p0.left)
+                    elif isinstance(_p0, gimple_ctypes.IdentExpr):
+                        _pn = _as_str(_p0.name)
+                        if _cap_kind is not None and _pn != '_' and _pn not in _skip:
+                            kinds.setdefault(_pn, set()).add(_cap_kind)
+                    elif isinstance(_p0, gimple_ctypes.CallExpr):
+                        # A class-pattern capture binds the matched
+                        # attribute: its kind is that field's kind. Read
+                        # from the field table by capture name (the common
+                        # `case Op(n)` over field `n`); a capture named
+                        # differently from its field contributes nothing
+                        # here and the arm's rebinds speak alone.
+                        _cls = ''
+                        if isinstance(_p0.func, gimple_ctypes.IdentExpr):
+                            _cls = _as_str(_p0.func.name)
+                        elif isinstance(_p0.func, gimple_ctypes.MemberExpr):
+                            _cls = _as_str(getattr(_p0.func, 'member', '') or '')
+                        _fields = (getattr(gen, 'struct_field_types', None) or {}).get(_cls) or {}
+                        for _sub in (getattr(_p0, 'args', None) or []):
+                            if not isinstance(_sub, gimple_ctypes.IdentExpr):
+                                continue
+                            _pn = _as_str(_sub.name)
+                            if _pn == '_' or _pn in _skip or _pn not in _fields:
+                                continue
+                            _ft = _as_str(_fields.get(_pn))
+                            _fk = ''
+                            if (gimple_ctypes.TypeLattice.is_bool(_ft)
+                                    or gimple_ctypes.TypeLattice.is_signed(_ft)
+                                    or gimple_ctypes.TypeLattice.is_unsigned(_ft)):
+                                _fk = 'int'
+                            elif gimple_ctypes.TypeLattice.is_float(_ft):
+                                _fk = 'double'
+                            elif gimple_ctypes.TypeLattice.is_cstr(_ft):
+                                _fk = 'str'
+                            if _fk:
+                                kinds.setdefault(_pn, set()).add(_fk)
 
     _walk_func_stmts(body, visit)
 
@@ -6349,6 +6428,64 @@ def mixed_value_locals(gen) -> set:
                     and s.value is not None
                     and getattr(s, 'type_ann', None) is None):
                 note(s.name, s.value)
+        elif isinstance(s, gimple_ctypes.MatchStmt):
+            # A bare capture binds the subject: note it like the assignment
+            # it is, so a capture of a scalar rebound to a container in the
+            # arm (or the reverse) is the container-beside-scalar box. A
+            # bool-typed subject is a scalar even when the literal-shaped
+            # classifier above cannot prove it from the name alone.
+            _skip = set(getattr(gen, 'func_param_names', None) or ())
+            for _gk in (getattr(gen, '_global_var_types', None) or {}):
+                _skip.add(_as_str(_gk))
+            try:
+                _cap_qt = _as_str(gen._quick_type(s.subject))
+            except Exception:
+                _cap_qt = ''
+            for _mc in (getattr(s, 'cases', None) or ()):
+                _pstack = list(getattr(_mc, 'patterns', None) or [])
+                while _pstack:
+                    _p0 = _pstack.pop(0)
+                    if (isinstance(_p0, gimple_ctypes.BinaryOp)
+                            and _as_str(getattr(_p0, 'op', '')) == '|'):
+                        _pstack.insert(0, _p0.right)
+                        _pstack.insert(0, _p0.left)
+                    elif isinstance(_p0, gimple_ctypes.IdentExpr):
+                        _pn = _as_str(_p0.name)
+                        if _pn != '_' and _pn not in _skip:
+                            note(_pn, s.subject)
+                            if gimple_ctypes.TypeLattice.is_bool(_cap_qt):
+                                kinds.setdefault(_pn, set()).add('scalar')
+                                unproven.discard(_pn)
+                    elif isinstance(_p0, gimple_ctypes.CallExpr):
+                        # A class-pattern capture binds the matched
+                        # attribute: record that field's kind (container
+                        # or scalar) for the capture name when it is read
+                        # from the field table by name, as in
+                        # `mixed_scalar_locals`.
+                        _cls = ''
+                        if isinstance(_p0.func, gimple_ctypes.IdentExpr):
+                            _cls = _as_str(_p0.func.name)
+                        elif isinstance(_p0.func, gimple_ctypes.MemberExpr):
+                            _cls = _as_str(getattr(_p0.func, 'member', '') or '')
+                        _fields = (getattr(gen, 'struct_field_types', None) or {}).get(_cls) or {}
+                        for _sub in (getattr(_p0, 'args', None) or []):
+                            if not isinstance(_sub, gimple_ctypes.IdentExpr):
+                                continue
+                            _pn = _as_str(_sub.name)
+                            if _pn == '_' or _pn in _skip or _pn not in _fields:
+                                continue
+                            _ft = _as_str(_fields.get(_pn))
+                            if _ft in gimple_ctypes._CONTAINER_KIND_TYPES:
+                                kinds.setdefault(_pn, set()).add('container')
+                            elif (gimple_ctypes.TypeLattice.is_bool(_ft)
+                                    or gimple_ctypes.TypeLattice.is_signed(_ft)
+                                    or gimple_ctypes.TypeLattice.is_unsigned(_ft)
+                                    or gimple_ctypes.TypeLattice.is_float(_ft)
+                                    or gimple_ctypes.TypeLattice.is_cstr(_ft)):
+                                kinds.setdefault(_pn, set()).add('scalar')
+                            else:
+                                kinds.setdefault(_pn, set())
+                                unproven.add(_pn)
 
     _walk_func_stmts(body, visit)
 
