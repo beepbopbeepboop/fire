@@ -2903,6 +2903,181 @@ def integer_literal_value(e) -> int | None:
     return None
 
 
+def _constant_int_under(e, env):
+    """A constant-foldable int expression over literals and `env` names.
+
+    Literals (signed, `bool` as its integer), unary +/- and `+`/`-`/`*` over
+    foldable operands, and a name `env` already proved constant. Nothing
+    else: no call, no division (a zero divisor is a run-time question this
+    reader must not answer), no name outside `env`.
+    """
+    if isinstance(e, F.IntLiteral):
+        return int(e.value)
+    if isinstance(e, F.BoolLiteral):
+        return int(e.value)
+    if isinstance(e, F.UnaryOp) and e.op in ("-", "+"):
+        inner = _constant_int_under(getattr(e, "operand", None), env)
+        if inner is None:
+            return None
+        return -inner if e.op == "-" else inner
+    if isinstance(e, F.BinaryOp) and e.op in ("+", "-", "*"):
+        left = _constant_int_under(getattr(e, "left", None), env)
+        right = _constant_int_under(getattr(e, "right", None), env)
+        if left is None or right is None:
+            return None
+        return {"+" : left + right, "-": left - right, "*": left * right}[e.op]
+    if isinstance(e, F.IdentExpr):
+        return env.get(e.name)
+    return None
+
+
+def _bound_target_names(target):
+    """The plain names an assignment-style target BINDS (not member/subscript
+    writes, which bind no local name)."""
+    if isinstance(target, F.IdentExpr):
+        return [target.name]
+    if isinstance(target, (F.TupleExpr, F.ListExpr)):
+        names = []
+        for elt in getattr(target, "elements", None) or ():
+            names.extend(_bound_target_names(elt))
+        return names
+    return []
+
+
+def folded_repetition_count(e, fn):
+    """The int a repetition count `e` provably holds in `fn`, or None.
+
+    The reader `integer_literal_value` deliberately is not: it is SYNTACTIC
+    only ("`n - 1` is not a literal even when `n` is a constant"), which is
+    right for a shift amount asked without a function, and it leaves
+    `[0.0] * (m * k)` refused over `m = 64; k = 64` in the same body — the
+    shape `test_llm/dumb_gemm.mojo` writes. This reader is asked WITH the
+    enclosing function, by both backends' repetition arms and nowhere else,
+    so its blast radius is exactly the construct that refused.
+
+    A name qualifies only when EVERY binding of it in the whole subtree is
+    one unconditional top-level statement of `fn`'s body — `m = 64`, a
+    literal-only RHS — and every read of it sits at a later source line
+    than that statement. That is the whole soundness argument, and each
+    conjunct is load-bearing:
+
+      * exactly one binding occurrence anywhere (parameters of `fn` or of
+        any nested def/lambda, loop targets, comprehension generators,
+        walruses, imports, augmented/multi assignments, a nested def's own
+        name all count): a second write, on any path, is a second value;
+      * the one binding is a DIRECT `fn.body` statement: a write inside an
+        `if` or a loop may never run, or run twice;
+      * the RHS folds over literals alone (no chained names): the value is
+        in the text, not in another name's proof;
+      * every read is textually after the write, at a known line: a read
+        enclosing-or-before the write — a loop body above it, a use before
+        the assignment — executes before the value exists.
+
+    A name declared `global`/`nonlocal` binds elsewhere and disqualifies
+    the same way (its writes are not in this subtree, so the one top-level
+    write is not the only write). Anything unproved keeps the refusal this
+    reader exists beside (`list_repeat_count_refusal`), word for word.
+    """
+    if fn is None or e is None:
+        return None
+    direct = integer_literal_value(e)
+    if direct is not None:
+        return direct
+    body = getattr(fn, "body", None) or []
+    occurrences = {}
+
+    def bind(name, node):
+        if isinstance(name, str) and name:
+            occurrences.setdefault(name, []).append(node)
+
+    for p in getattr(fn, "params", None) or ():
+        bind(p[0] if isinstance(p, (list, tuple)) else getattr(p, "name", None), fn)
+    for node in iter_nodes(body):
+        t = type(node)
+        if t is F.AssignStmt or t is F.AugAssignStmt:
+            for n in _bound_target_names(getattr(node, "target", None)):
+                bind(n, node)
+        elif t is F.MultiAssignStmt:
+            for tgt in getattr(node, "targets", None) or ():
+                for n in _bound_target_names(tgt):
+                    bind(n, node)
+        elif t is F.VarDecl:
+            bind(getattr(node, "name", None), node)
+        elif t is F.ForStmt:
+            for n in _bound_target_names(getattr(node, "target", None)):
+                bind(n, node)
+        elif t is F.WalrusExpr:
+            bind(getattr(node, "name", None), node)
+        elif t is F.Generator:
+            bind(getattr(node, "target", None), node)
+        elif t is F.ImportStmt:
+            bind((getattr(node, "alias", None)
+                  or str(getattr(node, "module", "")).split(".")[0]), node)
+            for extra in getattr(node, "extra", None) or ():
+                mod, alias = (list(extra) + [None, None])[:2] \
+                    if isinstance(extra, (list, tuple)) else (extra, None)
+                bind(alias or str(mod).split(".")[0], node)
+        elif t is F.FromImportStmt:
+            for item in getattr(node, "names", None) or ():
+                nm, al = (list(item) + [None])[:2] \
+                    if isinstance(item, (list, tuple)) else (item, None)
+                bind(al or nm, node)
+        elif t is F.FunctionDef:
+            bind(getattr(node, "name", None), node)
+            for p in getattr(node, "params", None) or ():
+                bind(p[0] if isinstance(p, (list, tuple))
+                     else getattr(p, "name", None), node)
+        elif t is F.LambdaExpr:
+            for p in getattr(node, "params", None) or ():
+                bind(p[0] if isinstance(p, (list, tuple))
+                     else getattr(p, "name", None), node)
+        elif t.__name__ in ("GlobalStmt", "NonlocalStmt"):
+            for n in getattr(node, "names", None) or ():
+                bind(n, node)
+    env = {}
+    for name, nodes in occurrences.items():
+        if len(nodes) != 1:
+            continue
+        node = nodes[0]
+        if not any(node is stmt for stmt in body):
+            continue
+        if isinstance(node, F.AssignStmt):
+            target = getattr(node, "target", None)
+            if not (isinstance(target, F.IdentExpr) and target.name == name):
+                continue
+            value_expr = getattr(node, "value", None)
+            target_node = target
+        elif isinstance(node, F.VarDecl):
+            if getattr(node, "name", None) != name:
+                continue
+            value_expr = getattr(node, "value", None)
+            target_node = None
+        else:
+            continue
+        value = _constant_int_under(value_expr, {})
+        if value is None:
+            continue
+        line = getattr(node, "line", 0)
+        if not line:
+            continue
+        env[name] = (value, line, target_node)
+    if not env:
+        return None
+    # The line rule, over every read in the subtree (nested bodies included):
+    # a read at an unknown or not-later line can execute before the write.
+    for node in iter_nodes(body):
+        if isinstance(node, F.IdentExpr) and node.name in env:
+            value, line, target_node = env[node.name]
+            if node is target_node:
+                continue
+            rline = getattr(node, "line", 0)
+            if not rline or rline <= line:
+                del env[node.name]
+    if not env:
+        return None
+    return _constant_int_under(e, {n: v[0] for n, v in env.items()})
+
+
 #: How many bits of a `SystemExit` status survive into the process's exit
 #: status. CPython's is `exit()`'s, which keeps the low BYTE, and both backends
 #: read the same number from here so a computed status cannot be masked on one

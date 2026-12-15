@@ -19446,6 +19446,161 @@ REPEAT_REFUSALS = [
      "refuse:multiplies two containers", None),
 ]
 
+# A LITERAL `isinstance` AGAINST A PLAIN BUILTIN TYPE folds at build time
+# (`model.isinstance_literal_answer`, rewritten in `formal/build.py` beside
+# the `getattr` erase): both sides are build facts, so what the table row
+# refuses — a run-time type question — is not asked. The refusal cases are
+# the shapes that KEEP asking it: a name, a call result, an impure literal
+# (folding would drop the call inside it), a tuple of types, and a type
+# name the function itself binds. The needle is the name's own sentence, so
+# a refusal about anything else fails the case.
+ISINSTANCE_LITERAL_CASES = [
+    ("isinstance_int_literal_is_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(3, int) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_int_literal_is_not_str",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(3, str) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_string_literal_is_str",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(\"s\", str) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_bool_literal_is_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(True, int) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_int_literal_is_not_bool",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(1, bool) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_float_literal_is_float_not_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d %d\", 1 if isinstance(1.5, float) else 0,"
+     " 1 if isinstance(1.5, int) else 0)\n"
+     "    return 0\n",
+     0, "1 0"),
+    ("isinstance_list_literal_is_list",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance([1, 2], list) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_dict_literal_is_not_list",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance({\"a\": 1}, list) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_none_literal_is_not_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(None, int) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_any_literal_is_object",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(\"s\", object) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_of_a_name_still_refuses",
+     "def main() -> Int:\n"
+     "    var v = 3\n"
+     "    printf(\"%d\", 1 if isinstance(v, int) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_of_a_call_still_refuses",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(len([1]), int) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_of_an_impure_list_still_refuses",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance([len([1])], list) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_against_a_tuple_of_types_still_refuses",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(3, (int, str)) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_against_a_bound_type_name_still_refuses",
+     "def main() -> Int:\n"
+     "    var int = 3\n"
+     "    printf(\"%d\", 1 if isinstance(3, int) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+]
+
+# A repetition count over names the function binds EXACTLY ONCE at top
+# level to literal values folds (`model.folded_repetition_count`, asked by
+# both backends' repetition arms): the reservation is still made before
+# anything runs, from a value proved in the source — `m = 64; k = 64` then
+# `[0.0] * (m * k)` is `test_llm/dumb_gemm.mojo`'s shape. Every other
+# binding shape keeps the REPETITION refusal beside it above: a second
+# write on any path, a write in a branch, a loop target, an augmented
+# write. The needle is the construct, as there.
+REPEAT_FOLD_CASES = [
+    ("repeat_count_from_a_literal_assignment",
+     "def main() -> Int:\n"
+     "    n = 3\n"
+     "    var xs = [7] * n\n"
+     "    printf(\"%d %d\", len(xs), xs[2])\n"
+     "    return 0\n",
+     0, "3 7"),
+    ("repeat_count_from_a_product_of_assignments",
+     "def main() -> Int:\n"
+     "    m = 2\n"
+     "    k = 3\n"
+     "    var xs = [0] * (m * k)\n"
+     "    printf(\"%d\", len(xs))\n"
+     "    return 0\n",
+     0, "6"),
+    ("repeat_count_from_a_var_assignment",
+     "def main() -> Int:\n"
+     "    var n = 4\n"
+     "    var xs = [5] * n\n"
+     "    printf(\"%d\", len(xs))\n"
+     "    return 0\n",
+     0, "4"),
+    ("repeat_refuses_a_reassigned_count",
+     "def main() -> Int:\n"
+     "    n = 3\n"
+     "    n = 4\n"
+     "    var xs = [0] * n\n"
+     "    return len(xs)\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+    ("repeat_refuses_a_count_assigned_in_a_branch",
+     "def main() -> Int:\n"
+     "    n = 0\n"
+     "    if n == 0:\n"
+     "        n = 3\n"
+     "    var xs = [0] * n\n"
+     "    return len(xs)\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+    ("repeat_refuses_a_for_target_count",
+     "def main() -> Int:\n"
+     "    for n in [3]:\n"
+     "        var xs = [0] * n\n"
+     "        printf(\"%d\", len(xs))\n"
+     "    return 0\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+    ("repeat_refuses_an_augmented_count",
+     "def main() -> Int:\n"
+     "    n = 3\n"
+     "    n += 1\n"
+     "    var xs = [0] * n\n"
+     "    return len(xs)\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+]
+
 COMPREHENSION_ELEMENT_CASES = [
     # A comprehension ELEMENT that opens a container. The element site reserves
     # through the single frame ledger (`_reserve_blob` against `_list_cursor`)
@@ -28223,7 +28378,8 @@ def main():
                   + BYREF_HANDOFF_CASES + BYREF_HANDOFF_REFUSALS
                   + CROSS_MODULE_CASES + WAVE5_POSITION_CASES
                   + CONSTRUCTION_CASES + CONSTRUCTION_REFUSALS
-                  + REPEAT_REFUSALS + COMPREHENSION_ELEMENT_CASES
+                  + REPEAT_REFUSALS + ISINSTANCE_LITERAL_CASES \
+                  + REPEAT_FOLD_CASES + COMPREHENSION_ELEMENT_CASES
                   + SOLE_FIELD_CTOR_STORE_CASES
                   + SPREAD_CONSTRUCTION_CASES + SPREAD_REFUSALS
                   + POINTER_DEREF_CASES + POINTER_DEREF_REFUSALS

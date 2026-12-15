@@ -10995,6 +10995,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                 else (e.right, e.left))
             n = self._static_int(count_expr)
             if n is None:
+                # The shared fold-locals reader (arm64's repetition arm
+                # asks the same one): a count over names bound exactly
+                # once at top level to literal values is readable here.
+                n = M.folded_repetition_count(count_expr, self._cur_fn)
+            if n is None:
                 raise CodegenError(M.list_repeat_count_refusal(
                     M.spelled(e), M.spelled(count_expr)))
             self._emit_list_repeat(blob, n)

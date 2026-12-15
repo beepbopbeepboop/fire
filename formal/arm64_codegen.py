@@ -10856,6 +10856,16 @@ ctor_field_value=self._ctor_field_value_for(name),
                                 else (e.right, e.left))
             n = self._static_int(count_expr)
             if n is None:
+                # A count over names this function binds exactly once, at
+                # top level, to literal values (`m = 64; k = 64` then
+                # `[0.0] * (m * k)`) is a number this build can see: the
+                # reservation is still made before anything runs, from a
+                # value proved in the source. One shared reader in the
+                # model, asked by both backends' repetition arms only —
+                # `_static_int` itself stays syntactic for every other
+                # question it answers.
+                n = M.folded_repetition_count(count_expr, self._cur_fn)
+            if n is None:
                 raise CodegenError(M.list_repeat_count_refusal(
                     M.spelled(e), M.spelled(count_expr)))
             self._emit_list_repeat(blob, n)
