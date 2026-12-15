@@ -440,6 +440,15 @@ class TypeLattice:
         return _as_type(t).is_ranked_int()
 
     @classmethod
+    def is_int64(cls, t) -> bool:
+        """Ranked 64-bit integer (signed or unsigned): the width-8 arm of
+        the cross-unit module-global registry spelling test."""
+        if not t:
+            return False
+        ty = _as_type(t)
+        return ty.is_ranked_int() and ty.bits == 64
+
+    @classmethod
     def is_numeric(cls, t: str) -> bool:
         return cls.is_float(t) or cls.is_int(t)
 

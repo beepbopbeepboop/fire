@@ -30936,6 +30936,14 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
+    # Module-object accessor state is initialized UNCONDITIONALLY here:
+    # the no-globals accessor block below (`if _mo_obj_name and not
+    # _mo_acc_emitted`) reads it for modules with no globals of their
+    # own, so assigning it only inside this block left it unbound on
+    # exactly those modules (UnboundLocalError `_mo_obj_name`).
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
+    _mo_acc_emitted = False
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
