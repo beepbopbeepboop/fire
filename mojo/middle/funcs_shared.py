@@ -769,24 +769,27 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
 
 
 def _tsolve_flag(name: str) -> bool:
-    """Whether the S4-S6 adoption switch `name` is on: ON by default, off only
-    when the variable is exactly `0` (flipped 2026-12-15, lane a20n451, on the
-    corpus runtime evidence recorded in bugs/focus/GIR_type_solver.md)."""
-    return not _str_eq(_as_str(os.environ.get(name, '')), '0')
+    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches).
+
+    Default OFF: flipped on 2026-12-15 (lane a20n451) and reverted the same
+    day when the closure dump bisect showed each switch breaking the self-host
+    compile at closure scale (bugs/focus/GIR_type_solver.md, 2026-12-15
+    follow-up) — the corpus evidence does not generalize to the closure yet."""
+    return _str_eq(_as_str(os.environ.get(name, '')), '1')
 
 
 def _tsolve_params_enabled() -> bool:
-    """S4 (the solver's answer for an unannotated parameter): on unless FIRE_TSOLVE_PARAMS=0."""
+    """FIRE_TSOLVE_PARAMS=1 turns on S4, the solver's answer for an unannotated parameter."""
     return _tsolve_flag('FIRE_TSOLVE_PARAMS')
 
 
 def _tsolve_fields_enabled() -> bool:
-    """S5 (the solver's answer for an unannotated class field): on unless FIRE_TSOLVE_FIELDS=0."""
+    """FIRE_TSOLVE_FIELDS=1 turns on S5, the solver's answer for an unannotated class field."""
     return _tsolve_flag('FIRE_TSOLVE_FIELDS')
 
 
 def _tsolve_locals_enabled() -> bool:
-    """S6 (the solver's answer for an unannotated local): on unless FIRE_TSOLVE_LOCALS=0."""
+    """FIRE_TSOLVE_LOCALS=1 turns on S6, the solver's answer for an unannotated local."""
     return _tsolve_flag('FIRE_TSOLVE_LOCALS')
 
 
@@ -862,7 +865,7 @@ def _solver_param_lookup(gen, apath: str, node, struct_name: str = '') -> tuple:
 def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: str = '') -> str:
     """The S4 decision for one unannotated parameter: the solver's ctype when it REFINES the
     backend's boxed word `measured` (`int64_t`) into a POINTER, else `measured`. Off unless
-    FIRE_TSOLVE_PARAMS=0 (default on) and a solver exists (link mode / do_imports).
+    FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
 
     The solver answers by `(definer path, key)`. The definer's own compile reads the path from
     `_current_filename`; an importer's snapshot of the definer's signature
@@ -942,7 +945,7 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
 def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
     """The S5 decision for one unannotated field of closure class `cname`: the solver's pointer
     ctype when the backend declared the field the boxed word `measured` (`int64_t`), else
-    `measured`. Off only when FIRE_TSOLVE_FIELDS=0 (default on) and a solver exists. Only a pointer refines a
+    `measured`. Off unless FIRE_TSOLVE_FIELDS=1 and a solver exists. Only a pointer refines a
     field: a `_Bool`/`double` field has side tables (`struct_bool_fields`, the print path) the
     solver does not own, and an annotated field is pinned in the solver. One ledger line per
     field (`adopted-field Cls.f solver=<ctype> measured=int64_t`)."""
@@ -964,7 +967,7 @@ def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
 def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) -> dict:
     """The S6 decision for the unannotated locals of `func`: `types` (the backend's inferred
     local ctypes) with every local it boxed to `int64_t` replaced by the solver's pointer ctype
-    (`MojoList *`, `char *`, a class pointer). Off only when FIRE_TSOLVE_LOCALS=0 (default on) and a solver
+    (`MojoList *`, `char *`, a class pointer). Off unless FIRE_TSOLVE_LOCALS=1 and a solver
     exists. The solver answers by `(definer path, key)`; the function must have the same
     parameter names in the same order as the solver's summary, and a method (`self` first) is
     only claimed when its class is known, so a free function of the same name is never read
@@ -1164,7 +1167,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
-    # S4 (bugs/focus/GIR_type_solver.md), unless FIRE_TSOLVE_PARAMS=0 (default on): an
+    # S4 (bugs/focus/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
     # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer.
     # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
     # the mixed-kind box): those box to `int64_t` on purpose and must still win.

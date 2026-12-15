@@ -2852,7 +2852,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # `for (a,) in [(1,)]` printed `1` where CPython prints `(1,)`.
     is_tuple = for_target_is_tuple(var)
     elem = None if is_tuple else gen._elem_of(it_val)
-    # S6 (unless FIRE_TSOLVE_LOCALS=0, default on; bugs/focus/GIR_type_solver.md): a plain list
+    # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
     # loop whose element type nothing recorded declares its target `int64_t`
     # and reads it through the boxed accessor, even when the solver proves the
     # target a pointer (`for k in sorted(d.keys())` — the dict-key loops the

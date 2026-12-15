@@ -1387,3 +1387,39 @@ S4-S6 unchanged.
   rows. This doc is NOT deleted: S3's deletion decision and S6's remaining
   loop families are still open, and S6 "lands" by default only once the fleet
   probe below reads identical.
+
+### 2026-12-15 (lane a20n451: the flip is REVERTED — closure dump bisect, measured)
+- **Fleet build FAILED at defaults-on.** From-tree
+  `tools/memslot.py --gb 30 -- tools/selfhost_probe.py build <dir>` on the
+  flipped tree (commit `4beb62475`): gcc rejects the closure C with 18 errors —
+  int-conversion assignments (`Solution *`/`MojoDict *`/`MojoList *` against
+  `int64_t` slots: `emit_resolve.py:1312`, `emit_funcs.py:2849`ff,
+  `funcs_shared.py:825`, `module_gen.py:23478`, `elab_intu.py:1689`), a lifted
+  closure signature conflict (`closures.py:336`), and prototype/definition
+  conflicts (`myinterpreter.py:9307`/`fire.py:1298 jit_compile_and_execute`).
+- **Bisect (reference dump of `fire.py` + `gcc -fgimple -fsyntax-only` per
+  switch-off, same tree): all-off 0 errors (clean) · params=0 17 · fields=0 4 ·
+  locals=0 16 · all-on 18.** Per flag: FIELDS drives the layout
+  int-conversions (struct field types adopted in the root gen's view disagree
+  with the views imported-module temp gens computed without the solver — e.g.
+  `GimpleGen._tsolve` read as `Solution *` on one side, stored as `int64_t` on
+  the other); PARAMS drives the lifted-closure conflict, the
+  `jit_compile_and_execute` prototype conflicts and `elab_intu.py:1689`
+  (signature tables the definition-side adoption does not reach — the Dec-13
+  wiring pattern, more arms); LOCALS adds the `coro.py:1391` elem-read
+  mismatch. The corpus runtime harness (0 regressions) does not generalize to
+  the closure: shapes it lacks (lifted closures, temp-gen layouts, multi-module
+  signature snapshots) are exactly the failing ones.
+- **Revert.** `_tsolve_flag`/`cas._tsolve_params_key` and the test helpers are
+  back to exactly-`1` semantics (this commit); loci 1–2 (loop targets,
+  prototype wiring, narrowing) stay — they are flag-gated and corpus-proven
+  under opt-in. Defaults are OFF again. Re-flipping needs, in order: (1) field
+  layout agreement across temp gens (build the solver before compiling imports,
+  or adopt layouts only in the defining module's gen and share the result);
+  (2) the remaining PARAMS bypass arms (lifted-closure env signatures,
+  `jit_compile_and_execute`'s snapshot path); (3) the LOCALS elem-read arm —
+  each proven by a closure-dump+gcc cycle, then the fleet build.
+- **Checked after revert.** `Adopt*` classes 24/24. The all-off bisect dump is
+  gcc-clean on this tree (0 errors) — the reverted default's code path. A fresh
+  fleet build + probe at the reverted default is queued next on this lane; its
+  verdict is recorded in a further entry.

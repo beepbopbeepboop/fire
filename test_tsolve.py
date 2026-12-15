@@ -1768,7 +1768,7 @@ class ParameterAndLayoutReports(unittest.TestCase):
 
 
 class AdoptParameters(unittest.TestCase):
-    """S4: unless FIRE_TSOLVE_PARAMS=0 (default on) an unannotated parameter the backend boxed to
+    """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
     the word takes the solver's pointer (`funcs_shared._solver_param_adoption`)."""
 
     class _Sol:
@@ -1839,10 +1839,8 @@ class AdoptParameters(unittest.TestCase):
         self.assertEqual(got, 'char *')
 
     def test_flag_off_is_the_measured_type(self):
-        # Off is exactly `0` since the 2026-12-15 flip (unset/on-by-default
-        # now refines); `flag=''` pins that unset reads as ON.
         self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
-        self.assertEqual(self._adopt('char *', flag='')[0], 'char *')
+        self.assertEqual(self._adopt('char *', flag='')[0], 'int64_t')
 
     def test_only_a_boxed_word_is_refined(self):
         self.assertEqual(self._adopt('char *', measured='MojoList *')[0], 'MojoList *')
@@ -1870,7 +1868,7 @@ class AdoptParameters(unittest.TestCase):
         if flag:
             os.environ['FIRE_TSOLVE_PARAMS'] = '1'
         else:
-            os.environ['FIRE_TSOLVE_PARAMS'] = '0'
+            os.environ.pop('FIRE_TSOLVE_PARAMS', None)
         try:
             with tempfile.TemporaryDirectory() as d:
                 src = os.path.join(d, 'main.py')
@@ -1939,14 +1937,12 @@ class AdoptParameters(unittest.TestCase):
 
 
 def _with_flag(name, value, fn):
-    """Run `fn()` with tsolve switch `name` set to `value` ('' sets explicit
-    `0` — off since the 2026-12-15 flip, when unset became default-on; every
-    caller here is a FIRE_TSOLVE_* switch)."""
+    """Run `fn()` with environment variable `name` set to `value` ('' unsets it)."""
     old = os.environ.get(name)
     if value:
         os.environ[name] = value
     else:
-        os.environ[name] = '0'
+        os.environ.pop(name, None)
     try:
         return fn()
     finally:
@@ -1957,7 +1953,7 @@ def _with_flag(name, value, fn):
 
 
 class AdoptFieldsAndLocals(unittest.TestCase):
-    """S5/S6: unless FIRE_TSOLVE_FIELDS=0 / FIRE_TSOLVE_LOCALS=0 (default on) a field or a local
+    """S5/S6: behind FIRE_TSOLVE_FIELDS=1 / FIRE_TSOLVE_LOCALS=1 (default off) a field or a local
     the backend boxed to the word takes the solver's pointer type
     (`funcs_shared._solver_field_adoption`, `_solver_local_adoption`)."""
 
@@ -2088,10 +2084,9 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         self.assertIn('Node * next;', self._field_line(on).replace('Node *next;', 'Node * next;'))
 
     def test_local_flag_changes_a_local_ctype_and_default_is_byte_identical(self):
-        # PARAMS pinned off for both generations: since the 2026-12-15 flip
-        # the parameter adoption is on by default, and `cur = n` then infers
-        # `Node *` from the adopted parameter type alone — the locals flag's
-        # own effect is only visible with S4 held off.
+        # PARAMS pinned off for both generations: with S4 on, `cur = n`
+        # infers `Node *` from the adopted parameter type alone — the locals
+        # flag's own effect is only visible with S4 held off.
         def gen(locals_):
             return _with_flag('FIRE_TSOLVE_PARAMS', '0',
                               lambda: self._generate('', locals_))

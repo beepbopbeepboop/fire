@@ -7145,7 +7145,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                     f"{struct_name}_{node.name}", {}).get(pname)
                 if (gimple_ctypes.TypeLattice.is_cstr(_refined) or gimple_ctypes.TypeLattice.is_double(_refined)):
                     ctype = _refined
-                # S4 (unless FIRE_TSOLVE_PARAMS=0, default on): the same solver decision the signature made.
+                # S4 (FIRE_TSOLVE_PARAMS=1): the same solver decision the signature made.
                 ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)

@@ -9247,7 +9247,7 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                     # The default-value evidence (`default='summary'` is a
                     # `char *`) is applied by the shared helper, because the
                     # raw inferred entry here is the generic word.
-                    # S4 (unless FIRE_TSOLVE_PARAMS=0, default on): this arm bypasses
+                    # S4 (FIRE_TSOLVE_PARAMS=1): this arm bypasses
                     # `_param_ctype`, so it must ask the same solver decision
                     # the definition makes — otherwise the prototype below
                     # stays `int64_t` while the definition adopts the
@@ -12437,7 +12437,7 @@ def _infer_method_locals(self, struct_name: str, m) -> dict:
 
 
 def _gmp_adopt_solver_fields(self, all_struct_defs: list) -> None:
-    """S5 (unless FIRE_TSOLVE_FIELDS=0, default on; bugs/focus/GIR_type_solver.md): a field the backend
+    """S5 (FIRE_TSOLVE_FIELDS=1, default off; bugs/focus/GIR_type_solver.md): a field the backend
     declared the boxed word `int64_t` takes the solver's pointer type. Runs once, after every
     field pass of `_gmp_register_struct_fields`, so it sees the final measured type. Skipped for
     a deliberately boxed field (`struct_boxed_fields`), a bool field, an array field, an
@@ -20197,7 +20197,7 @@ def _gmp_fix_funcparam_ptr_types(self, func_defs: list) -> None:
             param_ctypes = []
             for pn, pt in (fdef.params or []):
                 if pn in inferred_params:
-                    # S4 (unless FIRE_TSOLVE_PARAMS=0, default on): the same bypass as
+                    # S4 (FIRE_TSOLVE_PARAMS=1): the same bypass as
                     # `_gmp_emit_func_prototypes`' inferred arm — this table
                     # is what call sites and prototypes read, so it must ask
                     # the solver decision `_param_ctype` makes at the
@@ -25424,7 +25424,7 @@ def gen_module_impl(self, stmts: list):
                                     if _mipt_ev:
                                         _mipt = _mipt_ev
                             if _mipt is not None:
-                                # S4 (unless FIRE_TSOLVE_PARAMS=0, default on): the usage-inferred
+                                # S4 (FIRE_TSOLVE_PARAMS=1): the usage-inferred
                                 # answer bypasses `_param_ctype`, so ask the
                                 # solver here too — the same decision
                                 # `_signature_ctypes`' `_msig_ct` arm makes.
