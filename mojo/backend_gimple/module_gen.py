@@ -18675,6 +18675,13 @@ def _gmp_seed_own_global_bools(self, _stmts) -> None:
     if _rec is None or _stmts is None:
         return
     from mojo.backend_gimple import emit_exprs as _gex_ogb
+    # Pre-bind the function VALUE before the nested walker, mirroring
+    # `_gmp_seed_global_dict_read_records` above: a direct
+    # `_gex_ogb._fwg_children(...)` call inside `_walk_b` reaches the
+    # function-scoped alias as a captured word in the compiled compiler
+    # and lowers to dynamic getattr (`AttributeError: _fwg_children` on
+    # every module -- 418c53a7e broke the self-hosted binary this way).
+    _gex_ogb_children = _gex_ogb._fwg_children
     # Last verdict per name, in source order; only the final one seeds.
     _last: dict = {}
 
@@ -18705,7 +18712,7 @@ def _gmp_seed_own_global_bools(self, _stmts) -> None:
                 if not _nn or ',' in _nn:
                     continue
                 _last[_nn] = _is_bool
-        for _child in _gex_ogb._fwg_children(_node):
+        for _child in _gex_ogb_children(_node):
             _walk_b(_child, _depth + 1)
 
     _walk_b(_stmts, 0)
