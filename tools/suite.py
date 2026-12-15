@@ -6710,6 +6710,11 @@ test('closure-value-ctype-miss',
      desc="closure value_ctype answers via the str helper ('' on miss), "
           "never dispatching on the erased ClosureInfo word")
 BUCKETS['check'].append('closure-value-ctype-miss')
+test('infer-param-presence',
+     [PY, 'test_infer_param_presence.py'], mem='tiny',
+     desc="_infer_param_types reads _KNOWN_SIGS/_func_param_names by "
+          "presence, never by .get() truthiness/is-not-None")
+BUCKETS['check'].append('infer-param-presence')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
