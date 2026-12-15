@@ -2131,10 +2131,16 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
     symbol does not exist.
     """
     from formal.imports import (build_module_dylib, dylib_chain,
-                                imported_modules, own_module_identity,
+                                imported_modules, imported_modules_with_reexports,
+                                own_module_identity,
                                 resolve_module_path,
                                 unresolvable_import_errors)
-    mods = imported_modules(stmts)
+    # A name imported through a re-export is published by the defining
+    # submodule, not by the module the file spelled (`from pkg import helper`
+    # where `pkg/__init__.mojo` re-exports `.impl`). Without that submodule on
+    # the link line the bare call has no symbol to bind -- see
+    # `imported_modules_with_reexports`.
+    mods = imported_modules_with_reexports(stmts, relative_to=source_path)
     if not mods:
         return []
     if fmt_wants_macho(arch):

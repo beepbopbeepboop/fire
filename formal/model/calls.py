@@ -5269,6 +5269,17 @@ def dylib_aliased_export(by_name: dict, by_module: dict, callee: str,
         entry = dylib_export_module(forwarded, module).get(defined)
         if entry is not None:
             return entry
+    # A package's manifest can omit the re-export under `reexports` (a
+    # namespace library has an empty export trie), so `forwarded` may be
+    # missing an entry the DEFINING module plainly publishes. Fall back to
+    # the one submodule of `module` that exports `defined` -- the same
+    # definition the forwarding would name, so the gate and the emitter
+    # cannot disagree about where the name lives.
+    _subs = [m for m in (by_module or {})
+             if m != module and m.startswith(module + ".")
+             and defined in (by_module[m] or {})]
+    if len(_subs) == 1:
+        return by_module[_subs[0]][defined]
     if "." in defined:
         return dylib_export_lookup(by_name, by_module, defined)
     return by_name.get(defined)
