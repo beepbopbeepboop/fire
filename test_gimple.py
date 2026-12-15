@@ -19108,6 +19108,8 @@ main()
                   'erased_receiver_word_field_none_compare_asks_box_kind')
     _run_isolated(test_instance_with_call_method_invoked_through_word,
                   'instance_with_call_method_invoked_through_word')
+    _run_isolated(test_bound_method_stored_in_list_keeps_callable_word,
+                  'bound_method_stored_in_list_keeps_callable_word')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20876,6 +20878,102 @@ def test_instance_with_call_method_invoked_through_word():
             return
         c_file = os.path.join(td, 'call.c')
         exe = os.path.join(td, 'call.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_bound_method_stored_in_list_keeps_callable_word():
+    """A bound method appended to a list comes back as the bound method,
+    not as a string box.
+
+    argparse's `_Section.format_help` runs
+    `[func(*args) for func, args in self.items]` where items hold
+    `(bound_method, args_tuple)` pairs from `_add_item`. The append
+    classified the bound-method word through `mojo_boxed_is_str` — a
+    live heap block that is not a struct word counted as a string —
+    so the slot stored kind 'p' and the read handed `mojo_dyn_call` a
+    str BOX wrapping the method; every callable arm missed and the
+    box was called (SIGBUS, factory pin). Bound methods are now in
+    that predicate's exclusion chain beside the containers.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "bound_method_stored_in_list_keeps_callable_word"
+    src = (
+        'class Fmt(object):\n'
+        '    def join_parts(self, parts):\n'
+        '        out = ""\n'
+        '        for p in parts:\n'
+        '            out = out + p\n'
+        '        return out\n'
+        '\n'
+        '    def format_usage(self, actions, groups):\n'
+        '        return "USAGE:%d:%d" % (len(actions), len(groups))\n'
+        '\n'
+        '    def format_actions_usage(self, actions):\n'
+        '        return "ACT"\n'
+        '\n'
+        'class Section(object):\n'
+        '    def __init__(self, formatter, parent=None):\n'
+        '        self.formatter = formatter\n'
+        '        self.parent = parent\n'
+        '        self.items = []\n'
+        '\n'
+        '    def add_item(self, func, args):\n'
+        '        self.items.append((func, args))\n'
+        '\n'
+        '    def format_help(self):\n'
+        '        join = self.formatter.join_parts\n'
+        '        return join([func(*args) for func, args in self.items])\n'
+        '\n'
+        'def main():\n'
+        '    f = Fmt()\n'
+        '    s = Section(f)\n'
+        '    s.add_item(f.format_actions_usage, (["inp"],))\n'
+        '    s.add_item(f.format_usage, (["inp"], ["g1", "g2"]))\n'
+        '    print(s.format_help())\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'items.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'items.c')
+        exe = os.path.join(td, 'items.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(

@@ -5447,6 +5447,13 @@ int mojo_boxed_is_str(int64_t v) {
         || mojo_is_registered_set(v) || mojo_is_boxed(v)
         || mojo_is_registered_bytes(v) || mojo_is_lazy_range(v)
         || mojo_is_re_pattern(v) || mojo_is_re_match(v)
+        /* A bound method (`f.format_usage` stored in argparse's section
+         * items as `(func, args)`): a live heap block like any of the
+         * above, and not a struct word, so without this exclusion it
+         * classified as a string -- the slot stored 'p', the read handed
+         * back a str BOX wrapping the method, and `func(*args)` called
+         * the box (a20n427). It is a callable, never text. */
+        || mojo_is_bound_method((void *)(intptr_t)v)
         /* A builtin type handle names itself, whatever the live-block half
          * below decides about its address: the handles are the constructors'
          * own addresses (__TEXT) and static blocks (__DATA), neither a live
