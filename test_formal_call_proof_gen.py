@@ -14167,10 +14167,12 @@ class TestExtendOptionCensus(unittest.TestCase):
     """Word-by-word census of the extended-register ADD/SUB/SUBS class.
 
     Pins the machine-checked disposition (arm64 instruction-coverage extend
-    option census, part 1): 64-bit UXTX (imm3 0-4) is modelled (rows 86-88);
-    every other extend option and every 32-bit spelling is refused and named,
-    never mis-read.  A change in disposition fails loudly with the decoded
-    option field.
+    option census, part 1): every extend option is modelled at both widths
+    (UXTX unguarded imm3, rows 86-88/95-97; unsigned UXTB/UXTH/UXTW and
+    signed SXTB/SXTH/SXTW/SXTX with imm3 0-4, rows 89-94/98-103); the only
+    still-refused spellings of the modelled ops are imm3>4 non-UXTX, refused
+    and named, never mis-read.  A change in disposition fails loudly with the
+    decoded option field.
     """
 
     _OP_META = {
@@ -14213,31 +14215,12 @@ class TestExtendOptionCensus(unittest.TestCase):
         rhs = G._step_rhs(word, idx)
         self.assertIsNotNone(rhs, f"{form} {dec}: _step_rhs returned None")
 
-    def _assert_refused(self, G, form, expected_name):
-        word = _assembler_word(form)
-        if word is None:
-            self.skipTest(f"clang refuses spelling (assembler refusal): {form}")
-        dec = self._decode(word)
-        idx = G._step_branch_index(word)
-        self.assertIsNone(idx,
-                          f"{form} {dec}: expected unclaimed, got row {idx}")
-        rhs = G._step_rhs(word, idx)
-        self.assertIsNone(rhs, f"{form} {dec}: _step_rhs unexpectedly non-None")
-        info = G._unmodelled_instruction(word)
-        self.assertIsNotNone(info, f"{form} {dec}: _unmodelled_instruction returned None")
-        name, _why = info
-        self.assertIn(
-            name, {"ADD extended", "SUB extended", "SUBS/CMP extended"},
-            f"{form} {dec}: unexpected name {name!r}")
-        self.assertEqual(name, expected_name,
-                         f"{form} {dec}: expected name {expected_name!r}, got {name!r}")
-
     def test_all_options_all_ops_64bit(self):
         """Every option 0-7 × add/sub/subs at 64-bit width is in the census.
 
         Options 000-111 are modelled at 64-bit (UXTX on 86-88, unsigned
         UXTB/UXTH/UXTW on 89-91, signed SXTB/SXTH/SXTW/SXTX on 92-94); the
-        32-bit forms are refused and named.
+        32-bit forms are modelled on rows 95-103 (see the tests below).
         """
         G = self._import_gen()
         unsigned_rows = {"add": 89, "sub": 90, "subs": 91}
@@ -14261,23 +14244,35 @@ class TestExtendOptionCensus(unittest.TestCase):
                 form = f"{op} x0, x1, x2, uxtx{suffix}"
                 self._assert_modelled(G, form, model_idx)
 
-    def test_32bit_uxtx_spellings_refused(self):
-        """The three 32-bit uxtx spellings (sf=0) are refused and named."""
+    def test_32bit_uxtx_spellings_modelled(self):
+        """The three 32-bit uxtx spellings (sf=0) are modelled (rows 95-97)."""
         G = self._import_gen()
+        rows32 = {"add": 95, "sub": 96, "subs": 97}
         for op, (_model_idx, _name) in self._OP_META.items():
             form = f"{op} w0, w1, w2, uxtx"
-            self._assert_refused(G, form, _name)
+            self._assert_modelled(G, form, rows32[op])
 
-    def test_one_imm3_gt0_non_uxtx_per_op_refused(self):
-        """One imm3>0 32-bit signed-option spelling per op is refused (not dropped).
+    def test_32bit_signed_imm3_modelled_and_imm3_5_refused(self):
+        """32-bit signed options model imm3 0-4 (rows 101-103); imm3=5 refuses.
 
-        The 64-bit signed options are modelled now; the 32-bit forms are not,
-        so the still-refused imm3>0 spelling is 32-bit.
+        The assembler itself rejects imm3>4 spellings, so the refusal half is
+        pinned on hand-built words (the same bases the extended-register Lean
+        probe uses), not on clang spellings.
         """
         G = self._import_gen()
-        for op, (_model_idx, _name) in self._OP_META.items():
-            form = f"{op} w0, w1, w2, sxtw #1"
-            self._assert_refused(G, form, _name)
+        rows32 = {"add": 101, "sub": 102, "subs": 103}
+        bases = {"add": 0x0b208000, "sub": 0x4b208000, "subs": 0x6b208000}
+        for op, (_model_idx, name) in self._OP_META.items():
+            self._assert_modelled(G, f"{op} w0, w1, w2, sxtw #1", rows32[op])
+            word = bases[op] | (6 << 13) | (5 << 10) | (2 << 16) | (1 << 5) | 0
+            idx = G._step_branch_index(word)
+            self.assertIsNone(idx,
+                              f"{op} sxtw imm3=5 hand-built word: expected "
+                              f"unclaimed, got row {idx}")
+            info = G._unmodelled_instruction(word)
+            self.assertIsNotNone(info,
+                                 f"{op} sxtw imm3=5: refusal does not name it")
+            self.assertEqual(info[0], name)
 
     def test_handcrafted_uxtx_imm3_7_claimed_caveat(self):
         """Hand-crafted 0x8b227c20 (option=011, imm3=7) is claimed by row 86.
@@ -14303,11 +14298,18 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
     """The extended-register refusal names the option the WORD carries.
 
     Part 2 of the arm64 instruction-coverage census.  The arm's
-    paragraph explains the CLASS and says "the other extend options remain
-    unmodelled"; a reader holding a hex word -- the exact position when this
-    refusal fires from `_cfg_decomposition_refusal` on an image the emitter
-    grew a new encoder for -- had to re-decode sf, option and imm3 by hand.
-    The word's own fields are now appended, by architectural name.
+    paragraph explains the CLASS; a reader holding a hex word -- the exact
+    position when this refusal fires from `_cfg_decomposition_refusal` on an
+    image the emitter grew a new encoder for -- had to re-decode sf, option
+    and imm3 by hand.  The word's own fields are appended, by architectural
+    name.
+
+    The modelled ops (ADD/SUB/SUBS rows 86-103) now claim every assembler
+    spelling, so the refusing cases are the ADDS extended class (ADD with S
+    set, bit 29, but op bit 30 clear: NOT the SUBS/CMP row), which remains
+    unmodelled at every option and width.  imm3>4 non-UXTX refusals of the
+    modelled ops are pinned on hand-built words in `TestExtendOptionCensus`
+    and `TestRegister31` (clang refuses those spellings itself).
     """
 
     _OPT_BITS = {"UXTB": 0, "UXTH": 1, "UXTW": 2, "UXTX": 3,
@@ -14315,12 +14317,11 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
 
     # (spelling, expected `name`, option name, imm3, sf)
     CASES = (
-        ("add w0, w1, w2, sxtw", "ADD extended", "SXTW", 0, 0),
-        ("sub w0, w1, w2, sxtb #4", "SUB extended", "SXTB", 4, 0),
-        ("subs w0, w1, w2, sxth", "SUBS/CMP extended", "SXTH", 0, 0),
-        # ADDS sets S (bit 29) but not op (bit 30): it is NOT the SUBS/CMP row.
+        ("adds w0, w1, w2, sxtw", "ADDS extended", "SXTW", 0, 0),
+        ("adds x0, x1, w2, sxth #4", "ADDS extended", "SXTH", 4, 1),
+        ("adds w0, w1, w2, uxtb #2", "ADDS extended", "UXTB", 2, 0),
+        ("adds x0, x1, x2, uxtx", "ADDS extended", "UXTX", 0, 1),
         ("adds x0, sp, w1, uxtb", "ADDS extended", "UXTB", 0, 1),
-        ("add w0, w1, w2, uxtx", "ADD extended", "UXTX", 0, 0),
     )
 
     def test_the_refusal_decodes_the_words_own_fields(self):
@@ -14338,10 +14339,13 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
                 self.assertEqual(got_name, name)
                 self.assertIn(f"option={self._OPT_BITS[opt]:03b} ({opt})", why)
                 self.assertIn(f"imm3={imm3}", why)
-                if sf == 0:
-                    self.assertIn("32-bit", why)
-                else:
-                    self.assertNotIn("32-bit", why)
+                # The width is pinned by the field sentence's own suffix, not
+                # by the bare words "32-bit"/"64-bit", which also occur in
+                # the class paragraph's census of the modelled rows.
+                width = "32-bit" if sf == 0 else "64-bit"
+                other = "64-bit" if sf == 0 else "32-bit"
+                self.assertIn(f"{width}, option=", why)
+                self.assertNotIn(f"{other}, option=", why)
                 # The class paragraph is kept whole (the existing pin asserts
                 # this sentence too).
                 self.assertIn("UXTX", why)

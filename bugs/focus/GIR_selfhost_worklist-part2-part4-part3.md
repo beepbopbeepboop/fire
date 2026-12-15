@@ -1,4 +1,4 @@
-SPLIT: none open — part3-part1 closed by probe-identical `f78847ec6`, part3-part2 closed by probe-identical in the a20n413 round (this commit); both child docs deleted.
+SPLIT: GIR_selfhost_worklist-part2-part4-part3-part2 (the part3-part1 child closed by probe-identical `f78847ec6` and its doc deleted)
 
 # GIR self-host worklist part 2 part 4 part 3: decline path `_kwp` read for `**dict` spreads
 
@@ -443,44 +443,3 @@ and `__mojoasync_AsyncExitStack_push_async_callback__run_make_closure`.
 Note the shapes differ from the semicolon/`_clscell_*` family in
 the blocker doc; recorded as measured, routed to that doc's owner,
 not re-bisected here. No per-shape binary verdict exists.
-
-## Status (2026-12-14, lane a20n413: the part3-part2 child is closed — 28/28 probe `identical` on a from-tree binary)
-
-Branch `work/a20n413-gir-selfhost-worklist-part2-pa`, base `459602f07`
-(= master at measurement time). No code touched this round
-(measurement/docs only), so no compiled-path gate is owed beyond the
-named test's own reference/compiler halves, which ran below.
-
-Reconciled ancestors on this base (all `git merge-base --is-ancestor`
-true): fleet green `3169f082c`, decline-path fix `d50b295e2`,
-`full_arg_pairs` container fix `fda5753e9`, bounded-scan fix
-`237042a19`, gcc-failures fix `0df15425b`, and the sibling
-probe-identical closures `3a995d725` (part7-part2) and `71383b634`
-(part7-part3 build green).
-
-Measured fresh on this tree:
-
-- Named test, `SELFHOST_OUT` unset, gb8: reference 6/6 PASS, compiler
-  28/28 PASS (exit 1 by design at the unset probe half).
-- Sole from-tree build: `tools/memslot.py --gb 30 --minutes 240`
-  wrapping `python3 tools/selfhost_probe.py build <absolute-out-dir>`
-  (no nested memcap): exit 0, peak 18.1 GB, `mojo_selfhost` produced.
-  (An initial launch in the fleet shorthand without `python3` died
-  pre-exec with exit 126 — the tool files are not executable — never
-  queued or admitted and produced no binary; it is not a build attempt.)
-- `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
-  under gb8: exit 0 — `PASS: reference, 6 shapes`, `PASS: compiler, 28
-  shapes`, `PASS: self-hosted, 28 shapes identical, rc=0`.
-- Part1 classification test fresh: PASS 28 shapes (BINDER=9,
-  DECLINE=17, NEITHER=2, none AMBIG), the table above.
-- The binary's own `.ci` for all 28 shapes is byte-identical to the
-  reference `.ci` (28/28 pairs equal), so the binary classification is
-  the same table: BINDER the six funcs/28 shapes plus the three
-  binder_bound_* guards; DECLINE the 17 shapes listed above; NEITHER
-  `star_only_nonlit` and `surplus_pure_dstar_raises`. Per shape: rc=0,
-  `identical`, no `DIFFERENT`.
-
-The part3-part2 child doc is deleted in this commit (the closing
-commit; this lane a20n413) and the SPLIT line above is repaired. This
-parent doc is not deleted here: it stays for its own lane to close,
-now with its binary measurement recorded.

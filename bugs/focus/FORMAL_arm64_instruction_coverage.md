@@ -315,3 +315,68 @@ guarded `dsimp only; rw [if_neg (by omega ...)]` pattern both elaborated.
 6. Integrator: heavy `formal` suite job.
 
 Formal-only touches: no stdlib compile owed.
+
+## Status 2026-12-14 (a20n405) — REAL PARTIAL: steps 1-3 green, step 4 blocked
+
+Branch `work/a20n405-formal-arm64-instruction-cover` on master `5a8d60459`;
+this commit is the fix commit. SPLIT children part2/part3/part4 named in the
+header do not exist as files (checked `ls bugs/focus`); work stayed inside
+this doc's scope.
+
+**Step 1 green (fresh elaboration).** Direct
+`lean -o lib/ProofLibSteps8.olean lib/ProofLibSteps8.lean` under
+`tools/memslot.py --gb 24` exited 0 over the full shard (the 18
+`work_step_*_ext_*` lemmas included), memcap peak 7.1 GB; the only diagnostics
+were two pre-existing unused-simp-arg warnings in the cbz/cbnz lemmas. (An
+earlier attempt wrapped `tools/suite.py prooflib` in an outer memslot: the
+suite then queued for its own 24 GB admission behind the outer reservation
+and was killed at the outer 60 min limit with peak 0.0 GB — do not wrap
+suite jobs in an outer memslot; the suite admits internally. The unwrapped
+`tools/suite.py prooflib` then PASSED: CAS copies for every module, the
+freshly elaborated Steps8 olean retained by pre-stamp acceptance, 19 oleans.)
+
+**Step 2 green.** Named quick test WITH probes under memslot gb8:
+`28 passed, 758 subtests passed`; both probes by name
+(`-k closes_in_lean`): `2 passed` —
+`test_extended_register_block_closes_in_lean` and
+`test_fp_scalar_block_closes_in_lean`, no exclusion, no skips.
+
+**Step 3 green (measured, not guessed).** `theorem_axiom_census` over
+ProofLibSteps8: asked 24/24 answered, tuple `(24, 23, 0, 0, 1, 0)` —
+reaches are the 18 ext lemmas plus the 5 pre-existing, `closure_only` is
+still `cbnz_not_taken`. `AXIOM_CLOSURE["ProofLibSteps8"]` re-pinned from
+`(6, 5, 0, 0, 1, 0)` in `test_formal_admitted.py` (prose totals corrected:
+817 asked summed, 122 reaches) and `test_formal_axiom_closure_pinned.py`.
+`test_formal_axioms.py` full census PASS (1110 declarations asked, 4259
+generated axioms for 4260 counted sites).
+
+**Ext-census tests fixed (this commit).** Seven failures in
+`TestExtendOptionCensus` / `TestExtendRefusalNamesTheOption` were stale
+expectations from before checkpoint `24a119ba0`: they demanded refusal for
+spellings rows 95-103 now model. Updated to the modelled rows (32-bit UXTX
+95-97, 32-bit signed 101-103 at imm3=1, hand-built imm3=5 refusals since
+clang rejects those spellings), refusal cases moved to the still-unmodelled
+ADDS extended class, width pinned by the message's field suffix, and the
+then-unused `_assert_refused` helper removed. The three classes pass
+(8 passed); combined with the step-2 set: 34 passed, 763 subtests.
+
+**Step 4 blocked.** `tools/suite.py formal-call-proofgen` timed out at its
+1200 s job limit under machine saturation (holders ~90/96 GB): when killed
+it was still progressing (180+ tests ok, deps passed in 1 s), so this is a
+load/timeout verdict, not a hang finding. The partial transcript's 9 FAILs
+were the 7 ext-census failures fixed above plus 2 pre-existing
+`TestACallOnAnUntakenPathIsARefusalNotALeanError` failures: the generator
+now emits a proof instead of refusing a call behind an untaken condition
+(reproduced standalone in ~1 s; locus `_reached_without_a_condition` in
+`formal/arm64_proof_gen.py`). That refusal bug is outside this doc's scope
+and needs its own lane; step 4 exit 0 needs it fixed and a machine with
+headroom for the 1200 s job.
+
+**Remaining, in order.** (1) Fix the untaken-path refusal (own bug).
+(2) Re-run `tools/suite.py formal-call-proofgen` to exit 0. (3) On green:
+delete this doc, ratchet clean, regenerate the index in the same commit —
+repairing the citers: the OPEN_WORK generated row and its hand-written
+arm64-work stem list, the `bugs/hard/README.md` row, and the
+`test_doc_refs_ratchet_regress.py` pins that still read this doc at its old
+`bugs/hard/` path. (4) Integrator heavy `formal` job (step 6, not this
+lane's).

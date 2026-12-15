@@ -3006,11 +3006,6 @@ def _emit_reflection_dispatch(self, parts):
     _emitted_txt = ''
     for _et_part in parts:
         _emitted_txt = _emitted_txt + _as_str(_et_part)
-    # Structs whose `_mojo_getattr_<S>` helper below is kept alive only by
-    # INHERITED method arms (no fields, no own arms): recorded at emission
-    # so the tag tables further down can name their helper exactly when
-    # this loop emitted it (see `_getattr_emitted`).
-    _getattr_inh_only: list = []
     for sn in reflect_structs:
         fields = self.struct_field_types.get(sn, {})
         _mm_arms_sn = self._getattr_method_arms.get(_as_str(sn))
@@ -3021,80 +3016,9 @@ def _emit_reflection_dispatch(self, parts):
         # set, so a struct this predicate skips must never be appended
         # there either, or the table dangles on an unemitted helper.
         _dc_arms_sn = (self._getattr_decorated_arms or {}).get(_as_str(sn))
-        # INHERITED method arms: a method defined on a BASE struct must
-        # also answer through the SUBCLASS's `_mojo_getattr_<Sub>`, because
-        # the runtime dispatch lands here on the receiver's own tag. The
-        # merged case needs nothing (the inheritance merge grafted copies
-        # into the subclass's `.methods`, so the prototype walk already
-        # recorded Sub___m arms under this struct's name), but the merge
-        # is INCOMPLETE for a hierarchy rooted at an explicit `(object)`
-        # base -- `object` has no StructDef and is not in the merge's
-        # terminal-builtin list, so `_merge_struct_inheritance` aborts
-        # the graft for the whole chain (measured on Lib/argparse.py:
-        # `_ActionsContainer(object)` never flagged merged, and neither
-        # did `ArgumentParser(_AttributeHolder, _ActionsContainer)` --
-        # `_mojo_getattr_ArgumentParser` carried no `_get_handler` /
-        # `_handle_conflict_*` arms, so `_ActionsContainer._get_handler`'s
-        # `getattr(self, '_handle_conflict_' + ...)` on an ArgumentParser
-        # instance fell through). Walk the bases (nearest first) and
-        # borrow the DEFINING struct's arm symbol, casting the receiver
-        # to that struct -- the subclass layout prefixes the base fields,
-        # so the defining method reads its fields at the same offsets.
-        # Names this struct already answers (fields, own method/property/
-        # decorated arms, and every name in its own `.methods` -- a
-        # generator method has no arm but must not be shadowed by the
-        # base's same-named plain method) keep the subclass's answer.
-        _inh_arms_sn: dict = {}
-        _inh_base_sn: dict = {}
-        _seen_attr_sn: set = set()
-        for _sf0 in fields:
-            _seen_attr_sn.add(_as_str(_sf0))
-        if _mm_arms_sn:
-            for _sm0 in _mm_arms_sn:
-                _seen_attr_sn.add(_as_str(_sm0))
-        if _pp_arms_sn:
-            for _sp0 in _pp_arms_sn:
-                _seen_attr_sn.add(_as_str(_sp0))
-        if _dc_arms_sn:
-            for _sd0 in _dc_arms_sn:
-                _seen_attr_sn.add(_as_str(_sd0))
-        _own_sd_sn = self._struct_name_owner.get(_as_str(sn))
-        if _own_sd_sn is not None:
-            for _om_sn in (_own_sd_sn.methods or []):
-                _seen_attr_sn.add(_as_str(_om_sn.name))
-        _bases_map_sn = getattr(self, '_struct_bases', None) or {}
-        _base_queue_sn: list = []
-        for _db_sn in (_bases_map_sn.get(_as_str(sn)) or []):
-            _base_queue_sn.append(_as_str(_db_sn))
-        _seen_base_sn: set = set()
-        _seen_base_sn.add(_as_str(sn))
-        _bq_i_sn = 0
-        while _bq_i_sn < len(_base_queue_sn):
-            _cur_base_sn = _as_str(_base_queue_sn[_bq_i_sn])
-            _bq_i_sn += 1
-            if _cur_base_sn in _seen_base_sn:
-                continue
-            _seen_base_sn.add(_cur_base_sn)
-            for _nb_sn in (_bases_map_sn.get(_cur_base_sn) or []):
-                _base_queue_sn.append(_as_str(_nb_sn))
-            if _cur_base_sn not in self.struct_field_types:
-                continue
-            _base_arms_sn = self._getattr_method_arms.get(_cur_base_sn)
-            if not _base_arms_sn:
-                continue
-            for _ia0_sn in _base_arms_sn:
-                _ia_sn = _as_str(_ia0_sn)
-                if _ia_sn in _seen_attr_sn:
-                    continue
-                _seen_attr_sn.add(_ia_sn)
-                _inh_arms_sn[_ia_sn] = _as_str(_base_arms_sn[_ia0_sn])
-                _inh_base_sn[_ia_sn] = _cur_base_sn
         if (len(fields) == 0 and not _mm_arms_sn and not _pp_arms_sn
-                and not _dc_arms_sn and not _inh_arms_sn
-                and not gimple_exprtypes.struct_has_user_repr(self, sn)):
+                and not _dc_arms_sn and not gimple_exprtypes.struct_has_user_repr(self, sn)):
             continue
-        if _inh_arms_sn:
-            _getattr_inh_only.append(_as_str(sn))
         get_lines = []
         set_lines = []
         name_lits = []
@@ -3243,31 +3167,6 @@ def _emit_reflection_dispatch(self, parts):
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
                     f'(void *){_mm_sym}, {_mm_recv});')
-        # INHERITED arms (computed above): the DEFINING struct's symbol
-        # with the receiver cast to that struct, under the same two
-        # guards the own arms carry (a prototype-only symbol is an
-        # undefined-address reference; a symbol this TU never declared
-        # is an undeclared-function error). A real @classmethod borrowed
-        # from a base still binds `cls` to the RECEIVER's class tag
-        # (CPython binds `cls` to `type(obj)`), which is this struct.
-        if _inh_arms_sn:
-            for _ia_attr0 in _inh_arms_sn:
-                _ia_attr = _as_str(_ia_attr0)
-                _ia_sym = _as_str(_inh_arms_sn[_ia_attr0])
-                if _ia_sym in self._prototype_only_syms:
-                    continue
-                if _ia_sym not in _emitted_txt:
-                    continue
-                _ia_recv = f'(void *)({_as_str(_inh_base_sn[_ia_attr0])} *)obj'
-                _cm_names_i = getattr(self, '_classmethod_names', None) or ()
-                if (_as_str(sn) + '_' + _ia_attr in _cm_names_i
-                        or _ia_sym in _cm_names_i):
-                    _ia_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
-                get_lines.append(
-                    f'  if (strcmp(attr, "{_ia_attr}") == 0) '
-                    f'return (int64_t)(intptr_t)mojo_bound_method_new ('
-                    f'(void *){_ia_sym}, {_ia_recv});')
         # A `@property` read on an erased receiver must answer the getter's
         # RESULT — the same value a typed receiver's read produces (the
         # getter's own compiled body, called with `obj` as its implicit
@@ -3729,8 +3628,7 @@ def _emit_reflection_dispatch(self, parts):
             _sn2_s = _as_str(_sn2)
             if (_sn2_s in (self._getattr_method_arms or {})
                     or _sn2_s in (self._getattr_property_arms or {})
-                    or _sn2_s in (self._getattr_decorated_arms or {})
-                    or _sn2_s in _getattr_inh_only):
+                    or _sn2_s in (self._getattr_decorated_arms or {})):
                 _getattr_emitted.append(_sn2)
         tag_cases_get = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_getattr_{sn}(({sn} *)obj, attr);'
@@ -8744,244 +8642,6 @@ def _gmp_emit_fnptr_defaults_registration(self, stmts, parts: list[str]) -> None
     parts.append('')
 
 
-def _gmp_method_sig_default_word(self, _node, _boxed: bool, _kind: bool,
-                                 _none_default: bool, _struct_names):
-    """The C spelling of one struct-method parameter's declared default AS
-    A WORD for the method-signature registry, or None when this spelling
-    cannot state it (the caller then declines the whole row). The literal
-    spellings are `_gmp_fnptr_default_word`'s; two more the bound-keyword
-    shapes need: an IdentExpr naming a TU struct answers its
-    `_struct_type_id` tag word (`formatter_class=HelpFormatter`), and an
-    EMPTY list/dict literal answers one registration-time
-    `mojo_list_new()`/`mojo_dict_new()` word (`parents=[]` -- one shared
-    default object, as CPython evaluates a default once; identity against
-    a direct call's `_mojo_dflt_` cell differs). A non-empty container
-    literal declines: its shared cell is a def-time statement this
-    load-time constructor cannot spell."""
-    if isinstance(_node, ListExpr):
-        if not (getattr(_node, 'elements', None) or []):
-            return '(int64_t)(intptr_t)mojo_list_new ()'
-        return None
-    if isinstance(_node, DictExpr):
-        if not (getattr(_node, 'pairs', None) or []) \
-                and not (getattr(_node, 'struct_fields', None) or []):
-            return '(int64_t)(intptr_t)mojo_dict_new ()'
-        return None
-    if isinstance(_node, IdentExpr):
-        _nm = _as_str(getattr(_node, 'name', ''))
-        if _nm in _struct_names:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
-    return _gmp_fnptr_default_word(_node, _boxed, _kind, _none_default)
-
-
-def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
-    """`(csym, [param names], [default words], [has-default flags])` for
-    one struct method's bound-keyword signature, or None when the method
-    stays unregistered (a keyword call through its bound value then keeps
-    today's positional-only behaviour). Names are the C-slot parameter
-    names excluding the receiver and a bare `*`; the signature is what
-    `mojo_bound_method_call_kw` binds a packed kwargs dict against, so
-    REQUIRED parameters register too (no defaults row alone can state
-    `_ActionsContainer.__init__`'s four). Declines, each a shape the
-    word-ABI registry cannot state honestly: a named `*args`/`**kwargs`
-    anywhere (the C slots pack them mid-list), more than 24 parameters
-    excluding the receiver (the registry's bound), a generator/async
-    definer (its csym has no plain body to call -- the plain row's
-    `_generator_api`/`_async_value_api` checks, plus the
-    `_generator_method_api` (struct, name) key), a prototype-only method
-    (its definition-site body was refused in this TU, so the csym is
-    declared but never defined here and naming it would dangle), a
-    `@staticmethod` (its C
-    function takes no receiver slot to prepend), a float/double-typed
-    DEFAULTED parameter (no word spelling), and a non-literal default
-    (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:
-    the `_param_box_names` / `_param_box_defaults` / `_param_kind_names`
-    / `_param_none_defaults` rows, consulted under every key a method
-    registers under (bare method name, `Struct_method`, that plus the
-    overload id, and the full csym)."""
-    _sname = _as_str(getattr(_sdef, 'name', ''))
-    _mname = _as_str(getattr(_mdef, 'name', ''))
-    if not _sname or not _mname:
-        return None
-    if _mname == '__new__':
-        # `__new__` is not emitted as an ordinary prototyped function (a
-        # bytes/str subclass's is folded into allocation), so there is no
-        # symbol for the constructor to name -- and a keyword call through
-        # a bound `__new__` value is not a shape Python programs make.
-        return None
-    for _dec in (getattr(_mdef, 'decorators', None) or []):
-        try:
-            _dec_name = _as_str(ast_rewriter._decorator_name(_dec))
-        except Exception:
-            _dec_name = _as_str(_dec)
-        if _dec_name == 'staticmethod':
-            return None
-    try:
-        _csym = _as_str(self._struct_method_csym(_sname, _mname, _oid))
-    except Exception:
-        return None
-    if not _csym or _csym in _C_RESERVED_FUNCS:
-        return None
-    # A method whose definition-site body was REFUSED in this TU is
-    # prototype-only (see the transactional fallback in gen_module_impl):
-    # taking its address in the load-time registration constructor is a
-    # reference to a symbol this TU deliberately did not define, so the
-    # monolithic dylib (linked with dynamic_lookup) carried an undefined
-    # `_std_utils_fast_div_FastDiv___rtruediv__` and EVERY compiled program
-    # aborted at load with `dyld: symbol not found` before main. The class
-    # tables and getattr arms already skip this set; registration must too.
-    # A bound keyword call through the prototype-only method falls back to
-    # the unregistered positional path, the same as any declined row.
-    if _csym in (getattr(self, '_prototype_only_syms', None) or ()):
-        return None
-    _gma = getattr(self, '_generator_method_api', None) or {}
-    try:
-        if (_sname, _mname) in _gma:
-            return None
-    except Exception:
-        pass
-    for _gfn in (getattr(self, '_generator_api', None) or {}):
-        try:
-            if _as_str(self._func_csym(_gfn)) == _csym:
-                return None
-        except Exception:
-            continue
-    try:
-        if _async_value_api(self, _csym) is not None:
-            return None
-    except Exception:
-        pass
-    _params = getattr(_mdef, 'params', None) or []
-    _defaults = getattr(_mdef, 'param_defaults', None) or {}
-    _all_names = []
-    for _pn_raw, _pt_raw in _params:
-        _pn_s = _as_str(_pn_raw)
-        if _pn_s == '*':
-            continue
-        if _pn_s.startswith('*'):
-            return None
-        _all_names.append(_pn_s)
-    if len(_all_names) < 2:
-        return None
-    _names = _all_names[1:]
-    if len(_names) > 24:
-        return None
-    _bare = _sname + '_' + _mname
-    _ctypes = None
-    _msct = getattr(self, '_mangled_signature_ctypes', None) or {}
-    _fpt = getattr(self, 'func_param_types', None) or {}
-    for _ck in (_bare + _oid, _csym, _bare):
-        _cv = _msct.get(_ck) or _fpt.get(_ck)
-        if _cv:
-            _ctypes = _cv
-            break
-    _box_names = set()
-    _kind_names = set()
-    for _key in (_mname, _bare, _bare + _oid, _csym):
-        for _x in ((getattr(self, '_param_box_names', None) or {}).get(_key) or ()):
-            _box_names.add(_as_str(_x))
-        _bd = (getattr(self, '_param_box_defaults', None) or {}).get(_key) or {}
-        for _bk in _bd:
-            _box_names.add(_as_str(_bk))
-        for _x in ((getattr(self, '_param_kind_names', None) or {}).get(_key) or ()):
-            _kind_names.add(_as_str(_x))
-    _none_defaults = getattr(self, '_param_none_defaults', None) or {}
-    _words = []
-    _has = []
-    for _pi in range(len(_names)):
-        _pn = _names[_pi]
-        if _pn not in _defaults:
-            _words.append('(int64_t)0')
-            _has.append(0)
-            continue
-        _ct = ''
-        if _ctypes and _pi + 1 < len(_ctypes):
-            _ct = _as_str(_ctypes[_pi + 1])
-        if _ct and (gimple_ctypes.TypeLattice.is_double(_ct)
-                    or gimple_ctypes.TypeLattice.is_c_float(_ct)):
-            return None
-        _is_word_slot = (not _ct) or gimple_ctypes.TypeLattice.is_word(_ct)
-        _boxed = _is_word_slot and (_pn in _box_names or _pn in _kind_names)
-        _none_d = False
-        for _key in (_mname, _bare, _bare + _oid, _csym):
-            if (_key + '\x1f' + _pn) in _none_defaults:
-                _none_d = True
-                break
-        _w = _gmp_method_sig_default_word(
-            self, _defaults.get(_pn), _boxed,
-            _pn in _kind_names and _is_word_slot,
-            _none_d and _is_word_slot, _struct_names)
-        if _w is None:
-            return None
-        _words.append(_w)
-        _has.append(1)
-    return (_csym, _names, _words, _has)
-
-
-def _gmp_emit_method_sig_registration(self, stmts, parts: list[str]) -> None:
-    """Emit the load-time constructor registering this TU's struct
-    methods' bound-keyword signatures (`mojo_method_sig_register` in
-    fire_runtime.h), beside `_gmp_emit_fnptr_defaults_registration` and
-    after `func_parts`, where the method symbols are declared.
-    Registration is idempotent (a TU built twice, or a definer reached
-    through two importers, rewrites the same row)."""
-    _struct_names = set()
-    for _st0 in (stmts or []):
-        if isinstance(_st0, StructDef):
-            _struct_names.add(_as_str(getattr(_st0, 'name', '')))
-    _rows = []
-    for _si in range(len(stmts or [])):
-        _st = stmts[_si]
-        if not isinstance(_st, StructDef):
-            continue
-        _sd = _as_structdef_node(_st)
-        try:
-            _oids = self._struct_method_overload_ids(_sd)
-        except Exception:
-            _oids = []
-        _methods = getattr(_sd, 'methods', None) or []
-        for _mi in range(len(_methods)):
-            _m = _as_funcdef_node(_methods[_mi])
-            if not isinstance(_m, FunctionDef):
-                continue
-            _oid = _as_str(_oids[_mi]) if _mi < len(_oids) else ''
-            try:
-                _row = _gmp_method_sig_row(self, _sd, _m, _oid, _struct_names)
-            except Exception:
-                _row = None
-            if _row is not None:
-                _rows.append(_row)
-    if not _rows:
-        return
-    _ms_sym = _ctor_sym(self, '__mojo_register_method_sigs')
-    parts.append(f"void {_ms_sym} (void) __attribute__((constructor, used));")
-    parts.append(f"void {_ms_sym} (void) {{")
-    for _ri in range(len(_rows)):
-        _csym = _as_str(_rows[_ri][0])
-        _names = _rows[_ri][1]
-        _words = _rows[_ri][2]
-        _has = _rows[_ri][3]
-        _names_c = ''
-        for _ni in range(len(_names)):
-            if _ni:
-                _names_c += ', '
-            _names_c += '"' + gimple_ctypes._c_escape(_as_str(_names[_ni])) + '"'
-        _dflt_c = ''
-        _has_c = ''
-        for _ni in range(len(_names)):
-            if _ni:
-                _dflt_c += ', '
-                _has_c += ', '
-            _dflt_c += _words[_ni]
-            _has_c += '1' if _has[_ni] else '0'
-        parts.append(f"  {{ const char *_names[] = {{ {_names_c} }}; "
-                     f"int64_t _dflt[] = {{ {_dflt_c} }}; "
-                     f"int64_t _has[] = {{ {_has_c} }}; "
-                     f"mojo_method_sig_register ((void *){_csym}, {len(_names)}, _names, _dflt, _has); }}")
-    parts.append("}")
-    parts.append('')
-
-
 def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     """Is struct `sn` decorated `@dataclass`?
 
@@ -12265,37 +11925,6 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
             # just above, so those reads keep resolving statically.)
             if any(m.name == '__getattr__' for m in s.methods):
                 continue
-            # Inherited method names (the MRO walk `_lmc_defining_struct`
-            # makes at call sites): a `self.<name>` READ of a method a base
-            # defines is a bound-method read, not a field (argparse's
-            # `add_group = self.add_argument_group` inside
-            # `ArgumentParser.__init__`, the method living on
-            # `_ActionsContainer`). `_gmi_collect_self_reads` excludes only
-            # this struct's OWN method names, so an unmerged subclass (the
-            # merge aborted incomplete, so no grafted copies exist) minted
-            # a phantom presence-checked field for the inherited name and
-            # the read raised AttributeError on the never-set slot. The
-            # twin guard in `_scan_body_for_local_field_access` already
-            # skips direct-base methods for non-`self` receivers; this is
-            # the `self`-read twin, MRO-complete. A name the subclass's own
-            # methods ASSIGN is already a field from the write pass above,
-            # so instance-attribute shadowing keeps its field read.
-            _inh_method_names = set()
-            _bases_map_r = getattr(self, '_struct_bases', None) or {}
-            _def_nodes_r = getattr(self, '_struct_def_nodes', None) or {}
-            _seen_r = {_as_str(s.name)}
-            _stack_r = [_as_str(_b) for _b in (_bases_map_r.get(_as_str(s.name)) or ())]
-            while _stack_r:
-                _cur_r = _stack_r.pop()
-                if _cur_r in _seen_r:
-                    continue
-                _seen_r.add(_cur_r)
-                _sd_r = _def_nodes_r.get(_cur_r)
-                if _sd_r is not None:
-                    for _m_r in (_sd_r.methods or ()):
-                        _inh_method_names.add(_as_str(_m_r.name))
-                for _b_r in (_bases_map_r.get(_cur_r) or ()):
-                    _stack_r.append(_as_str(_b_r))
             for method in s.methods:
                 read_fields = {}
                 _gmi_collect_self_reads(_method_names, method.body, read_fields)
@@ -12312,8 +11941,6 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                     # populated `_class_attrs[s.name]`, so this lookup makes
                     # the outcome independent of pass ordering.
                     if fn in self._class_attrs.get(s.name, {}):
-                        continue
-                    if fn in _inh_method_names:
                         continue
                     if fn not in self.struct_field_types[s.name]:
                         _base_ft = None
@@ -21773,34 +21400,11 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
             if target_def is not None and any(
                     m.name == fn for m in target_def.methods):
                 continue
-            if target_def is not None:
-                # MRO-complete form of the direct-base-only guard this
-                # replaced: a grandchild read (`g.record` on
-                # `GrandChild(Child)`, `record` defined on `Base`) minted
-                # the phantom field here because `Child` itself does not
-                # define the name. Same walk `_lmc_defining_struct`
-                # makes; plain dict as the seen-set (see the `no set()`
-                # note at the top of this function).
-                _inh_seen = {}
-                _inh_stack = []
-                for _b0 in (getattr(target_def, 'bases', None) or []):
-                    _inh_stack.append(_b0)
-                _inh_is_method = False
-                while _inh_stack and not _inh_is_method:
-                    _bcur = _inh_stack.pop()
-                    if _bcur in _inh_seen:
-                        continue
-                    _inh_seen[_bcur] = True
-                    _bdef = _struct_by_name.get(_bcur)
-                    if _bdef is None:
-                        continue
-                    if any(m.name == fn for m in getattr(_bdef, 'methods', ())):
-                        _inh_is_method = True
-                        break
-                    for _bb in (getattr(_bdef, 'bases', None) or []):
-                        _inh_stack.append(_bb)
-                if _inh_is_method:
-                    continue
+            if target_def is not None and any(
+                    m.name == fn
+                    for _base_name in (getattr(target_def, 'bases', None) or [])
+                    for m in getattr(_struct_by_name.get(_base_name), 'methods', ())):
+                continue
             # The minted field's TYPE, from the value actually assigned to
             # this member, when there is one. The `int` below is the
             # "nothing is known about this member" answer, and it is
@@ -31591,7 +31195,6 @@ def gen_module_impl(self, stmts: list):
     # function symbols, whose prototypes ride `func_parts` -- emitted here
     # they are declared (the funcptr-builtins point above is not).
     _gmp_emit_fnptr_defaults_registration(self, stmts, parts)
-    _gmp_emit_method_sig_registration(self, stmts, parts)
     _gmp_emit_str_pool_registration(self, parts)
 
     if (not self.emit_struct_defs) and self._struct_bases and self.emit_registration_functions:

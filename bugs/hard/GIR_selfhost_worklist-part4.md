@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
+SPLIT: GIR_selfhost_worklist-part4-part1, GIR_selfhost_worklist-part4-part2, GIR_selfhost_worklist-part4-part3, GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
 
 # GIR self-host worklist part 4: repr of containers holding None/bool uses the generic path
 
@@ -146,14 +146,12 @@ predicate, then `'b'` via `is_python_bool_expr`. `_LITERAL_SLOT_KIND_LONG`
 (`emit_exprs.py` ~13321) still has no `b`/`n` entries; `_STRUCT_KIND_BYTE`
 (`emit_infra.py` ~9317) now has `'none': 'n'` but still no `bool`. Reference strings are
 pinned (`ipnb`/`n`/`bb`/`ii`) by `test_gir_selfhost_worklist_part4_part3_part2.py`
-(landed `8c3188e35`). The raw-name `_bool_valued` lookups in
-`is_python_bool_expr` (`exprtypes.py` ~1080, ~1128) and the record side in
-`emit_stmts.py::_record_bool_valued` (~523) were fixed by `7477c2c07`
-(name-text keying through `_as_str`/`_as_set`) and are pinned under the
-compiled-path model by `test_gir_slot_kind_compiled_model.py`. The five-shape
-readings on a from-tree binary remain the integrator's proof, tracked in
-`bugs/focus/GIR_selfhost_worklist-part4-part3-part3-part3.md`; do not re-fix
-it from this doc.
+(landed `8c3188e35`). Remaining compiled-path suspect, owned by
+`GIR_selfhost_worklist-part4-part3-part3` (parked in `bugs/xhard/`): the raw-name
+`_bool_valued` lookups in `is_python_bool_expr` (`exprtypes.py` ~1080, ~1128) and the
+record side in `emit_stmts.py::_record_bool_valued` (~523) still key by the raw name
+where neighbouring arms use `_as_str`. Unmeasured without a self-host build; do not
+re-fix it from this doc.
 
 Still not proven: the self-hosted probe over strings/17, 19, 20
 (`test_gir_selfhost_worklist_part4.py`) needs a built binary — the integrator's run,
@@ -244,164 +242,3 @@ Exact remaining plan (integrator, in order):
 Blockers: the 24 GB self-host build (xhard programme above) and its memslot queue
 under fleet load. No code blocker is known on the reference path. This doc must
 not be deleted on the reference-path results above alone.
-
-### 2026-12-14 round (a20n414): part 4 part 3 closed — `strings/19` probe `identical`
-
-- Part 4 part 3 (the `b`/`n` slot-kind bytes and the runtime kinds row —
-  `None`/bool slots losing their `'n'`/`'b'` bytes on the self-hosted compiled
-  path) is deleted in this commit. A sole from-tree fleet-form gb30/240
-  self-host build succeeded (exit 0, peak 20.1 GB; fleet green `3169f082c` is
-  an ancestor of this base, and the owed delegating-defs fix `a700544b9` plus
-  the shared `is_none_literal_expr` predicate are on this tree; no sibling or
-  CAS binary was used), then the part's done-when test printed
-  `19_repr_containers identical; kinds rows include ipnb and n` (exit 0), and
-  a direct probe printed `identical (0 diff lines)`. The self-hosted `.ci`
-  kinds rows are `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`,
-  matching the reference row for row, including `'n'` for the inner `[None]`
-  of `{"outer": {"inner": [None]}}` — no `'i'` substituted for a `None`/`bool`
-  slot, and no `_struct_slot_kinds` static row needed. Fresh reference half
-  this round: `tools/pydiff.py` on `strings/19` = `1 programs: OK 1`, the
-  whole-file reference rows above, interpreter byte-identical to CPython, and
-  the part 1/part 2 pins plus the named neighbours green.
-- The SPLIT line above is repaired (part 4 part 3 removed), the hard-index
-  row is removed, and the descendant docs' citations of the deleted doc are
-  rewritten to name the bug instead of the deleted path, all in this commit.
-  This umbrella doc stays open; the descendant part 3 sub-part on raw-name
-  `_bool_valued` lookups stays open on its own Done-when — no verdict for its
-  shapes is claimed here. No production code was touched this round.
-
-## Status (2026-12-14, a20n417: part2 strings/20 tuple runtime-kinded closed on a from-tree binary)
-
-The tuple-literal part (strings/20: `repr((None,))`, `repr((True, 2.5))`,
-`repr((1, (2,), [3]))` routing through `mojo_repr_list_kinds`) is deleted in
-closing commit `a8f8df18b` (lane a20n417-gir-selfhost-worklist-part4-pa).
-Evidence on this tree (base `b2f40d4f0`; fleet green `3169f082c` an ancestor):
-reference `test_gimple_list_repr_precedence.py` PASS exit 0; sole from-tree
-build (`tools/memslot.py --gb 30 --minutes 240 -- python3
-tools/selfhost_probe.py build <abs-out>`) exit 0, peak 16.8 GB, no nested
-memcap and no sibling/CAS binary; `SELFHOST_OUT=<abs-out> python3
-test_gir_selfhost_worklist_part4_part2.py` 2 tests OK, probe
-`20_tuple_repr identical (0 diff lines)`, 4 `mojo_repr_list_kinds (` calls in
-the probe `.ci`. No production code touched this round (the tuple pairing
-landed earlier in `2924d6b45`), so no stdlib/test_gimple baseline is owed.
-This umbrella and the remaining parts stay open for their own Done-when.
-
-## Status (2026-12-14, a20n374 round — reconciliation vs master; reference half fresh-green; fleet verdict pending a20n320's landing, no duplicate gb30, doc stays)
-
-Branch `work/a20n374-gir-selfhost-worklist-part4`, base `9ced40c0c`
-(master was `70ef75266` at check time — a20n372's part3 round-2 status,
-not in this branch's base; this round edits only this umbrella doc).
-Verdict: **partial** (reconciliation + fresh reference evidence; the
-three-program self-host acceptance is still unproven).
-
-Reconciliation of the split parts against master:
-
-- part4-part4 (remaining writers/readers audit): doc ABSENT on this
-  tree and on master; its writer audit landed as `5b145633b` (commit
-  verified present). This was the only sub-part doc deleted since the
-  2026-12-11 census.
-- part1: doc live, latest status a20n79 (planning round).
-- part2: doc live, latest status a20n338 round 3 (reference fresh-green,
-  doc stays).
-- part3: doc live, latest status a20n372 round 2 ON MASTER (`70ef75266`,
-  reference fresh-green, fleet pending, doc stays).
-- part3-part3: doc live in `bugs/hard/`, latest status
-  a20n296 round 2 (fresh gb30 RED at a pre-scan-fix base; doc kept).
-- part3-part3-part3: doc live (top-level `bugs/`), latest status a20n341
-  (reference guards green, no gb30, doc retained).
-- part5 (integration): doc live, latest status a20n259 (gb30 build
-  attempt gcc-red at a pre-scan-fix base; doc stays open).
-None of parts 1, 2, 3, 3-part3(-part3) or 5 has a deleted doc or a
-committed fleet-green verdict on master, so the umbrella acceptance
-(above) is not yet met. The scan fix `b4c7e0669` (landed via
-`237042a19`) IS an ancestor of HEAD (`--is-ancestor` verified).
-
-Census refreshed at `9ced40c0c` (grep over `mojo/backend_gimple/*.py`):
-still ZERO unpaired `_RuntimeKinded(` writers. Four constructor sites:
-the helper body `emit_infra.py:9576` (`mark_runtime_kinded_container`
-def `:9564`, `class _RuntimeKinded` `:9555`) and the three paired
-triples in `emit_exprs.py::_lower_tuple_literal` (`:14101`, `:14112`,
-`:14129`, each immediately followed by `_word_mark_slot_kinds(t)` and
-`_word_mark_runtime_kinded(t)` on the same `t` — read in tree this
-round). 17 `mark_runtime_kinded_container(gen, ...)` calls elsewhere.
-Anchors drifted again: `_list_repr_fn` is now `emit_infra.py:9372`,
-`_STRUCT_KIND_BYTE` `:9518` (has `'none': 'n'`, still no `bool`),
-`_LITERAL_SLOT_KIND_LONG` is `emit_exprs.py:13588` (still no `b`/`n`),
-`_list_literal_slot_kind` is `emit_exprs.py:13266`,
-`is_none_literal_expr` is `mojo/middle/exprtypes.py:1013`.
-
-Reference half FRESH PASS this round (each under `tools/memslot.py
---gb 8` unless noted):
-- `tools/pydiff.py` over strings/17, 19, 20: `3 programs: OK 3`
-  against CPython (peak 0.8 GB).
-- `test_gir_selfhost_worklist_part4.py` with `SELFHOST_OUT` unset:
-  FAILS (exit 1) naming the env var — by design; not yet run against
-  a from-tree binary.
-- `test_gir_selfhost_worklist_part4_part1.py --pins`: 3/3 PASS.
-- `test_gir_selfhost_worklist_part4_part4.py`: all PASS.
-- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (agreement
-  pin corrected in the a20n42 round).
-- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS (`ipnb`/`n`/
-  `bb`/`ii` shapes).
-- `test_rowless_list_repr.py`: PASS.
-- `test_ptr_registry.py --group kinds_table`: 4/4 PASS.
-- `test_gimple_list_repr_precedence.py`: PASS.
-- `test_mixed_kind_name_representation.py`: PASS, all 20 cases —
-  this closes the a20n42 round's unmeasured item (it had sat in the
-  admission queue 20+ minutes then; it admitted and passed here).
-
-Fleet verdict deliberately NOT taken this round (no duplicate gb30):
-the regression lane a20n320's fleet-form gb30 build, running when
-this round started, finished exit 0 with peak 17.7 GB and produced
-`mojo_selfhost` — but on ITS tree (branch tip `237042a19` plus
-uncommitted changes to `module_gen.py` `_ctor_sym` and `test_gimple.py`
-in its worktree; no confirming commit on its branch, and the
-regression doc on master still reads fleet-confirmation-pending).
-A sibling binary on a differently-modified tree is never proof for
-this tree, and a plain gb30 from this tree would most likely stop at
-that same `_ctor_sym` locus. No probe verdict is claimed here.
-
-Exact remaining steps (unchanged bar, integrator/fleet order):
-1. a20n320 lands its `module_gen.py` fix and reports fleet green on
-   master (its regression doc's Done-when: build exit 0, ladder
-   prints 1, one GIR probe `identical`, `stdlib-syntax` exit 0).
-2. Fleet-form gb30 build from THIS tree (absolute out dir, no nested
-   memcap), then `SELFHOST_OUT=<out> python3
-   test_gir_selfhost_worklist_part4.py` requiring all three verdicts
-   `identical` (not merely OK) plus `mojo_repr_list_kinds (` in each
-   self-hosted `.ci` wherever the reference has it; also run the
-   part1/part3 done-when tests against the same binary).
-3. Any compiled-path touch owes `python3 tools/suite.py
-   stdlib-syntax` exit 0 with skip/U counts not increased vs master.
-4. On full pass: delete the still-live sub-part docs (part1, part2,
-   part3, part3-part3(-part3), part5) in the same commit, fix their
-   citations, `--ratchet` to zero-NEW; this umbrella doc itself stays
-   until the owner deletes it (a20n42 step 5).
-
-Blockers: a20n320's unlanded fleet confirmation (above). No code
-blocker is known on the reference path. This doc must not be deleted
-on the reference-path results above alone. No production code changed
-this round (doc only), so no stdlib/test-gimple baseline run is owed.
-
-## Status (2026-12-14, a20n428: part1 list-literal tag closed on a from-tree binary)
-
-The list-literal part (strings/17: `str([True, None, False])` routing through
-`mojo_repr_list_kinds` instead of the generic `_mojo_repr_list`) is deleted in
-closing commit `71dac765a` (lane a20n428-gir-selfhost-worklist-part4-pa).
-Evidence on this tree (base `289ef1ea6`; fleet green `3169f082c` and the
-`fire.py` link form `9cca6c7ca` verified ancestors): sole from-tree fleet-form
-build (`tools/memslot.py --gb 30 --minutes 240 -- python3
-tools/selfhost_probe.py build <abs-out>`, no nested memcap, no sibling/CAS
-binary) exit 0, peak 16.9 GB; `SELFHOST_OUT=<abs-out> python3
-test_gir_selfhost_worklist_part4_part1.py` exit 0 (pins 3/3 plus probe
-`identical`); direct probe `17_str_repr_bool_none identical (0 diff lines)`,
-self-hosted `.ci` byte-identical to the reference (`cmp`), 1x
-`mojo_repr_list_kinds (`, 0x `_mojo_repr_list`. Fresh reference half: the
-part1 pins and the named neighbours green, the reference dump 1x kinds /
-0 generic. No production code was touched this round (the tag writers landed
-earlier through `mark_runtime_kinded_container`), so no
-stdlib/test_gimple baseline run is owed. The SPLIT line above is repaired
-(part1 removed), the part5 descendant's citations of the deleted doc are
-rewritten to name the shapes, and the hard-index row is removed, all in the
-closing commit; `--ratchet` exit 0 zero-NEW. This umbrella and the remaining
-parts stay open for their own Done-when.

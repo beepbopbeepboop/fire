@@ -1,4 +1,4 @@
-SPLIT: none open — part1 closed by the reference marker pin (`test_gir_selfhost_worklist_part2_part4_part2_part1.py`), part2 closed by probe-identical in the a20n420 round, closing commit `db05136e3`; both child docs deleted.
+SPLIT: GIR_selfhost_worklist-part2-part4-part2-part1, GIR_selfhost_worklist-part2-part4-part2-part2
 
 # GIR self-host worklist part 2 part 4 part 2: binder literal-`*` expansion for `**dict` spreads
 
@@ -291,8 +291,7 @@ section; step numbers are that section's):
    `bugs/hard/`) in the fix commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` zero-NEW (citers seen
    2026-12-13: `bugs/focus/GIR_selfhost_worklist-part2-part4.md:1`
-   SPLIT line, the strings/20 tuple runtime-kinded part (closed 2026-12-14, lane a20n417,
-   closing commit `a8f8df18b`)).
+   SPLIT line, `bugs/focus/GIR_selfhost_worklist-part4-part2.md:134`).
 5. If `emit_calls.py` is touched: `python3 tools/suite.py stdlib` exit 0
    in the worktree, the named test's compiler half, and byte-identical
    `--dump-full` C for the three shapes reference-before vs
@@ -335,45 +334,3 @@ claim about the binary.
 - `record_binary_shapes.py`, cited below as landed in `648986aea`, is **not on master** (that commit is
   on the parked `work/a20n83` branch); do not cite it as a tool in this tree. Its marker scheme is the
   one part 1 pins.
-
-## Status (2026-12-14, lane a20n420: the part2 child is closed — 4/4 probe `identical` on a from-tree binary)
-
-Branch `work/a20n420-gir-selfhost-worklist-part2-pa`, base `a2ffca513`
-(= master at measurement time). No production code touched this round
-(measurement/docs only), so no compiled-path gate is owed beyond the
-named tests' own halves, which ran below.
-
-Reconciled ancestors on this base (all `git merge-base --is-ancestor`
-true): fleet green `3169f082c`, decline fix `d50b295e2`,
-`full_arg_pairs` fix `fda5753e9`, bounded-scan fix `237042a19`
-(via `b4c7e0669`), gcc-failures fix `0df15425b`, and the part1/part2
-test landing `96ee969fd`.
-
-Measured fresh on this tree:
-
-- Reference pin `test_gir_selfhost_worklist_part2_part4_part2_part1.py`
-  under gb8: PASS, exit 0 — binder counts (pop/get/extend) 3/0/0,
-  1/0/0, 1/0/0, 1/0/0 for the empty-list, list-literal,
-  positional+list-literal and tuple-literal shapes; fallback 0/3/1
-  and 0/3/0 for the two decline controls; `fire.py run` == CPython
-  on all six.
-- Sole from-tree build: `python3 tools/memslot.py --gb 30 --minutes 240`
-  wrapping `python3 tools/selfhost_probe.py build <absolute-out-dir>`
-  (no nested memcap): exit 0, peak 16.8 GB, `mojo_selfhost` produced.
-  No sibling/CAS binary was substituted.
-- `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part2_selfhost.py`
-  under gb8: exit 0 — `PASS: self-hosted, 4 shapes identical, rc=0`.
-  Direct probe lines: each shape `rc=0 utf8-ok identical (0 diff lines)`.
-- The binary's own `.ci` (in `<dir>/probe/`) is byte-identical to the
-  reference `.ci` for all four shapes (4/4 pairs equal), so the binary
-  classification is the reference table read from the binary files,
-  not inferred: BINDER on all four — pop/get/extend 3/0/0
-  (`add3(*[], **kwargs)`), 1/0/0 (`label(*["a", "-"], **{"tail": ""})`),
-  1/0/0 (`add3(0, *[0], **{"c": 0})`), 1/0/0
-  (`label(*("a", "-"), **{"tail": ""})`). No decline occurred, so no
-  `emit_calls.py` patch was made.
-
-The part2 child doc is deleted in this commit (the closing commit;
-this lane a20n420) and the SPLIT line above is repaired. This
-parent doc is not deleted here: it stays for its own lane to close,
-now with its binary measurement recorded.

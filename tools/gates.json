@@ -7,7 +7,7 @@
   "off": {
     "^(mojoc|selfhost)$": {
       "reason": "recover-land gate red; see GATE doc, re-enable each when fixed",
-      "doc": "bugs/focus/GATE_recover_land_remainder.md",
+      "doc": "bugs/hard/GATE_recover_land_remainder.md",
       "worker": "integrator",
       "since": "2026-11-16 06:35:54"
     }
