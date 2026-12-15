@@ -1264,7 +1264,9 @@ def _tstring_stmt_events(st, bindings):
             walk(node_.func, None)
             _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
-                if _actx is None and _is_tstring(a):
+                if _is_tstring(a) and _call_name(node_) not in (
+                        "str", "repr", "String") and (
+                        _actx is None or _actx in ("print", "printf")):
                     # A t-string literal SUPPLIED as a call argument:
                     # its own Template event (def + chain in this
                     # function, in BL order), with the callarg site
@@ -1272,7 +1274,14 @@ def _tstring_stmt_events(st, bindings):
                     # fold's intercept conditions (Template
                     # annotation + gated callee reads) live in
                     # `_call_arg_term`; an ungated supply still
-                    # refuses there, at the fold.
+                    # refuses there, at the fold.  Round 26: also
+                    # under a printf/print context — a direct-base
+                    # forwarding call (`fwd(t"...").strings[0]` in a
+                    # printf) supplies its literal there, and the
+                    # instantiation needs that info; the str/repr
+                    # spellings keep their print-site recording
+                    # (excluded above, their `_actx` is "print" by
+                    # the see-through, not by supply).
                     record(a, ("callarg", None))
                     continue
                 walk(a, _actx)
@@ -1969,6 +1978,111 @@ def _tstring_call_result_sites(fn, binding_st, name):
     return out
 
 
+def _resolve_template_callee(call, fns_by_name, sb, ret_fns):
+    """The callee name when `call` calls a Template-returning helper
+    in `ret_fns` (free calls by name; method calls by unique
+    resolution — the emitted name is the lifted one), else None.
+    One resolution for the bound-name and direct-base scans."""
+    func = getattr(call, "func", None)
+    if isinstance(func, Var) and func.name in ret_fns:
+        return func.name
+    from formal import model as _M
+    resolved = _M.resolve_call_callee(call, fns_by_name, sb) \
+        if hasattr(_M, "resolve_call_callee") else None
+    if resolved is not None \
+            and getattr(resolved, "name", None) in ret_fns:
+        return resolved.name
+    return None
+
+
+def _tstring_direct_call_sites(fn, fns_by_name, sb=None):
+    """`[(call_node, callee_name, [(r, read), ...])]` for gated reads
+    whose Template base is a DIRECT call (`mk(n).strings[0]` in a
+    printf, `print(fwd(t))`), round 26 locus 4.
+
+    The direct twin of `_tstring_call_result_bindings`: where a
+    bound name's gated reads tie by a generic conditional readback
+    over the returned word, a direct base's tie by the same shape
+    over that call's returned word — previously halt-only (the
+    callee's own return readback restated `TemplateAt` itself and
+    no caller projection was stated).  `r` is a per-callee site
+    counter in encounter order, so theorem names are unique per
+    (callee, site).  Gated positions only (printf/print arguments
+    and str/repr see-throughs): a direct `.value` in value position
+    has no registered term and keeps its refusal.  A nested direct
+    call inside a recorded base call's arguments is not separately
+    recorded (the outer base's site is the tie; literal events in
+    those arguments are collected by `_tstring_stmt_events`)."""
+    fns_by_name = fns_by_name or {}
+    ret_fns = {n for n, g in fns_by_name.items()
+               if _fn_returns_template_value(g, sb)}
+    if not ret_fns:
+        return []
+    entries, by_call, counters = [], {}, {}
+
+    def resolve(call):
+        return _resolve_template_callee(call, fns_by_name, sb, ret_fns)
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Call) \
+            and resolve(b) is not None else None
+
+    def record(call, read):
+        callee = resolve(call)
+        ent = by_call.get(id(call))
+        if ent is None:
+            ent = [call, callee, []]
+            by_call[id(call)] = ent
+            entries.append(ent)
+        r = counters.get(callee, 0)
+        counters[callee] = r + 1
+        ent[2].append((r, read))
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x, ctx)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x, ctx)
+            return
+        if ctx is not None:
+            if ctx == "print" and isinstance(node_, Call) \
+                    and resolve(node_) is not None:
+                record(node_, ("print", None))
+                return
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                record(g[2], (g[0], g[1]))
+                return
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
+                callee = _call_name(v)
+                for a in (v.args or []):
+                    walk(a, callee)
+                for kw in (getattr(v, "kwargs", None) or []):
+                    walk(kw.value if hasattr(kw, "value") else kw, None)
+                return
+            walk(v, None)
+            return
+        if isinstance(node_, Call):
+            walk(node_.func, None)
+            _actx = _str_call_ctx(node_, ctx)
+            for a in (node_.args or []):
+                walk(a, _actx)
+            walk(getattr(node_, "kwargs", None) or [], None)
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f), None if ctx is None else ctx)
+
+    walk(getattr(fn, "body", None) or [], None)
+    return [(c, cn, sites) for c, cn, sites in entries]
+
+
 def _tstring_call_result_bindings(fn, fns_by_name, sb=None):
     """`[(stmt, name, callee_name, sites)]` for names bound once from
     a call to a helper that returns a Template (a t-string literal,
@@ -2016,17 +2130,8 @@ def _tstring_call_result_bindings(fn, fns_by_name, sb=None):
             continue
         # Free calls by name; method calls by unique resolution
         # (the emitted callee name is the lifted one).
-        _callee_name = None
-        if isinstance(value.func, Var) \
-                and value.func.name in ret_fns:
-            _callee_name = value.func.name
-        else:
-            from formal import model as _M
-            _resolved = _M.resolve_call_callee(value, fns_by_name, sb) \
-                if hasattr(_M, "resolve_call_callee") else None
-            if _resolved is not None \
-                    and getattr(_resolved, "name", None) in ret_fns:
-                _callee_name = _resolved.name
+        _callee_name = _resolve_template_callee(value, fns_by_name, sb,
+                                                ret_fns)
         if _callee_name is None:
             continue
         sites = _tstring_call_result_sites(fn, st, nm)
@@ -2559,6 +2664,46 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
 
     _sb_inst = getattr(scope, "structs_by_name", None) \
         or getattr(scope, "structs", None) or {}
+
+    def shape_term(callee, shape, call):
+        """`(tmpl_app, bound_decl, sig_callee_params)` for a unanimous
+        return shape made at THIS call, or None when no concrete term
+        can be named (a field shape, or a forwarded argument with no
+        caller info).  Shared by the bound-name and direct-base
+        supplies below — one term computation for both."""
+        callee_params = [p[0] for p in (getattr(callee, "params", None)
+                                        or [])]
+        if shape[0] == "param":
+            # Forwarded: the concrete term is the ARGUMENT's info at
+            # the returned parameter's position.
+            pos = callee_params.index(shape[1]) \
+                if shape[1] in callee_params else -1
+            args = getattr(call, "args", None) or []
+            k = arg_info_idx(args[pos]) if 0 <= pos < len(args) else None
+            if k is None:
+                return None
+            return (term_app(fn.name, k, params),
+                    f"{fn.name}_template_{k}", [])
+        # The callee's own return def (literal or bound), declared
+        # earlier by the callee-first emission.
+        k = None
+        for j, info in enumerate(callee_infos(callee)):
+            if shape[0] == "literal" \
+                    and info.get("literal") \
+                    and info["node"] is shape[1]:
+                k = j
+                break
+            if shape[0] == "bound" and not info.get("literal") \
+                    and info["target"] == shape[1]:
+                k = j
+                break
+        if k is None:
+            return None
+        binders = _callee_binder_map(params, callee_params)
+        return (term_app(callee.name, k,
+                         [binders[p] for p in callee_params]),
+                f"{callee.name}_template_{k}", callee_params)
+
     for _st, nm, callee_name, sites in _tstring_call_result_bindings(
             fn, fns_by_name, _sb_inst):
         callee = fns_by_name.get(callee_name)
@@ -2567,41 +2712,10 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
         shape = _fn_return_template_shape(callee, _sb_inst)
         if shape is None:
             continue
-        callee_params = [p[0] for p in (getattr(callee, "params", None) or [])]
-        if shape[0] == "param":
-            # Forwarded: the concrete term is the ARGUMENT's info at
-            # the returned parameter's position.
-            call = getattr(_st, "value", None)
-            pos = callee_params.index(shape[1]) \
-                if shape[1] in callee_params else -1
-            args = getattr(call, "args", None) or []
-            k = arg_info_idx(args[pos]) if 0 <= pos < len(args) else None
-            if k is None:
-                continue
-            tmpl_app = term_app(fn.name, k, params)
-            bound_decl = f"{fn.name}_template_{k}"
-            sig_callee_params = []
-        else:
-            # The callee's own return def (literal or bound),
-            # declared earlier by the callee-first emission.
-            k = None
-            for j, info in enumerate(callee_infos(callee)):
-                if shape[0] == "literal" \
-                        and info.get("literal") \
-                        and info["node"] is shape[1]:
-                    k = j
-                    break
-                if shape[0] == "bound" and not info.get("literal") \
-                        and info["target"] == shape[1]:
-                    k = j
-                    break
-            if k is None:
-                continue
-            binders = _callee_binder_map(params, callee_params)
-            tmpl_app = term_app(callee.name, k,
-                                [binders[p] for p in callee_params])
-            bound_decl = f"{callee.name}_template_{k}"
-            sig_callee_params = callee_params
+        _st_term = shape_term(callee, shape, getattr(_st, "value", None))
+        if _st_term is None:
+            continue
+        tmpl_app, bound_decl, sig_callee_params = _st_term
         for r, read in enumerate(sites):
             name = f"{fn.name}_instantiates_{callee_name}_return_{nm}_{r}"
             if name in emitted:
@@ -2616,6 +2730,35 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_discharge_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+    # (c) Direct-base supply (round 26, locus 4): a gated read whose
+    # base is the call itself — the same shape computation over THIS
+    # call node, specialised from the direct call readback.
+    for _call, callee_name, _rsites in _tstring_direct_call_sites(
+            fn, fns_by_name, _sb_inst):
+        callee = fns_by_name.get(callee_name)
+        if callee is None or callee is fn:
+            continue
+        shape = _fn_return_template_shape(callee, _sb_inst)
+        if shape is None:
+            continue
+        _st_term = shape_term(callee, shape, _call)
+        if _st_term is None:
+            continue
+        tmpl_app, bound_decl, sig_callee_params = _st_term
+        for r, read in _rsites:
+            name = f"{fn.name}_instantiates_{callee_name}_call_{r}"
+            if name in emitted:
+                continue
+            emitted.add(name)
+            _subj_c = (f"`{fn.name}`'s direct Template result of "
+                       f"`{callee_name}(...)`")
+            out.append(_template_instantiation_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                f"{fn.name}_template_call_read_{callee_name}_{r}",
+                "return", bound_decl, _subj_c))
+            out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
     return out
 
 
@@ -2866,6 +3009,21 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
                 given=("at the returned word (the callee-side return "
                        "tie; instantiation at the call site is the "
                        "binder programme)")))
+    # Direct call bases (round 26, locus 4): generic readbacks over
+    # a direct call's returned word, the bound-name form's twin
+    # (`<fn>_template_call_read_<callee>_<r>`).
+    for _call, _callee, _rsites in _tstring_direct_call_sites(
+            fn, _fns_by_name, _sb):
+        for r, read in _rsites:
+            chunks.append(_template_param_readback_text(
+                fn.name, _callee, r, params, read,
+                addr="w.toNat",
+                pre_binders=" (w : UInt64)",
+                name_kind="call",
+                subject=(f"`{fn.name}`'s direct Template result of "
+                         f"`{_callee}(...)`"),
+                given=("at the returned word (the callee-side tie; "
+                       "the direct base binds no name)")))
     if _instantiate:
         chunks.extend(_tstring_instantiation_chunks(fn, tc, scope, infos))
     return chunks, infos
@@ -24515,6 +24673,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                        or "_template_param_read_" in go_defs
                        or "_template_field_read_" in go_defs
                        or "_template_return_read_" in go_defs
+                       or "_template_call_read_" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}

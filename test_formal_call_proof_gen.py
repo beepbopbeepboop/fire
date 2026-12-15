@@ -2273,6 +2273,97 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("CFG decomposition unsupported", err)
             self.assertIn("OUTSIDE this export", err)
 
+        # ── 22. Direct call-base readbacks (round 26, locus 4) ──
+        # A gated read whose base is a direct Template-returning
+        # call ties by the generic call readback over the returned
+        # word (`<fn>_template_call_read_<callee>_<r>`), with the
+        # instantiation + discharge companions when the callee's
+        # unanimous shape names a concrete term (literal return,
+        # forwarded literal argument).  Was halt-only: only the
+        # callee's identity return readback existed.  A field-
+        # returning method direct base gets the generic readback on
+        # x86_64 and the frame-proof form on arm64 (no readback
+        # claimed there, layer 18's bound twin); a bound direct
+        # `.value` still refuses by name (no registered term).
+        for _tag, _src_d4, _want in (
+                ("strings", 'def mk(n):\n    return t"n={n}"\n'
+                 'def main(n) -> Int:\n'
+                 '    printf("[%s]", mk(n).strings[0])\n    return 0\n',
+                 ("main_template_call_read_mk_0",
+                  "theorem main_instantiates_mk_call_0",
+                  "theorem main_discharges_mk_call_0")),
+                ("value", 'def mk(n):\n    return t"n={n}"\n'
+                 'def main(n) -> Int:\n'
+                 '    printf("%d", mk(n).interpolations[0].value)\n'
+                 '    return 0\n',
+                 ("main_template_call_read_mk_0",)),
+                ("print", 'def mk(n):\n    return t"n={n}"\n'
+                 'def main(n) -> Int:\n    print(mk(n))\n    return 0\n',
+                 ("main_template_call_read_mk_0",)),
+                ("fwd", 'def fwd(t: Template) -> Template:\n'
+                 '    return t\ndef main(n) -> Int:\n'
+                 '    printf("[%s]", fwd(t"n={n}").strings[0])\n'
+                 '    return 0\n',
+                 ("main_template_call_read_fwd_0",
+                  "theorem main_instantiates_fwd_call_0",
+                  "theorem main_discharges_fwd_call_0"))):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_d4,
+                                       f"tstring_direct4_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    for _w in _want:
+                        self.assertIn(_w, text, _tag)
+        _src_dm = ('struct S:\n    var t: Template\n'
+                   '    var n: Int\n'
+                   '    def get(self) -> Template:\n'
+                   '        return self.t\n'
+                   'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
+                   '    printf("[%s]", s.get().strings[0])\n'
+                   '    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_dm, "tstring_direct_meth_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem main_template_call_read_S_get_0",
+                          open(p).read())
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_dm, "tstring_direct_meth_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertNotIn("_template_call_read_", text)
+        _src_dv = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n'
+                   '    x = mk(n).interpolations[0].value\n'
+                   '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_dv,
+                                    f"tstring_direct_boundval_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("struct field read", err)
+        # The direct strings full file Lean-checks at 0 sorries.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(
+                tmp, 'def mk(n):\n    return t"n={n}"\n'
+                'def main(n) -> Int:\n'
+                '    printf("[%s]", mk(n).strings[0])\n    return 0\n',
+                "tstring_direct4_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the direct text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

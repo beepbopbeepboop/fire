@@ -2140,6 +2140,27 @@ keeps its verbatim CFG-decomposition refusal (pinned in layer 21
 with the OUTSIDE-this-export wording, so the walk landing fails
 it loudly).  Recorded as the remaining programme, not faked.
 
+Locus (4) direct call-base readbacks landed (a20n491 r26):
+`_tstring_direct_call_sites` collects gated reads whose base is a
+direct Template-returning call (free or uniquely-resolved method);
+the plan emits generic conditional readbacks over the returned
+word (`<fn>_template_call_read_<callee>_<r>`, the bound-name return
+readback's twin), and the instantiation chunks specialise them
+(`_instantiates_<callee>_call_<r>` + `_discharges_*`) when the
+callee's unanimous shape names a concrete term — literal/bound
+callee defs, or a forwarded literal argument (its callarg event is
+now recorded under printf/print ctx for non-str nested calls, so
+`fwd(t"...").strings[0]` instantiates both ways).  Measured:
+`mk(n).strings[0]`/`.value`, `print(mk(n))`, `str(mk(n))` and the
+forwarding direct base gain call readback + instantiation +
+discharge on both archs (full file Lean-checked, 0 sorries);
+a field-returning method direct base gains the generic readback
+on x86_64 and the frame-proof form (no readback claimed) on
+arm64, its bound twin's pinned shape.  A BOUND direct `.value`
+(`x = mk(n).interpolations[0].value`) still refuses by name on
+both archs (struct-field-read word, no registered term) —
+recorded remainder.  Tests: layer 22.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
