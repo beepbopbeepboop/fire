@@ -466,8 +466,19 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     `resolve_shared._infer_local_var_types`'s `_multi_kind_locals` and
     `_gen_stmt_AssignStmt`'s `_pin_to_ground_truth`).
     """
-    _bound = (getattr(gen, '_inferred_var_types', None) or {}).get(
-        func_name, {}).get(pname)
+    # Membership, then indexing -- never a chained `.get(fn, {}).get(p)` on
+    # a `getattr(...) or {}` local: its value type is unrecorded, so a miss
+    # has no single spelling across the two paths and the inner `.get`
+    # would run on whatever the outer miss produced (see
+    # `_callsite_container_ctype`).
+    _vts: dict = getattr(gen, '_inferred_var_types', None) or {}
+    _bound = None
+    _fn_key: str = _as_str(func_name)
+    if _fn_key in _vts:
+        _own: dict = _as_dict(_vts[_fn_key])
+        _p_key: str = _as_str(pname)
+        if _p_key in _own:
+            _bound = _own[_p_key]
     if (gimple_ctypes.TypeLattice.is_set(_bound) or gimple_ctypes.TypeLattice.is_dict(_bound) or gimple_ctypes.TypeLattice.is_list(_bound)) and _bound != ctype:
         return _bound
     # ...and the third estimator: what every call site of this function
