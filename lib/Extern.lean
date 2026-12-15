@@ -1263,6 +1263,53 @@ theorem template_new_heapFresh (s s' : Arm64State)
   have hbelow' : hiH ≤ s.sp.toNat := hbelow
   exact templateHeapFresh_of_heapRange_disjoint hR (Or.inl (by omega))
 
+/-- THE CHAIN DISCHARGE (round 31), arch-neutral over `CallView`: the
+returned Template's `TemplateAt` at the ENTRY memory, from the chain
+hypothesis itself.  GIVEN a `TemplateNewBody` return (the body of the
+constructor chain theorem's `h_T` hypothesis — instantiate with
+`h_T.toTemplateNewBody` at the chain's call/returned states, with
+`strs`/`interps` the chain's own lists), the segment identity
+(`memEntry` IS the argument-setup segment `ws` folded over the
+returned memory) and the frame interval (`hFrame`, every store in
+`ws` inside `[lo, hi)` with `lo` at-or-above the call's stack
+pointer), THEN `TemplateAt` at the entry memory and the returned
+word.  Freshness is the contract's own `heap_range` field — no
+`hHeap`/`hFresh` premise remains; segment identity and the frame
+interval are the walk's named hypotheses, stated, not smuggled. -/
+theorem templateNewBody_templateAt_entry {σ : Type} (V : CallView σ)
+    (s s' : σ) (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewBody V s s' strs_addr interps_addr strs interps)
+    {memEntry : Nat → UInt8} {lo hi : Nat} {ws : List (Nat × UInt64)}
+    (hEntry : memEntry = mem_write_u64_list (V.mem s') ws)
+    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi)
+    (hsp : V.sp s ≤ lo) :
+    TemplateAt memEntry (V.ret s').toNat (mojo_template_new strs interps) := by
+  obtain ⟨loH, hiH, hR, hbelow⟩ := h.heap_range
+  have hFresh : TemplateHeapFresh (V.mem s') (V.ret s').toNat
+      (mojo_template_new strs interps) lo hi :=
+    templateHeapFresh_of_heapRange_disjoint hR (Or.inl (by omega))
+  rw [hEntry]
+  exact templateAt_mem_write_u64_list_of_heapFresh h.res hFresh hFrame
+
+/-- The chain discharge on arm64 (round 31): `templateNewBody_templateAt_entry`
+at `arm64CallView`, taking the chain hypothesis itself
+(`TemplateNewReturns`, whose parent is the `TemplateNewBody` above) —
+the form a caller holding the chain theorem's `h_T` instantiates
+directly, with no `hHeap` premise: the contract field is consumed
+inside.  Segment identity (`hEntry`/`hFrame`) remains named. -/
+theorem template_new_templateAt_entry (s s' : Arm64State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturns s s' strs_addr interps_addr strs interps)
+    {memEntry : Nat → UInt8} {lo hi : Nat} {ws : List (Nat × UInt64)}
+    (hEntry : memEntry = mem_write_u64_list s'.mem ws)
+    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi)
+    (hsp : s.sp.toNat ≤ lo) :
+    TemplateAt memEntry s'.x0.toNat (mojo_template_new strs interps) :=
+  templateNewBody_templateAt_entry arm64CallView s s' strs_addr interps_addr
+    strs interps h.toTemplateNewBody hEntry hFrame hsp
+
 /-- The text an interpolation's `conversion` renders as, in the helper's
     own spelling: CPython's `Interpolation.conversion` is `None` or the
     one-character string, and `mojo_interpolation_conversion_str` answers

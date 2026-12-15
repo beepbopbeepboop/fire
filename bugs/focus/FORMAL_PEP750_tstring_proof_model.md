@@ -3421,6 +3421,33 @@ round, to be re-run on the finished tree): readback layers
 set in `test_formal_run.py` 179/0 (r30 recorded; own recount
 on the finished tree).
 
+Locus (1) `hHeap` instantiation at a concrete chain return landed
+(a20n548 r31): `lib/Extern.lean` gains
+`templateNewBody_templateAt_entry` (arch-neutral over `CallView`:
+a `TemplateNewBody` return hypothesis, segment identity
+`hEntry`/`hFrame` and `hsp` ⇒ `TemplateAt` at the entry memory —
+freshness discharged inside from the contract's own
+`heap_range` field, proved) with arm64/x86 wrappers
+`template_new_templateAt_entry`(+`_x86`) taking the chain
+hypothesis itself (`TemplateNewReturns`/`…X86`, parent body
+projected).  Every `_supplies_*` gains a `_chains_*` companion
+(all four supply shapes, both archs): the signature carries
+the chain's own `TemplateNewBody V sChain sChainRet …`
+hypothesis plus `hTerm` (`<term> = mojo_template_new strs
+interps`, `rfl` for the concrete lists), and concludes at the
+entry memory through the library theorem into
+`_discharges_*` — no `hHeap`/`TemplateHeapRange` hypothesis
+remains, no `sorry`.  NOT claimed, precisely: supplying
+`hEntry`/`hFrame`/`hsp` (segment identity + frame interval)
+from a concrete walked argument-setup segment — those remain
+the walk's named hypotheses in the `_chains_*` signature,
+isolated there where `_supplies_*` also carried `hHeap`/`hsp`.
+Tests: chains test (library source pins, all four shapes both
+archs, no `hHeap` in the signature, param full file Lean-checked
+0 sorries) PASS, with the freshens/supplies tests green beside
+it (one gb16 run, peak 4.1 GB); library rebuilt clean (gb16,
+peak 2.4 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

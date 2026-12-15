@@ -3427,14 +3427,14 @@ def _template_supplies_text(inst_name, caller_params, sig_callee_params,
     above the constructor call's stack pointer).  Discharging is
     `templateHeapFresh_of_heapRange_disjoint` (heap interval below
     `lo` by omega through `hsp`) into the freshens fold lemma, then
-    the `_carries_*` companion — no `sorry`.  NOT claimed, precisely:
-    instantiating `hHeap`/`hsp`/`hEntry`/`hFrame` from a concrete
-    walked segment: `hHeap` is a chain hypothesis's own field at the
-    chain's returned state (`mem := s'.mem`, `w` the result word,
-    `sp` the call-site stack pointer), and segment identity
-    (`hEntry`/`hFrame`) is the walk's remaining half — the two named
-    hypotheses now isolated there, where `_freshens_*` carried
-    freshness as a third."""
+    the `_carries_*` companion — no `sorry`.  NOT claimed by THIS
+    theorem, precisely: instantiating `hHeap`/`hsp`/`hEntry`/`hFrame`
+    from a concrete walked segment — `hHeap` instantiation at a
+    concrete chain return is the `_chains_*` companion's work (round
+    31; `hHeap` is a chain hypothesis's own field at the chain's
+    returned state), and segment identity (`hEntry`/`hFrame`) is the
+    walk's remaining half in both — the hypotheses now isolated
+    there, where `_freshens_*` carried freshness as a third."""
     kind, i = read
     name = inst_name.replace("_instantiates_", "_supplies_", 1)
     carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
@@ -3521,6 +3521,141 @@ def _template_supplies_text(inst_name, caller_params, sig_callee_params,
         f"    exact templatePinned_mem_write_u64_list_of_heapFresh "
         f"{h_fresh} {h_frame}\n"
         f"  exact {carry_name} {' '.join(apply_args)}")
+
+
+def _template_chains_text(inst_name, caller_params, sig_callee_params,
+                          read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_chains_*` companion to a `_supplies_*` theorem
+    (round 31, locus 1): the supplies companion with its `hHeap`
+    hypothesis INSTANTIATED at a concrete chain return.  The
+    signature carries the constructor chain's own hypothesis shape
+    over an abstract `CallView` (`TemplateNewBody V sChain sChainRet
+    strsAddr interpsAddr strs interps` — instantiate with the chain
+    theorem's `h_T.toTemplateNewBody` at its call/returned states,
+    `strs`/`interps` the chain's lists, and `hTerm` by `rfl` once the
+    concrete term's def unfolds to `mojo_template_new strs
+    interps`), and freshness is discharged INSIDE by the contract's
+    `heap_range` field through `templateNewBody_templateAt_entry`
+    (lib/Extern.lean: heap interval below `V.sp sChain`, frame
+    interval at-or-above it, segment fold) — no `hHeap`/`hFresh`
+    premise remains.  NOT claimed, precisely: segment identity
+    (`hEntry`/`hFrame`, and the frame interval's `hsp`) from a
+    concrete walked argument-setup segment — those three premises
+    are the walk's named hypotheses, isolated there where
+    `_supplies_*` carried `hHeap`/`hsp` beside them."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_chains_", 1)
+    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    sigma = _fresh_binder("σ", taken)
+    v = _fresh_binder("V", taken + [sigma])
+    s_chain = _fresh_binder("sChain", taken + [sigma, v])
+    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
+    strs_addr = _fresh_binder("strsAddr",
+                              taken + [sigma, v, s_chain, s_ret])
+    interps_addr = _fresh_binder("interpsAddr",
+                                 taken + [sigma, v, s_chain, s_ret,
+                                          strs_addr])
+    strs = _fresh_binder("strs",
+                         taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                  interps_addr])
+    interps = _fresh_binder("interps",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs])
+    h_chain = _fresh_binder("hChain",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps])
+    h_term = _fresh_binder("hTerm",
+                           taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                    interps_addr, strs, interps, h_chain])
+    mem_entry = _fresh_binder("memEntry",
+                              taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                       interps_addr, strs, interps, h_chain,
+                                       h_term])
+    lo = _fresh_binder("lo", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, mem_entry])
+    hi = _fresh_binder("hi", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, mem_entry,
+                                      lo])
+    ws = _fresh_binder("ws", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, mem_entry,
+                                      lo, hi])
+    h_sp = _fresh_binder("hsp",
+                         taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                  interps_addr, strs, interps, h_chain,
+                                  h_term, mem_entry, lo, hi, ws])
+    h_entry = _fresh_binder("hEntry",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps, h_chain,
+                                     h_term, mem_entry, lo, hi, ws, h_sp])
+    h_frame = _fresh_binder("hFrame",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps, h_chain,
+                                     h_term, mem_entry, lo, hi, ws, h_sp,
+                                     h_entry])
+    h_tentry = _fresh_binder("hTentry",
+                             taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                      interps_addr, strs, interps, h_chain,
+                                      h_term, mem_entry, lo, hi, ws, h_sp,
+                                      h_entry, h_frame])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    ret_word = f"({v}.ret {s_ret})"
+    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
+                                         kind, i, mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [ret_word, mem_entry, h_tentry]
+    return (
+        f"/-- Concrete chain supply for {subject}: GIVEN the "
+        f"constructor chain's own return hypothesis at its returned "
+        f"state (`{h_chain}` over `{v}`/`{s_chain}`/`{s_ret}` — "
+        f"instantiate with the chain theorem's `h_T` body at the "
+        f"chain's lists, `{h_term}` by `rfl` for the concrete term), "
+        f"`{h_sp}` (the frame interval starts at-or-above the chain "
+        f"call's stack pointer), `{h_entry}` (the callee ENTRY "
+        f"memory is the argument-setup segment `ws` folded over the "
+        f"returned memory) and `{h_frame}` (every store of `ws` lies "
+        f"in the frame interval), THEN the readback's conclusion at "
+        f"the ENTRY memory — proved by "
+        f"`templateNewBody_templateAt_entry` (the contract's own "
+        f"`heap_range` field discharges freshness; no `hHeap` "
+        f"premise remains) feeding the `_discharges_*` companion, "
+        f"no `sorry`.  Supplying `{h_entry}`/`{h_frame}`/`{h_sp}` "
+        f"from a concrete walked segment is the call-step's "
+        f"remaining half (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
+        f"({s_chain} {s_ret} : {sigma})\n"
+        f"    ({strs_addr} {interps_addr} : Nat)\n"
+        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
+        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps})\n"
+        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
+        f"{interps})\n"
+        f"    ({mem_entry} : Nat → UInt8) ({lo} {hi} : Nat)\n"
+        f"    ({ws} : List (Nat × UInt64))\n"
+        f"    ({h_sp} : {v}.sp {s_chain} ≤ {lo})\n"
+        f"    ({h_entry} : {mem_entry} = mem_write_u64_list "
+        f"({v}.mem {s_ret}) {ws})\n"
+        f"    ({h_frame} : ∀ p ∈ {ws}, {lo} ≤ p.1 ∧ p.1 + 8 ≤ {hi}) :\n"
+        f"    {concl} := by\n"
+        f"  have {h_tentry} : TemplateAt {mem_entry} "
+        f"{ret_word}.toNat (mojo_template_new {strs} {interps}) :=\n"
+        f"    templateNewBody_templateAt_entry {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps} {h_chain} "
+        f"{h_entry} {h_frame} {h_sp}\n"
+        f"  rw [← {h_term}] at {h_tentry}\n"
+        f"  exact {disch_name} {' '.join(apply_args)}")
 
 
 def _call_nodes_in(fn):
@@ -3649,6 +3784,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_supplies_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_chains_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3743,6 +3881,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_supplies_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_chains_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3782,6 +3923,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
             out.append(_template_supplies_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_chains_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3825,6 +3969,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
             out.append(_template_supplies_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_chains_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out

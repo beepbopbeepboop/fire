@@ -3093,6 +3093,87 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+    def test_a_tstring_chains_companion_instantiates_hheap_at_chain_return(self):
+        """Round 31, locus 1: every `_supplies_*` gains a `_chains_*`
+        companion whose `hHeap` hypothesis is INSTANTIATED at a
+        concrete chain return: the signature carries the chain's own
+        `TemplateNewBody` hypothesis (over an abstract `CallView`),
+        freshness discharged inside by the contract's `heap_range`
+        field through `templateNewBody_templateAt_entry`
+        (lib/Extern.lean, with arm64/x86 wrappers
+        `template_new_templateAt_entry`(+`_x86`)), then the
+        `_discharges_*` companion — proved, no `sorry`.  No `hHeap` /
+        `TemplateHeapRange` hypothesis remains in the chains
+        signature; segment identity (`hEntry`/`hFrame`/`hsp`) stays
+        the walk's named hypothesis."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("theorem templateNewBody_templateAt_entry",
+                       "theorem template_new_templateAt_entry ",
+                       "templateAt_mem_write_u64_list_of_heapFresh h.res"):
+            self.assertIn(_lemma, _extern_src)
+        _x86_src = open(os.path.join(HERE, "lib", "X86.lean")).read()
+        self.assertIn("theorem template_new_templateAt_entry_x86",
+                      _x86_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_chains_f_t_0"),
+                ("ret", _src_ret, "theorem main_chains_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_chains_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_chains_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_chains_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateNewBody V sChain sChainRet",
+                                  _seg)
+                    self.assertIn(
+                        "templateNewBody_templateAt_entry", _seg)
+                    _disch = _thm.replace("_chains_", "_discharges_")
+                    self.assertIn(f"exact {_disch}", _seg)
+                    # No hHeap / heap-range HYPOTHESIS in the chains
+                    # signature: freshness is supplied in the proof
+                    # from the chain hypothesis's own field (the
+                    # segment before `:= by` is the signature).
+                    self.assertNotIn("hHeap", _seg.split(":= by")[0])
+                    self.assertNotIn("TemplateHeapRange",
+                                     _seg.split(":= by")[0])
+                    # Segment identity stays named, by design.
+                    self.assertIn("mem_write_u64_list", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_chains_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the chains text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
         """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
         10 // n)`) carries, beside the weakened `main_call_or_return`
