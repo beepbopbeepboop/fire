@@ -17510,6 +17510,27 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 # has the better answer, the gate stands down.
                 cname = node.name
                 csym = M.module_symbol(cname)
+                if (csym is not None
+                        and getattr(csym, "site", None) == "imported"):
+                    # An ALIASED re-export (`from pkg import aliased` where
+                    # pkg writes `from leaf import base as aliased`) resolves to
+                    # (leaf, base) -- the DEFINING module and name -- but the
+                    # bare symbol carries the alias `aliased`, which leaf does
+                    # not publish, so the link audit would refuse a correct
+                    # call. Re-resolve it on the defining name before the audit
+                    # asks whether the line publishes it. Measured:
+                    # `test_formal_imports.py`'s aliased re-export through a
+                    # package `__init__`.
+                    from formal.imports import _resolve_binding_alias as _rba
+                    _imp = getattr(fn, "file", None) or \
+                        getattr(fn, "path", None) or ""
+                    _res = _rba(csym.module, cname, _imp, _imp or ".")
+                    if _res is not None:
+                        _dmod, _dname = _res
+                        _dsym = M.module_symbol(_dname)
+                        if _dsym is not None and \
+                                getattr(_dsym, "module", None) == _dmod:
+                            cname, csym = _dname, _dsym
                 if (id(node) in bare_callees and link_line
                         and cname not in structs_by_name
                         and csym is not None
