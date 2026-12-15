@@ -11,6 +11,11 @@ compiler's own source.
 Needs the self-hosted binary: `SELFHOST_OUT=<dir>` must hold `mojo_selfhost`, built
 by `python3 tools/selfhost_probe.py build <dir>`. It FAILS when SELFHOST_OUT is unset
 or the binary is missing; it does not skip. Run under tools/memcap.py --limit-gb 8.
+
+`--dump-full` writes `<program>.ci` next to the program and prints nothing to
+stdout, so "the same output" is the `.ci` bytes (freshly written each run),
+not stdout -- an earlier version of this harness asserted non-empty stdout
+and failed every run of a healthy binary.
 """
 import os
 import subprocess
@@ -43,20 +48,30 @@ def main() -> int:
         # MOJO_HOME is removed on purpose: with it set, the binary's compiler-source
         # directory comes from MOJO_HOME and the cwd is not consulted at all.
         env = {k: v for k, v in os.environ.items() if k != 'MOJO_HOME'}
+        ci_path = os.path.join(prog_dir, os.path.splitext(os.path.basename(src))[0] + '.ci')
         results = []
         for i in range(RUNS):
+            if os.path.exists(ci_path):
+                os.unlink(ci_path)
             p = subprocess.run([exe, '--dump-full', os.path.basename(src)],
                                cwd=prog_dir, env=env, capture_output=True, timeout=COMPILE_TIMEOUT_S)
-            results.append((p.returncode, p.stdout, p.stderr.decode('utf8', 'replace')))
+            err = p.stderr.decode('utf8', 'replace')
             if p.returncode != 0:
                 print('FAIL: run %d from the program directory exited %d\n%s'
-                      % (i + 1, p.returncode, results[-1][2][-2000:]))
+                      % (i + 1, p.returncode, err[-2000:]))
                 return 1
-    if any(r[1] != results[0][1] for r in results):
+            if not os.path.isfile(ci_path):
+                print('FAIL: run %d wrote no .ci (stdout=%r, stderr=%s)'
+                      % (i + 1, p.stdout[:200], err[-2000:]))
+                return 1
+            with open(ci_path, 'rb') as f:
+                ci = f.read()
+            if not ci:
+                print('FAIL: run %d wrote an empty .ci' % (i + 1))
+                return 1
+            results.append((p.returncode, p.stdout, ci))
+    if any(r[1] != results[0][1] or r[2] != results[0][2] for r in results):
         print('FAIL: output differs between runs from the program directory')
-        return 1
-    if not results[0][1]:
-        print('FAIL: the self-hosted binary produced no output')
         return 1
     print('PASS: %d runs from the program directory, all exit 0 with identical output'
           % RUNS)
