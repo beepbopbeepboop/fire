@@ -21,10 +21,13 @@ the for-loop fix closed, one emitter over. MATERIALIZE_PROGRAM pins that arm
 (2026-12-13): measured on the reference codegen before the fix, the generated
 C for `list(t)` spelled `mojo_strlen` + `mojo_char_at_str`; after,
 `mojo_str_codepoint_len` + `mojo_char_at_str_cp`, and no byte accessor remains.
-`sorted(s)` is deliberately not pinned: it orders the NUL character after 'b'
-(C0 80 compares bytewise above ASCII), where CPython orders codepoint 0 first
--- a compare-ordering divergence recorded in bugs/CODEGEN_nul_str_ordering.md,
-not this arm.
+The ORDERING program pins codepoint ordering for `<`, `<=`, `>`, `>=`, `min`,
+`max`, `sorted` and `list.sort` over NUL-bearing strings: the NUL is stored as
+the modified-UTF-8 pair C0 80, so a bytewise `strcmp` put it after every ASCII
+byte instead of at codepoint 0 (the NUL-string ordering bug fixed by routing
+relational and sort/min/max comparisons through mojo_str_cmp). It also runs
+the same program through `fire.py run` (the interpreter), whose Python `str`
+already orders by codepoint.
 
 Run: `python3 test_gimple_string_char_at_nul.py`
 """
@@ -38,6 +41,7 @@ sys.path.insert(0, HERE)
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
+from exec_budget import run_captured  # noqa: E402
 from test_gimple_string_nul_literal import run_program  # noqa: E402
 
 # The acceptance shape: a NUL-bearing string held in a MojoStr local (a slice of
@@ -98,14 +102,60 @@ print("".join(t) == t)
 '''
 
 
+# Ordering on strings holding a NUL: codepoint 0 sorts before every other
+# character (and before a longer string sharing its prefix), not after ASCII
+# because of the C0 80 pair. Covers the operators, the scalar and list
+# min/max folds, sorted() (plus reverse and key), and list.sort() in place.
+ORDERING_PROGRAM = r'''
+u = "é\x00x"
+print(repr(sorted(u)))
+print("\x00" < "x")
+print("\x00" > "x")
+print("\x00" <= "")
+print("" < "\x00")
+print("a\x00" < "a\x00x")
+print("a\x00" > "a")
+print("é" > "\x00")
+print("\x00" > "\u007f")
+print(repr(min("\x00", "x")))
+print(repr(max("\x00", "x")))
+print(repr(min("é", "\x00")))
+print(repr(max("é", "\x00")))
+print(repr(min("\x00xé")))
+print(repr(max("\x00xé")))
+a = ["x", "\x00", "é"]
+print(repr(sorted(a)))
+print(repr(sorted(a, reverse=True)))
+b = ["x", "\x00", "é"]
+b.sort()
+print(repr(b))
+print(repr(min(["x", "\x00", "é"])))
+print(repr(max(["x", "\x00", "é"])))
+print(repr(sorted(a, key=lambda s: s)))
+'''
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
         for name, text in (('index', INDEX_PROGRAM), ('iter', ITER_PROGRAM),
-                           ('materialize', MATERIALIZE_PROGRAM)):
+                           ('materialize', MATERIALIZE_PROGRAM),
+                           ('ordering', ORDERING_PROGRAM)):
             if run_program(tmp, name, text):
                 return 1
-        print('PASS  iterating a NUL-bearing or multi-byte str yields one element per character')
+        # The interpreter path: fire.py run over the same ordering program.
+        osrc = os.path.join(tmp, 'ordering.py')
+        ref = run_captured([sys.executable, '-I', osrc], text=False)
+        interp = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', osrc],
+                              cwd=HERE, text=False)
+        if interp.returncode != 0 or interp.stdout != ref.stdout:
+            print(f'FAIL  test_gimple_string_char_at_nul[ordering-interp]  '
+                  f'`fire.py run` differs from CPython:\n'
+                  f'  cpython: {ref.stdout!r}\n  run:     {interp.stdout!r}\n'
+                  f'  stderr:  {interp.stderr[-500:]!r}')
+            return 1
+        print('PASS  iterating and ordering a NUL-bearing or multi-byte str matches CPython '
+              'on the compiled and interpreted paths')
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
