@@ -6612,6 +6612,131 @@ def _match_mapping_dict(gen, subj_ref, subj_type, pattern, fail_bb,
                              bindings, seen, top_pattern, match_case)
 
 
+def _match_bound_names(gen):
+    """The names a bare pattern name reads as a VALUE rather than a
+    capture: locals declared so far, globals, parameters, and the
+    builtin type spellings. One implementation, shared by the comptime
+    fast path's capture test (`_match_stmt_const_arm`) and the runtime
+    lowering's classifier bound set in `_gen_stmt_MatchStmt`."""
+    _bound = set(getattr(gen, 'var_types', set()) or ())
+    _bound |= set(getattr(gen, '_global_var_types', {}).keys())
+    _bound |= set(getattr(gen, '_own_global_var_types', {}).keys())
+    _bound |= set(getattr(gen, 'func_param_names', []) or ())
+    _bound |= {'Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64',
+               'Float16', 'Float32', 'Float64', 'Bool', 'String', 'NoneType', 'type'}
+    return _bound
+
+
+def _match_stmt_const_arm(gen, node):
+    """Decide a `match` at compile time, or decline to.
+
+    The comptime fast path's whole job is to emit the ONE body the
+    runtime lowering would emit for a constant subject (the
+    `comptime __match dtype:` shape), so its contract is a proof, not
+    a heuristic: return the matched case node only when the arm is
+    proven (every earlier case proven non-matching, this case's
+    pattern proven matching with no binding to make, its guard proven
+    true or absent); return None only when every case is proven
+    non-matching; anything else -- a capture (which binds, and the
+    fast path binds nothing), a class pattern, a pattern or guard the
+    folder cannot decide, a dotted pattern over a non-dtype subject --
+    returns False and the caller falls through to the runtime
+    lowering, which is the one implementation of those shapes.
+
+    Two pieces of evidence are deliberately NOT trusted:
+
+    - `_comptime_propagated` names. `_comptime_vals` mixes true
+      comptime bindings with the post-store cache of RUNTIME locals
+      (`n = 7` records n=7; a later non-constant rebind never deletes
+      the record), so a propagated name is neither a compile-time
+      subject nor compile-time pattern evidence -- the same
+      conservative decline `_eval_const_int_fold` makes (BUG-2026-035).
+      The subject and every pattern/guard fold against the bindings
+      MINUS those names.
+    - A case body's own guess. The pre-fix fast path skipped whatever
+      it could not classify and its no-match fallback emitted the
+      first wildcard arm, which is how `case v:` in front of `case _:`
+      printed the wildcard arm for every constant subject spelling and
+      an undecidable guard printed the wildcard arm for both guard
+      values (measured 2026-12-13; pin
+      `test_match_comptime_fastpath.py`).
+
+    Value patterns are decided by the folder's own `subject ==
+    pattern` fold over the subject SPELLING, not by comparing two
+    folded constants: that fold is the arm that compares DType
+    spellings by name, so `DType.float32` against `.float16` folds
+    False where the raw markers `('DType', 'float32')` and `('.',
+    'float16')` would merely differ and the pre-fix permissive
+    first-dotted-wins matched the wrong case.
+    """
+    try:
+        import mojo.middle.comptime as _comptime_mod
+        _all_bindings = getattr(gen, '_comptime_vals', {}) or {}
+        _propagated = getattr(gen, '_comptime_propagated', None) or ()
+        _bindings = {}
+        for _k in _all_bindings:
+            if _k in _propagated or _as_str(_k) in _propagated:
+                continue
+            _bindings[_k] = _all_bindings[_k]
+        _subj_const = _comptime_mod.eval_const(node.subject, _bindings)
+        if _subj_const is None:
+            return False
+        _bound = _match_bound_names(gen)
+        _subj_is_dtype = _comptime_mod._is_dtype_value(_subj_const) or (
+            isinstance(_subj_const, tuple) and len(_subj_const) == 2
+            and _subj_const[0] == '.')
+        for _mc in getattr(node, 'cases', []) or []:
+            _patterns = _flatten_or_patterns(getattr(_mc, 'patterns', []) or [])
+            _matched = False
+            for _pat in _patterns:
+                if isinstance(_pat, gimple_ctypes.IdentExpr):
+                    if _pat.name == '_':
+                        _matched = True
+                        break
+                    if _pat.name not in _bound:
+                        # Capture: irrefutable, and it BINDS the subject.
+                        # The fast path emits a body and binds nothing,
+                        # so this arm is the runtime lowering's.
+                        return False
+                elif isinstance(_pat, gimple_ctypes.DottedLiteral):
+                    if not _subj_is_dtype:
+                        # `.NAME` over a non-dtype const subject: the
+                        # runtime lowering resolves it against the
+                        # subject's struct type or refuses it by name.
+                        # Guessing here would silence that refusal.
+                        return False
+                elif isinstance(_pat, gimple_ctypes.CallExpr) or isinstance(_pat, gimple_ctypes.DictExpr):
+                    # Class patterns bind captures / test isinstance;
+                    # mapping patterns are refused by name. Both belong
+                    # to the runtime lowering (or its refusal).
+                    return False
+                elif isinstance(_pat, gimple_ctypes.BinaryOp) and _pat.op in ('as', '|'):
+                    return False
+                _fold = _comptime_mod.eval_const(
+                    gimple_ctypes.BinaryOp(op='==', left=node.subject, right=_pat),
+                    _bindings)
+                if _fold is None:
+                    return False
+                if _fold:
+                    _matched = True
+                    break
+            if not _matched:
+                continue
+            if getattr(_mc, 'guard', None) is not None:
+                _g = _comptime_mod.eval_const_bool_state(
+                    getattr(_mc, 'guard'), _bindings)
+                if _g == 0:
+                    # CONST_FALSE: this arm cannot run; next case.
+                    continue
+                if _g != 1:
+                    # CONST_UNKNOWN: the runtime guard decides.
+                    return False
+            return _mc
+        return None
+    except Exception:
+        return False
+
+
 def _gen_stmt_MatchStmt(gen, node):
     """`match subject: case p1: ... case p2, p3: ... case _: ...`
 
@@ -6626,71 +6751,19 @@ def _gen_stmt_MatchStmt(gen, node):
     references that temp via a synthetic IdentExpr rather than re-lowering
     `node.subject`, since re-lowering would re-evaluate it (with side
     effects) once per pattern."""
-    # Try to resolve as comptime match first (e.g. comptime match dtype:)
-    try:
-        import mojo.middle.comptime as _comptime_mod
-        _bindings = getattr(gen, '_comptime_vals', {}) or {}
-        _subj_const = _comptime_mod.eval_const(node.subject, _bindings)
-        if _subj_const is not None:
-            # Try to find matching case
-            for _ci, _mc in enumerate(getattr(node, 'cases', []) or []):
-                _patterns = getattr(_mc, 'patterns', []) or []
-                _patterns_flat = _flatten_or_patterns(_patterns)
-                _matched = False
-                for _pat in _patterns_flat:
-                    # wildcard
-                    if isinstance(_pat, gimple_ctypes.IdentExpr) and _pat.name == '_':
-                        _matched = True
-                        break
-                    # try to evaluate pattern
-                    _pat_const = _comptime_mod.eval_const(_pat, _bindings)
-                    if _pat_const is not None and _pat_const == _subj_const:
-                        _matched = True
-                        break
-                    # DottedLiteral like .float16
-                    if isinstance(_pat, gimple_ctypes.DottedLiteral):
-                        _matched = True  # be permissive for now
-                        break
-                    # MemberExpr
-                    if isinstance(_pat, gimple_ctypes.MemberExpr):
-                        _matched = True  # be permissive for DType.float16 style
-                        break
-                if _matched:
-                    # Check guard if present
-                    if getattr(_mc, 'guard', None) is not None:
-                        _g = _comptime_mod.eval_const_bool_state(getattr(_mc, 'guard'), _bindings)
-                        if _g == 0:
-                            continue  # guard failed
-                        if _g == -1:
-                            break  # can't resolve, fall through to runtime
-                    # Emit only this case
-                    _bscope = ginf._open_block_scope(gen)
-                    for _s in getattr(_mc, 'body', []) or []:
-                        gen.gen_stmt(_s)
-                    ginf._close_block_scope(gen, _bscope)
-                    return
-            # No match found but we had a const subject - try to find wildcard
-            for _ci, _mc in enumerate(getattr(node, 'cases', []) or []):
-                _patterns = getattr(_mc, 'patterns', []) or []
-                _patterns_flat = _flatten_or_patterns(_patterns)
-                for _pat in _patterns_flat:
-                    if isinstance(_pat, gimple_ctypes.IdentExpr) and _pat.name == '_':
-                        if getattr(_mc, 'guard', None) is not None:
-                            _g = _comptime_mod.eval_const_bool_state(getattr(_mc, 'guard'), _bindings)
-                            if _g == 0:
-                                continue
-                            if _g == -1:
-                                break
-                        _bscope = ginf._open_block_scope(gen)
-                        for _s in getattr(_mc, 'body', []) or []:
-                            gen.gen_stmt(_s)
-                        ginf._close_block_scope(gen, _bscope)
-                        return
-                else:
-                    continue
-                break
-    except Exception:
-        pass
+    # Try to resolve as comptime match first (e.g. comptime match dtype:).
+    # `_match_stmt_const_arm` returns the one proven arm (emit its body
+    # only), None when no arm can match (emit nothing), or False to
+    # decline to the runtime lowering below -- the one implementation of
+    # captures, class patterns, guards and every undecidable shape.
+    _const_arm = _match_stmt_const_arm(gen, node)
+    if _const_arm is not False:
+        if _const_arm is not None:
+            _bscope = ginf._open_block_scope(gen)
+            for _s in getattr(_const_arm, 'body', []) or []:
+                gen.gen_stmt(_s)
+            ginf._close_block_scope(gen, _bscope)
+        return
 
     # The pattern classifier and its refusal sentences come from
     # `formal.diagnostics` (the module-level `formal_model` import at the
@@ -6698,6 +6771,18 @@ def _gen_stmt_MatchStmt(gen, node):
     # model here put all of it in the self-host closure.
 
     subj_type, subj_v = gen.lower_expr(node.subject)
+    if subj_v not in gen.var_types:
+        # `lower_expr` hands back literal TEXT for a literal subject
+        # (`7`, `1.5`, ...), and the synthetic IdentExpr below would
+        # re-read that text as an undeclared variable -- `(int64_t)0
+        # /* ct param or undeclared: 7 */`, so `match 7: case 7 if x > 0:`
+        # compared 0 == 7 and took the wildcard arm (measured 2026-12-13;
+        # the comptime fast path used to mask it by guessing that arm).
+        # Materialize the subject into a temp, once, as any other
+        # multiply-read operand is. A declared temp/local subject keeps
+        # its name: the dict read-source record the bare-capture arm
+        # propagates is keyed by that word.
+        subj_v = gen._new_val(subj_type, subj_v)
     subj_ref = gimple_ctypes.IdentExpr(name=subj_v)
 
     bb_merge = gen._new_bb()
@@ -6746,12 +6831,7 @@ def _gen_stmt_MatchStmt(gen, node):
                         getattr(pattern, 'line', 0) or getattr(match_case, 'line', 0) or 0))
                 pattern = _resolved
             # Ask the formal model whether this pattern is allowed here.
-            _bound = set(getattr(gen, 'var_types', set()) or ())
-            _bound |= set(getattr(gen, '_global_var_types', {}).keys())
-            _bound |= set(getattr(gen, '_own_global_var_types', {}).keys())
-            _bound |= set(getattr(gen, 'func_param_names', []) or ())
-            _bound |= {'Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64',
-                      'Float16', 'Float32', 'Float64', 'Bool', 'String', 'NoneType', 'type'}
+            _bound = _match_bound_names(gen)
             kind = formal_model.match_pattern_kind(pattern, _bound)
             if kind == "class pattern (type test)":
                 # `case C():` or positional-capture-only `case C(x):` — isinstance
