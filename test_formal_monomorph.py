@@ -1762,6 +1762,62 @@ def test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index(tmpdir):
               f"wrong sentence: {text.strip()[-400:]}")
 
 
+def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus W1): a FUNCTION
+    template demanded at concrete arguments drops its ORIGINAL body
+    from the defining library's compile — the published instantiation
+    is the only definition carried, and the original compiled
+    uninstantiated refuses constructs the clone folds
+    (`comptime n = len(sizes)` over a bracket parameter: `len([4, 2])`
+    folds, `len(sizes)` in the generic body has no value). The drop is
+    the `_drop_var` rule's twin and rides `mine` in the artifact
+    identity. An own-module bracketed call to the same template is
+    rewritten to the mangled name by the combined demap, so dropping
+    the original strands no call site. The SAME-MODULE spelling still
+    refuses at the fold sentence: the executable path compiles the
+    original template body beside its clone (round 5 locus 3's
+    uninstantiated-body decision, still open there). Both
+    architectures, CPython differential for the building halves."""
+    lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime n = len(sizes)\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + n\n")
+    prog = ("from tlib import f\n"
+            "\n"
+            "def main():\n"
+            "    print(f[[4, 2]](10))\n")
+    lib2 = (lib +
+            "\ndef helper(v: Int) -> Int:\n"
+            "    return f[[1, 2]](v)\n")
+    prog2 = ("from tlib import helper\n"
+             "\n"
+             "def main():\n"
+             "    print(helper(10))\n")
+    same = lib + "\n\ndef main():\n    print(f[[4, 2]](10))\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_imp", lib, prog,
+                            "def main():\n    print(18)\n",
+                            libname="tlib.mojo")
+        check(got == "18\n", f"[{arch}] imported printed {got!r}, "
+              f"expected '18\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_own", lib2, prog2,
+                            "def main():\n    print(15)\n",
+                            libname="tlib.mojo")
+        check(got == "15\n", f"[{arch}] own-call printed {got!r}, "
+              f"expected '15\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
+                             same, "def main():\n    print(18)\n",
+                             expect_ok=False)
+        check("does not fold to a compile-time constant" in text,
+              f"[{arch}] the same-module neighbour no longer refuses "
+              f"at the fold: {text.strip()[-400:]}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6216,6 +6272,8 @@ TESTS = [
      test_a_mixed_list_display_bracket_on_an_imported_function_builds),
     ("mixed bracket on an imported generic is not a tuple index (step-22-c o3)",
      test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index),
+    ("demanded fn template drops original body in defining lib (step-22-c o3)",
+     test_a_demanded_function_template_drops_its_body_in_the_defining_library),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
