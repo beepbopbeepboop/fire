@@ -2491,6 +2491,48 @@ def test_a_joint_bracket_and_variadic_instantiation_composes(tmpdir):
                             wg_prog, wg_py, libname="tlib.mojo")
         check(got == "4300\n4303\n",
               f"[{arch}] o3-real wg printed {got!r}")
+        # Two arities of ONE bracket in one program bind separately
+        # (the demap key carries the tag; the rewrite recovers it from
+        # each call's total supplied arguments).
+        two_lib = ("def tile3[sec: List[Int], cleanup: Int]("
+                   "offset: Int, *primary: Int, trail: Int) -> Int:\n"
+                   "    var acc: Int = offset + primary[0] + trail\n"
+                   "    comptime for s in sec:\n"
+                   "        acc += s + cleanup\n"
+                   "    return acc\n")
+        two_prog = ("from tlib import tile3\n"
+                    "\n"
+                    "def main():\n"
+                    "    print(tile3[[4, 2], 1](10, 3, 5, 7))\n"
+                    "    print(tile3[[4, 2], 1](20, 3, 7))\n")
+        two_py = ("def tile3(sec, cleanup, offset, *primary, trail):\n"
+                  "    acc = offset + primary[0] + trail\n"
+                  "    for s in sec:\n"
+                  "        acc += s + cleanup\n"
+                  "    return acc\n"
+                  "\n"
+                  "def main():\n"
+                  "    print(tile3([4, 2], 1, 10, 3, 5, trail=7))\n"
+                  "    print(tile3([4, 2], 1, 20, 3, trail=7))\n")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3_twoarity_imp", two_lib,
+                            two_prog, two_py, libname="tlib.mojo")
+        check(got == "28\n38\n",
+              f"[{arch}] two-arity printed {got!r}")
+        # Same-module neighbour HELD: the executable compiles the
+        # original generic body beside its clone (W1's executable
+        # half, round 5 locus 3(ii)'s uninstantiated-body decision) —
+        # refused at the original body's bare variadic name, both
+        # architectures.  This is the generic-body axis; the imported
+        # axis above is what W2 closes.
+        same = arith_lib + "\ndef main():\n    print(tile3[[4, 2], 1](10, 99, 3, 5, 7))\n"
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_o3real_same", None, same,
+                             "def main():\n    print(26)\n",
+                             expect_ok=False)
+        check("'primary' has no home" in text,
+              f"[{arch}] the same-module neighbour no longer refuses "
+              f"at the original body: {text.strip()[:400]}")
 
 
 def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
