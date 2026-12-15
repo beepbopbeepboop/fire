@@ -785,3 +785,55 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     exported-symbol bias, GOT-slot order and zero-relocation metadata
     excluded, so paste `readelf -l -d -r --dyn-syms` plus the stderr into
     this Status.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par-2`;
+  root-cause fix in the produced FILE's `.dynstr` string table landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `formal/elf.py::_sym_name_offsets` started its buffer empty,
+    so byte 0 of every dynamic image's `.dynstr` was the first real symbol
+    name rather than the ELF gABI's leading NUL (the empty string that
+    `STN_UNDEF`'s `st_name == 0` addresses). Symbol 0 read back named as
+    `mojo_strlen`, every real symbol whose name landed at offset 0 carried
+    `st_name == 0` and aliased the empty string, and `DT_STRTAB` offset 0 was
+    not empty. The filed adjacent doc
+    `bugs/FORMAL_elf_dynstr_no_leading_nul.md` recorded this defect and its
+    exact next step; this round fixed it and `git rm`ed that filing in the
+    same commit.
+  * Fix, all in `formal/elf.py`: `_sym_name_offsets` now starts
+    `bytearray(b"\0")` so every real name is at a nonzero offset (the first
+    at 1); `_layout`'s `dynstr_size` includes that byte
+    (`1 + sum(len(n)+1 for n in names)`), keeping `DT_STRSZ` and every later
+    section offset in agreement with the written table; `_assemble` now
+    checks the written `.dynstr` length against the layout like its other
+    section checks. `compute_got_addrs` reads the same `_layout`, so patched
+    call sites and the GOT/relocations shift together.
+  * Pin, beside the hash/init-array/bias pins and over the SAME
+    `_kernel_images()` shape list (static shape skipped):
+    `test_formal_elf_needed_roundtrip.py::test_dynstr_starts_with_the_empty_string`.
+    It asserts `strings[:1] == b"\0"`, `_st_name(strings, 0) == ""`,
+    `STN_UNDEF`'s `st_name == 0`, every real `.dynsym` index (> 0) has a
+    nonzero `st_name`, every `DT_NEEDED`/`DT_RUNPATH`/`DT_SONAME` value and
+    every real `st_name` is a nonzero in-range offset to a nonempty
+    NUL-terminated string, and the first real name starts at offset 1.
+    Pre-fix on this tree under `tools/memslot.py --gb 8`:
+    `test_formal_elf_needed_roundtrip.py` `244/264` with exactly 20 new
+    failures (5 per each of the 4 dynamic shapes: leading NUL,
+    `_st_name(strings,0)`, zero real `st_name`, nonzero-offset check, first at
+    offset 1); post-fix `264/264`, exit 0.
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, all exit 0:
+    `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`;
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step is
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's Status;
+    green (no SKIP, `computed:` checks passing) voids/deletes this doc per
+    the cascade above. The loader-visible file now has the segment table,
+    `.dynamic` metadata, hash chains, `.init_array` relocations,
+    exported-symbol bias, GOT-slot order, zero-relocation omission and
+    leading-NUL `.dynstr` excluded; a further loader error should paste
+    `readelf -l -d -r --dyn-syms` plus the stderr into this Status.

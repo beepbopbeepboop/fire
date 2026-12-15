@@ -63,6 +63,11 @@ table (`DT_HASH`) to look names up in (musl dereferences it while resolving
 the executable's own GLOB_DAT relocations). Before that case existed the
 writer emitted `DT_RELA`/`DT_RELASZ` without `DT_RELAENT`, and no hash table
 on an executable, so every Linux run failed in the loader before `main`.
+
+The `.dynstr` case pins the string table's gABI invariant: byte 0 is the NUL
+terminator of the empty string, the entry symbol 0 (`STN_UNDEF`, `st_name ==
+0`) addresses. The writer started its buffer empty, so the first real name sat
+at offset 0 and symbol 0's name read back as that symbol.
 """
 
 import os
@@ -991,6 +996,71 @@ def test_exported_symbol_values_receive_the_load_bias():
                   f"load bias ({bias + value:#x})", hex(resolved))
 
 
+def test_dynstr_starts_with_the_empty_string():
+    """Every dynamic image's `.dynstr` begins with the gABI's leading NUL.
+
+    The ELF gABI defines byte 0 of a string table as the NUL terminator of the
+    empty string, which is what `STN_UNDEF` (`st_name == 0`) addresses. The
+    writer started its buffer empty, so the first real name sat at offset 0:
+    symbol 0's name read back as that first symbol instead of `""`, and a
+    `st_name` of 0 did not mean "the empty string". Read back from the FILE:
+    the first byte is NUL, `_st_name(strings, 0)` is `""`, symbol 0's `st_name`
+    is 0, every referenced name (`DT_NEEDED`, `DT_RUNPATH`, `DT_SONAME`, and
+    every nonzero `.dynsym` `st_name`) lives at a nonzero offset holding a
+    nonempty NUL-terminated string, and the first real name starts at offset 1.
+    """
+    for what, image in _kernel_images():
+        head = elf._read_header(image)
+        if not any(p[0] == elf.PT_DYNAMIC
+                   for p in elf._program_headers(image, head)):
+            continue  # a static executable carries no PT_DYNAMIC / .dynstr
+        dyn = elf._dyn_entries(image, head)
+        strings = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_STRTAB),
+                                elf.dyn_tag(dyn, elf.DT_STRSZ))
+        syms = elf._dynsym_entries(image, head)
+        check(strings[:1] == b"\0",
+              f"{what}: .dynstr begins with the gABI's leading NUL (the "
+              f"empty string at offset 0)", repr(strings[:1]))
+        check(elf._st_name(strings, 0) == "",
+              f"{what}: string offset 0 names the empty string, not the first "
+              f"real symbol", repr(elf._st_name(strings, 0)))
+        check(bool(syms) and syms[0][0] == 0,
+              f"{what}: STN_UNDEF (symbol 0) has st_name 0, the offset whose "
+              f"entry is the empty string",
+              repr(syms[0] if syms else None))
+        real_named = all(st_name != 0
+                         for st_name, _info, _shndx, _value in syms[1:])
+        check(real_named,
+              f"{what}: every real .dynsym symbol (index > 0) has a nonzero "
+              f"st_name, so it cannot alias the empty string at offset 0",
+              repr([s[0] for s in syms[1:]]))
+
+        refs = [v for t, v in dyn
+                if t in (elf.DT_NEEDED, elf.DT_RUNPATH, elf.DT_SONAME)]
+        refs += [st_name for st_name, _info, _shndx, _value in syms[1:]]
+        bad = []
+        for off in refs:
+            if not (0 < off < len(strings)):
+                bad.append((off, "out of range"))
+                continue
+            try:
+                name = elf._st_name(strings, off)
+            except ValueError as e:
+                bad.append((off, str(e)))
+                continue
+            if not name or strings.find(b"\0", off) < 0:
+                bad.append((off, repr(name)))
+        check(bool(refs) and not bad,
+              f"{what}: every DT_NEEDED/DT_RUNPATH/DT_SONAME value and every "
+              f".dynsym st_name is a nonzero offset to a nonempty "
+              f"NUL-terminated string", repr(bad))
+        check(min(refs) == 1 and elf._st_name(strings, 1) != "",
+              f"{what}: the first real name begins at offset 1 (symbol 0's "
+              f"leading NUL occupies offset 0)",
+              f"min {min(refs) if refs else None}, strings[1:] "
+              f"{strings[1:24]!r}")
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -1014,7 +1084,8 @@ def main():
                  test_empty_relocation_table_is_not_advertised,
                  test_hash_table_uses_the_loader_chain_layout,
                  test_init_array_entries_carry_relative_relocations,
-                 test_exported_symbol_values_receive_the_load_bias):
+                 test_exported_symbol_values_receive_the_load_bias,
+                 test_dynstr_starts_with_the_empty_string):
         try:
             case()
         except Exception:

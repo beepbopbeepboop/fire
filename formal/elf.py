@@ -215,7 +215,16 @@ def _ident() -> bytes:
 
 
 def _sym_name_offsets(names: list[str]) -> tuple[bytes, dict[str, int]]:
-    buf = bytearray()
+    """The `.dynstr` bytes for `names` and each name's offset into them.
+
+    The buffer starts with the mandatory leading NUL: the ELF gABI makes byte
+    0 of a string table the NUL terminator of the empty string, which is the
+    entry `STN_UNDEF` (`st_name == 0`) addresses. Starting empty put the first
+    real name at offset 0, so symbol 0's name read as that first symbol and an
+    offset-0 string was not the empty string. Every real name therefore lives
+    at a nonzero offset, the first one at offset 1.
+    """
+    buf = bytearray(b"\0")
     offsets: dict[str, int] = {}
     for n in names:
         offsets[n] = len(buf)
@@ -439,7 +448,11 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     if soname:
         names.append(soname)
     names.extend(e["symbol"] for e in exports)
-    dynstr_size = sum(len(n) + 1 for n in names)
+    # One byte for the leading NUL that `_sym_name_offsets` writes before the
+    # first name (the gABI's empty string at offset 0, where STN_UNDEF
+    # points), then each name plus its terminator. This is DT_STRSZ, so the
+    # written table and the size the loader is given must include that byte.
+    dynstr_size = 1 + sum(len(n) + 1 for n in names)
     n_exported = len(exports) if dylib else 0
     dynsym_size = (1 + len(external_syms) + n_exported) * _SYMSZ
     # NO relocation entries for the globals: their address-valued slots are
@@ -918,6 +931,11 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
     buf.extend(b"\x00" * (text_file_offset - len(buf)))  # header page padding
     buf.extend(code)                       # .text
     buf.extend(interp)                     # .interp (dynamic executables)
+    if len(dynstr_data) != lay["dynstr_size"]:
+        raise ValueError(f"the .dynstr is {len(dynstr_data)} bytes and the "
+                         f"layout reserved {lay['dynstr_size']}, so DT_STRSZ "
+                         f"and every later .dynamic address would name the "
+                         f"wrong bytes")
     buf.extend(dynstr_data)                # .dynstr
     buf.extend(dynsym_data)                # .dynsym
     if len(hash_data) != lay["hash_size"]:
