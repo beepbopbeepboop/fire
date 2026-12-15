@@ -3475,6 +3475,23 @@ def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
         return _outer[name]
     return None
 
+
+def _closure_value_ctype_for_ident(gen, name: str) -> str:
+    """`value_ctype()` of the closure `name`, or '' when not in scope.
+
+    The string answer exists so callers never test a ClosureInfo WORD
+    with `is not None`: at a delegate call site the word is erased to
+    int64_t, its miss is the NULL pointer return, and the box-kind None
+    test reads NULL as a present ClosureInfo -- `_ci.value_ctype()` then
+    dispatched on 0 (`AttributeError: value_ctype`, a20n493 locus 4).
+    Here the guard is truthiness on the pointer-typed local this
+    module's own definition returns: NULL miss is False, a real
+    ClosureInfo is True. `value_ctype()` never answers '' itself."""
+    _ci = _closure_info_for_ident(gen, name)
+    if not _ci:
+        return ''
+    return _ci.value_ctype()
+
 def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
     """Collect return-expression C types from all ReturnStmt nodes.
 

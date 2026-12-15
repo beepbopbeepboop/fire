@@ -6947,6 +6947,11 @@ class GimpleGen:
         # `None` is the shared None box (non-zero), so every caller's
         # `_ci is not None` was true for a plain local.
         return ginf._closure_info_for_ident(self, name)
+    def _closure_value_ctype_for_ident(self, name: str) -> str:
+        # The str-answer twin: callers that only need `value_ctype()` must
+        # not test the erased ClosureInfo word with `is not None` (its
+        # NULL miss reads as present to the box-kind test).
+        return ginf._closure_value_ctype_for_ident(self, name)
     def _generator_value_ctype_for_next(self, arg) -> str:
         return ginf._generator_value_ctype_for_next(self, arg)
     def _collect_return_types(self, stmts: list, acc: list, arms: list = None):
