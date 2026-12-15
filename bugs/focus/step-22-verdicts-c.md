@@ -738,3 +738,43 @@ census messages, no other-refusal shape. `tools/dangling_doc_refs.py
 and rows 23–25/28/30/32 true limits). No gate/bootstrap/native/
 full-check run (lane rules); no compiled-path file was touched in any
 locus, so no stdlib compile is owed.
+
+## 2026-12-15 (round 6): census on base `93955dfd4` — loci 1–2 ancestry verified, rows 27/29/31/33 re-measured both architectures verbatim, loci 3–5 attacked in order
+
+Lane `a20n485-step-22-verdicts-c` (branch
+`work/a20n485-step-22-verdicts-c`, base `93955dfd4`). Census before code.
+Ancestry (`git merge-base --is-ancestor` against HEAD, all True):
+locus 1 `bf325383b`; locus 2 `f484ee1fd`; loci 3–5 assessments
+`a0176c67f`. Siblings censused, not edited/duplicated: a is
+FULL-closed (`655220dd7` per b's round-9 census note; its doc is gone),
+b is running (`05b117172` round-9 census), d is partial (`062b36fa2`
+lane close-out). This lane owns only loci 3–5 below.
+
+Rows 27/29/31/33 re-swept (`tools/formal_sweep.py -j1`, one `memslot
+--gb 8` reservation per arch), both architectures IDENTICAL CODEGEN,
+no other-refusal shape, no regression vs baseline:
+
+- 27 `tile.mojo`: `tile: 'tile_size_list' has no home: this module
+  declares no module-level name by that spelling, and the reading
+  function declares no local or parameter by it either. …`
+- 29 `quick_bench.mojo`: `QuickBench.run: \`keep\` is called, and it is
+  imported from \`.compiler\`, so the call has to bind a symbol
+  \`.compiler\` exports. That module does not export it …` (qualified
+  bracket tail present verbatim).
+- 31 `_format_float.mojo`: `_write_float: \`isnan\` is called, and it is
+  imported from \`std.utils.numerics\`, so the call has to bind a symbol
+  \`std.utils.numerics\` exports. That module does not export it …`
+  (qualified bracket tail present verbatim).
+- 33 `none.mojo`: `writer.write_string() is a method on a Writer — a
+  multi-field struct, so on this path the receiver is the ADDRESS of a
+  frame of 8-byte slots, not a file descriptor. …`
+
+No row moved since round 5. Open loci, in doc order: (3) row 31 nested
+instantiation — demands from original generic sources + uninstantiated
+template bodies checked at file build + existential writer at
+`_write_float`/`simd.mojo` sites (nested pin flips when landed);
+(4) row 27 comptime `List[Int]` parameter binding; (5) row 33
+by-reference frame receivers stacked with existential-never-bound.
+Baselines given: `test_formal_run` isolated-verified 1459/0 at
+`27deb359c` (fresh counts per touched file owed; monomorph
+pre-existing 81/3 must not grow), `test_gimple` 529/0 delta if touched.
