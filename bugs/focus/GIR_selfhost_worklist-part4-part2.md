@@ -131,7 +131,7 @@ the tuple arms. Measurements, in the order they were taken:
   `mojo_box_from_bool (<<< error >>>)` anchored at line 11169 (end of
   `_parse_stmt`). The tree was unmodified for this attempt — the break is
   pre-existing on master and is the same class parked in the xhard self-host docs
-  (e.g. `GIR_selfhost_worklist-part10`, `GIR_selfhost_worklist-part2-part4-part2`:
+  (e.g. `GIR_selfhost_worklist-part2-part4-part2`:
   repeated `selfhost_probe.py build` gcc-stage failures). It is NOT in this doc's
   arms: `_lower_tuple_literal` generates and routes correctly on the reference
   path (above), and the erroring function is the parser, not the repr lowering.

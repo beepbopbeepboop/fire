@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part5, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
+SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part5, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -18,7 +18,6 @@ Open, untraced (agent notes in /tmp/gcdev/patches/*.md):
 - `!a` conversion dropped on a literal f-string: strings/10.
 - keyword-argument packing for bare-statement calls: funcs/26; `*extra` slot padded with 0: params/30.
 - untyped `acc` parameter gets int64_t: funcs/32, params/21.
-- mojoc intermittently segfaults in gen_module_impl on trivial programs, and always when the program sits in the binary's cwd.
 
 Systemic finding (2026-12-10, do not retry blindly): ~150 GimpleGen attributes are assigned OUTSIDE `__init__` and read as `getattr(gen, '_x', default)`. A direct read `gen._x` after a dynamic store works self-hosted, but `getattr(gen, '_x', default)` on an attribute `__init__` never declares returned the default (this hid `_local_top_level_func_stmt_ids`, fixed by declaring it). Declaring ALL of them as `= None` crashed the compiled compiler at startup (`object is not iterable` in gen_module: readers with a non-None default such as `()` now got the erased None). Do it per attribute, matching each reader's default, with a stdlib compile and a self-host rebuild per small group. Candidates: /tmp/gcdev/attr_plan.json (108 None-only, 24 MIXED, 18 SAME); `_intu_local_copy_structs` is MIXED (readers pass `()` and `None`) and broke compile_stdlib when declared as None.
 
@@ -175,7 +174,7 @@ form here, since scratch is not a bug queue.
 - Untyped `acc`/`items` (funcs/32, params/21) → part 9 family, live in `bugs/hard/` (part9,
   part9-part3; part9-part2 parked in `bugs/xhard/`); proving tests
   `test_gir_selfhost_worklist_part9.py`, `test_gir_selfhost_worklist_part9_first_negative.py`.
-- mojoc cwd segfault → part 10, live in `bugs/hard/`.
+- mojoc cwd segfault → part 10 closed 2026-12-14: ten-run harness green from the program directory and probe `identical` on this tree's binary (compiler fixes in ancestors `86bba5a6d` and `fd911352f`; harness `.ci`-output fix `602ba5e97`).
 
 ### Remaining programmes recorded only in this file (the reason it stays)
 
@@ -272,14 +271,14 @@ used; no gb30 build was duplicated this round.
 - part4-part3-part3-part1 — `8ee031ff6` (a20n224, `is_none_literal_expr` route).
 - part4-part3-part3-part2 — `210674c0d` (a20n218, per-shape kinds rows).
 
-### Still live (37 part files; reference halves green, binary verdicts owed)
+### Still live (36 part files; reference halves green, binary verdicts owed)
 
 Every family root remains live in `bugs/` or `bugs/hard/`: part1
 (containers/34), the part2 tree (funcs/28 add3 leaf part2-part1-part2-part4
 still live, a20n362 round 3; part2-part2-part2 still live, its a20n194 gb30
 attempt recorded gcc-red on the pre-scan-fix tree), part4 + part4-part2 +
 part4-part3 tree, part5, part6, part7 + part7-part1/part7-part2/part7-part3
-(funcs/26 closer still live), part8, part9 + part9-part2/part9-part3, part10.
+(funcs/26 closer still live), part8, part9 + part9-part2/part9-part3.
 The Dec-14 rounds on these docs (lanes a20n259–a20n363, e.g. part8 in
 `e11c0197a`, part7 in `4448f7437`) uniformly record: reference half fresh-green,
 per-module `emit_calls` dump clean where measured, no gb30 run, fleet green
