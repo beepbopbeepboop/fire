@@ -1126,13 +1126,20 @@ class GimpleGen:
         # reflection-dispatch block -- dispatch_getattr/virt/repr
         # definitions included -- for any ordinary module that merely
         # lowered a generator (argparse in the stdlib dylib). See
-        # `_emit_reg` in module_gen. The gates must test it as
+        # `_emit_reg` in module_gen. The gates test it as
         # `len(self._ctor_no_mangle) == 0`, never `not ...`: compiled,
-        # the set field is a `MojoSet *` and `not` reads pointer
-        # nullness (an empty set is still a live allocation), so the
-        # binary suppressed every registration constructor the
-        # reference emits (a20n460, trivial `print(1)` binary probe:
-        # 0 `__mojo_register_*` vs the reference's 8).
+        # the set field is a `MojoSet *` and `not` would read pointer
+        # nullness (an empty set is still a live allocation) -- the
+        # `len(...)` form is this file's emptiness idiom
+        # (`len(self._dispatch_tables) > 0`). NOTE (a20n460): the
+        # binary still suppresses every registration constructor
+        # after the len() form (trivial `print(1)` binary probe:
+        # 0 `__mojo_register_*` vs the reference's 8), so the
+        # remaining cause is upstream of the test -- how the compiled
+        # `_run_pipeline` construction evaluates this field (and/or
+        # `emit_registration_functions`) in the binary. The same
+        # pattern in isolation (small class, reference-compiled)
+        # evaluates correctly; see the umbrella doc's Status.
         self._ctor_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target

@@ -644,3 +644,80 @@ row + parent SPLIT token + `--ratchet` zero-NEW, per the closing
 sequence above. Verdict this round: **partial** (reference half +
 build measurement landed; binary clause blocked at locus D,
 fixable in-tree as scoped). This doc must not be deleted yet.
+
+## Status (2026-12-15, a20n460 second entry: locus D fixed + build GREEN; probes DIFFERENT registration-only — compiled GimpleGen construction block, doc stays)
+
+Locus D fix landed as `aa0015aa2`: the foreign-`Capitalized *` →
+`void *` rewrite in `_gmp_emit_imported_symbol_stubs` is gated on
+`not self.do_imports` (per-file/link TUs keep it; the mid-list
+`...` truncation stays ungated), with the STRUCTPARAM case added
+to `test_gimple_symbol_decl_agreement.py` (red gate-off:
+extern `(void * g, ...)` vs definition `(Gadget * g, ...)` in the
+mutual-import cycle; green gate-on) and that test's sweep
+normalized for the C-compatible `()` vs `('...',)` pair (231
+pre-existing builtin lines since locus J; gcc accepts both forms
+in one TU). Owed verification, all fresh: warnings pin 3/3 PASS,
+reflection-gate pin PASS, header scan 102/0,
+`build_stdlib_dylib.py` rc0 (254 modules, export table 1351/1352,
+peak 3.4 GB — same single lazy-undefined as a20n446),
+`tools/suite.py stdlib-syntax` exit 0 (peak 4.4 GB) and
+`compile_stdlib.py` verbatim `FAILED: 0 (0 expected, 0 unexpected)`,
+`test_gimple.py` 517 passed / 0 failed.
+
+Fresh sole gb30 build from the fixed tree (`tools/memslot.py
+--gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`, no nested memcap, no sibling/CAS binary): **exit 0,
+peak 17.9 GB, `mojo_selfhost` produced** — the a20n452 link-red
+and the locus-D gcc-red are both cleared.
+
+Probes on that binary, however, are **DIFFERENT** (not the
+kinds verdict — the kinds routing itself matches):
+`17_str_repr_bool_none DIFFERENT (31 diff lines)`,
+`19_repr_containers DIFFERENT (57)`, `20_tuple_repr DIFFERENT
+(51)`; `mojo_repr_list_kinds (` counts in the self-hosted `.ci`
+are 1/2/4, exactly the reference counts. Every diff line is a
+registration constructor present in the reference `.ci` and
+absent in the binary's (`__mojo_register_getattr_*`,
+`__mojo_register_str_pool_*` incl. its `mojo_str_register` body,
+`__mojo_register_classes_*`, classattr reader, struct repr/str
+registrations). Minimal repro: trivial `print(1)` — binary
+`--dump-full` emits the (unconditional) dispatch definitions but
+**0 `__mojo_register_*`**; the reference emits 8.
+
+Second locus attempted (`5d2dab269`): gates tested
+`not self._ctor_no_mangle`; changed all 8 sites to the file's
+compiled-safe idiom `len(self._ctor_no_mangle) == 0`
+(`len(self._dispatch_tables) > 0` precedent). Reference-side
+identical (reflection gate, warnings, decl-agreement,
+test_gimple 517/0 all PASS), and a second fresh gb30 build is
+again **exit 0, peak 17.7 GB** — but the binary's probes are
+byte-for-byte the same DIFFERENT (31/57/51, trivial probe still
+0 registrations). So pointer-truthiness was not the (only)
+cause: the str-pool site gates ONLY on this snapshot
+(`module_gen.py` `if len(self._ctor_no_mangle) == 0:`), yet the
+binary still takes the False branch, upstream of the test.
+
+Discriminators measured: (i) the same pattern in isolation — a
+small class with `set(no_mangle)` field + tri-state
+`flag is None` bool field — reference-compiled and run prints
+the correct values (truthy/0/False/1 vs CPython
+True/0/False/1), so the pattern is sound in compiled C;
+(ii) the binary's link-mode `build` segfaults separately in
+`build_config_optional_unit_namespace` (a different compiled
+fragility, not this doc's path). Remaining named block: how the
+compiled `_run_pipeline` (and temp_gen) constructions of the
+12-parameter `GimpleGen.__init__` evaluate `no_mangle` /
+`emit_registration_functions` in the binary — constructor kwarg
+packing from compiled callers, the locus K/J sig-registry family
+(a20n446-owned; there is no `GimpleGen___init__` row in
+`_SELFHOST_SIGS`). Exact next steps: (1) instrument or
+dump-inspect the compiled `GimpleGen.__init__` call from
+`_run_pipeline` (gb30 `SELFHOST_PROBE_DEBUG=1` build + lldb, or
+a reference dump of the `__init__` C vs the compiled caller's
+packing) to name which parameter lands wrong; (2) fix at that
+packing/sig site, not at the gates; (3) rebuild gb30, require
+probes 17/19/20 `identical` (not merely build-green), then the
+closing deletion sequence above. Verdict this round:
+**partial** (locus D landed + build green twice; binary clause
+blocked at compiled construction, precisely named). This doc
+must not be deleted on a green build alone.
