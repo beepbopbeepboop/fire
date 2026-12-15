@@ -44,7 +44,6 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
 | `COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md` | see doc | workers |
 | `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
-| `FORMAL_arm64_instruction_coverage.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | see doc | workers |
 | `GATE_recover_land_remainder.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |

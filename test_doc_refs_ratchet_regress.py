@@ -294,25 +294,35 @@ def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
         f'ratchet red after the gate-doc-refs gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
-    # The arm64 coverage doc moved into its class directory in 9fa2c55a4
-    # (`bugs/mid/`) and again in 1aa343d92 (`bugs/hard/`) without updating
-    # this pin, was parked into the xhard directory by e403c4f80, and
-    # resumed to `bugs/hard/` by cdf00545d; the text asserted below is
-    # unchanged by any of the moves, and this pin follows the doc to
-    # `bugs/hard/`.
-    with open(os.path.join(HERE, 'bugs', 'hard',
-                           'FORMAL_arm64_instruction_coverage.md'),
-              encoding='utf-8') as f:
-        formal_text = f.read()
-    assert svc_deleted + '.md' not in formal_text, \
-        'the arm64 coverage doc cites the deleted svc pin doc again'
-    assert 'bugs/' + svc_deleted + '.md' not in formal_text, \
-        'the arm64 coverage doc cites the deleted svc pin doc by path again'
-    assert svc_deleted not in formal_text, \
-        'the arm64 coverage doc names the deleted svc pin stem again, ' \
-        'even without a suffix'
-    assert '0a94a8f6b' in formal_text, \
-        'the arm64 coverage doc no longer names the svc pin fix commit'
+    # The arm64 coverage doc that carried the svc citation moved through
+    # `bugs/mid/` (9fa2c55a4), `bugs/hard/` (1aa343d92, resumed cdf00545d)
+    # and `bugs/focus/` (1863d6031) without this pin following, and was
+    # then DELETED with its fix (the extended-register closure landed:
+    # shard-8 elaboration, both Lean probes, AXIOM_CLOSURE re-pin, and
+    # `formal-call-proofgen` exit 0, 2026-12-14). The citation it carried
+    # is therefore asserted gone tree-wide instead: no live .py/.md file
+    # outside this one may name the deleted svc stem in any spelling.
+    coverage_stem = 'FORMAL_arm64_instruction_coverage'
+    for _cls in ('focus', 'hard', 'mid', 'xhard'):
+        assert not os.path.exists(
+            os.path.join(HERE, 'bugs', _cls, coverage_stem + '.md')), \
+            f'the arm64 coverage doc is back in bugs/{_cls}/; it left ' \
+            f'with its fix and this pin must not be re-pointed at it'
+    _self = os.path.abspath(__file__)
+    for _root, _dirs, _files in os.walk(HERE):
+        _dirs[:] = [d for d in _dirs if d not in (
+            '.git', 'build', 'recover', 'tools/rustbench')]
+        for _name in _files:
+            if not _name.endswith(('.py', '.md')):
+                continue
+            _path = os.path.join(_root, _name)
+            if os.path.abspath(_path) == _self:
+                continue
+            with open(_path, encoding='utf-8', errors='replace') as _f:
+                _text = _f.read()
+            assert svc_deleted not in _text, \
+                f'{os.path.relpath(_path, HERE)} names the deleted svc ' \
+                f'pin stem again (fix commit 0a94a8f6b)'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs',
                      'FORMAL_arm64_coverage_cites_deleted_svc_pin_doc' + '.md')), \
@@ -333,8 +343,13 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
     which updated the OPEN_WORK row with it, was then parked into
     the xhard directory by e403c4f80, which updated the row again, and
     resumed to `bugs/hard/` by cdf00545d, which updated the row with it;
-    this pin follows it there, asserting neither retired path is named
-    (the root path or the parked path).
+    the doc then moved to `bugs/focus/` in the 2026-12-14 reorg
+    (1863d6031) — which this pin did not follow — and was DELETED with
+    its fix on 2026-12-14 (steps 1-4 of its closing sequence green:
+    fresh shard-8 elaboration, both Lean probes, AXIOM_CLOSURE re-pin,
+    `formal-call-proofgen` exit 0). This pin now asserts the end state
+    of that sequence: the doc exists in no class directory, and the
+    open-work index names it at no path — root, parked, hard or focus.
     This pin asserts the citing text itself, not only a green ratchet,
     so raising a baseline ceiling cannot mask a reintroduced citation; the
     stem is assembled below so this file does not itself become a citation."""
@@ -342,23 +357,21 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
     assert result.returncode == 0, \
-        f'ratchet red after the 2026-12-09 gain was retargeted:\n' \
+        f'ratchet red after the arm64 coverage doc was deleted:\n' \
         f'{result.stdout}{result.stderr}'
     stem = 'FORMAL_arm64_instruction_coverage'
-    moved = os.path.join(HERE, 'bugs', 'hard', stem + '.md')
-    assert os.path.exists(moved), \
-        f'{stem} is not in bugs/hard/; the open-work row must follow it, ' \
-        f'not name a path that has stopped existing'
+    for _where in ('bugs/' + stem + '.md', 'bugs/focus/', 'bugs/hard/',
+                   'bugs/mid/', 'bugs/xhard/'):
+        assert not os.path.exists(os.path.join(HERE, _where, stem + '.md')
+                                  if _where.endswith('/') else
+                                  os.path.join(HERE, _where)), \
+            f'{stem} is back at {_where}; it left with its fix'
     with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
         open_work = f.read()
-    assert 'bugs/' + stem + '.md' not in open_work, \
-        'the open-work index cites the arm64 coverage doc at the root again, ' \
-        'where it no longer lives'
-    assert 'bugs/xhard/' + stem + '.md' not in open_work, \
-        'the open-work index cites the arm64 coverage doc at its parked ' \
-        'path again, where it no longer lives'
-    assert 'bugs/hard/' + stem + '.md' in open_work, \
-        'the open-work index lost its arm64 coverage row'
+    for _cls in ('', 'focus/', 'hard/', 'mid/', 'xhard/'):
+        assert 'bugs/' + _cls + stem + '.md' not in open_work, \
+            f'the open-work index cites the deleted arm64 coverage doc ' \
+            f'at bugs/{_cls}{stem}.md again'
 
 
 def test_gate_doc_refs_c57b6813_gains_are_retargeted():
