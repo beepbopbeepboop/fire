@@ -2790,6 +2790,52 @@ Lean-checked, layer 23 arm64 flip); neighbours PASS —
 `TestCallProofs` + `TestX86TemplateTie` + overflow/merge/
 same-image classes + dead-binding test (32 tests, one gb8 run).
 
+Locus (5) `f"{t}"` measured only (a20n498 r28, scope not
+expanded per the lane brief): re-measured at the emitter
+(`--no-prove`) on both archs — `f"{t}"`, `f"n={n}"` (Int field)
+and `f"{s}"` (plain string) all refuse with the identical
+general f-string word; a field-less `f"hi"` folds and builds;
+`print(f"{t}")` refuses at print's `%d`-of-Template door
+instead.  The boundary is the general f-string programme's;
+layer 25's pins stand (green in the readback run above).
+
+Round 28 wrap-up (a20n498, loci 1–5 above): census (ancestry
+of the r27 stack + verbatim re-measure (1)–(5) both archs);
+`TemplatePinned` composition toolkit (`TemplatePinnedAddr`,
+refl/trans/write-outside, proved) + `_pins_*` companions at
+all four supply shapes; forwarded-parameter bound direct
+`.value` (and list twin) term with full companions;
+straight-line trap weakening spent via `halt_trap_weaken`
+(div + param-as-entry arm64 landed, NOTE conditionalized,
+source-crossed/fuel refusals preserved); same-callee-twice
+attempted boundedly, measured false/dead both ways, check
+stands; `f"{t}"` boundary re-measured.  Final counts on the
+finished tree (own fresh runs, gb8): readback layers 1–30 +
+dead-binding PASS; `TestCallProofs` + `TestX86TemplateTie`
+PASS (23 tests, delta zero vs the recorded baseline);
+overflow/merge/same-image neighbour classes PASS (in the
+32-test batch above); `dangling_doc_refs --ratchet` clean.
+No gate/bootstrap/native/full check (owner's call); touches
+are formal-only (`lib/Extern.lean`, the shared proof
+generator; emitters and run rows untouched — the merged
+`test_formal_run` re-verification is the parent lane's).
+
+Still open here, in order: discharging pointwise pinned
+agreement from a walked argument-setup segment (per-store
+disjointness vs the pinned heap bytes — a heap-vs-frame
+freshness fact no constructor contract states; the toolkit
+above is the composition half); the same-callee-twice
+duplicate-target follow (return-address-keyed block
+certificates; both lifts measured dead/false this round)
+and halts behind conditionals inside followed callees
+(disjunction terminal inside the callee walk); a standalone
+`reaches_trap_at` theorem (the weakened match arm is the
+halt-or-trap statement for straight-line shapes; source-
+crossed traps keep their refusal); `f"{t}"` with the general
+f-string programme; and the ELF container's own doc.  The
+doc stays open for this remainder; its Done-when remains
+met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
