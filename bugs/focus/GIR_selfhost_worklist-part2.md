@@ -512,3 +512,67 @@ part1/part2/part4 citations and the `test_suite.py` tuple-spread
 comment are rewritten to name the shapes, all in the closing commit;
 `tools/dangling_doc_refs.py --ratchet` exit 0 zero-NEW. This umbrella
 stays open: the part1 and part4 lanes recorded above remain.
+
+## Status (2026-12-15, a20n453 census + reference round): descendant census vs HEAD `36559e0f4`; umbrella binary re-probe queued on a from-tree build
+
+Branch `work/a20n453-gir-selfhost-worklist-part2`, at master `36559e0f4`
+(a20n444 part9 DONE). No production code touched this round.
+
+### Census (verified `git merge-base --is-ancestor` vs HEAD + `ls bugs/focus`)
+
+| stem | at HEAD | closing/evidence commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2-part1 | present | sub-closures `1704e2ec3`, `b98cd90e6` (yes/yes); its SPLIT-named part1-part1/part1-part3 absent at HEAD | a20n433-owned per spawn; not edited here |
+| part2-part2 | present | interim `31e24792d` (yes); children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open | a20n449-owned; its own 3-shape binary half still owed there |
+| part2-part3 | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| part2-part4 | present | SPLIT records part1/part2 closures below | parent; stays until part4-part3 closes |
+| part2-part4-part1 | absent | `ccde47e27`, land `1bb257593` (yes) | FULL-closed a20n439 (four `**dict` shapes) |
+| part2-part4-part2 | absent | `51467edc4`, land `a1ff4570b` (yes) | FULL-closed a20n438 |
+| part2-part4-part3 | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open; 28/28 identical measured in a20n413 round (above) | a20n448-owned; its own deletion still owed there |
+
+Fleet-green `3169f082c` verified ancestor. All seven spawn-named
+stems accounted for; `ls bugs/focus` shows exactly part1, part2,
+part4, part4-part3 and this umbrella among part2* docs.
+
+### Reference half (fresh, this tree)
+
+`test_gir_selfhost_worklist_part2.py` under memcap gb8: `PASS:
+reference path matches CPython (stdout and exit code)`, then the
+designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.2 GB). This
+python-interpreter reference half needs no binary.
+
+### Umbrella Done-when disposition
+
+The doc's own Done-when (funcs/28 probe `identical`, crash sentence
+absent) was met with from-tree binaries in the a20n402, a20n429 and
+a20n443 rounds above; acceptance item 3 (absent `**` pair, word 0,
+`_has_kwp` flag `fca35dff23` / typed `_has_kw` `70e005550`) stands as
+recorded there. A fresh identical verdict on THIS tree (HEAD
+`36559e0f4`) is still owed before any deletion claim here and is
+queued as the single fleet-form build next (gb30 queue was saturated
+at census: 90/96 GB reserved, a20n452-build ahead; hence reference
+half landed first, this commit).
+
+Full close of THIS umbrella additionally requires every SPLIT child
+closed and deleted — part1, part2 and part4/part4-part3 above are
+still present and sibling-owned (a20n433/a20n449/a20n448), precisely
+the external block recorded in the a20n402/a20n429/a20n443 rounds.
+Descendant closures above count only for their own leaves, not as
+this umbrella's binary evidence.
+
+### Exact next steps
+
+1. Single from-tree fleet build (no nested memcap, no sibling/CAS
+   binary): `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n453-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n453`, then
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS (reference +
+   probe `identical`, rc=0, no `object is not subscriptable`).
+2. On that binary, re-probe the a20n429 DIFFERENT neighbours for the
+   owning lanes' census (part1 `method_var_spread` /
+   `method_vararg_spread`; part4 `g(a, **k)` via `g(*[1])`): record
+   verdicts here; fixes belong to a20n433/a20n448, not this lane.
+3. When part1, part2 and part4 (incl. part4-part3) are each closed
+   and deleted by their lanes, delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
