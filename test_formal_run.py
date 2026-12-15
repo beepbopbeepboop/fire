@@ -3455,25 +3455,6 @@ CASES = [
      "    s = S(t\"n={n}\", 1)\n"
      "    printf(\"[%s]\", mk(s).strings[0])\n"
      "    return 0\n", 0, "[n=]"),
-    # Name- and call-arrived list elements (round 26): the element
-    # Template arrives by a bound name's value, or by a call in the
-    # list literal — the subscript base classifies from that
-    # evidence on both emitters (`list_element_template_base` for
-    # the call shape).  Before: the call shape refused "field
-    # access through 'xs[0]'".
-    ("tstring_name_element_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    xs = [t]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_call_element_builds_and_evaluates",
-     "def mk(n):\n"
-     "    return t\"n={n}\"\n"
-     "def main(n):\n"
-     "    xs = [mk(n)]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
     # The `print` door is the only one: `%s` of the Template itself
     # still refuses by name (its word is a struct pointer, not text),
     # so the repr spelling cannot be reached by dressing the pointer
@@ -28884,10 +28865,6 @@ def main():
                          "tstring_field_return_method_builds_and_"
                          "evaluates",
                          "tstring_field_return_direct_builds_and_"
-                         "evaluates",
-                         "tstring_name_element_builds_and_"
-                         "evaluates",
-                         "tstring_call_element_builds_and_"
                          "evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}

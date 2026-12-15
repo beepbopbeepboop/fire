@@ -4162,62 +4162,6 @@ def call_expr_template_base(call, decls, functions_by_name,
     return callee_returns_template(callee, decls, value_kind)
 
 
-def list_element_template_base(fn, base, decls, functions_by_name,
-                               value_kind) -> bool:
-    """True when `base` is `<list>[<literal index>]` whose list name
-    is bound EXACTLY ONCE in `fn` to a `ListExpr` whose element at
-    that index is a call unanimously returning a Template
-    (`xs = [mk(n)]; xs[0].strings[0]`, round 26 locus 6) — the
-    subscript-base twin of `call_bound_template_base`.  An element
-    store or append through the same name anywhere in `fn`
-    tombstones it (the element at the index may no longer be the
-    call's result), as does a second binding of the name or a
-    non-literal index."""
-    if fn is None or not isinstance(base, F.SubscriptExpr):
-        return False
-    lst = base.obj
-    if not isinstance(lst, F.IdentExpr):
-        return False
-    idx_node = base.index
-    if type(idx_node).__name__ not in ("Int", "IntExpr", "IntLiteral"):
-        return False
-    idx = getattr(idx_node, "value", None)
-    if not isinstance(idx, int) or isinstance(idx, bool):
-        return False
-    hits = []
-    for node in _walk_body_nodes(getattr(fn, "body", None)):
-        if isinstance(node, (F.AssignStmt, F.VarDecl)):
-            tgt = getattr(node, "target", None)
-            tname = tgt if isinstance(tgt, str) else \
-                getattr(tgt, "name", None)
-            if tname == lst.name:
-                hits.append(node)
-            elif isinstance(tgt, F.SubscriptExpr) \
-                    and isinstance(getattr(tgt, "obj", None),
-                                   F.IdentExpr) \
-                    and tgt.obj.name == lst.name:
-                return False    # an element store replaces the element
-        elif isinstance(node, F.CallExpr) \
-                and isinstance(getattr(node, "func", None),
-                               F.MemberExpr) \
-                and isinstance(getattr(node.func, "obj", None),
-                               F.IdentExpr) \
-                and node.func.obj.name == lst.name \
-                and getattr(node.func, "member", "") in (
-                    "append", "extend", "insert"):
-            return False        # an append-shaped call mutates elements
-    if len(hits) != 1:
-        return False
-    value = getattr(hits[0], "value", None)
-    if not isinstance(value, F.ListExpr):
-        return False
-    elements = value.elements or []
-    if not (0 <= idx < len(elements)):
-        return False
-    return call_expr_template_base(elements[idx], decls,
-                                   functions_by_name, value_kind)
-
-
 def struct_field_assigned_type(struct_def, name, decls: dict) -> tuple:
     """`(base_name, spelling, why)` for the type `__init__` ASSIGNS, or `(None, None, why)`.
 

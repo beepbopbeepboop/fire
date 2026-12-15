@@ -6072,8 +6072,7 @@ def _mixed_scalar_int_binding(value) -> bool:
     return False
 
 
-def _mixed_scalar_binding_kind(gen, value, dict_val_types,
-                               func_key: str = '') -> str | None:
+def _mixed_scalar_binding_kind(gen, value, dict_val_types) -> str | None:
     """The canonical SCALAR kind of one binding's value: 'int', 'double' or
     'str', or None when the value is not a provable scalar.
 
@@ -6084,14 +6083,7 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
     An `int64_t` from `_quick_type` is deliberately NOT taken as a STRING or
     FLOAT kind -- it is also that helper's unknown fallback -- but it IS a
     real integer kind here: the box stores a bare int word, so an int beside
-    a float/str is exactly the mix the box exists for.
-
-    `func_key` names the function body being scanned. The pre-scan runs
-    before the function's locals are emitted, so `gen.var_types` is still
-    empty and `_quick_type` answers its `int64_t` fallback for a plain local
-    name -- even one whose inferred type (`gen._inferred_var_types`) is
-    `_Bool`. That fallback must not be trusted as an integer, but the
-    inferred `_Bool` IS provable bool evidence (see the `is_bool` arm below)."""
+    a float/str is exactly the mix the box exists for."""
     if value is None:
         return None
     t = None
@@ -6099,12 +6091,6 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
         t = gen._quick_type(value)
     except Exception:
         t = None
-    if (isinstance(value, gimple_ctypes.IdentExpr)
-            and _as_str(value.name) not in (getattr(gen, 'var_types', None) or {})):
-        _ivt = (getattr(gen, '_inferred_var_types', None) or {}).get(func_key) or {}
-        _it = _as_str(_ivt.get(_as_str(value.name), ''))
-        if gimple_ctypes.TypeLattice.is_bool(_it):
-            t = _it
     if (isinstance(value, gimple_ctypes.SubscriptExpr)
             and isinstance(value.obj, gimple_ctypes.IdentExpr)):
         _dv = dict_val_types.get(_as_str(value.obj.name))
@@ -6128,18 +6114,7 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
         return 'str'
     if gimple_ctypes.TypeLattice.is_float(t):
         return 'double'
-    if gimple_ctypes.TypeLattice.is_bool(t):
-        # `_Bool` is explicit evidence, never `_quick_type`'s `int64_t`
-        # fallback, so a binding from a bool-typed NAME (`b = True; v = b`)
-        # proves the int/bool kind just as a bool literal does. Without this,
-        # `v = b; v = "hi"` saw only `str`, declared `v` from the joined hint
-        # and cast the bool store (`(char *)1`), which the first print read
-        # as the int `1` (CODEGEN_bool_copy_then_str_rebind_prints_int).
-        # The same evidence was already recovered from `_quick_type` for a
-        # match capture (`case v:` over a bool subject); this is the plain
-        # assignment spelling of it.
-        return 'int'
-    if (gimple_ctypes.TypeLattice.is_signed(t)
+    if (gimple_ctypes.TypeLattice.is_bool(t) or gimple_ctypes.TypeLattice.is_signed(t)
             or gimple_ctypes.TypeLattice.is_unsigned(t)):
         return 'int' if _mixed_scalar_int_binding(value) else None
     return None
@@ -6173,10 +6148,8 @@ def mixed_scalar_locals(gen) -> set:
 
     kinds: dict = {}
 
-    _func_key = _as_str(getattr(gen, 'current_func_name', ''))
-
     def note(name, value):
-        _k = _mixed_scalar_binding_kind(gen, value, dict_val_types, _func_key)
+        _k = _mixed_scalar_binding_kind(gen, value, dict_val_types)
         if _k is not None:
             _nm = _as_str(name)
             _ks = kinds.get(_nm)
@@ -6226,7 +6199,7 @@ def mixed_scalar_locals(gen) -> set:
             # module globals are excluded -- for those a bare pattern name
             # is a value pattern and their slot is not this local box.
             _cap_kind = _mixed_scalar_binding_kind(gen, s.subject,
-                                                   dict_val_types, _func_key)
+                                                   dict_val_types)
             if _cap_kind is None:
                 try:
                     _cap_qt = _as_str(gen._quick_type(s.subject))
@@ -6401,8 +6374,6 @@ def mixed_value_locals(gen) -> set:
     # binding is None (see the `{'none'}` rule below).
     unproven: set = set()
 
-    _func_key = _as_str(getattr(gen, 'current_func_name', ''))
-
     def note(name, value):
         _nm = _as_str(name)
         _ks = kinds.setdefault(_nm, set())
@@ -6414,7 +6385,7 @@ def mixed_value_locals(gen) -> set:
             isinstance(value, gimple_ctypes.IdentExpr)
             and gimple_ctypes.TypeLattice.is_none_type(_as_str(value.name))))
         _is_contain = _qt in gimple_ctypes._CONTAINER_KIND_TYPES
-        _is_scalar = _mixed_scalar_binding_kind(gen, value, dict_val_types, _func_key) is not None
+        _is_scalar = _mixed_scalar_binding_kind(gen, value, dict_val_types) is not None
         if _is_contain:
             _ks.add('container')
         if _is_scalar:
@@ -7631,7 +7602,7 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
     return table
 
 
-def _pv_local_scalar_names(gen, body, func_key: str = '') -> dict:
+def _pv_local_scalar_names(gen, body) -> dict:
     """`{local name: 'int' | 'double' | 'str'}` for every local of `body` that some
     binding PROVES a scalar kind of (`_mixed_scalar_binding_kind`). Only presence
     is ever asked, so which binding is "last" does not matter.
@@ -7646,7 +7617,7 @@ def _pv_local_scalar_names(gen, body, func_key: str = '') -> dict:
     def visit(s):
         if isinstance(s, gimple_ctypes.AssignStmt) \
                 and isinstance(s.target, gimple_ctypes.IdentExpr):
-            kn = _mixed_scalar_binding_kind(gen, s.value, dvt, func_key)
+            kn = _mixed_scalar_binding_kind(gen, s.value, dvt)
             if kn is not None:
                 kinds[_as_str(s.target.name)] = _as_str(kn)
 
@@ -7764,7 +7735,7 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
         _ck = _as_str(entry[0])
         if _ck in lks:
             continue
-        lks[_ck] = _pv_local_scalar_names(gen, entry[2], _ck)
+        lks[_ck] = _pv_local_scalar_names(gen, entry[2])
     gen._pv_local_scalar_kinds = lks
     gen._param_value_obs = {}
     for _round in range(3):
