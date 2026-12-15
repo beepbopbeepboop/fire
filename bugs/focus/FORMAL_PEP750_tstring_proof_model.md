@@ -2550,6 +2550,47 @@ print's `%d`-of-Template door instead.  The boundary is the
 general f-string programme's, not a Template door; layer 25's
 pins stand.  No f-string code changed.
 
+Round 27 wrap-up (a20n494, loci 1–7 above): entry-state
+transport (`TemplatePinned` + `templatePinned` lemma +
+`_carries_*` companions at all four supply shapes); loci (2)
+and (3) attempted/recorded programmes with measured blockers
+(duplicate-target lift measured FALSE at Lean; trap terminal
+needs a new halt-or-trap disjunction kind — the straight-line
+halt statement is false at `n = 0`); bound direct `.value` and
+bound call-element `.value` term with readback ties; param-
+evidence emitter classification (one-field param holder
+builds/runs/proves both archs; param-as-entry builds both,
+x86 proves, arm64 at the walk); `f"{t}"` boundary re-measured.
+Final counts on the finished tree (own fresh runs, gb8):
+readback layers 1–28 + dead-binding PASS (peak 4.3 GB);
+`TestCallProofs` + `TestX86TemplateTie` PASS (23 tests, delta
+zero vs the recorded baseline; 24 with the dead-binding test);
+`test_formal_run.py` t-string set PASS=179 FAIL=0 (177 at
+a20n491 + 2 new both-arch param-holder rows);
+`dangling_doc_refs --ratchet` clean (no file gained a citation).
+No gate/bootstrap/native/full check (owner's call); touches are
+formal-only (proof generator, both formal emitters' additive
+classification arms, the shared struct doors, `lib/Extern.lean`),
+covered by the rows above.  No stdlib run owed (formal-only,
+per the standing lane precedent).
+
+Still open here, in order: discharging `TemplatePinned` from a
+walked argument-setup segment (call-step composition — the
+transport lemma is proved and the entry-state conclusion
+stated, the agreement itself is still a hypothesis); the
+same-callee-twice duplicate-target follow (return-address-
+keyed block certificates; lifting the check measured a FALSE
+proof) and halts behind conditionals inside followed callees
+(disjunction terminal inside the callee walk); the trap-stop
+terminal proper (guard-premise forced walk as a halt-or-trap
+disjunction) with it the straight-line div shape; forwarded-
+parameter bound direct `.value` (`fwd(t"…").…value` bound —
+no concrete field nodes); param-as-entry arm64 proof (walk
+CFG refusal, emitter classification landed); `f"{t}"` with the
+general f-string programme; and the ELF container's own doc.
+The doc stays open for this remainder; its Done-when remains
+met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
