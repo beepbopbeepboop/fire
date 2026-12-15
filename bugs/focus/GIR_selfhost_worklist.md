@@ -476,7 +476,7 @@ This parent doc is not deleted here: it stays for its own lane.
 ### Status 2026-12-14 (lane a20n441): part 6 closed — `!a` on literal f-strings probe `identical`
 
 Part 6 (the `!a` conversion dropped on a literal f-string, `strings/10`) is
-closed and its doc deleted in this commit (lane a20n441): the reference fixes
+closed and its doc deleted in closing commit `a27cfa1e8` (lane a20n441): the reference fixes
 are ancestors of this base (`7f2ea7f3d`/`6aa8ab5bf` part 1 annotated `gen`,
 `b4943719c` part 2 re-tags `_spec`/`_conv` with `_as_str`, `b7aba5e16` the
 parallel cpp-path consumer mirror). The non-literal f-string path already
