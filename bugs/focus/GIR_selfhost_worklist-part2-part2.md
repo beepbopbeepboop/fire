@@ -1073,3 +1073,57 @@ the then-base first):
    `bugs/focus/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`
    at its lines 720/748, observed this round), then
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n486 ancestry + reference round on HEAD `7b60d3190`): `_is_instance` fix still NOT on master; reference half fresh PASS (3 shapes + both child pins, gb8); no gb30 build burned on the known wall, doc stays
+
+Ancestry re-checked twice this round (`git merge-base --is-ancestor
+<h> master` and `<h> HEAD`, before runs and again before the build
+decision): HEAD is `7b60d3190` (= master tip). `126e6bd29`
+(a20n470 `_is_instance` fix, branch
+`work/a20n470-gir-selfhost-compiled-output-d`) is **NOT** an
+ancestor of master or of HEAD; it exists only on that lane's
+branch. The other named locus, ctor fix `ac0b60267`, **is** on
+master. Wall state on this HEAD confirmed by inspection without
+a build: `myinterpreter.py:8110` still reads
+`def _is_instance(self, obj, class_name):` (unannotated) — the
+`class_name: str` annotation lives only in `126e6bd29`. Per the
+a20n469/a20n482 records, a gb30 build on this lineage fails at
+gcc on exactly those 7 int-conversion errors before any probe
+can run, so no gb30 build was queued this round (known wall;
+the re-check above is the build-decision gate, and it said
+not landed). No shape is claimed `identical` on a binary built
+from this base.
+
+Reference half re-verified fresh (memslot `--gb 8` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on 3
+  shapes`, then the designed `FAIL: SELFHOST_OUT is unset`
+  (child exit 1, peak 0.2 GB) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr), exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0.
+
+No production code changed, so no stdlib-compile or
+`test_gimple` delta is owed. Citers verified still present
+(not touched, doc not closing): parent SPLIT line
+`bugs/focus/GIR_selfhost_worklist-part2.md:1`, sibling
+`...-part2-part4.md:15` (plus `:949`), `bugs/hard/README.md:40`
+row (line moved from 41), and
+`bugs/focus/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:720,748`.
+
+Exact next step (unchanged from the a20n469 closing sequence
+above): once `126e6bd29` (or its landed equivalent) is an
+ancestor of master — re-check ancestry against the then-base
+first — run the sole gb30 fleet-form build
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+<label> -- python3 tools/selfhost_probe.py build <abs-dir>`),
+ladder sanity (`print(1)`, `x = 1; print(x)`, def-only
+`10 * b` rc=0), probe s1/s2/s3, then the Done-when test with
+`SELFHOST_OUT` set must pass BOTH halves. Only on
+all-`identical`: delete this doc in the same commit, repair
+the citers named above, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
