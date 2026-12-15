@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
+SPLIT: GIR_selfhost_worklist-part4-part4
 
 # GIR self-host worklist part 4: repr of containers holding None/bool uses the generic path
 
@@ -405,3 +405,33 @@ stdlib/test_gimple baseline run is owed. The SPLIT line above is repaired
 rewritten to name the shapes, and the hard-index row is removed, all in the
 closing commit; `--ratchet` exit 0 zero-NEW. This umbrella and the remaining
 parts stay open for their own Done-when.
+
+## Status (2026-12-14, a20n436: part5 integration closed — all three programs identical on a from-tree binary)
+
+The integration part (strings/17, 19 and 20 all `identical` under the
+self-hosted binary, with `mojo_repr_list_kinds (` wherever the reference has
+it) is deleted in closing commit `8192ee09e` (lane
+`a20n436-gir-selfhost-worklist-part4-pa`). Evidence on this tree (base
+`fe4f2c0d9`; fleet green `3169f082c` and the scan fix `b4c7e0669` verified
+ancestors with `git merge-base --is-ancestor`, as are the three owning
+closures: strings/17 by a20n428, strings/19 by a20n414, strings/20 by
+a20n417): fresh reference half — `test_gimple_list_repr_precedence.py`
+PASS, `test_rowless_list_repr.py` PASS, `test_ptr_registry.py --group
+kinds_table` 4 passed, `test_mixed_kind_name_representation.py` PASS (all
+20 cases), and `tools/pydiff.py` over strings/17, 19, 20 `3 programs: OK 3`
+against CPython; with `SELFHOST_OUT` unset the Done-when test fails (exit 1)
+by design. Sole from-tree fleet-form build (`tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`, no nested
+memcap, no sibling/CAS binary) exit 0, peak 20.2 GB, producing
+`mojo_selfhost`; `SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4.py` OK (1 test); direct probe printed
+`17_str_repr_bool_none identical (0 diff lines)`, `19_repr_containers
+identical (0 diff lines)` and `20_tuple_repr identical (0 diff lines)`,
+with `mojo_repr_list_kinds (` calls in the self-hosted `.ci` files (1x, 2x
+and 4x respectively). No production code was touched this round (the tag
+writers and `b`/`n` detection landed earlier; see the 2026-12-13 census
+above for the tag-loss sites), so no stdlib/test_gimple baseline run is
+owed. The SPLIT line above is repaired (part5 removed) and the hard-index
+row is removed in the closing commit; `--ratchet` exit 0 zero-NEW. This
+umbrella doc itself stays — deleting it is the owner's once every part is
+closed.
