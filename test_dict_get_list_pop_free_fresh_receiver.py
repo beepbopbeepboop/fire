@@ -180,6 +180,166 @@ def test_named_list_receiver_is_not_freed_and_pop_still_shrinks_it():
     _assert_not_freed_by_the_read(lines, args[0])
 
 
+def test_get_preserves_struct_pointer_value_with_string_default():
+    # `dict.get(k, 'char *')` on a dict whose value domain is a struct
+    # pointer (known non-scalar) must return the stored object pointer on a
+    # hit, not its decimal address. `mojo_cstr_or_int_str` on the raw word
+    # turned the pointer into the string "4386977824", so the consumer's
+    # `isinstance`/field read saw text instead of the object: the compiled
+    # compiler's `gen.var_types.get(name, 'char *')` fed `_elem_name` a
+    # text pointer and emitted the wrong loop-target cast in funcs/32.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    var_types = {}
+    var_types['x'] = Type('int64_t')
+    vt = _elem_name(var_types.get('x', 'char *'))
+    print(vt)
+    print(vt == 'int64_t')
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
+
+
+def test_get_preserves_struct_pointer_through_dict_parameter_with_string_default():
+    # Same pointer-preserving `dict.get` contract through a FUNCTION
+    # PARAMETER: `d = {}; d['x'] = Type(...)` is an empty-literal default
+    # (`int64_t` storage marker) followed by a struct-pointer store. The
+    # cross-call dict-value scan must let the pointer replace that marker
+    # (the same rule `_join_dict_store` applies at codegen time), or the
+    # callee's parameter is typed int64_t and `d.get(k, 'char *')` goes
+    # through `mojo_cstr_or_int_str`, printing the object pointer's decimal
+    # address where CPython returns the object.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def pick(d, k):
+    return d.get(k, 'char *')
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    var_types = {}
+    var_types['x'] = Type('int64_t')
+    vt = _elem_name(pick(var_types, 'x'))
+    print(vt)
+    print(vt == 'int64_t')
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
+
+
+def test_get_preserves_struct_pointer_default_with_string_value_domain():
+    # The DEFAULT arm of the same contract: `d.get(k, <struct pointer>)` over
+    # a str-valued dict returns a `char *` result, and the pointer-valued
+    # default must keep its bits rather than be rendered as its decimal
+    # address by `mojo_cstr_or_int_str`. `_elem_name` hides the consumer's
+    # static `char *` view so the runtime tag check sees the object pointer.
+    # The fallback arm returns the untyped word as the result's `char *`
+    # directly (`return elem`): it deliberately does not call `str(elem)`,
+    # whose `mojo_boxed_is_str` word check needs string-literal pool
+    # registration and would make this default-arm pin fail for an unrelated
+    # reason if that registration is missing on master.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def make_type() -> Type:
+    return Type('int64_t')
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return elem
+
+def main():
+    d = {'a': 'x'}
+    print(_elem_name(d.get('z', make_type())))
+    print(_elem_name(d.get('a', make_type())))
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['int64_t', 'x'], stdout
+
+
+def test_get_str_dict_keeps_scalar_alias_default_as_text():
+    # A scalar default that is not one of the `int64_t`/`bool`/`double`/`str`
+    # special cases (here an `Int32` function result) must still be rendered
+    # as TEXT when the result slot is `char *`; casting its bits to `void *`
+    # makes `mojo_print` dereference the integer as an address (this exited
+    # 139 on 1234567). `mojo_print` special-cases values below 0x10000 as
+    # small ints, so use a value outside that window.
+    from test_gimple import program_stdout_linked
+    src = '''
+def g() -> Int32:
+    return 1234567
+
+def main():
+    d = {'a': 'x'}
+    print(d.get('a', g()))
+    print(d.get('z', g()))
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['x', '1234567'], stdout
+
+
+def test_pop_struct_dict_keeps_same_type_default():
+    # `dict.pop(k, default)` on a struct-valued dict with a default of the
+    # dict's OWN value type (`Type *` on both sides) must answer the stored
+    # object on a hit and the default object on a miss. The pop lowering
+    # refused EVERY untagged default (`_pop_tagged_ok` is False for a struct
+    # pointer) without asking whether the default's domain matches the
+    # slot's, even though the word path below the refusal already pops the
+    # raw int64_t slot and casts it back to the struct type -- the one path
+    # that can carry a struct pointer. Same-domain, so no tagged word is
+    # needed and no second domain has to ride in the result.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    var_types = {}
+    var_types['x'] = Type('hitname')
+    print(_elem_name(var_types.pop('x', Type('fallback'))))
+    print(_elem_name(var_types.pop('z', Type('fallback'))))
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['hitname', 'fallback'], stdout
+
+
 def test_runtime_get_and_pop_read_the_same_values_as_cpython():
     # The freed displays are read by the lookup/pop before the free: a linked
     # 1000-iteration run prints the CPython answers, including a pop that

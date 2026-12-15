@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
+SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part7 (part3 closed 273c9e9e8; part6 closed a20n441 a27cfa1e8; part9 closed a20n444 e8cda04ca)
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -14,7 +14,6 @@ Open crashes:
 Open, untraced (agent notes in /tmp/gcdev/patches/*.md):
 - repr of containers holding None/bool use the generic `_mojo_repr_list` instead of `mojo_repr_list_kinds` (`_RuntimeKinded` list-subclass tag lost compiled): strings/17, strings/19, strings/20.
 - `repr("\x00")` prints `''` (a `'\x00'` literal compiles to an empty C string): strings/18.
-- `!a` conversion dropped on a literal f-string: strings/10.
 - keyword-argument packing for bare-statement calls: funcs/26; `*extra` slot padded with 0: params/30.
 - untyped `acc` parameter gets int64_t: funcs/32, params/21.
 
@@ -59,7 +58,8 @@ emitter and pinned by `test_gir_build_gimple_operands.py`:
    (`CPYTHON_DYLIB_MODULES`) from the host's Lib. 3.15's `_colorize` has `type X = Literal[...]`
    (PEP 695), which the parser read as the expression `type` plus an EAGER assignment, so module init
    referenced `typing.Literal` as a function: undefined `_typing_Literal`, every program aborted at
-   load (this is the cause of the deleted `CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined`).
+   load (the undefined-`_typing_Literal` load abort, closed with p10 in
+   `test_stdlib_dylib_lazy_undefined_refs_probes.py`).
    Fix: `_parse_stmt` parses `type NAME[..] = expr` as an `is_alias` AssignStmt with the new
    `is_type_stmt` flag; `_gen_toplevel` does not evaluate it (struct table entry added in module_gen).
 2. With that gone, `_colorize`'s module scope (`ANSIColors.__dict__.items()`) aborts at load in the
@@ -474,3 +474,164 @@ The part 1 doc is deleted in closing commit `a9bb69e2e`
 (this lane a20n425); the SPLIT line and the open-crashes bullet
 above are repaired, and its hard-README citation row is dropped.
 This parent doc is not deleted here: it stays for its own lane.
+
+### Status 2026-12-14 (lane a20n441): part 6 closed — `!a` on literal f-strings probe `identical`
+
+Part 6 (the `!a` conversion dropped on a literal f-string, `strings/10`) is
+closed and its doc deleted in closing commit `a27cfa1e8` (lane a20n441): the reference fixes
+are ancestors of this base (`7f2ea7f3d`/`6aa8ab5bf` part 1 annotated `gen`,
+`b4943719c` part 2 re-tags `_spec`/`_conv` with `_as_str`, `b7aba5e16` the
+parallel cpp-path consumer mirror). The non-literal f-string path already
+handled `!a` through the shared `_parse_fstring_parts` parser and its
+consumers, so no parallel path was added. Measured fresh on this tree:
+reference guards pass (`test_gir_selfhost_worklist_part6.py` with
+`SELFHOST_OUT` unset fails as designed naming the env var; part1/part2 pins
+PASS; reference dump carries 2 `mojo_ascii_escape` calls for the two `!a`
+interpolations), then a sole from-tree fleet-form gb30/240 build (exit 0,
+peak 17.9 GB; no sibling/CAS binary, no nested memcap) and the Done-when
+test with `SELFHOST_OUT` set PASS: `10_fstring_conversions rc=0 utf8-ok
+identical (0 diff lines)`. The cpp-path generator shape (a generator body
+with `f"{s!a}"` etc.) also probes `identical`, and the self-hosted dump
+carries 5 `mojo_ascii_escape` calls. The SPLIT line above drops part 6, the
+open bullet for strings/10 is removed, and the hard-README row is dropped,
+all in this commit. No production code was touched this round, so no
+compiled-path verification beyond the named test halves is owed. This
+umbrella stays open for its remaining parts.
+
+## Status 2026-12-15 (a20n477 census vs HEAD `95fcf54a0`): every SPLIT child re-verified; part3 token dropped; umbrella stays
+
+Branch `work/a20n477-gir-selfhost-worklist`, at master `95fcf54a0`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `ls`/`find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (a20n473 partial; binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail): its own deletion/binary half still owed; blocked by the `_is_instance` whole-TU gcc wall (see addendum below) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail): deletion owed there once the whole-program conflicting-types family lands |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR doc is part2-part4-part3 above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc. SPLIT token dropped in this census commit |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n471 partial; `_is_instance` wall first, then the a20n470 ctor family) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there. Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification and
+this round's sole gb30 build measure follow in the addendum to this
+entry; no child doc was edited by this lane (stay-in-stem).
+
+### Addendum 2026-12-15 (a20n477): reference half fresh; sole gb30 build RED on the same `_is_instance` wall — no probe verdict on this tree, doc stays
+
+Reference half of this umbrella's own named items (top-of-file open
+lines), measured fresh at HEAD `95fcf54a0` + census commit
+`6a6bd3297`, under memslot gb8:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365 rounds
+  named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32, 41, 42;
+  params/21, 30, 33; containers/34; flow/14): `16 programs: OK 16`,
+  exit 0, peak 2.2 GB. So none of the top-of-file bullets reproduce
+  reference-side: funcs/28 no longer crashes the reference,
+  strings/17/19/20 repr kinds, strings/18 NUL repr, funcs/26 kwargs
+  packing, params/30 `*extra` pad, and funcs/32/params/21 untyped
+  `acc` all match CPython. Their self-hosted halves remain owed
+  (below).
+- params/41 splits by entry point (new measurement, both fresh):
+  `tools/pydiff.py` on it prints `1 programs: OK 1` (peak 0.2 GB,
+  the build/`compile_mojo_to_gimple_exe` path matches CPython), but
+  `test_params41_reference_refusal.py` PASSes its refusal pin —
+  `fire.py --dump-full` exits 1 with "cannot compile this program
+  to a single .ci" / "companion .cpp that compile_to_gimple cannot
+  return" and writes no `.ci`. So this bullet still reproduces
+  reference-side on the single-.ci path only; programme A below is
+  unchanged.
+- Programmes A–C loci re-grepped at this HEAD, all still unlanded:
+  A — `_refuse_dropped_companion` (`gimple_codegen.py:8854`, called
+  `:8799`/`:8844`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`, default
+  `None` at `elab_intu.py:5114`, no declaration hit in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py`, `b-scan-seeding.patch` still at
+  the tree root, and the `cpp_core.py` dict-get word slots still
+  live (`:1071`, `:2816`, `:3229`, `_cpp_tagged_next_api` `:3912`).
+  D — strings/32, flow/14, params/33 are in the OK-16 reference set
+  above; localising them needs a from-tree binary (below).
+
+Sole gb30 build MEASURE this round (`tools/memslot.py --gb 30
+--minutes 240 --label a20n477-build -- python3
+tools/selfhost_probe.py build <abs>/build/selfhost-a20n477`, no
+nested memcap, no sibling/CAS binary, no `--no-cache`): admitted
+after the FIFO wait (76.0 of 96.0 GB in use, 3 ahead at enqueue),
+**exit 1, peak 17.0 GB, no `mojo_selfhost` produced** (out dir
+empty; log `build/selfhost-a20n477-build.log`, 608966 lines, in
+this worktree). The only real gcc `error:` diagnostics (7 physical
+lines, 6 unique positions, excluding source-text quotations in the
+TU dump) are verbatim one family:
+
+    myinterpreter.py:4706:58: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4706:60: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4752:65: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4775:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4775:65: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:6061:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+
+(`:4775:61` appears twice in the log.) This is the identical wall
+a20n471/a20n473 recorded at `63123f506`; the a20n470 interim land
+`a816bca16` is an ancestor of this HEAD but touches
+`gimple_codegen.py`/`runtime/fire_runtime.c`/test/`tools/suite.py`
+only (not `myinterpreter.py`), so the wall is unchanged here.
+Link and every probe were never reached, so the a20n470
+registration-ctor family behind it remains unmeasured on this
+tree. No cas.py bug is proven or claimed (no `--no-cache` used;
+the build reached the real gcc compile of the sibling TU).
+
+Verdict this round: **partial** (census `6a6bd3297` + reference
+half + sole build measurement landed; binary clause blocked first
+by the `_is_instance` int-conversion red, a20n470-owned, then by
+its ctor family). No probe verdict for any part is claimed on
+this tree, and this doc is NOT deleted: the SPLIT line still names
+part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A–D remain. No production code was touched, so no
+stdlib/test_gimple delta is owed or claimed.
+
+Exact closing sequence:
+
+1. The `_is_instance` arg-3 typing fix lands on master (a20n470
+   lane or the sibling-TU owning lane; re-check ancestry against
+   the then-base first). If `:4706/:4752/:4775/:6061` still
+   diagnose, stop there — do not duplicate the fix here.
+2. One fresh sole gb30 fleet-form build from that master
+   (absolute out dir, no nested memcap, no sibling/CAS binary);
+   the binary must appear as `<abs-dir>/mojo_selfhost`. If it
+   links but probes are DIFFERENT on the registration-ctor
+   family, that is the a20n470 locus — record verbatim, do not
+   re-attribute to any part's named shapes.
+3. On that binary, run every live part's proving test with
+   `SELFHOST_OUT` set (part2's `test_gir_selfhost_worklist_part2.py`,
+   part4's `test_gir_selfhost_worklist_part4.py`, the
+   part7-part1-part1 extended shapes per its own doc, and the
+   part2-part2 / part2-part4-part3 tails in their docs); record
+   each verdict on its own part doc and delete a part doc only on
+   an observed `identical`.
+4. Then programmes A–D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+5. Only when the SPLIT line is empty, delete this file in that
+   commit and run `python3 tools/dangling_doc_refs.py --ratchet`
+   to zero-NEW.

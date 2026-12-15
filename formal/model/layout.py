@@ -228,6 +228,137 @@ def container_key_element_refusal(needle) -> str:
             f"element-wise.")
 
 
+def container_key_candidate_refusal(spelled_base: str,
+                                    spelled_index: str) -> str:
+    """Why a container-key scan on `spelled_base` must not be emitted.
+
+    The element-wise compare dereferences EVERY candidate key word as a
+    blob — `[count][elem]…` — so it is sound only while every pair in the
+    table holds a blob. Measured on this tree, both architectures,
+    signal 11: `d = {1: "x"}` read with `(1, 2)` faults dereferencing the
+    integer key `1` as an address, and so does the legitimate mixed dict
+    `{1: "x"}` that stores `(1, 2)` and reads it back — CPython answers
+    the second program with the stored value and raises `KeyError` for
+    the first, and neither answer is a crash. The writers of `spelled_base`
+    do not establish that every key is a container (a scalar literal pair,
+    a scalar store, an escape this function cannot follow, or a base this
+    function did not build from a literal it can see), so this is refused
+    rather than emitted as a scan that faults on a program CPython
+    answers. See `ValueKinds.dict_keys_are_all_containers`, the one
+    evidence both backends and placement ask.
+    """
+    return (
+        f"{spelled_index} on `{spelled_base}` is refused: the element-wise "
+        f"container-key scan dereferences every candidate key as a blob "
+        f"(`[count][elem]…`), which is sound only while every key in the "
+        f"table is a container — measured, `{{1: \"x\"}}` read with a tuple "
+        f"needle faulted (signal 11) on both architectures, dereferencing "
+        f"the integer key `1` as an address, where CPython raises "
+        f"`KeyError`. Nothing in this function establishes that every key "
+        f"`{spelled_base}` can hold is a container — a scalar pair or store "
+        f"wrote one, the dict escapes this scan, or the base was not built "
+        f"from a literal here — so the scan is refused rather than emitted "
+        f"over candidates it cannot safely dereference. Keep the dict's "
+        f"keys all containers (or all scalars) in this function, and do "
+        f"not hand the dict anywhere else")
+
+
+def dict_scan_keys_are_containers(vk, obj) -> bool:
+    """True when every candidate an element-wise scan of `obj`'s dict could
+    dereference is established to be a container blob.
+
+    The ONE evidence placement (`formal/build.py`) and both emitters' dict
+    scans ask, so the architectures cannot admit different tables. A NAME
+    answers from its whole-function writer census
+    (`ValueKinds.dict_keys_are_all_containers`); a dict LITERAL base from
+    its own pairs; every other base — a member, a call result — states no
+    writers this function can see and answers False. Defence in depth
+    beside placement: placement skips a subscript whose root is not a name
+    at all (a call-result base), which is exactly the spelling this gate
+    exists to refuse in the emitter.
+    """
+    if vk is None:
+        return False
+    if isinstance(obj, F.IdentExpr):
+        return vk.dict_keys_are_all_containers(obj.name)
+    if isinstance(obj, F.DictExpr):
+        return vk.dict_literal_keys_are_all_containers(obj)
+    return False
+
+
+def container_name_needle_is_blob(vk, index) -> bool:
+    """True when `index` is a NAME this function established holds a blob.
+
+    The needle half of the name-bound tuple key (`t = (1, 2)` then
+    `d[t]`): the static element-wise compare needs a container LITERAL
+    needle to unroll against, and a name's arity is a run-time fact, so
+    the emitters compare it with a run-time-count loop
+    (`_emit_key_blob_eq_dyn` and its x86-64 twin) — sound only while the
+    needle word really is a blob pointer, which is what the name's
+    established kind states. Anything else (a literal, a call, a name of
+    scalar or unstated kind) declines and keeps the raw word compare.
+    Asked beside `dict_scan_keys_are_containers`, never instead of it:
+    both halves of "every word this compare dereferences is a blob" have
+    to hold, the needle's and every candidate's.
+    """
+    if vk is None or not isinstance(index, F.IdentExpr):
+        return False
+    try:
+        kind = vk.kind_of(index)
+    except Exception:
+        return False
+    return kind is not None and is_list_kind(kind)
+
+
+def dict_key_element_string_compare_safe(vk, obj, pos) -> bool:
+    """True when position `pos` of every candidate key in `obj`'s dict is
+    established to be a string — so the element-wise scan may compare that
+    position by CONTENT instead of by word.
+
+    The per-position twin of `dict_scan_keys_are_containers`, asked beside
+    the needle-side half (the needle element's own kind is a string) at
+    the three scan sites (lookup, del, both backends): a computed string
+    element — a concatenation buffer, a call result — is not interned, so
+    the word compare misses an equal key, and the content compare is
+    sound only while no candidate can hold a non-string word at `pos`
+    for it to dereference. A NAME answers from the whole-function writer
+    census (`ValueKinds.dict_key_element_kind_is_string`); a dict LITERAL
+    base from its own pairs; every other base declines.
+    """
+    if vk is None:
+        return False
+    if isinstance(obj, F.IdentExpr):
+        return vk.dict_key_element_kind_is_string(obj.name, pos)
+    if isinstance(obj, F.DictExpr):
+        return vk.dict_literal_key_element_is_string(obj, pos)
+    return False
+
+
+def container_dict_membership_admitted(vk, needle, haystack) -> bool:
+    """True when `needle in haystack` may compare a container needle
+    element-wise: the haystack is a dict every key of which is
+    established to be a container blob, and the needle is a shape with a
+    run-time element compare.
+
+    The ONE admission beside `container_membership_refusal` (which owns
+    every other haystack): membership over a LIST keeps its refusal,
+    because a list's elements may be scalars the compare would
+    dereference as blobs — the census that makes a dict's candidates
+    safe (`dict_scan_keys_are_containers`) is a statement about KEYS
+    WRITTEN, which a list's elements do not have in the same form. For a
+    dict, both needle shapes share the lookup scan's run-time-count
+    compare (`_emit_key_blob_eq_dyn` and its twin): a container-literal
+    needle materialises like a lookup key, a name-bound blob needle is
+    already a blob. Element words compare as words in this form (the
+    dyn compare's rule), so a computed string element that is not
+    interned still misses — the content half is the static scan's
+    `str_positions`, not asked here.
+    """
+    return (dict_scan_keys_are_containers(vk, haystack)
+            and (container_key_is_admissible(needle)
+                 or container_name_needle_is_blob(vk, needle)))
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.
@@ -2356,6 +2487,24 @@ def refuse_module_level_mlir_templates(stmts) -> None:
     architectures cannot name different limits for one construct — the failure
     `limit_comptime_over_a_runtime_parameter` is pinned against.
 
+    **A PARAMETRIC binding is exempt, and `AnyOrigin` is why.** `comptime
+    AnyOrigin[*, mut: Bool] = Origin[_mlir_origin=__mlir_attr[…]]()` (step-22
+    rows 37/40) is a TEMPLATE, not a value a use site reads: the walk above
+    refused it at the binding as if it were a concrete `comptime` constant,
+    which made a parametric spelling the first construct of
+    `std/origin/__init__.mojo` even though the concrete MLIR bindings behind
+    it (`ImmStaticOrigin`, `OriginSet`) are the blockers. A parametric
+    `ComptimeVarStmt` (`comptime_params` non-empty) is never folded by
+    `collect_module_symbols` — its initializer does not fold, so its site is
+    `comptime` with no value and no read can substitute a word for it — and
+    every USE of it passes through the function-body walk, where it is
+    refused at the use (a bare read does not fold to a compile-time constant;
+    a bracketed instantiation calls a name this unit does not compile, so
+    the brackets cannot be bound — both measured, both architectures, for
+    the shape above). Exempting the declaration therefore cannot fabricate
+    a value; it stops naming a template as the binding that has no word.
+    Concrete bindings are refused exactly as before.
+
     It refuses only what is still unanswerable. `mlir_template_refusal` is the
     one reader both the backends and this function ask, and it now returns None
     for a `#kgen.param.expr<…>` target query this build can answer — so
@@ -2378,6 +2527,10 @@ def refuse_module_level_mlir_templates(stmts) -> None:
     for st in stmts:
         value = getattr(st, "value", None)
         if value is None or not isinstance(st, F.ComptimeVarStmt):
+            continue
+        if getattr(st, "comptime_params", None):
+            # A parametric binding (`AnyOrigin[*, mut: Bool]`, step-22 row 37):
+            # a template, exempted for the reasons in the docstring above.
             continue
         for node in iter_templates_preorder(value):
             why = mlir_template_refusal(node)
@@ -2681,9 +2834,11 @@ def _function_valued_comptime_params(fn) -> frozenset:
 #: A name outside the table is not claimed to be anything. The MLIR-backed
 #: entries (`AnyOrigin`, `UnsafeAnyOrigin`, `UntrackedOrigin`,
 #: `ImmStaticOrigin`, and the aliases defined through them) are the ones
-#: whose module cannot build here at all -- its module-level `AnyOrigin`
-#: binding is an MLIR attribute template refused at the binding (step-22
-#: row 37) -- which is the builtin-origin gap row 40's refusal now names
+#: whose module cannot build here at all -- its concrete module-level
+#: `ImmStaticOrigin`/`OriginSet` bindings are MLIR templates refused at
+#: those bindings (step-22 row 37; the parametric `AnyOrigin[*, mut]`
+#: template is exempt at the binding walk, it is not the blocker) --
+#: which is the builtin-origin gap row 40's refusal now names
 #: instead of calling the name an undecidable bare name.
 BUILTIN_ORIGIN_ALIASES = {
     "ImmOrigin": "Origin[mut=False]",
@@ -2917,9 +3072,11 @@ _UNRESOLVABLE_NAME_SHAPES = (
 #: the name is spelled.
 _BUILTIN_ORIGIN_GAP = (
     " That is the builtin-origin gap (step-22 rows 37/40): "
-    "`std/origin/__init__.mojo` does not build on this path -- its "
-    "module-level `comptime` binding `AnyOrigin` is initialized from an MLIR "
-    "attribute template (`__mlir_attr[...]`) and is refused at that binding "
+    "`std/origin/__init__.mojo` does not build on this path -- its concrete "
+    "module-level `comptime` bindings (`ImmStaticOrigin`, `OriginSet`) are "
+    "initialized from MLIR templates (`__mlir_attr[...]`, `__mlir_type[...]`) "
+    "and are refused at those bindings (the parametric `AnyOrigin[*, mut]` "
+    "template is not the blocker) "
     "-- so no origin alias defined there has a binding this image can use. "
     "Making such a file build needs builtin origin bindings (opaque origin "
     "tokens for these aliases) or that MLIR-attribute lowering, not a "

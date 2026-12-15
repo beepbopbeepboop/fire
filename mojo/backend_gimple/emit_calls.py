@@ -282,7 +282,25 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     (funcs/26's statement `describe(...)` calls emitted two arguments, the
     first an empty tuple cast to `MojoDict *`). The comparison unboxes by
     slot kind; a miniature of this exact read shape is WRONG under the
-    reference compiler in the plain form and OK in the `== True` form."""
+    reference compiler in the plain form and OK in the `== True` form.
+
+    The two key conversions go through the SAME-MODULE `_ggc_as_str`, not the
+    imported `_as_str`: the imported one's `-> str` return type does not
+    resolve at a module-level call site in this file, so its result
+    quick-types as int64_t and the `in` probe leaves the str domain for the
+    runtime-discriminating `mojo_dict_contains_kw` twin, which classifies the
+    key word by its registry/heap status instead of by name — the hazard
+    `_ggc_as_str`'s own docstring records, and the one-view invariant
+    254d330b8 (the `kwarg_dict` build) and c7f6f7b64 (the padding-loop
+    lookup) landed for their sites. Measured 2026-12-11 (mojoc75, a build
+    carrying both of those fixes): the self-hosted binary's `.ci` for
+    funcs/26_kwargs_sorted_items is DIFFERENT — every literal-keyword call to
+    a `def describe(**kwargs)`-only callee took `_pack_kwargs_slot_call`'s
+    `_has_vararg` arm and passed an extra `(MojoDict *)`-cast empty
+    `mojo_list_new()` ahead of the packed dict, because the probe fell back to
+    the call site's `default=True` where the reference (a real `str` key,
+    probing `mojo_dict_contains`) reads the recorded `False`. The spread-path
+    calls, which never consult this flag, matched — pinpointing the branch."""
     _tbl: dict = gen._func_kwargs_has_vararg
     # Same-module `str` view for both candidate names: the imported
     # `_as_str`'s `-> str` does not resolve at a call site in this file
@@ -761,7 +779,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
 
     # Lower positional args and explicit kwargs.
     pos_pairs = [gen.lower_expr(_a) for _a in pos_nodes]
-    kw_pairs = { _as_str(_kn): gen.lower_expr(_kv) for _kn, _kv in kwargs }
+    # The keyword NAMES go through this file's same-module `str` view, like
+    # every other keyword-name-keyed map here (`kwarg_dict`, `_kwx`,
+    # `_kw_pairs`). The name is read from a `(str, Expr)` tuple, so an
+    # unviewed one keeps the erased word type; and the LOOKUP side below is
+    # `param_names`, a DIFFERENT runtime string (the callee's registered
+    # parameter name), so the two sides are not "the same call on the same
+    # kind of value" and cannot be relied on to agree by construction: under
+    # the erased-word view one side is a string and the other the pointer's
+    # decimal, which never matches.
+    kw_pairs = { _ggc_as_str(_kn): gen.lower_expr(_kv) for _kn, _kv in kwargs }
     # Validate positional count.
     if len(pos_pairs) > nparams:
         # let normal arity handling/refusal deal with surplus in general,
@@ -1739,13 +1766,17 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     # The call's keyword arguments are lowered ONCE here, into a name-keyed
     # dict both the pre-pack padding below and the post-pack `**kw` fill
     # consume from (each consumption pops its entry, so the dict slot
-    # packs exactly the keywords no named slot took). Explicit loop with
-    # `_as_str` keys, not a dict comprehension over the kwargs tuples --
-    # the tuple-unpacked key erases to int64_t in the compiled compiler
-    # (the pointer-decimal trap the method twin documents).
+    # packs exactly the keywords no named slot took). Explicit loop (not a
+    # dict comprehension over the kwargs tuples -- the tuple-unpacked key
+    # erases to int64_t in the compiled compiler, the pointer-decimal trap
+    # the method twin documents), with keys through this file's same-module
+    # `str` view (`_ggc_as_str`), like `_lower_named_call`'s kwarg_dict
+    # build: the imported `_as_str` view does not resolve to `char *` at a
+    # call site in this file on the self-hosted path, so its key would be
+    # the pointer decimal and the by-name lookups below would miss.
     _gen_kwarg_dict = {}
     for _gkn2, _gke2 in _gen_kwargs:
-        _gen_kwarg_dict[_as_str(_gkn2)] = gen.lower_expr(_gke2)
+        _gen_kwarg_dict[_ggc_as_str(_gkn2)] = gen.lower_expr(_gke2)
     if _gen_expected and len(arg_pairs) < _gen_nfixed:
         _gen_kwarg_values = list(_gen_kwarg_dict.values())
         while len(arg_pairs) < _gen_nfixed:
@@ -1756,13 +1787,19 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
                 _gen_kwarg_values = []
                 continue
             # A keyword argument binds to the slot of its own NAME, not to the
-            # next free slot in sequence.
+            # next free slot in sequence. The LOOKUP name goes through the
+            # same same-module `str` view as the keys above (see
+            # `_lnc_pad_args`'s `_kwn_here`): an unviewed list element
+            # quick-types as an erased word in the self-hosted binary, so
+            # `in _gen_kwarg_dict` misses and the slot takes its default.
+            _gen_pname_here = (_ggc_as_str(_gen_pnames[_pos])
+                               if _pos < len(_gen_pnames) else '')
             if (_gen_kwarg_dict and len(_gen_pnames) == len(_gen_expected)
                     and _pos < len(_gen_pnames)
-                    and _gen_pnames[_pos] in _gen_kwarg_dict):
-                _kv = _gen_kwarg_dict[_gen_pnames[_pos]]
+                    and _gen_pname_here in _gen_kwarg_dict):
+                _kv = _gen_kwarg_dict[_gen_pname_here]
                 arg_pairs.append(_kv)
-                _gen_kwarg_dict.pop(_as_str(_gen_pnames[_pos]), None)
+                _gen_kwarg_dict.pop(_gen_pname_here, None)
                 if _kv in _gen_kwarg_values:
                     _gen_kwarg_values.remove(_kv)
                 continue
@@ -1819,8 +1856,13 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
             _pos = len(arg_pairs)
             _pname2 = (_as_str(_gen_pnames[_pos])
                        if _pos < len(_gen_pnames) else '')
-            if _pname2 in _gen_kwarg_dict:
-                arg_pairs.append(_gen_kwarg_dict.pop(_pname2))
+            # The kwarg_dict side goes through the same view as its keys
+            # (see `_gen_pname_here` above); `_pname2` itself stays
+            # unviewed for `_gdflt_by_name`, whose keys the same `_as_str`
+            # built.
+            _pname2_kw = _ggc_as_str(_pname2)
+            if _pname2_kw in _gen_kwarg_dict:
+                arg_pairs.append(_gen_kwarg_dict.pop(_pname2_kw))
                 continue
             _dv2 = _gdflt_by_name.get(_pname2) if len(_pname2) > 0 else None
             if _dv2 is not None:
@@ -8366,8 +8408,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # ord()/chr() had NO real lowering at all — any call fell through to
     # a declared-but-never-defined variadic stub (`int64_t ord(...);`),
     # an undefined symbol at link time. Found via regex_compile.py's own
-    # ord(c) calls. mojo_ord/mojo_chr operate on the first byte only
-    # (this codebase's strings are plain bytes, not full Unicode).
+    # ord(c) calls. mojo_ord decodes a str's first UTF-8 code point;
+    # mojo_chr encodes the code point's UTF-8 (the ASCII range is the
+    # immortal one-char table, NUL is C0 80).
     if fname_raw == 'ord' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
         if gimple_ctypes.TypeLattice.is_char(at):
@@ -13552,7 +13595,11 @@ def _bind_closure_kwargs(gen, ci, node, arg_pairs):
     if user_param_count <= len(arg_pairs):
         return arg_pairs
     kwargs = getattr(node, 'kwargs', []) or []
-    kwarg_dict = {kname: gen.lower_expr(kexpr) for kname, kexpr in kwargs}
+    # Keys through the same-module `str` view (`_lower_named_call`'s build):
+    # the raw tuple-unpacked `kname` erases to int64_t on the self-hosted
+    # path, so the by-name lookup below misses and the slot takes the
+    # closure's default -- the funcs/41 shape, one call path over.
+    kwarg_dict = {_ggc_as_str(kname): gen.lower_expr(kexpr) for kname, kexpr in kwargs}
     # Stash for _pack_closure_star_slots: a callee that ALSO declares a
     # `**kwargs` parameter packs the keyword arguments this dict did not
     # consume positionally, and re-lowering them there would emit every
@@ -13563,8 +13610,14 @@ def _bind_closure_kwargs(gen, ci, node, arg_pairs):
         _dflt_by_name[_dpn] = _ddv
     while len(arg_pairs) < user_param_count:
         _pname = param_names[len(arg_pairs)]
-        if _pname in kwarg_dict:
-            arg_pairs.append(kwarg_dict[_pname])
+        # LOOKUP through the same same-module `str` view as the keys above:
+        # `_closure_param_names`' imported-`_as_str` name quick-types as an
+        # erased word in the self-hosted binary, so `_pname in kwarg_dict`
+        # misses. The defaults lookup below keeps the raw `_pname` --
+        # `_dflt_by_name`'s keys are the raw recorded names.
+        _pname_kw = _ggc_as_str(_pname)
+        if _pname_kw in kwarg_dict:
+            arg_pairs.append(kwarg_dict[_pname_kw])
         elif _pname in _dflt_by_name:
             # Evaluate the default AST directly (self.lower_expr), not the
             # literal-only _default_expr_to_pair used for top-level free
@@ -13675,10 +13728,16 @@ def _pack_closure_star_slots(gen, ci, node: gimple_ctypes.CallExpr, arg_pairs: l
     for _kname, _kexpr in _kwargs:
         if not _kname or _as_str(_kname) in _fixed_names:
             continue
-        if isinstance(_pre_lowered, dict) and _kname in _pre_lowered:
-            _kw_pairs[_as_str(_kname)] = _pre_lowered[_kname]
+        # The stash keys are the `_ggc_as_str`-viewed kwarg_dict keys
+        # `_bind_closure_kwargs` built (and stashed as `_kw_lowered`): look
+        # them up through the same view, and key `_kw_pairs` through it too
+        # -- `_pack_kwargs_dict` embeds each key as a literal, so an
+        # unviewed erased-word key would stringify its pointer instead.
+        _kname_view = _ggc_as_str(_kname)
+        if isinstance(_pre_lowered, dict) and _kname_view in _pre_lowered:
+            _kw_pairs[_kname_view] = _pre_lowered[_kname_view]
         else:
-            _kw_pairs[_as_str(_kname)] = gen.lower_expr(_kexpr)
+            _kw_pairs[_kname_view] = gen.lower_expr(_kexpr)
     _tail.append(('MojoDict *', _pack_kwargs_dict(gen, _kw_pairs)))
     return _tail
 
@@ -15257,7 +15316,11 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
         else:
             _w = _v if gimple_ctypes.TypeLattice.is_word(_t) else gen._cast('int64_t', f"{_v}")
             gen._rt_void('mojo_list_append_int', [_a, f"{_w}"])
-    _kw_pairs = {kn: gen.lower_expr(kv) for kn, kv in (getattr(node, 'kwargs', None) or [])}
+    # Keys through the same-module `str` view: `_pack_kwargs_dict` embeds
+    # each key as a C literal, and the raw tuple-unpacked `kn` erases to
+    # int64_t on the self-hosted path, so the literal would be its pointer
+    # decimal.
+    _kw_pairs = {_ggc_as_str(kn): gen.lower_expr(kv) for kn, kv in (getattr(node, 'kwargs', None) or [])}
     _k = gen._pack_kwargs_dict(_kw_pairs)
     for _w in _kw_spreads:
         gen._rt_void('mojo_kwargs_merge_word', [f"{_k}", f"{_w}"])
@@ -15463,7 +15526,10 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # cannot use them.
     _kwargs = getattr(node, 'kwargs', None) or []
     if _kwargs:
-        _kw_pairs = {kn: gen.lower_expr(kv) for kn, kv in _kwargs}
+        # Keys through the same-module `str` view (see
+        # `_lower_fnptr_spread_call`'s build): `_pack_kwargs_dict` embeds
+        # each key as a literal.
+        _kw_pairs = {_ggc_as_str(kn): gen.lower_expr(kv) for kn, kv in _kwargs}
         _kw = gen._pack_kwargs_dict(_kw_pairs)
         helper = f'mojo_fnptr_call_kw_{min(n, 8)}'
         call_args = [fp_void, _kw] + widened[:8]
@@ -15577,10 +15643,15 @@ def _annotated_call_slots(gen, operand):
 
 
 def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, str]:
-    """Box a `d[k]` read whose runtime kind lives on the slot so the kind
-    survives when the value escapes this frame (return, call argument, etc.).
-    Only values of unknown static kind are boxed; a statically-typed read
-    (or a non-slot-read) is returned unchanged."""
+    """Carry a recorded `d[k]` read's runtime kind when the value escapes this
+    frame (return, call argument, print argument).
+
+    The record means the read came back through a `..._boxed` accessor, so the
+    word already IS the box for a bool/double/None slot (and the bare word for
+    an int/str slot). This marks it a runtime-kind word and hands the SAME
+    value on; a statically-typed read or a non-slot-read is unchanged. (The
+    name is historical -- nothing is boxed here any more; the call sites keep
+    the shared spelling.)"""
     if not gimple_ctypes.TypeLattice.is_int_word(vtype):
         return vtype, v
     _dsr = getattr(gen, '_dict_slot_reads', None)
@@ -15591,30 +15662,38 @@ def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, s
         _hit = _dsr.get(_as_str(enode.name))
     if _hit is None:
         return vtype, v
-    _dv, _kv, _kk = _hit
-    if _kk == 'str':
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
-                           [('MojoDict *', _dv), ('char *', _kv)])
-    elif _kk == 'word':
-        # The recorded key is the raw word, not a char* (BUG-2026-032): the
-        # `_kw` twin dispatches on the word's kind and boxes the same slot the
-        # char* spelling produces. The char* spelling cast the int64 key to a
-        # C string pointer and dereferenced it — the segfault this bug is.
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
-                           [('MojoDict *', _dv), ('int64_t', _kv)])
-    elif _kk == 'bytes':
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_bytes',
-                           [('MojoDict *', _dv), ('MojoBytes *', _kv)])
-    elif _kk == 'none':
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_none',
-                           [('MojoDict *', _dv)])
-    else:
-        return vtype, v
-    # Record as boxed so kind-aware consumers can see it via _dict_slot_reads
-    # (the dict kind is stored per-key, not in _tagged_word_vals). Do NOT add
-    # to _tagged_word_vals: that set is for tagged generator words only and
-    # falsely triggers MIXED_NAME_NON_INT64_REFUSAL when a dict read name is
-    # later rebound to a non-int64 C type.
+    # The recorded word IS the boxed read: every producer of the record is a
+    # `..._boxed` accessor (`mojo_dict_subscript_boxed` and its bytes/none
+    # twins, `mojo_dict_slot_boxed` in the subclass arm), which answers a
+    # bool/double/None slot with its own box and an int/str slot with its bare
+    # word. So the kind already travels WITH the value; the re-read this
+    # helper used to emit was left from the layout where the subscript handed
+    # back the raw slot. That re-read is unsound, not merely redundant: the
+    # slot is looked up AGAIN at the escape point, so it answers the entry's
+    # CURRENT value (the dict may have changed since the read) and, when the
+    # recorded assignment was conditional or a different branch assigned the
+    # name last, an entry that was never read at all — a miss answers 0. Two
+    # measured shapes of the reader this chain pins: `out = _tbl[_a]` /
+    # `elif ...: out = _tbl[_b]` / `return out` re-read `_b` even on the `_a`
+    # branch, and went on to answer the `-> bool` slot from it.
+    #
+    # Record the word as a runtime-kind word (`mark_dyn`) instead. Without any
+    # mark, every conversion at the escape site saw a plain int word: a
+    # `-> bool` return emitted `(_Bool)<box>` — the box POINTER's nullness —
+    # so a stored False answered True (`_callee_has_vararg`'s exact shape,
+    # the funcs/26 probe divergence). The guards in `_safe_coerce_emit`
+    # (word -> `_Bool`), the return path (word -> float) and every
+    # repr/truthiness consumer already ask `_word_is_dyn` or
+    # `_word_may_be_box`, and both marks answer the same for these consumers.
+    #
+    # `mark_dyn`, NOT `mark_boxed`: a BOX kind is what `_emit_call`'s
+    # plain-parameter pass UNWRAPS (`mojo_box_word`), which is right for a
+    # value this frame built but wrong for a dict slot whose kind (bool,
+    # double, None) has to reach the callee -- measured: with `mark_boxed`,
+    # `take(d["i"])` on an untyped parameter printed `0` for a stored False.
+    # `mark_tagged` is wrong for its own reason (`MIXED_NAME_NON_INT64_REFUSAL`
+    # when a read name is later rebound to a non-int64 C type).
+    gen._word_mark_dyn(v)
     return 'int64_t', v
 
 
@@ -16694,8 +16773,15 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         uses."""
         _ni = _slot if _slot < _vslot else _slot - 1
         _pn2 = _as_str(_names[_ni]) if _ni < len(_names) else ''
-        if _pn2 and _pn2 in kwarg_dict:
-            return kwarg_dict.pop(_pn2)
+        # `kwarg_dict`'s keys come through `_ggc_as_str` at the build sites
+        # (`_lower_named_call` / `_gen_stmt_ExprStmt`), so the lookup name
+        # goes through the same same-module `str` view or it quick-types as
+        # an erased word in the self-hosted binary and misses. `_pn2`
+        # itself stays unviewed for `_dflts`, whose keys the same `_as_str`
+        # built.
+        _pn2_kw = _ggc_as_str(_pn2)
+        if _pn2 and _pn2_kw in kwarg_dict:
+            return kwarg_dict.pop(_pn2_kw)
         _ct2 = _ptypes[_slot] if _slot < len(_ptypes) else 'int64_t'
         if _pn2 and _pn2 in _dflts:
             return gen._default_expr_to_pair(_dflts[_pn2], param_ctype=_ct2)
@@ -16988,8 +17074,13 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         while _fi < _n_fixed2:
             _fname2 = _as_str(_fixed_names[_fi])
             _fpt2 = _as_str(_vararg_ptypes[_fi])
-            if _fname2 in kwarg_dict:
-                _filled_pairs.append(kwarg_dict.pop(_fname2))
+            # Same `_ggc_as_str` view as `kwarg_dict`'s keys (see
+            # `_slot_pair` in `_bind_vararg_spread_call`); `_fname2` itself
+            # stays unviewed for `_fdflt_by_name` and the spread helpers
+            # below, whose keys the same `_as_str` built.
+            _fname2_kw = _ggc_as_str(_fname2)
+            if _fname2_kw in kwarg_dict:
+                _filled_pairs.append(kwarg_dict.pop(_fname2_kw))
             else:
                 _fhas_dflt = (_fname2 in _fdflt_by_name
                               and _fdflt_by_name[_fname2] is not None)
@@ -17047,8 +17138,13 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         _tnames = _slot_names[_star_slot + 1:]
         for _i2, _tpt in enumerate(_trailing_ptypes):
             _tname = _as_str(_tnames[_i2])
-            if _tname in kwarg_dict:
-                _trailing_pairs.append(kwarg_dict.pop(_tname))
+            # Same `_ggc_as_str` view as `kwarg_dict`'s keys (see
+            # `_slot_pair` above); `_tname` stays unviewed for
+            # `_tdflt_by_name` and the spread pop below, whose keys the
+            # same `_as_str` built.
+            _tname_kw = _ggc_as_str(_tname)
+            if _tname_kw in kwarg_dict:
+                _trailing_pairs.append(kwarg_dict.pop(_tname_kw))
             elif _spread_dvar is not None:
                 # A keyword-only slot the spread names takes the spread's value;
                 # an absent key falls back to the declared default (or the typed
@@ -17077,8 +17173,12 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                      if _i2 < len(_trailing_names_defaults) else None)
             _has_dflt = (_i2 < len(_trailing_names_defaults)
                          and _trailing_names_defaults[_i2][1] is not None)
-            if _tname is not None and _tname in kwarg_dict:
-                _trailing_pairs.append(kwarg_dict.pop(_tname))
+            # Looked up through the same view as `kwarg_dict`'s keys (see
+            # `_slot_pair` above); the raw `_tname` still feeds the spread
+            # pop below.
+            _tname_kw = _ggc_as_str(_tname) if _tname is not None else ''
+            if _tname is not None and _tname_kw in kwarg_dict:
+                _trailing_pairs.append(kwarg_dict.pop(_tname_kw))
             elif _spread_dvar is not None and _tname is not None:
                 # A keyword-only slot the spread names takes the spread's value;
                 # an absent key falls back to the declared default (or the typed
@@ -17382,8 +17482,14 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     _i = len(fixed_pairs)
     while _i < n_fixed:
         _pn = _as_str(_names[_i])
-        if _pn in kwarg_dict:
-            _taken.add(_pn)
+        # `kwarg_dict` and `_taken` hold the `_ggc_as_str`-viewed names (the
+        # build sites' view -- see `_slot_pair` above), so both sides of
+        # this membership and of the leftover test below go through the
+        # same view. `_pn` itself stays unviewed for `_dflt_by_name`, and
+        # `_plan` keeps the raw name for that dict.
+        _pn_kw = _ggc_as_str(_pn)
+        if _pn_kw in kwarg_dict:
+            _taken.add(_pn_kw)
         elif _pn not in _dflt_by_name:
             return None
         _plan.append(_pn)
@@ -17391,15 +17497,16 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     _pairs = list(fixed_pairs)
     _i = len(fixed_pairs)
     for _pn in _plan:
-        if _pn in _taken:
-            _pairs.append(kwarg_dict[_pn])
+        _pn_kw = _ggc_as_str(_pn)
+        if _pn_kw in _taken:
+            _pairs.append(kwarg_dict[_pn_kw])
         else:
             _pct = _ptypes[_i] if _i < len(_ptypes) else 'int64_t'
             _pairs.append(gen._default_expr_to_pair(_dflt_by_name[_pn], param_ctype=_pct))
         _i += 1
     _rest = {}
     for _k in kwarg_dict:
-        if _as_str(_k) not in _taken:
+        if _ggc_as_str(_k) not in _taken:
             _rest[_k] = kwarg_dict[_k]
     return _NamedSlotFill(_pairs, _rest)
 
@@ -17853,9 +17960,12 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                     _tdflt[_as_str(_td[0])] = _td[1]
             for _si in range(_star_slot + 1, _kwslot_for_pack):
                 _sn = _as_str(_slot_names[_si])
+                # Same `_ggc_as_str` view as `kwarg_dict`'s keys (see
+                # `_slot_pair` above); `_sn` stays unviewed for `_tdflt`.
+                _sn_kw = _ggc_as_str(_sn)
                 _spt = _tptypes[_si] if _si < len(_tptypes) else 'int64_t'
-                if _sn in kwarg_dict:
-                    _trailing_pairs.append(kwarg_dict[_sn])
+                if _sn_kw in kwarg_dict:
+                    _trailing_pairs.append(kwarg_dict[_sn_kw])
                 elif _sn in _tdflt:
                     _trailing_pairs.append(
                         gen._default_expr_to_pair(_tdflt[_sn], param_ctype=_spt))
@@ -17866,8 +17976,14 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                     # keeps the C valid on the never-taken path.
                     _trailing_pairs.append(
                         (_spt, '0') if _is_pointer_ctype(_spt) else ('int', '0'))
+            # The exclusion test compares the dict's (viewed) keys against
+            # the trailing slot names through the same view, like `_sn_kw`
+            # above.
+            _trail_viewed: list = []
+            for _tn in _slot_names[_star_slot + 1:_kwslot_for_pack]:
+                _trail_viewed.append(_ggc_as_str(_tn))
             for _tk in kwarg_dict:
-                if _as_str(_tk) not in _slot_names[_star_slot + 1:_kwslot_for_pack]:
+                if _ggc_as_str(_tk) not in _trail_viewed:
                     _trailing_left[_tk] = kwarg_dict[_tk]
             kwarg_dict = _trailing_left
         _packed_dict_pair = ('MojoDict *',
@@ -18338,35 +18454,42 @@ def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None
     previous behaviour, which is the same conservative line every other
     signature-based padding site draws.
     """
-    _fn = (getattr(gen, '_analysis_funcs', None) or {}).get(_as_str(fname_raw))
+    # Keyword-only names come from the callee's declaration, keyword names
+    # from the call's `(name, expr)` tuples: two different runtime strings,
+    # so both sides are viewed through this file's same-module `str` view
+    # (`_ggc_as_str`). The imported `gimple_ctypes._as_str`/`_as_str` view
+    # does not resolve its `-> str` here on the self-hosted path; under the
+    # erased-word view the set membership below compares name pointers and
+    # misses.
+    _fn = (getattr(gen, '_analysis_funcs', None) or {}).get(_ggc_as_str(fname_raw))
     if _fn is None:
         return None
-    _kwonly = [gimple_ctypes._as_str(_k) for _k in (getattr(_fn, 'kwonly', None) or [])]
+    _kwonly = [_ggc_as_str(_k) for _k in (getattr(_fn, 'kwonly', None) or [])]
     if not _kwonly:
         return None
     _params = getattr(_fn, 'params', None) or []
     _n_pos = 0
     _has_star_args = False
     for _p in _params:
-        _pn = gimple_ctypes._as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        _pn = _ggc_as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
         if _pn.startswith('*'):
             if not _pn.startswith('**'):
                 _has_star_args = True
             break
         _n_pos += 1
-    _kwargs = {gimple_ctypes._as_str(_kn) for _kn, _ke in (getattr(node, 'kwargs', None) or [])}
+    _kwargs = {_ggc_as_str(_kn) for _kn, _ke in (getattr(node, 'kwargs', None) or [])}
     _msg = None
     # A `*args` pack absorbs every surplus positional, so only the bare-`*`
     # spelling can reject one.
     if not _has_star_args and len(getattr(node, 'args', None) or []) > _n_pos:
-        _msg = (f"{_as_str(fname_raw)}() takes {_n_pos} positional argument"
+        _msg = (f"{_ggc_as_str(fname_raw)}() takes {_n_pos} positional argument"
                 f"{'' if _n_pos == 1 else 's'} but {len(node.args)} were given")
     if _msg is None:
         _dflts = getattr(_fn, 'param_defaults', None) or {}
         _missing = [k for k in _kwonly
                     if k not in _kwargs and _dflts.get(k) is None]
         if _missing:
-            _msg = (f"{_as_str(fname_raw)}() missing required keyword-only "
+            _msg = (f"{_ggc_as_str(fname_raw)}() missing required keyword-only "
                     f"argument: '{_missing[0]}'")
     if _msg is None:
         return None
@@ -18388,13 +18511,23 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     # (a NameError on the self-hosted closure's padding path).
     _kwx: dict = {}
     for _kwn_x, _kexpr_x in (getattr(node, 'kwargs', None) or []):
-        _kwx[_as_str(_kwn_x)] = _kexpr_x
+        # Keys through the same same-module `str` view as `kwarg_dict`'s
+        # (`_lower_named_call`'s build): `_pack_kwargs_dict` matches the two
+        # maps by key (`kname in _kwx`), and an imported-`_as_str` key
+        # quick-types as an erased word in the self-hosted binary, so the
+        # match misses and a None/bool/container kwarg is stored by its
+        # lowered word instead of its expression's kind.
+        _kwx[_ggc_as_str(_kwn_x)] = _kexpr_x
     kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
     # Free-function param defaults: `def greet(name: String = "world")`
     # called as `greet()` must pad with "world", not NULL/0.
     _dflts = _pdefs_for(gen, fname, fname_raw)
     if not _dflts:
         _dflts = _as_dict(gen._csym_defaults).get(fname) or _imported_function_param_defaults(gen, fname_raw)
+    # Plain unpacked keys + `_as_str` lookup (below): the value twin's
+    # measured-correct pair in the self-hosted binary — the statement
+    # twin aligns to it (see `_gen_stmt_ExprStmt`'s build comment, where
+    # the cross-module str view measured as missing outright).
     _dflt_by_pos = {pn: _dv for pn, _dv in _dflts}
     # `param_defaults` only holds entries for params THAT HAVE one,
     # starting at the first defaulted position — i.e. the last
@@ -19016,6 +19149,12 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     if fname_raw not in gen._func_param_names:
         return ''
     _names: list = gen._func_param_names[fname_raw]
+    # View the callee's declared names through this file's same-module `str`
+    # view: the call site's keyword names reach `_given` through the same
+    # view, and these are different runtime strings (a raw/erased-word list
+    # compared against a viewed name matches pointers, not text, in the
+    # self-hosted binary).
+    _names_v: list = [_ggc_as_str(_n) for _n in _names]
     # An EMPTY entry is a known callee with no ordinary named parameters
     # (a zero-parameter def, a `*args`-only def, a `**kwargs`-only def --
     # the registration loop strips the star spellings), not an unknown one:
@@ -19048,7 +19187,7 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     _static = True
     for _a in _cargs:
         if isinstance(_a, gimple_ctypes.UnaryOp):
-            _aop = _as_str(_a.op)
+            _aop = _ggc_as_str(_a.op)
             if _aop == '**':
                 _has_dstar = True
                 continue
@@ -19056,7 +19195,7 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
                 _aopnd = _a.operand
                 if isinstance(_aopnd, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
                     for _ael in list(_aopnd.elements):
-                        if isinstance(_ael, gimple_ctypes.UnaryOp) and _as_str(_ael.op) in ('*', '**'):
+                        if isinstance(_ael, gimple_ctypes.UnaryOp) and _ggc_as_str(_ael.op) in ('*', '**'):
                             _static = False
                             break
                         _n_static_pos += 1
@@ -19068,7 +19207,8 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
         return ''
     _kwonly: set = set()
     if fname_raw in gen._func_kwonly:
-        _kwonly = gen._func_kwonly[fname_raw]
+        for _kwo in gen._func_kwonly[fname_raw]:
+            _kwonly.add(_ggc_as_str(_kwo))
     _has_star = False
     if fname_raw in gen.func_param_types:
         _has_star = '...' in gen.func_param_types[fname_raw]
@@ -19081,12 +19221,12 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
         # were given" (params/30) before the callee could pack its varargs.
         _fdv = _root_function_def(gen, fname_raw)
         for _pv in (getattr(_fdv, 'params', None) or []):
-            _pvs = _as_str(_pv[0] if isinstance(_pv, (tuple, list)) else _pv)
+            _pvs = _ggc_as_str(_pv[0] if isinstance(_pv, (tuple, list)) else _pv)
             if _pvs.startswith('*') and not _pvs.startswith('**'):
                 _has_star = True
                 break
     _has_kwargs = fname_raw in gen._func_kwargs_slot
-    _n_pos = len(_names) - len(_kwonly)
+    _n_pos = len(_names_v) - len(_kwonly)
     # The POSITIONAL count: plain arguments plus the elements of LITERAL `*`
     # spreads (a `**` spread contributes none -- see the static-count loop
     # above). `len(_cargs)` counted the spread ARGUMENTS themselves, which
@@ -19095,13 +19235,14 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     _nargs = _n_static_pos
     if not _has_star and _nargs > _n_pos:
         return '%s() takes %d positional argument%s but %d %s given' % (
-            _as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
+            _ggc_as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
             _nargs, 'was' if _nargs == 1 else 'were')
     if not _has_kwargs:
         for _kn, _kv in _ckwargs:
-            if _as_str(_kn) not in _names:
+            _kns_u = _ggc_as_str(_kn)
+            if _kns_u not in _names_v:
                 return "%s() got an unexpected keyword argument '%s'" % (
-                    _as_str(fname_raw), _as_str(_kn))
+                    _ggc_as_str(fname_raw), _kns_u)
     # A REQUIRED keyword-only parameter the call names nowhere: CPython raises
     # TypeError, and the padding loop used to supply 0 instead (its positional
     # `_first_dflt` arithmetic cannot see that `*, width, height=1` has a
@@ -19129,19 +19270,19 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # can catch), and a name the dict carries is not missing at all.
     _given = set()
     for _kn, _kv in _ckwargs:
-        _given.add(_as_str(_kn))
+        _given.add(_ggc_as_str(_kn))
     _fd = _root_function_def(gen, fname_raw)
     _has_dflt = _binding_defaults(gen, fname_raw, _fd)
     if _fd is not None and not _has_dstar:
         _pmissing = []
         _i = _nargs
         while _i < _n_pos:
-            _pn = _as_str(_names[_i])
+            _pn = _names_v[_i]
             if _pn not in _given and _pn not in _has_dflt:
                 _pmissing.append("'%s'" % _pn)
             _i += 1
         if _pmissing:
-            return _missing_required_message(_as_str(fname_raw), 'positional', _pmissing)
+            return _missing_required_message(_ggc_as_str(fname_raw), 'positional', _pmissing)
     # Only a *required* keyword-only name can be "missing" here: a positional
     # one is covered by the pad-with-0 convention (a call the compile cannot
     # see the argument for), which is deliberately left alone, and a `**kwargs`
@@ -19155,11 +19296,11 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     if _kwonly and not _has_kwargs and not _has_dstar:
         _kmissing = []
         for _kn in _kwonly:
-            _kn = _as_str(_kn)
-            if _kn not in _given and _kn not in _has_dflt:
-                _kmissing.append("'%s'" % _kn)
+            _kn_v = _ggc_as_str(_kn)
+            if _kn_v not in _given and _kn_v not in _has_dflt:
+                _kmissing.append("'%s'" % _kn_v)
         if _kmissing:
-            return _missing_required_message(_as_str(fname_raw), 'keyword-only', _kmissing)
+            return _missing_required_message(_ggc_as_str(fname_raw), 'keyword-only', _kmissing)
     return ''
 
 
@@ -19173,7 +19314,7 @@ def _binding_defaults(gen, fname_raw: str, fd) -> dict:
     if _has is None:
         _has = {}
         for _pn, _dv in _pdefs_for(gen, fname_raw, ''):
-            _has[_as_str(_pn)] = True
+            _has[_ggc_as_str(_pn)] = True
     return _has
 
 
@@ -21039,33 +21180,26 @@ def _mark_unknown_list_elem(gen, list_val: str, t: str) -> None:
 
 
 def _record_dict_read_src(gen, t: str, dict_val: str, key_val: str, key_ctype: str) -> None:
-    """Remember where a dict read's value came from, so an identity test against None
-    can re-read the entry with every kind boxed (`mojo_dict_subscript_tagged`). The
-    re-read is only ever emitted for a `None` literal comparison, which has no side
-    effects, so the dict is unchanged between the read and the test."""
+    """Remember that a dict read's value came from a `d[k]` subscript, so the
+    word's kind is a runtime fact and the consumers that dispatch on kind (the
+    None-identity / `==`-double / `not` / truthiness arms, and the repr and
+    stringification) treat it as a recorded read rather than a plain int word.
+
+    The record is a GATE: the consumers ask the runtime about the word the read
+    already produced (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
+    `mojo_repr_word` / `mojo_repr_boxed`), which carries the value's kind — the
+    boxed subscript accessor answers a kind-1/3/4 slot with its own box and an
+    int/str slot with its bare word. They do NOT re-read the entry: a re-read
+    would answer the entry's CURRENT value, so a mutation between the read and
+    the consumption changed the answer (measured 2026-12-14, the
+    `_callee_has_vararg` / funcs/26 class). The (dict, key, key ctype) payload
+    is kept because the record travels with the binding (`_note_dict_read_src`)
+    and the word-keyed `_dict_slot_reads` sibling is recorded at a slightly
+    different subscript site; membership, not the payload, is what the consumers
+    test."""
     if getattr(gen, '_dict_read_src', None) is None:
         gen._dict_read_src = {}
     gen._dict_read_src[_as_str(t)] = (_as_str(dict_val), _as_str(key_val), _as_str(key_ctype))
-
-
-def _tagged_dict_reread(gen, dsrc) -> str:
-    """Re-read a `_record_dict_read_src` entry with every kind boxed — the ONE
-    spelling of that re-read, shared by the None-identity, double-equality and
-    truthiness consumers (four call sites across two files had each grown their
-    own copy).
-
-    The recorded key is the entry's `char *` key, or — for a WORD key (the raw
-    source word of a `_char_to_cstr(word_ok=True)` placeholder, recorded with
-    ctype 'int64_t') — the word itself, in which case the `_kw` twin dispatches
-    on the word's kind. Spelling a word key through the char* reader cast the
-    word to a C string pointer and dereferenced it: the `is None` / `==` /
-    truthiness crash class of BUG-2026-032."""
-    _dd, _dk, _dkt = dsrc
-    if gimple_ctypes.TypeLattice.is_int_word(_dkt):
-        return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged_kw',
-                              [('MojoDict *', _dd), ('int64_t', _dk)])
-    return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
-                          [('MojoDict *', _dd), (_dkt, _dk)])
 
 
 def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, key_kind: str = None) -> None:
@@ -22537,6 +22671,17 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
             t = gen._rt_call('MojoList *', 'mojo_list_slice_step', [_ovv, f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
         else:
             t = gen._rt_call('MojoList *', 'mojo_list_slice', [f"{ov}", f"{start_v}", f"{stop_v}"])
+        # Both slice helpers copy the element words into a NEW list and
+        # never alias the receiver (`mojo_list_slice` above; the stepped
+        # twin likewise), so a fresh receiver (`[1, 2, 3, 4, 5][1:4][1:2]`,
+        # `g(1)[::2]`) is read once and released behind the copy -- the list
+        # twin of the char*/bytes receiver frees above. The plain free is
+        # the only safe teardown: the result borrows the receiver's element
+        # pointers, so a receiver marked as owning its string elements
+        # (`s.split(",")`, `_owned_str_elem_vals`) declines here and leaks
+        # instead of freeing strings the result still names.
+        if ov not in gen._owned_str_elem_vals:
+            ginf.free_fresh_read_operand(gen, node.obj, 'MojoList *', ov)
         if gen._word_has_slot_kinds(ov):
             gen._word_mark_slot_kinds(t)
             _slice_slot_kinds(gen, ov, node, t)

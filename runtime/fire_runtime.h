@@ -236,35 +236,54 @@ void mojo_closure_free(void *bm);
  * (fn, env) and calls `fn(env, ...)` exactly as mojo_bound_method_call_N does. */
 static inline void *mojo_bound_method_fn(MojoBoundMethod *bm) { return bm->fn; }
 static inline void *mojo_bound_method_self(MojoBoundMethod *bm) { return bm->self; }
+/* Variadic-signature query + the packing call the arity-direct
+ * `mojo_bound_method_call_N` inlines below route to when the callee
+ * registered `*args`/`**kwargs` marker slots (a20n446 locus K):
+ * `p.add_argument("inp")` through a dyn receiver reached
+ * `mojo_maybe_bound_call_1`, whose direct `(self, a)` call bound the
+ * string raw into add_argument's MojoList* pack slot. Routing only
+ * vararg rows leaves every other bound call byte-identical. */
+int mojo_bound_method_is_vararg(MojoBoundMethod *bm);
+int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos,
+                                  int64_t *pos);
 static inline int64_t mojo_bound_method_call_0(MojoBoundMethod *bm) {
+    if (mojo_bound_method_is_vararg(bm)) return mojo_bound_method_call_kw(bm, (void *)0, 0, (int64_t *)0);
     return ((int64_t (*)(void *))bm->fn)(bm->self);
 }
 static inline int64_t mojo_bound_method_call_1(MojoBoundMethod *bm, int64_t a) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[1]; _v[0] = a; return mojo_bound_method_call_kw(bm, (void *)0, 1, _v); }
     return ((int64_t (*)(void *, int64_t))bm->fn)(bm->self, a);
 }
 static inline int64_t mojo_bound_method_call_2(MojoBoundMethod *bm, int64_t a, int64_t b) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[2]; _v[0] = a; _v[1] = b; return mojo_bound_method_call_kw(bm, (void *)0, 2, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t))bm->fn)(bm->self, a, b);
 }
 static inline int64_t mojo_bound_method_call_3(MojoBoundMethod *bm, int64_t a, int64_t b, int64_t c) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[3]; _v[0] = a; _v[1] = b; _v[2] = c; return mojo_bound_method_call_kw(bm, (void *)0, 3, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t))bm->fn)(bm->self, a, b, c);
 }
 static inline int64_t mojo_bound_method_call_4(MojoBoundMethod *bm, int64_t a, int64_t b, int64_t c, int64_t d) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[4]; _v[0] = a; _v[1] = b; _v[2] = c; _v[3] = d; return mojo_bound_method_call_kw(bm, (void *)0, 4, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, a, b, c, d);
 }
 
 static inline int64_t mojo_bound_method_call_5(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[5]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; return mojo_bound_method_call_kw(bm, (void *)0, 5, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4);
 }
 
 static inline int64_t mojo_bound_method_call_6(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[6]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; return mojo_bound_method_call_kw(bm, (void *)0, 6, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4, _a5);
 }
 
 static inline int64_t mojo_bound_method_call_7(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[7]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; return mojo_bound_method_call_kw(bm, (void *)0, 7, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
 }
 
 static inline int64_t mojo_bound_method_call_8(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6, int64_t _a7) {
+    if (mojo_bound_method_is_vararg(bm)) { int64_t _v[8]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; _v[7] = _a7; return mojo_bound_method_call_kw(bm, (void *)0, 8, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
 }
 
@@ -435,6 +454,14 @@ static inline int mojo_fp_is_tag_construct(void *fp) {
     return fp && (uintptr_t)fp < (1ULL << 31)
         && mojo_tag_construct_registered((int64_t)(intptr_t)fp);
 }
+/* A struct instance called as a callable dispatches to its type's
+ * `__call__` (argparse's `action(parser, namespace, values, option)` in
+ * `take_action`): when `word` is a tagged-struct instance whose class
+ * defines `__call__`, hands back the bound-method word and returns 1;
+ * every other word (a raw fnptr, a small int, an instance without
+ * `__call__`) returns 0 and the caller keeps its previous behaviour.
+ * Implemented in fire_runtime.c over the cross-TU getattr registry. */
+int mojo_instance_callable(int64_t word, int64_t *out_bound);
 
 static inline int64_t mojo_fnptr_call_0(void *fp) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_0(fp, 0));
@@ -442,6 +469,7 @@ static inline int64_t mojo_fnptr_call_0(void *fp) {
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_0((MojoBoundMethod *)fp));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_0((MojoBoundMethod *)_bmw)); }
     return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 0, (int64_t *)0));
 }
 static inline int64_t mojo_fnptr_call_1(void *fp, int64_t a) {
@@ -450,6 +478,7 @@ static inline int64_t mojo_fnptr_call_1(void *fp, int64_t a) {
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_1((MojoBoundMethod *)fp, a));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_1((MojoBoundMethod *)_bmw, a)); }
     { int64_t _v[1]; _v[0] = a; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 1, _v)); }
 }
 static inline int64_t mojo_fnptr_call_2(void *fp, int64_t a, int64_t b) {
@@ -458,6 +487,7 @@ static inline int64_t mojo_fnptr_call_2(void *fp, int64_t a, int64_t b) {
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_2((MojoBoundMethod *)fp, a, b));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_2((MojoBoundMethod *)_bmw, a, b)); }
     { int64_t _v[2]; _v[0] = a; _v[1] = b; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 2, _v)); }
 }
 static inline int64_t mojo_fnptr_call_3(void *fp, int64_t a, int64_t b, int64_t c) {
@@ -477,6 +507,7 @@ static inline int64_t mojo_fnptr_call_3(void *fp, int64_t a, int64_t b, int64_t 
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_3((MojoBoundMethod *)fp, a, b, c));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_3((MojoBoundMethod *)_bmw, a, b, c)); }
     { int64_t _v[3]; _v[0] = a; _v[1] = b; _v[2] = c; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 3, _v)); }
 }
 static inline int64_t mojo_fnptr_call_4(void *fp, int64_t a, int64_t b, int64_t c, int64_t d) {
@@ -485,6 +516,7 @@ static inline int64_t mojo_fnptr_call_4(void *fp, int64_t a, int64_t b, int64_t 
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_4((MojoBoundMethod *)fp, a, b, c, d));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_4((MojoBoundMethod *)_bmw, a, b, c, d)); }
     { int64_t _v[4]; _v[0] = a; _v[1] = b; _v[2] = c; _v[3] = d; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 4, _v)); }
 }
 
@@ -494,6 +526,7 @@ static inline int64_t mojo_fnptr_call_5(void *fp, int64_t _a0, int64_t _a1, int6
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_5((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_5((MojoBoundMethod *)_bmw, _a0, _a1, _a2, _a3, _a4)); }
     { int64_t _v[5]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 5, _v)); }
 }
 
@@ -503,6 +536,7 @@ static inline int64_t mojo_fnptr_call_6(void *fp, int64_t _a0, int64_t _a1, int6
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_6((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_6((MojoBoundMethod *)_bmw, _a0, _a1, _a2, _a3, _a4, _a5)); }
     { int64_t _v[6]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 6, _v)); }
 }
 
@@ -512,12 +546,14 @@ static inline int64_t mojo_fnptr_call_7(void *fp, int64_t _a0, int64_t _a1, int6
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_7((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5, _a6));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_7((MojoBoundMethod *)_bmw, _a0, _a1, _a2, _a3, _a4, _a5, _a6)); }
     { int64_t _v[7]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 7, _v)); }
 }
 
 static inline int64_t mojo_fnptr_call_8(void *fp, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6, int64_t _a7) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_8(fp, 0, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_8((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_8((MojoBoundMethod *)_bmw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7)); }
     { int64_t _v[8]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; _v[7] = _a7; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 8, _v)); }
 }
 
@@ -540,6 +576,7 @@ static inline int64_t mojo_fnptr_call_kw_0(void *fp, void *kw) {
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_0(fp, kw);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_0((MojoBoundMethod *)fp, kw);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_0((MojoBoundMethod *)_bmw, kw); }
     return mojo_fnptr_call_padded(fp, 0, (int64_t *)0);
 }
 static inline int64_t mojo_fnptr_call_kw_1(void *fp, void *kw, int64_t a) {
@@ -547,6 +584,7 @@ static inline int64_t mojo_fnptr_call_kw_1(void *fp, void *kw, int64_t a) {
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_1(fp, kw, a);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_1((MojoBoundMethod *)fp, kw, a);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_1((MojoBoundMethod *)_bmw, kw, a); }
     { int64_t _v[1]; _v[0] = a; return mojo_fnptr_call_padded(fp, 1, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_2(void *fp, void *kw, int64_t a, int64_t b) {
@@ -554,6 +592,7 @@ static inline int64_t mojo_fnptr_call_kw_2(void *fp, void *kw, int64_t a, int64_
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_2(fp, kw, a, b);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_2((MojoBoundMethod *)fp, kw, a, b);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_2((MojoBoundMethod *)_bmw, kw, a, b); }
     { int64_t _v[2]; _v[0] = a; _v[1] = b; return mojo_fnptr_call_padded(fp, 2, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_3(void *fp, void *kw, int64_t a, int64_t b, int64_t c) {
@@ -561,6 +600,7 @@ static inline int64_t mojo_fnptr_call_kw_3(void *fp, void *kw, int64_t a, int64_
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_3(fp, kw, a, b, c);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_3((MojoBoundMethod *)fp, kw, a, b, c);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_3((MojoBoundMethod *)_bmw, kw, a, b, c); }
     { int64_t _v[3]; _v[0] = a; _v[1] = b; _v[2] = c; return mojo_fnptr_call_padded(fp, 3, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_4(void *fp, void *kw, int64_t a, int64_t b, int64_t c, int64_t d) {
@@ -568,6 +608,7 @@ static inline int64_t mojo_fnptr_call_kw_4(void *fp, void *kw, int64_t a, int64_
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_4(fp, kw, a, b, c, d);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_4((MojoBoundMethod *)fp, kw, a, b, c, d);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_4((MojoBoundMethod *)_bmw, kw, a, b, c, d); }
     { int64_t _v[4]; _v[0] = a; _v[1] = b; _v[2] = c; _v[3] = d; return mojo_fnptr_call_padded(fp, 4, _v); }
 }
 
@@ -576,6 +617,7 @@ static inline int64_t mojo_fnptr_call_kw_5(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_5(fp, kw, _a0, _a1, _a2, _a3, _a4);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_5((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_5((MojoBoundMethod *)_bmw, kw, _a0, _a1, _a2, _a3, _a4); }
     { int64_t _v[5]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; return mojo_fnptr_call_padded(fp, 5, _v); }
 }
 
@@ -584,6 +626,7 @@ static inline int64_t mojo_fnptr_call_kw_6(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_6(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_6((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4, _a5);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_6((MojoBoundMethod *)_bmw, kw, _a0, _a1, _a2, _a3, _a4, _a5); }
     { int64_t _v[6]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; return mojo_fnptr_call_padded(fp, 6, _v); }
 }
 
@@ -592,6 +635,7 @@ static inline int64_t mojo_fnptr_call_kw_7(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_7(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_7((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_7((MojoBoundMethod *)_bmw, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6); }
     { int64_t _v[7]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; return mojo_fnptr_call_padded(fp, 7, _v); }
 }
 
@@ -600,6 +644,7 @@ static inline int64_t mojo_fnptr_call_kw_8(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_8(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_8((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_kw_8((MojoBoundMethod *)_bmw, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7); }
     { int64_t _v[8]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; _v[7] = _a7; return mojo_fnptr_call_padded(fp, 8, _v); }
 }
 
@@ -622,22 +667,27 @@ static inline int64_t mojo_fnptr_call_kw_8(void *fp, void *kw, int64_t _a0, int6
  * see `_lower_fnptr_call_value`. */
 static inline double mojo_fnptr_call_d0(void *fp) {
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_d0((MojoBoundMethod *)fp);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_d0((MojoBoundMethod *)_bmw); }
     return ((double (*)(void))fp)();
 }
 static inline double mojo_fnptr_call_d1(void *fp, int64_t a) {
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_d1((MojoBoundMethod *)fp, a);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_d1((MojoBoundMethod *)_bmw, a); }
     return ((double (*)(int64_t))fp)(a);
 }
 static inline double mojo_fnptr_call_d2(void *fp, int64_t a, int64_t b) {
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_d2((MojoBoundMethod *)fp, a, b);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_d2((MojoBoundMethod *)_bmw, a, b); }
     return ((double (*)(int64_t, int64_t))fp)(a, b);
 }
 static inline double mojo_fnptr_call_d3(void *fp, int64_t a, int64_t b, int64_t c) {
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_d3((MojoBoundMethod *)fp, a, b, c);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_d3((MojoBoundMethod *)_bmw, a, b, c); }
     return ((double (*)(int64_t, int64_t, int64_t))fp)(a, b, c);
 }
 static inline double mojo_fnptr_call_d4(void *fp, int64_t a, int64_t b, int64_t c, int64_t d) {
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_d4((MojoBoundMethod *)fp, a, b, c, d);
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_bound_method_call_d4((MojoBoundMethod *)_bmw, a, b, c, d); }
     return ((double (*)(int64_t, int64_t, int64_t, int64_t))fp)(a, b, c, d);
 }
 
@@ -682,24 +732,28 @@ static inline int64_t mojo_fnptr_call_f1(void *fp, float a) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_1(fp, 0, (int64_t)a));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 1, (int64_t)a, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_f1((MojoBoundMethod *)fp, a));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_f1((MojoBoundMethod *)_bmw, a)); }
     return mojo_fpret(fp, ((int64_t (*)(float))fp)(a));
 }
 static inline int64_t mojo_fnptr_call_f2(void *fp, float a, float b) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_2(fp, 0, (int64_t)a, (int64_t)b));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 2, (int64_t)a, (int64_t)b, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_f2((MojoBoundMethod *)fp, a, b));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_f2((MojoBoundMethod *)_bmw, a, b)); }
     return mojo_fpret(fp, ((int64_t (*)(float, float))fp)(a, b));
 }
 static inline int64_t mojo_fnptr_call_f3(void *fp, float a, float b, float c) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_3(fp, 0, (int64_t)a, (int64_t)b, (int64_t)c));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 3, (int64_t)a, (int64_t)b, (int64_t)c, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_f3((MojoBoundMethod *)fp, a, b, c));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_f3((MojoBoundMethod *)_bmw, a, b, c)); }
     return mojo_fpret(fp, ((int64_t (*)(float, float, float))fp)(a, b, c));
 }
 static inline int64_t mojo_fnptr_call_f4(void *fp, float a, float b, float c, float d) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_4(fp, 0, (int64_t)a, (int64_t)b, (int64_t)c, (int64_t)d));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 4, (int64_t)a, (int64_t)b, (int64_t)c, (int64_t)d, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_f4((MojoBoundMethod *)fp, a, b, c, d));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_f4((MojoBoundMethod *)_bmw, a, b, c, d)); }
     return mojo_fpret(fp, ((int64_t (*)(float, float, float, float))fp)(a, b, c, d));
 }
 
@@ -707,24 +761,28 @@ static inline int64_t mojo_fnptr_call_D1(void *fp, double a) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_1(fp, 0, (int64_t)a));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 1, (int64_t)a, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_D1((MojoBoundMethod *)fp, a));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_D1((MojoBoundMethod *)_bmw, a)); }
     return mojo_fpret(fp, ((int64_t (*)(double))fp)(a));
 }
 static inline int64_t mojo_fnptr_call_D2(void *fp, double a, double b) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_2(fp, 0, (int64_t)a, (int64_t)b));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 2, (int64_t)a, (int64_t)b, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_D2((MojoBoundMethod *)fp, a, b));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_D2((MojoBoundMethod *)_bmw, a, b)); }
     return mojo_fpret(fp, ((int64_t (*)(double, double))fp)(a, b));
 }
 static inline int64_t mojo_fnptr_call_D3(void *fp, double a, double b, double c) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_3(fp, 0, (int64_t)a, (int64_t)b, (int64_t)c));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 3, (int64_t)a, (int64_t)b, (int64_t)c, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_D3((MojoBoundMethod *)fp, a, b, c));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_D3((MojoBoundMethod *)_bmw, a, b, c)); }
     return mojo_fpret(fp, ((int64_t (*)(double, double, double))fp)(a, b, c));
 }
 static inline int64_t mojo_fnptr_call_D4(void *fp, double a, double b, double c, double d) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_4(fp, 0, (int64_t)a, (int64_t)b, (int64_t)c, (int64_t)d));
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 4, (int64_t)a, (int64_t)b, (int64_t)c, (int64_t)d, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_D4((MojoBoundMethod *)fp, a, b, c, d));
+    { int64_t _bmw; if (mojo_instance_callable((int64_t)(intptr_t)fp, &_bmw)) return mojo_fpret(fp, mojo_bound_method_call_D4((MojoBoundMethod *)_bmw, a, b, c, d)); }
     return mojo_fpret(fp, ((int64_t (*)(double, double, double, double))fp)(a, b, c, d));
 }
 
@@ -1713,6 +1771,9 @@ int mojo_str_isprintable(char *s);
 int mojo_str_isnumeric(char *s);
 int mojo_str_startswith_char(char *s, char c);
 int mojo_str_endswith_char(char *s, char c);
+/* Codepoint-order comparison of two strs (<0, 0, >0), with the NUL character
+ * (modified-UTF-8 C0 80) ordered at codepoint 0 like CPython. */
+int mojo_str_cmp(char *a, char *b);
 int mojo_cstr_cmp(char *a, char *b);
 /* `mojo_cstr_cmp` with ONE side an int64_t slot that holds either a boxed
  * string or a byte code; 0 means equal, as in its twin. See the comment on the
@@ -3543,6 +3604,11 @@ char *mojo_str_zfill(char *s, int64_t width);
 /* f"{x:spec}" for an int / float / str value: Python's format-spec mini-language. */
 char *mojo_fmt_int(int64_t v, char *spec);
 char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
+/* `%c` of a str %-format: a code point rendered as UTF-8, padded by code
+ * point; the _str entry point takes a statically-typed char * operand and
+ * _word inspects a tagged word's runtime kind. Both return a fresh string. */
+char *mojo_percent_c_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
+char *mojo_percent_c_str(const char *spec, int64_t dyn1, int64_t dyn2, char *s);
 char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
 char *mojo_str_strip_chars(char *str, char *chars);

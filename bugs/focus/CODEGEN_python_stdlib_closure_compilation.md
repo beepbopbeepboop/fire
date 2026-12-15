@@ -2,6 +2,266 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (tenth entry, a20n482 census): open — census on
+base `7495aba32`; ec65/prototype/ctor ancestry verified, the
+`_is_instance` annotation (`126e6bd29`, lane a20n470) is NOT an
+ancestor; every recorded remainder re-measured verbatim
+reference-side (table below); one closable crash locus found in
+`asyncio.base_events` (presence-set `Instr`+str), fix next.**
+Ancestry (`git merge-base --is-ancestor <sha> HEAD`, HEAD
+`7495aba32`): `f08ffd1dd` (ec65 family) YES; `c4450e721`
+(prototype-spelling) YES; `ac0b60267` (a20n470 registration-ctor
+locus, landed via the interim lands) YES; `126e6bd29` (a20n470
+`Interpreter._is_instance` `class_name: str` annotation, the
+commit that clears the 7-error gb30 gcc wall) **NO** — it sits on
+`work/a20n470-gir-selfhost-compiled-output-d`, in flight in that
+lane, so the `_is_instance` int-conversion ×7 wall is expected
+present at this HEAD; the sole gb30 fleet-form build measurement
+and its precise verdict are recorded in the closing addendum to
+this entry (no shape is claimed `identical` on this base).
+
+Reference-side census (memslot gb8; per-module standalone
+`compile_to_gimple_with_cpp(src, do_imports=False, filename=<host
+stdlib path>)`, host Python 3.15 stdlib; "REFUSE" = the compiler's
+own `RuntimeError` naming the shape, "CRASH" = a bare Python
+exception escaping the honest-refusal channel):
+
+| remainder | verdict on `7495aba32` (verbatim) |
+|---|---|
+| `bpayload` (`email/message.py`) | REFUSE, unchanged: `'bpayload' (in MIMEPart_get_payload, line 323): a name bound to a container or pointer value (container value of C type 'MojoBytes *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type` |
+| `tokenlist` (`email/_header_value_parser.py`) | REFUSE, unchanged: `polymorphic struct parameter 'tokenlist' in '_find_mime_parameters' used as method receiver: types ContentDisposition *, ContentType * have no single C signature` |
+| `email.headerregistry` | REFUSE, unchanged: `cannot compile module: 3-argument type(name, bases, namespace) creates a class at run time … unless the bases are a literal tuple/list and the namespace a dict of string keys (bug:CODEGEN_enum_runtime_class_creation)` |
+| `unittest.mock` | REFUSE, unchanged multi-shape list: nested generators `_iter_side_effect`/`_readline_side_effect` reading enclosing `_state` (no capture model); `_execute_mock_call`: unresolved callee `_Call(...)` in a coroutine body; `patched`: callable-parameter `func` call with a non-word/str/container argument |
+| `asyncio.base_events` | **CRASH (new locus, closable):** bare `TypeError: unsupported operand type(s) for +: 'Instr' and 'str'` at `mojo/backend_gimple/cpp_core.py:11263` (`_cps_assign_stmt` self-field arm: `_cpp_assign_line(...) + (f" {_pset}" …)` — the IR-stage-7 conversion of the old f-string line reintroduced the crash round 2 (`d8a831532`) had fixed with the aug-assign twin's `_ln.note` form at `cpp_core.py:12102`; the `TypeError` is not `_UnsupportedGeneratorShape`, so it escapes the refusal catch at `module_gen.py:28727` as a bare crash instead of a named fallback). Minimal repros measured: an async generator-method and a sync generator-method on a struct, each assigning a minted (presence-tracked, not `__init__`-assigned) field, under `coro.pinned('cpp')` — both crash at the same line pre-fix |
+| yield-delegate (round-2 leftover) | No wrong-value reproduction on this base for the reconstructed shapes: build+run vs CPython PASS on the default (stack-switch) backend for 5 shapes (struct-list delegate then struct yield; struct yield then delegate; int delegate + struct yield, both orders, `isinstance`-dispatching consumer; append-built struct delegate); under `coro.pinned('cpp')` all 5 are honestly REFUSED (`gen: yields instances of two different structs, which is only compiled when every consumer is a for loop…`). Scoped claim: the round-2 exact shape was never pinned in-tree, so this covers the reconstructed shapes only |
+
+Controls: `pdb.py` standalone OK (5,166,537 bytes of C — the
+seventh entry's mapping-pattern gate holds); `tarfile.py` OK
+(2,979,416 bytes). Binary-side verdicts for every row above are
+the sole gb30 build's to give (closing addendum); the reference
+compiler's own output is what the table measures.
+
+Next, in order: (1) the presence-set `Instr.note` fix at
+`cpp_core.py:11263` with a cpp-pinned minted-field pin (red
+pre-fix, green post-fix), then re-measure `asyncio.base_events`
+past the crash (next honest gate named, not forced); (2) the
+sole gb30 fleet-form build (`tools/memslot.py --gb 30 --minutes
+240 -- tools/selfhost_probe.py build <ABS>`), recording the
+`_is_instance` wall precisely if `126e6bd29` is still absent;
+(3) baselines: `test_gimple.py` fresh delta vs 529/0 at
+`27deb359c`, `build_stdlib_dylib.py` rc0/0-skips (cached gb8),
+`tools/suite.py stdlib-syntax` exit 0. `bpayload`, `tokenlist`,
+`unittest.mock`, `email.headerregistry` stay honest refusals —
+none is forced this round.
+
+**Closing addendum to the tenth entry (a20n482, commits
+`74116aa49` census + `568e7bcb9` locus): partial progress landed;
+doc stays.** The closable census locus is fixed:
+`_cps_assign_stmt`'s self-field arm (`cpp_core.py:11263`) now sets
+the presence-set suffix on the IR instruction's `note`, mirroring
+the aug-assign twin (`cpp_core.py:12102`) — the form round 2
+landed in `d8a831532` and the IR stage-7 merge dropped. Pin
+`test_cpp_minted_field_presence_assign.py` (registered
+`cpp-minted-field-presence-assign`, tiny/check): cpp-pinned
+generator-method and async-method minted-field stores carry
+`self->y = 42;` + the `__mojo_present[0] |=` suffix, and the
+generator shape builds+runs to CPython's `False`/`42`/`True`
+(hasattr across the store); red pre-fix verified by stripping the
+fix (bare `TypeError` at the same line), green post-fix.
+Standalone aftermath measured: `asyncio/base_events.py` no longer
+crashes — it reaches its honest multi-shape `RuntimeError`
+refusal naming 17 async functions (unresolved `OSError(...)`/
+`bytearray(...)`/`dict(...)` callees in coroutine bodies, awaits
+of callees this backend has not compiled, `*`/`**`-unpack call
+arguments, bare `return`s in async functions). That async family
+is the remainder for `base_events`; not forced here.
+
+Baselines on this tree (memslot throughout, cached path, no
+`--no-cache`): `test_gimple.py` **529 passed / 0 failed** (Δ0 vs
+the 529/0 at `27deb359c`); `build_stdlib_dylib.py` **rc0, 254
+modules, 0 skipped** (export table 1351/1352, the same 1 lazy
+undefined `HelpFormatter._iter_indented_subactions`; peak
+3.4 GB); `tools/suite.py stdlib-syntax` **PASS, exit 0** (peak
+4.5 GB). New pin green; suite registry lists it in check/gate.
+
+Sole gb30 fleet-form build MEASURED at HEAD `568e7bcb9`
+(`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py
+build <ABS>`): **BUILD_RC=1, peak 17.0 GB, no binary produced**
+(linker never ran; output dir empty). The gcc census is exact:
+**exactly 7 error diagnostics, every one**
+`passing argument 3 of 'myinterpreter_Interpreter__is_instance'
+makes pointer from integer without a cast [-Wint-conversion]` at
+`myinterpreter.py:4706` (×2), `:4752`, `:4775` (×3), `:6061` —
+zero other gcc errors. `126e6bd29` (a20n470's `class_name: str`
+annotation) re-verified NOT an ancestor of this HEAD, so the wall
+is lane a20n470's in-flight locus, corroborated identically by
+a20n469/a20n472/a20n473/a20n477/a20n479; probes on a built binary
+were unrunnable and no shape is claimed `identical` here. (The
+build process survived a server restart in the memslot queue and
+completed under its original admission; measured once, at this
+HEAD's code.)
+
+Disposition: **open, doc stays — full Done-when not met.**
+Remaining, in order: (1) when `126e6bd29` or its equivalent lands
+on master, re-run the sole gb30 build at the new HEAD; if it links
+rc0, probe trivial + corpus on that binary (the registration-ctor
+locus `ac0b60267` is already an ancestor here, so the ninth
+entry's DIFFERENT family has its fix in-tree — measure, do not
+assume) and re-measure this census table binary-side; (2)
+`bpayload` declaration agreement; (3) `tokenlist` polymorphic
+struct param; (4) `unittest.mock` gates, the `base_events` async
+family above, `email.headerregistry` 3-arg `type()`; (5)
+yield-delegate on the cpp backend (default-backend shapes pass;
+cpp honestly refuses — see census row). Umbrella deletion only
+when every remainder compiles standalone AND the gb30 build links
+with probes run.
+
+**Status 2026-12-15 (ninth entry, a20n464): open — the 233-symbol
+`GimpleGen *`/`void *` conflicting-types block cleared; sole gb30
+self-host build LINKS (first binary on a post-ec65 base); probe
+trivial still DIFFERENT on a separate registration-ctor locus (below).**
+Commit `5a2ef4b60`. Locus (measured by a20n459 @f780077b9: sole gb30
+build BUILD_RC=1, peak 17.2 GB, linker never ran, 415 conflicting-types
+errors / 233 unique symbols, every one a first-parameter
+`GimpleGen *` (prototype/definition) vs `void *` (importer extern)
+spelling mismatch; zero ec65-family errors):
+
+- **Root cause:** a20n446 locus D's foreign-pointer rewrite in
+  `_gmp_emit_imported_symbol_stubs` (`module_gen.py`, `a39b3261e`):
+  when `_sym_rec is None` it rewrites every Capitalized `*` type not
+  in THIS gen's `_struct_typedef_texts` to `void *` — correct for
+  per-file dylib TUs (definition+typedef elsewhere), but temp_gens of
+  a whole-program INLINE compile have `emit_struct_defs=False` and an
+  EMPTY `_struct_typedef_texts` (typedefs are emitted by the root
+  gen), so in the self-host TU it rewrote all 233 not-yet-declared
+  `GimpleGen *` first parameters to `void *` while the definitions
+  in the same TU spell `GimpleGen *`.
+- **Baseline:** parent2 `b051cb759` applied
+  `_gmp_spell_home_struct_pts` in the stubs pass (home structs →
+  `void *`, then `_upgrade_home_struct_params` re-spells annotated
+  ones `struct Name *` under `do_imports`); `GimpleGen` is not a home
+  struct of `emit_infra`, so it was never rewritten there. The ec65
+  wholesale `module_gen.py` rewrite dropped those two applications;
+  locus D re-added a broader rewrite whose guard misfires inline.
+  ec65 alone did not introduce the divergence (no locus-D block at
+  `ec65f01d9c`); locus D's guard did.
+- **Fix:** gate the rewrite on `not self.do_imports` — the
+  `_def_in_this_tu` switch the neighboring code already uses. Inline,
+  the definition's spelling is valid C in this TU (its typedef is
+  emitted here); per-file, locus D behavior is unchanged.
+- **Pre-fix generated-C evidence (own gb24 reference `--dump-full
+  fire.py`, 292 MB TU, peak 15.0 GB):** `_emit_cf_6b5e66` forward-decl
+  (line 1407154) and definition (4220953) spell `GimpleGen *`;
+  importer extern (1425315) spells `(void * gen, …)`. `GimpleGen`
+  typedef at TU line 3287, first use 8195.
+
+Verified (memslot, cached path, no `--no-cache`):
+**sole gb30 fleet-form build rc0, peak 17.4 GB, `mojo_selfhost`
+linked** (before: rc1, 415 conflicting-types errors, 0 binary);
+pin `test_inline_extern_home_struct_spelling.py` 3/3 (pre-fix FAIL
+on inline `(void *, char *)`, post-fix PASS; per-file `void *`
+preserved); locus-D warnings pin still 3/3 (per-file TU gcc-clean);
+`test_gimple.py` **517 passed / 0 failed** (Δ0 vs master 517/0);
+`build_stdlib_dylib.py` **rc0, 254 modules, 0 skipped** (export
+table 1351/1352, same 1 lazy undefined as the eighth entry).
+
+**Measured and left — next locus, external (compiled-output family,
+`GIR_selfhost_compiled_output_diverges`):** probe of the trivial
+program on the new binary is `DIFFERENT` (29 diff lines, rc0,
+utf8-ok): the binary's dump omits exactly the registration-ctor
+family (`__mojo_register_getattr_<mod>`, `__mojo_register_str_pool_`,
+`__mojo_register_classes_`, `__mojo_register_classattr_reader_` +
+`_mojo_classattr_read`) that the reference emits, while emitting the
+unconditional dispatch definitions (`_mojo_dispatch_getattr`) and
+the ungated `__mojo_register_method_sigs_` ctor (classful probe:
+binary 2 `__mojo_register` mentions vs reference 10, same shape).
+All omitted families gate on `_emit_reg = emit_registration_functions
+and not _ctor_no_mangle` (module_gen sites 2965/19895/20276/21376/
+21450/21514/31745); the locus-C snapshot `_ctor_no_mangle =
+set(no_mangle)` (`gimple_codegen.py:1130`, a20n446) is the prime
+suspect for evaluating differently in the compiled `__init__` —
+disjoint from this round's extern-spelling gate (no shared data or
+code path), so recorded, not fixed here. Next step for that lane:
+instrument which conjunct fails in the binary (debug build +
+breakpoint on the `_emit_reg` computation, or a temporary
+`--dump-full` stderr trace), fix at the snapshot/construction site,
+rebuild gb30, re-probe trivial + corpus. No shape is claimed
+`identical` on this base.
+
+Umbrella remainder unchanged: `bpayload` (resume item 1), `tokenlist`,
+`unittest.mock`/`asyncio.base_events`/`email.headerregistry`,
+round-2 yield-delegate runtime defect. Doc stays.
+
+**Status 2026-12-15 (eighth entry, a20n446): open — the ec65f01d9c
+regression family cleared; dylib builds rc0 from scratch, test_gimple
+515/0.** Branch `work/a20n446-codegen-python-stdlib-closure`, commits
+`5fe576079` (A+B), `b563ef100` (C), `a39b3261e` (D), `b1931a1a9` (E+C
+correction), `dab15d191` (F), `67729ba58` (G), `410600d2f` (H),
+`c0fd599b9` (I), `a3bbd591d` (J), `80b430963` (K), `824001f31` (pin
+shape). Root cause (parent bisect, confirmed in-tree): integrator
+merge `ec65f01d9c` took eaec095e1's rewritten `module_gen.py`
+wholesale, dropping parent2 `b051cb759` fixes; later merges dropped
+more a20n427 hunks (`8d6ab5205`). Owner repro (215 skipped, warnings
+gcc errors, argparse undefined dispatch/virt symbols, ld fixup
+error) reproduced verbatim in-worktree, then fixed locus by locus:
+
+- **A** `_mo_obj_name/_mo_obj_safe/_mo_acc_emitted` bound only inside
+  the module-globals block, read after it: 213 modules skipped with
+  UnboundLocalError. Init restored verbatim (present at
+  `bb634ad82^1` and `bb634ad82`, measured in temp worktrees; deleted
+  by eaec095e1's rewrite lineage). Pin
+  `test_dylib_no_globals_module_object.py`.
+- **B+H** module-global registry: dead `TypeLattice.is_int64` term
+  (never existed; master 788a8e2d0 later added the predicate —
+  merge keeps both, P2's rule needs no term), then ec65's
+  capitalized-only narrowing restored to P2's all-non-double rule
+  (lowercase cells like `_py_warnings._lock` must register).
+- **C** registration gates read the MUTATED `_extra_no_mangle` set
+  (coro body names pollute it), suppressing every static
+  dispatch/virt/repr definition for generator-bearing modules.
+  Snapshot `_ctor_no_mangle` at construction; dispatch block rides
+  `emit_struct_defs` (temp gens carry False), constructors gated
+  inside. Pin in `test_reflection_dispatch_registration_gate.py`.
+- **D** imported-symbol externs spelled invalid C per-file:
+  `(..., int64_t)` mid-list sentinel truncated at `...`; foreign
+  `WarningMessage *` spelled `void *` unless typedef'd/defined
+  in-TU. Pin `test_dylib_warnings_extern_spelling.py`.
+- **E** string-pool registration ctor body empty (register loop
+  dropped): strings in word slots repr'd as raw addresses. Loop
+  restored from P2. Pin `test_str_pool_registration_ctor.py`.
+- **F** `_ctor_sym` candidate order/sanitization restored from P2.
+- **G** `param_default_int_tested_names` union + imported-callee
+  re-apply sweep restored (omitted `lineno=0` padded bare word;
+  `filterwarnings` raised at dylib load).
+- **I** `_mojo_getattr_<S>` `__getattr__` tail (8d6ab5205) restored
+  (`_ColorlessTheme.reset`).
+- **J** vararg method-sig rows (`849` marker) + runtime
+  `mojo_bound_method_call_kw` packing restored (8d6ab5205).
+- **K** dyn bound calls (`mojo_bound_method_call_0..8`) route
+  vararg callees through the packing call via new
+  `mojo_bound_method_is_vararg`; rt_sigs regenerated, header
+  census --fix (1237 total), header scan 102/0.
+
+Verified (memslot gb8, cached path, no --no-cache):
+`python3 build_stdlib_dylib.py` **rc0, 254 modules, 0 skipped**
+(baseline 215 skipped + link fail), export table 1351/1352
+(1 lazy undefined: `HelpFormatter._iter_indented_subactions`);
+`tools/suite.py stdlib-syntax` **exit 0** (peak 4.4 GB);
+`test_gimple.py` **515 passed / 0 failed** (baseline
+788a8e2d0: 499/19 — failure set emptied, not just held);
+header scan **102/0**; all new pins green.
+
+Measured and left (next sequence): the argparse cross-unit factory
+pin (`test_argparse_argumentparser_cross_unit_runs`) now gets past
+construction, `reset` getattr, and vararg packing, and dies at
+`ValueError: unknown action 0` in `_pop_action_class` (registry
+lookup miss — a20n447 round-14 locus, probes p17-p21). Self-host
+fleet-form link undefined-dispatch family (a20n448 relay) is the
+same per-file emission gate as C; not re-run here (no-bootstrap
+lane rule). Umbrella remainder unchanged: `bpayload` (resume
+item 1), `tokenlist`, `unittest.mock`/`asyncio.base_events`/
+`email.headerregistry`, round-2 yield-delegate runtime defect.
+
 **Status 2026-12-13 (seventh entry, resume a20n96): open — partial fix
 landed (resume item 2: the `pdb` mapping-pattern gate cleared on both
 paths).** Branch `work/a20n96-codegen-python-stdlib-closure`: doc move

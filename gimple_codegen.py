@@ -1103,12 +1103,21 @@ class GimpleGen:
         'divmod': 'mojo_divmod',
     }
 
+    # `arch` and `emit_registration_functions` are deliberately UNANNOTATED:
+    # both default to the `None` sentinel the body tests (`X is None` ->
+    # fall back to `emit_struct_defs` / host arch), and an annotation makes
+    # the codegen type the slot `char *`/`_Bool`, where the caller's padded
+    # `mojo_box_none()` coerces to a non-NULL pointer / TRUE and the
+    # `is None` test folds to constant False (measured a20n470: a temp gen
+    # for an imported module came out with registration functions ON).
+    # Unannotated, the slot is the plain word and the test asks the box's
+    # kind. The fields they feed keep their precise annotations.
     def __init__(self, do_imports: bool = False, emit_str_pool: bool = True, emit_struct_defs: bool = True,
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None,
-                 emit_registration_functions: bool = None):
+                 gpu_target: str = 'metal', arch=None,
+                 emit_registration_functions=None):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1117,6 +1126,31 @@ class GimpleGen:
         # and asks `name in` with a `char *`; only a typed field puts both
         # under the string tag.
         self._extra_no_mangle: set[str] = set(no_mangle)
+        # CONSTRUCTION-TIME snapshot of `no_mangle`, never mutated: the
+        # registration gates in module_gen ask "is this gen a generic-
+        # instance TU?" and must ask the set as it was handed in.
+        # `_extra_no_mangle` grows during lowering (coro.register adds
+        # every generator body name, elaboration adds mangled instance
+        # names), so testing IT at emission time suppresses the whole
+        # reflection-dispatch block -- dispatch_getattr/virt/repr
+        # definitions included -- for any ordinary module that merely
+        # lowered a generator (argparse in the stdlib dylib). See
+        # `_emit_reg` in module_gen. The gates test it as
+        # `len(self._ctor_no_mangle) == 0`, never `not ...`: compiled,
+        # the set field is a `MojoSet *` and `not` would read pointer
+        # nullness (an empty set is still a live allocation) -- the
+        # `len(...)` form is this file's emptiness idiom
+        # (`len(self._dispatch_tables) > 0`). The a20n460 follow-up
+        # (len() form measured no binary change) is closed by a20n470,
+        # measured on an exact-shape reference-compiled snippet: the
+        # `()` default above travels as a tuple-list default CELL and
+        # reaches `set(no_mangle)` cast to `MojoSet *`, and
+        # `mojo_set_copy` read it as a set (len 1 for the empty tuple);
+        # it now dispatches on the registered kind and converts any
+        # other iterable. The `emit_registration_functions is None`
+        # conjunct was separately folded false on its `_Bool` slot;
+        # that parameter is unannotated now (see the signature note).
+        self._ctor_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
         # Whether to emit registration functions (constructors for class/struct
@@ -2960,6 +2994,18 @@ class GimpleGen:
         # `x is None` read the raw word. Filled by the toplevel store in
         # `_gen_stmt_AssignStmt`.
         self._box_global_names: set[str] = set()
+        # (module, name) -> the dict-read gate records a toplevel
+        # `name = d[k]` bind would have left on the NAME
+        # (`_dict_read_src` / `_dict_slot_reads` payloads). Functions are
+        # lowered BEFORE `_toplevel`, so a function reading the global has
+        # no store-time record in its scope; this pre-scan seed
+        # (`_gmp_seed_global_dict_read_records`) lets `_lie_global_window`
+        # fall back to it when the per-scope lookup misses -- the
+        # function-read global dict-read truthiness bug (filed from the
+        # part7-part3 fourteenth round, fixed here, its doc deleted with the
+        # fix). Keyed by module so a cross-module homonym cannot consult
+        # another module's seed.
+        self._global_dict_read_seeds: dict = {}
         # Unpack-result C value -> per-slot element kind ('int'/'double'/
         # 'bytes'), for a `struct.unpack(...)` tuple. A MojoList carries a
         # single element ctype, but a struct format has one kind PER SLOT
@@ -3541,6 +3587,23 @@ class GimpleGen:
         # a NULL set -- the SIGSEGV that ended every `mojoc --dump-full
         # fire.py` in `mojo_set_add_str`.
         self._bool_valued: set = set()
+        # Names of THIS module's own globals whose module-level binding value
+        # is a Python bool (`g = False` read inside a function): the field is
+        # a C `int` (`_TYPE_MAP` maps 'bool' to 'int'), so the bool-ness has
+        # to ride beside the name the way an imported global's rides in
+        # `_imported_global_bool`. Seeded by the module-level binding scan
+        # (`module_gen._gmp_seed_own_global_bools`) BEFORE any function body
+        # is lowered -- function bodies emit before `_toplevel`, so the
+        # toplevel store's own `_record_bool_valued` reaches the
+        # `_bool_valued` set too late for an earlier-lowered function -- and
+        # mirrored by `_record_bool_valued` at every later global rebind.
+        # Consulted by `exprtypes.is_python_bool_expr` for a bare read that
+        # is not a local (the shadow gate `bare_global_read_plan` decides
+        # by -- see that arm's comment).
+        # Declared HERE for the same self-hosting reason as `_bool_valued`
+        # directly above: a field created lazily behind `hasattr` reads as
+        # existing-but-NULL.
+        self._own_global_bool: set = set()
         # Names bound to a Python-level frame word (`f = sys._getframe()`, `f = e.__traceback__.tb_frame`):
         # `f.clear()` on one of them is a frame clear, not a list/dict clear (emit_methods._is_frame_expr).
         self._frame_vars: set = set()
@@ -3582,6 +3645,7 @@ class GimpleGen:
         self._fresh_returning: set = set()   # names whose calls return a fresh container
         self._fresh_closure_returning: set = set()  # names whose calls return a fresh capturing closure
         self._analysis_structs: dict = {}    # see infra_infer._build_analysis_structs
+        self._str_field_table: dict = {}     # see infra_infer._build_str_field_table
         self._cur_func_body: list = []  # the AST body being lowered (see _reset_func)
         self._decl_value_node = None   # see lower_expr: the decl statement's RHS node
         self._decl_rhs_val: str = ''   # and the value it lowered to
@@ -6744,7 +6808,8 @@ class GimpleGen:
         self._closure_returning_methods = ginf._build_closure_returning_methods(stmts)
         self._cpp_global_callable_names = ginf._build_global_callable_names(
             stmts, self._closure_returning_methods)
-        self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs)
+        self._str_field_table = ginf._build_str_field_table(stmts, self._analysis_structs)
+        self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs, self._str_field_table)
         # Names whose calls return a FRESH CLOSURE (see infra_infer's
         # returns_fresh_closure): `_lower_call` credits the result temp into
         # `_fresh_closure_vals` so the binding's declaration can own — and free
@@ -7257,9 +7322,10 @@ class GimpleGen:
     def _subst_idents(self, expr, mapping: dict):
         return grsl._subst_idents(self, expr, mapping)
     def _format_percent_spec(self, full_spec: str, conv: str, et: str, ev: str,
-                             enode=None, width_ints: list | None = None) -> str:
+                             enode=None, width_ints: list | None = None,
+                             bstr: bool = False) -> str:
         return grsl._format_percent_spec(self, full_spec, conv, et, ev, enode,
-                                         width_ints)
+                                         width_ints, bstr)
     def _cast_for_list(self, elem_type: str, val: str, suf: str) -> str:
         return grsl._cast_for_list(self, elem_type, val, suf)
     def _type_expr_to_ann(self, node) -> str:

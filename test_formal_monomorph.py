@@ -538,20 +538,109 @@ def test_a_bare_call_to_a_simd_template_binds_the_element_dtype(tmpdir):
           f"parameters ({got!r}), expected no inference at all")
 
 
+def test_a_bare_call_over_an_operator_result_binds_the_element_dtype(tmpdir):
+    """Step-22 row 39 (`_rng.mojo`: `var range = max - min` over two
+    `Float64` parameters, then a bare `isnan(range)`): the declared-type
+    reader settled a name only from a written annotation or a call's
+    declared `->`, so `range` had no declared type and the bare call
+    inferred nothing. Two measured arms now settle it, both from
+    DECLARATIONS only (the R1 rule `_declared_type_of_expr` states):
+    an operator-result arm (`hi - lo` over two `Float64` declarations
+    is read as `Float64`; mixed widths and a literal side refuse --
+    no promotion is guessed; `/`, `//`, `%`, `**` are excluded, not
+    guessed) and the closed scalar-alias decomposition of
+    `std/simd.mojo` (`Float64` IS `Scalar[DType.float64]`, width 1),
+    which the SIMD binder now applies to the alias spelling exactly
+    as to the bracketed one. This is the READER half: admission of
+    the bare-inferred value-parameter tuple (`instantiate` refuses
+    it as a boundary symbol) is chunk c's provenance programme, so
+    the real `_rng.mojo` build still refuses at `isnan` -- at the
+    admission, no longer at the unwritten type. The generic caller
+    (the enclosing template's own `T`) must still infer nothing."""
+    import formal.monomorph as MM
+    import fire_compiler as F
+    from fire_compiler import py_tokenize, Parser
+    from formal import model as M
+    lib = ("def isnan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+
+    def infer(prog):
+        stmts = Parser(py_tokenize(prog)).parse_module()
+        encl = stmts[0]
+        call = [n for n in M.iter_nodes(encl)
+                if isinstance(n, F.CallExpr)][-1]
+        return MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN,
+                                  None, prog)
+
+    got = infer("def f(lo: Float64, hi: Float64) -> Bool:\n"
+                "    var range = hi - lo\n"
+                "    return isnan(range)\n")
+    check(got == ("DType.float64", "1"),
+          f"row 39's shape bound {got!r}, expected ('DType.float64', '1')")
+    got = infer("def f(lo: Float64, hi: Float64) -> Bool:\n"
+                "    return isnan(hi - lo)\n")
+    check(got == ("DType.float64", "1"),
+          f"the inline operator argument bound {got!r}, expected "
+          f"('DType.float64', '1')")
+    got = infer("def f(x: Float32) -> Bool:\n"
+                "    return isnan(x)\n")
+    check(got == ("DType.float32", "1"),
+          f"the alias spelling alone bound {got!r}, expected "
+          f"('DType.float32', '1')")
+    got = infer("def f(x: Int32) -> Bool:\n"
+                "    return isnan(x)\n")
+    check(got == ("DType.int32", "1"),
+          f"the Int32 alias bound {got!r}, expected ('DType.int32', '1')")
+    got = infer("def f(a: Float64, b: Float32) -> Bool:\n"
+                "    var r = a - b\n"
+                "    return isnan(r)\n")
+    check(got is None,
+          f"mixed widths inferred {got!r}: a promotion was guessed")
+    got = infer("def f(a: Float64) -> Bool:\n"
+                "    var r = a - 1.0\n"
+                "    return isnan(r)\n")
+    check(got is None,
+          f"a literal beside a typed operand inferred {got!r}")
+    got = infer("def f[T: AnyType](a: T, b: T) -> Bool:\n"
+                "    var r = a - b\n"
+                "    return isnan(r)\n")
+    check(got is None,
+          f"a generic caller bound the enclosing template's own `T` "
+          f"({got!r})")
+    # The operator-result rules at decision level, including the excluded
+    # operators: each must read as undeclared rather than guessed.
+    scope = {"a": "Float64", "b": "Float64", "c": "Int32", "d": "Bool"}
+
+    def declared(src):
+        stmt = Parser(py_tokenize(src + "\n")).parse_module()[0]
+        return MM._declared_type_of_expr(stmt.value, scope)
+
+    check(declared("x = a > b") == "Bool", "a comparison is Bool")
+    check(declared("x = d and d") == "Bool", "`and` over Bool is Bool")
+    check(declared("x = a and b") is None,
+          "`and` over Float64 was guessed Bool")
+    check(declared("x = a / b") is None, "`/` was guessed same-typed")
+    check(declared("x = a ** b") is None, "`**` was guessed same-typed")
+    check(declared("x = c << 2") == "Int32",
+          "a shift keeps the left operand's type")
+    check(declared("x = -a") == "Float64", "negation keeps the type")
+    check(declared("x = not d") == "Bool", "`not` is Bool")
+
+
 def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
     """Step-22 row 31's inference branch, decision level. The isnan-shaped
     template here carries a TYPE parameter over a SIMD parameter
     (`[T: AnyType](v: SIMD[T, _])`), so the inferred tuple is a demand
     `instantiate` admits and the bare call builds and runs on both
-    architectures. The real `isnan[dtype: DType, width: Int, //]` does not
-    reach this arm end to end -- its parameters are comptime VALUES, so
-    `instantiate` refuses it as a boundary symbol by design (the local
-    specialization machinery owns the BRACKETED call; a bare call has no
-    bracket to read), and `_write_float`'s own `dtype` is in any case the
-    enclosing template's parameter. What landed for row 31 is the inference
+    architectures. The real `isnan[dtype: DType, width: Int, //]` is the
+    VALUE-parameter arm of the same shape: round 2 landed the inference
     READER below (`test_a_bare_call_to_a_simd_template_binds_the_element_
-    dtype`); the bracket rewrite for value-parameter functions is the
-    remaining programme step, measured in the row's Status."""
+    dtype`), and step-22-c round 5 admitted it end to end under
+    bare-inferred provenance (`test_a_bare_inferred_value_function_
+    instantiation_builds_and_runs`) — the bracketed spelling stays the local
+    specialization machinery's, and `_write_float`'s own `dtype` is in any
+    case the enclosing template's parameter, so row 31's file still refuses
+    at its generic caller."""
     lib = ("def probe_first[T: AnyType](v: SIMD[T, _]) -> Int:\n"
            "    return 7\n")
     prog = ("from nanlib import probe_first\n"
@@ -584,22 +673,34 @@ def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
     VALUE-parameter function template must say the bracket carries only when
     it names types, and must not promise it for values. The TYPE-parameter
     half of the promise is unchanged and is pinned by every bracketed case
-    in this file (`Pair[Int]`, `widen[Int32]`)."""
+    in this file (`Pair[Int]`, `widen[Int32]`).
+
+    Round 5 (step-22-c locus 1) admitted the CONCRETE bare call — it builds
+    and runs now, pinned by
+    `test_a_bare_inferred_value_function_instantiation_builds_and_runs` — so
+    the refusal this test reads is the GENERIC caller's: `wrap[dtype]`
+    calling `probe_nan(value)` with `value: Scalar[dtype]`, row 31's real
+    `_write_float` shape, where inference correctly returns nothing and the
+    qualified promise is the advice the reader gets."""
     lib = ("def probe_nan[dtype: DType, width: Int, //]"
            "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     prog = ("from nanlib import probe_nan\n"
             "\n"
+            "def wrap[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
+            "    return probe_nan(value)\n"
+            "\n"
             "def main():\n"
             "    var x: Scalar[DType.float32] = 1.0\n"
-            "    var y = probe_nan(x)\n"
-            "    print(7 if y else 0)\n")
+            "    print(7 if wrap(x) else 0)\n")
     cpython = ("def probe_nan(v):\n"
                "    return True\n"
                "\n"
+               "def wrap(value):\n"
+               "    return probe_nan(value)\n"
+               "\n"
                "def main():\n"
                "    x = 1.0\n"
-               "    y = True\n"
-               "    print(7 if y else 0)\n")
+               "    print(7 if wrap(x) else 0)\n")
     for arch in ARCHES:
         fresh_cas()
         text = run_pair_case(tmpdir, arch, "mm_bracket_qual", lib, prog,
@@ -615,6 +716,541 @@ def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
         check("will carry the instantiation, and is a workaround" not in text,
               f"[{arch}] the unqualified bracket promise is back: "
               f"{text.strip()[-400:]}")
+
+
+def test_a_bare_inferred_value_function_instantiation_builds_and_runs(tmpdir):
+    """Step-22-c round 5, locus 1 (round 3's proving test). A bare call to an
+    IMPORTED value-parameter function template, inferred from a concrete
+    declared argument (`x: Scalar[DType.float32]` -> `("DType.float32", "1")`),
+    is admitted as a boundary symbol under bare-inferred provenance: the
+    defining library publishes the mangled body and the bare call site is
+    rewritten to it, on both architectures (CPython differential). The two
+    neighbouring spellings stay refused, measured: the imported BRACKETED
+    value form (`probe_nan[DType.float32, 1](x)` — a tuple index here, the
+    specialization machinery's shape, whose non-demand half is pinned in
+    `test_formal_specialization.py`), and the GENERIC caller
+    (`Scalar[dtype]`, row 31's real site), where inference returns nothing."""
+    lib = ("def probe_nan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+    prog = ("from nanlib import probe_nan\n"
+            "\n"
+            "def main():\n"
+            "    var x: Scalar[DType.float32] = 1.0\n"
+            "    var y = probe_nan(x)\n"
+            "    print(7 if y else 0)\n")
+    cpython = ("def probe_nan(v):\n"
+               "    return True\n"
+               "\n"
+               "def main():\n"
+               "    x = 1.0\n"
+               "    y = True\n"
+               "    print(7 if y else 0)\n")
+    bracketed = ("from nanlib import probe_nan\n"
+                 "\n"
+                 "def main():\n"
+                 "    var x: Scalar[DType.float32] = 1.0\n"
+                 "    var y = probe_nan[DType.float32, 1](x)\n"
+                 "    print(7 if y else 0)\n")
+    generic = ("from nanlib import probe_nan\n"
+               "\n"
+               "def wrap[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
+               "    return probe_nan(value)\n"
+               "\n"
+               "def main():\n"
+               "    var x: Scalar[DType.float32] = 1.0\n"
+               "    print(7 if wrap(x) else 0)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_bare_valfn", lib, prog,
+                            cpython, libname="nanlib.mojo")
+        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_bare_valfn_bracket", lib,
+                             bracketed, cpython, expect_ok=False,
+                             libname="nanlib.mojo")
+        check("subscript whose index is a tuple" in text,
+              f"[{arch}] the imported bracketed value form is no longer "
+              f"the tuple-index refusal: {text.strip()[-400:]}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_bare_valfn_generic", lib,
+                             generic, cpython, expect_ok=False,
+                             libname="nanlib.mojo")
+        check("does not export it" in text and "probe_nan" in text,
+              f"[{arch}] the generic caller no longer refuses at the "
+              f"imported template: {text.strip()[-400:]}")
+
+
+def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
+    """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
+    alone, uniformly for every name (round 4's decision): with
+    `bare_inferred=True`, `sqrt`/`count_leading_zeros`/`isnan`/`probe_nan`
+    (the identical `[dtype: DType, width: Int, //]` SIMD shape) and a `widen`
+    control all instantiate, while the DEFAULT (bracketed) provenance still
+    refuses every one — `test_no_sqrt_or_count_leading_zeros_name_exception`
+    pins that half. A bare literal in a TYPE parameter's position still
+    refuses under bare-inferred provenance, with the kind check's sentence.
+    `instantiate_all` is the publishing half: the same demand is `made`
+    beside its provenance and `failed` without it, and `value_demands_for`
+    keeps the bracketed `widen[3]` a non-demand."""
+    import formal.monomorph as MM
+
+    for name in ("sqrt", "count_leading_zeros", "isnan", "probe_nan"):
+        lib = (f"def {name}[dtype: DType, width: Int, //]"
+               f"(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+        mangled, concrete = MM.instantiate(
+            lib, name, ("DType.float32", "1"), bare_inferred=True)
+        check(mangled.startswith(name + "_"),
+              f"{name}: bare-inferred mangled to {mangled!r}")
+        check("SIMD[DType.float32, 1]" in concrete,
+              f"{name}: the width was not substituted as the value 1: "
+              f"{concrete!r}")
+        made, failed = MM.instantiate_all(
+            lib, {name: [("DType.float32", "1")]},
+            bare_inferred={name: [("DType.float32", "1")]})
+        check(len(made) == 1 and not failed,
+              f"{name}: instantiate_all beside its provenance made "
+              f"{made!r}, failed {[(f[0], f[1]) for f in failed]!r}")
+        made, failed = MM.instantiate_all(
+            lib, {name: [("DType.float32", "1")]})
+        check(not made and len(failed) == 1,
+              f"{name}: without provenance the same demand published "
+              f"{made!r} instead of failing")
+    widen = "def widen[x: Int32](v: Int32) -> Int32:\n    return v * x\n"
+    mangled, _concrete = MM.instantiate(widen, "widen", ("3",),
+                                        bare_inferred=True)
+    check(mangled.startswith("widen_"),
+          f"widen: bare-inferred mangled to {mangled!r}")
+    prog = ("from wlib import widen\n"
+            "def main():\n"
+            "    var y = widen[3](5)\n")
+    check(MM.value_demands_for(prog, widen, ["widen"]) == {},
+          "a bracketed widen[3] became a demand under any provenance")
+    lib = ("def probe_nan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+    try:
+        MM.instantiate(lib, "probe_nan", ("1", "1"), bare_inferred=True)
+    except MM.MonomorphError as e:
+        check("TYPE parameter" in str(e),
+              f"a literal in a type position refused for the wrong reason "
+              f"under bare-inferred provenance: {e}")
+    else:
+        raise TestFailure("a bare literal bound a TYPE parameter under "
+                          "bare-inferred provenance")
+    prog = ("from nanlib import probe_nan\n"
+            "\n"
+            "def main():\n"
+            "    var x: Scalar[DType.float32] = 1.0\n"
+            "    var y = probe_nan(x)\n")
+    check(MM.inferred_demands_for(prog, lib, ["probe_nan"])
+          == {"probe_nan": [("DType.float32", "1")]},
+          "the imported bare call no longer infers its demand")
+
+
+def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
+    """Step-22-c round 5, locus 2, decision level (row 29's `keep` shape).
+    `keep[T: AnyType, origin: Origin, //](ref[origin] value: T)` called bare
+    with a concrete owned local: `T` binds from the declared annotation as
+    always, and `origin` — which appears in no annotation, only in the
+    `ref[origin]` conversion — binds `MutOrigin`, the spelling of mutable
+    local storage, so the instantiation publishes and the call runs on both
+    architectures (CPython differential).  The nested shape is row 29's
+    `var x = func(); keep(x)` with a CONCRETE function-typed parameter
+    (`func: def() thin -> Int`): the return-type read gives `x` its `Int`.
+    The generic twin (`-> T_out`, the enclosing template's own parameter)
+    still refuses, as does forwarding an enclosing `ref[origin]` parameter
+    — both measured in the unit pin below."""
+    lib = ("def keep[T: AnyType, origin: Origin, //]"
+           "(ref[origin] value: T) -> Int:\n    return 7\n")
+    prog = ("from keeplib import keep\n"
+            "\n"
+            "def main():\n"
+            "    var x: Int = 3\n"
+            "    print(keep(x))\n")
+    cpython = ("def keep(v):\n"
+               "    return 7\n"
+               "\n"
+               "def main():\n"
+               "    x = 3\n"
+               "    print(keep(x))\n")
+    nested = ("from keeplib import keep\n"
+              "\n"
+              "def run(func: def() thin -> Int):\n"
+              "    var x = func()\n"
+              "    print(keep(x))\n"
+              "\n"
+              "def give() -> Int:\n"
+              "    return 5\n"
+              "\n"
+              "def main():\n"
+              "    run(give)\n")
+    nested_cpython = ("def keep(v):\n"
+                      "    return 7\n"
+                      "\n"
+                      "def run(func):\n"
+                      "    x = func()\n"
+                      "    print(keep(x))\n"
+                      "\n"
+                      "def give():\n"
+                      "    return 5\n"
+                      "\n"
+                      "def main():\n"
+                      "    run(give)\n")
+    generic = ("from keeplib import keep\n"
+               "\n"
+               "def run[T_out: AnyType](func: def() thin -> T_out):\n"
+               "    var x = func()\n"
+               "    print(keep(x))\n"
+               "\n"
+               "def main():\n"
+               "    print(1)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin", lib, prog,
+                            cpython, libname="keeplib.mojo")
+        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin_nested", lib,
+                            nested, nested_cpython, libname="keeplib.mojo")
+        check(got == "7\n", f"[{arch}] nested printed {got!r}, "
+              f"expected '7\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
+                             generic, cpython, expect_ok=False,
+                             libname="keeplib.mojo")
+        check("does not export it" in text and "keep" in text,
+              f"[{arch}] the generic T_out caller no longer refuses at "
+              f"the imported template: {text.strip()[-400:]}")
+
+
+def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
+    """Step-22-c round 5, locus 2, unit half. The inference reader's two
+    new sources, measured shape by shape:
+
+    * origin: a bare `keep(x)` with `x` an owned local (or an owned
+      parameter) binds `("Int", "MutOrigin")`; a literal binds nothing; an
+      argument that IS the enclosing function's `ref[origin]` parameter —
+      prefix or suffix spelling — binds nothing (forwarding an enclosing
+      origin under a concrete spelling would be a lie the mangled name
+      then publishes).
+    * function-typed parameters: `func: def() thin -> T_out` contributes
+      the `func()` return-type key, so `var x = func()` types `x` as
+      `T_out` — and the generic caller then correctly infers NOTHING for
+      `keep(x)` (the binding is the enclosing template's own parameter),
+      while a concrete `-> Int` binds `("Int", "MutOrigin")`.
+    """
+    import formal.monomorph as MM
+    import fire_compiler as F
+    from fire_compiler import py_tokenize, Parser
+    from formal import model as M
+    keep = ("def keep[T: AnyType, origin: Origin, //]"
+            "(ref[origin] value: T):\n    pass\n")
+
+    def infer(prog):
+        stmts = Parser(py_tokenize(prog)).parse_module()
+        encl = stmts[0]
+        call = [n for n in M.iter_nodes(encl)
+                if isinstance(n, F.CallExpr)][-1]
+        return MM.infer_bare_call(stmts, encl, call, keep, MM.KIND_FN,
+                                  None, prog)
+
+    got = infer("def main():\n"
+                "    var x: Int = 3\n"
+                "    keep(x)\n")
+    check(got == ("Int", "MutOrigin"),
+          f"an owned local bound origin to {got!r}, expected "
+          f"('Int', 'MutOrigin')")
+    got = infer("def wrap(value: Int):\n"
+                "    keep(value)\n")
+    check(got == ("Int", "MutOrigin"),
+          f"an owned parameter bound origin to {got!r}")
+    got = infer("def main():\n"
+                "    keep(3)\n")
+    check(got is None, f"a literal arg bound {got!r}, expected no inference")
+    for fwd in ("def wrap[origin: Origin](value: ref[origin] Int):\n"
+                "    keep(value)\n",
+                "def wrap[origin: Origin](ref[origin] value: Int):\n"
+                "    keep(value)\n"):
+        got = infer(fwd)
+        check(got is None,
+              f"a ref-forward bound {got!r}: an enclosing origin must "
+              f"never be claimed by a concrete spelling")
+    got = infer("def run(func: def() thin -> Int):\n"
+                "    var x = func()\n"
+                "    keep(x)\n")
+    check(got == ("Int", "MutOrigin"),
+          f"a concrete function-typed parameter bound {got!r}")
+    got = infer("def run[T_out: AnyType](func: def() thin -> T_out):\n"
+                "    var x = func()\n"
+                "    keep(x)\n")
+    check(got is None,
+          f"the generic T_out caller bound {got!r}: the function-typed "
+          f"return read must type `x` as T_out and then decline it as "
+          f"the enclosing template's own parameter")
+    # The scope table itself: the return key exists, from the annotation.
+    prog = ("def run[T_out: AnyType](func: def() thin -> T_out):\n"
+            "    var x = func()\n")
+    stmts = Parser(py_tokenize(prog)).parse_module()
+    declared = MM._declared_types_in_scope(stmts, stmts[0])
+    check(declared.get("func()") == "T_out" and declared.get("x") == "T_out",
+          f"the function-typed return read produced {declared!r}")
+
+
+def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
+    """Step-22-c round 6, locus 3 (row 31's real site; round 5 held this as
+    the measured refusal). The outer template `wf[W, dtype]` IS concretely
+    instantiated here (`W=Int` from the writer argument,
+    `dtype=DType.float32` from the value), and its inner bare
+    `probe_nan(value)` now DEMANDS: `build_module_dylib` walks the
+    instantiated concrete body (`value: Scalar[DType.float32]`) for demands
+    on its imports before those libraries are built, so `nanlib` publishes
+    `probe_nan[DType.float32, 1]` under bare-inferred provenance, the edge
+    is kept (no library-free refusal in the generic body, which is in no
+    image), and the instantiated body's call rewrites to the mangled name.
+    Builds and prints 9 on both architectures (CPython differential); the
+    generic-caller neighbour (no concrete instantiation anywhere) still
+    refuses at the imported template."""
+    nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
+              "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+    wflib = ("from nanlib import probe_nan\n"
+             "\n"
+             "def wf[W: AnyType, dtype: DType, //]"
+             "(writer: W, value: Scalar[dtype]) -> Int:\n"
+             "    if probe_nan(value):\n"
+             "        return 9\n"
+             "    return 7\n")
+    prog = ("from wflib import wf\n"
+            "\n"
+            "def main():\n"
+            "    var w: Int = 0\n"
+            "    var v: Scalar[DType.float32] = 1.0\n"
+            "    print(wf(w, v))\n")
+    cpython = ("def probe_nan(v):\n"
+               "    return True\n"
+               "\n"
+               "def wf(writer, value):\n"
+               "    return 9 if probe_nan(value) else 7\n"
+               "\n"
+               "def main():\n"
+               "    print(wf(0, 1.0))\n")
+    generic_prog = ("from wflib import wf\n"
+                    "\n"
+                    "def wrap[dtype: DType](value: Scalar[dtype]) -> Int:\n"
+                    "    var w: Int = 0\n"
+                    "    return wf(w, value)\n"
+                    "\n"
+                    "def main():\n"
+                    "    var v: Scalar[DType.float32] = 1.0\n"
+                    "    print(wrap(v))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(
+            tmpdir, arch, "mm_nested_wf", wflib, prog, cpython,
+            libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
+        check(got == "9\n", f"[{arch}] printed {got!r}, expected '9\\n'")
+        fresh_cas()
+        text = run_pair_case(
+            tmpdir, arch, "mm_nested_wf_generic", wflib, generic_prog, cpython,
+            expect_ok=False, libname="wflib.mojo",
+            extra={"nanlib.mojo": nanlib})
+        check("`wf` is called" in text and "does not export it" in text,
+              f"[{arch}] the generic-caller neighbour no longer refuses "
+              f"at the imported outer template: {text.strip()[-400:]}")
+
+
+def test_a_comptime_for_over_a_list_parameter_builds_and_runs(tmpdir):
+    """Step-22-c round 6, locus 4 (row 27's `tile`; round 5 held this as
+    the refusal). A comptime `List[Int]` parameter binds its list DISPLAY
+    as one bracket argument: `bracket_items` no longer expands a `ListExpr`
+    index into its elements (that read three arguments for a
+    one-parameter declaration, so no demand ever matched), the demand
+    publishes the instantiated body with the display substituted
+    (`comptime for s in [1, 2, 3]`), and the loop-temp allocation walk in
+    both backends reserves `_fi`/`_fb` homes for a `ComptimeForStmt` whose
+    iterable does not fold (its runtime-loop fallback used temps the walk
+    never collected). Same-module and IMPORTED spellings build and print
+    16 both architectures (CPython differential); a display with a
+    scope-bound element (`[x, 2]`, `x` a local) still refuses at the
+    bracket — there is no closed spelling to substitute. `tile.mojo`
+    itself still stacks the existential workgroup function behind this
+    shape, which is locus 4's remainder, not this pin's."""
+    prog = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+            "    var acc: Int = 0\n"
+            "    comptime for s in sizes:\n"
+            "        acc += s\n"
+            "    return acc + v\n"
+            "\n"
+            "def main():\n"
+            "    print(f[[1, 2, 3]](10))\n")
+    cpython = ("def main():\n"
+               "    print(16)\n")
+    dyn = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = 0\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + v\n"
+           "\n"
+           "def main():\n"
+           "    var x: Int = 1\n"
+           "    print(f[[x, 2]](10))\n")
+    imp_prog = ("from listlib import g\n"
+                "\n"
+                "def main():\n"
+                "    print(g[[4, 5]](10))\n")
+    imp_lib = ("def g[sizes: List[Int]](v: Int) -> Int:\n"
+               "    var acc: Int = 0\n"
+               "    comptime for s in sizes:\n"
+               "        acc += s\n"
+               "    return acc + v\n")
+    imp_cpython = ("def main():\n"
+                   "    print(19)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
+                            prog, cpython)
+        check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list_imp",
+                            imp_lib, imp_prog, imp_cpython,
+                            libname="listlib.mojo")
+        check(got == "19\n", f"[{arch}] printed {got!r}, expected '19\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list_dyn", None,
+                             dyn, cpython, expect_ok=False)
+        check("explicit-parameter list" in text,
+              f"[{arch}] the dynamic-element neighbour no longer refuses "
+              f"at the bracket: {text.strip()[-400:]}")
+
+
+def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
+    """Step-22-c round 6, locus 5 measured split (row 33's `none.mojo`).
+    The by-reference half is NOT the wall any more: a multi-field struct
+    passed `mut` into a function, its mutating method called through the
+    by-reference receiver, builds and the writeback lands (16/16). And an
+    existential `Some[WriterLike]` receiver dispatches when the concrete
+    writer is bound in the SAME image (a struct method
+    `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
+    prints the mutated total, 11). What still refuses is the cross-module
+    spelling — row 33's stack: the existential sink compiled into its own
+    dylib (`sinklib`) has no concrete writer bound at its build, and is
+    refused by the writer-method table ("a multi-field struct"). Closing
+    that is existential monomorphisation (instantiate the sink per
+    concrete writer type across the boundary), the programme this pin's
+    refusal half holds. Both architectures, CPython differential for the
+    building halves."""
+    concrete = ("struct W:\n"
+                "    var a: Int\n"
+                "    var b: Int\n"
+                "    def bump(mut self, x: Int):\n"
+                "        self.a += x\n"
+                "    def total(self) -> Int:\n"
+                "        return self.a + self.b\n"
+                "\n"
+                "def use_it(mut w: W) -> Int:\n"
+                "    w.bump(5)\n"
+                "    return w.total()\n"
+                "\n"
+                "def main():\n"
+                "    var w = W(10, 1)\n"
+                "    print(use_it(w))\n"
+                "    print(w.total())\n")
+    concrete_py = ("class W:\n"
+                   "    def __init__(self, a, b):\n"
+                   "        self.a = a\n"
+                   "        self.b = b\n"
+                   "    def bump(self, x):\n"
+                   "        self.a += x\n"
+                   "    def total(self):\n"
+                   "        return self.a + self.b\n"
+                   "\n"
+                   "def use_it(w):\n"
+                   "    w.bump(5)\n"
+                   "    return w.total()\n"
+                   "\n"
+                   "def main():\n"
+                   "    w = W(10, 1)\n"
+                   "    print(use_it(w))\n"
+                   "    print(w.total())\n")
+    exist = ("trait WriterLike:\n"
+             "    def write_string(mut self, s: String):\n"
+             "        ...\n"
+             "\n"
+             "struct W(WriterLike):\n"
+             "    var a: Int\n"
+             "    var b: Int\n"
+             "    def write_string(mut self, s: String):\n"
+             "        self.a += 1\n"
+             "    def total(self) -> Int:\n"
+             "        return self.a + self.b\n"
+             "\n"
+             "struct Holder:\n"
+             "    var z: Int\n"
+             "    def write_to(self, mut writer: Some[WriterLike]):\n"
+             "        writer.write_string(\"None\")\n"
+             "\n"
+             "def main():\n"
+             "    var w = W(10, 0)\n"
+             "    var h = Holder(0)\n"
+             "    h.write_to(w)\n"
+             "    var n: Int = w.total()\n"
+             "    print(n)\n")
+    exist_py = ("class W:\n"
+                "    def __init__(self, a, b):\n"
+                "        self.a = a\n"
+                "        self.b = b\n"
+                "    def write_string(self, s):\n"
+                "        self.a += 1\n"
+                "    def total(self):\n"
+                "        return self.a + self.b\n"
+                "\n"
+                "class Holder:\n"
+                "    def __init__(self, z):\n"
+                "        self.z = z\n"
+                "    def write_to(self, writer):\n"
+                "        writer.write_string('None')\n"
+                "\n"
+                "def main():\n"
+                "    w = W(10, 0)\n"
+                "    h = Holder(0)\n"
+                "    h.write_to(w)\n"
+                "    print(w.total())\n")
+    sinklib = ("trait WriterLike:\n"
+               "    def write_string(mut self, s: String):\n"
+               "        ...\n"
+               "\n"
+               "def sink(mut writer: Some[WriterLike]) -> Int:\n"
+               "    writer.write_string(\"x\")\n"
+               "    return 1\n")
+    xmod_prog = ("from sinklib import WriterLike, sink\n"
+                 "\n"
+                 "struct W(WriterLike):\n"
+                 "    var a: Int\n"
+                 "    var b: Int\n"
+                 "    def write_string(mut self, s: String):\n"
+                 "        self.a += 1\n"
+                 "    def total(self) -> Int:\n"
+                 "        return self.a + self.b\n"
+                 "\n"
+                 "def main():\n"
+                 "    var w = W(10, 0)\n"
+                 "    var r: Int = sink(w)\n"
+                 "    var n: Int = w.total()\n"
+                 "    print(n + r)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_byref_concrete", None,
+                            concrete, concrete_py)
+        check(got == "16\n16\n", f"[{arch}] printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_exist_same_module", None,
+                            exist, exist_py)
+        check(got == "11\n", f"[{arch}] printed {got!r}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_cross_module",
+                             sinklib, xmod_prog, "", expect_ok=False,
+                             libname="sinklib.mojo")
+        check("multi-field struct" in text and "write_string" in text,
+              f"[{arch}] the cross-module existential no longer refuses "
+              f"at the writer-method table: {text.strip()[-400:]}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
@@ -634,7 +1270,11 @@ def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     spellings, and `value_demands_for` must stay `{}` for each bracketed
     name. When provenance threading admits bare-inferred value functions, it
     must admit by provenance uniformly; this test is the one that fails if a
-    name list quietly exempts `sqrt`/`count_leading_zeros` from that."""
+    name list quietly exempts `sqrt`/`count_leading_zeros` from that.
+    (Round 5 threaded the provenance anticipated here: the DEFAULT calls
+    below still refuse identically for every name, and
+    `test_bare_inferred_provenance_admits_a_value_function_uniformly` pins
+    the flagged half admitting every name the same way.)"""
     import formal.monomorph as MM
 
     def refusal_suffix(src, name, args):
@@ -5024,12 +5664,28 @@ TESTS = [
      test_a_bare_call_binds_the_declared_annotation_not_int),
     ("a bare call to a SIMD template binds the element dtype (step-22 row 31)",
      test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
+    ("a bare call over an operator result binds the element dtype (step-22 row 39)",
+     test_a_bare_call_over_an_operator_result_binds_the_element_dtype),
     ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
      test_a_bare_simd_template_call_builds_and_runs),
     ("the bracket workaround is qualified to types (step-22 row 31)",
      test_the_bracket_workaround_is_qualified_to_types),
     ("no sqrt/count_leading_zeros name exception (step-22 verdicts-c r4)",
      test_no_sqrt_or_count_leading_zeros_name_exception),
+    ("a bare-inferred value function builds and runs (step-22-c locus 1)",
+     test_a_bare_inferred_value_function_instantiation_builds_and_runs),
+    ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
+     test_bare_inferred_provenance_admits_a_value_function_uniformly),
+    ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
+     test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs),
+    ("origin and function-type inference for a bare ref call (step-22-c locus 2)",
+     test_origin_and_function_type_inference_for_a_bare_ref_call),
+    ("a concrete outer instantiation demands an inner bare call (step-22-c locus 3)",
+     test_a_concrete_outer_instantiation_demands_an_inner_bare_call),
+    ("comptime for over a List parameter builds and runs (step-22-c locus 4)",
+     test_a_comptime_for_over_a_list_parameter_builds_and_runs),
+    ("by-reference receiver + same-module existential writer (step-22-c locus 5)",
+     test_a_by_reference_receiver_and_same_module_existential_writer),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

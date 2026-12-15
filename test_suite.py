@@ -4622,9 +4622,10 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`).')
 
 _GIR_TUPLE_SPREAD_PART_REASON = (
-    'The per-part Done-when probe of one open part of '
-    'GIR_selfhost_worklist-part2-part3 (hard; split into easy parts on '
-    '2026-12-11): the shapes it names are RED until that part lands, so it is '
+    'The per-part Done-when probe of one open part of the tuple-slot '
+    'spread split of GIR self-host worklist part 2 part 3 (split into '
+    'easy parts on 2026-12-11): the shapes it names are RED until that '
+    'part lands, so it is '
     'not a registered job. Each is run by its own part doc\'s command '
     '(`python3 <file>`, ~4 s: tools/pydiff.py compiles and runs one tiny '
     'program per case, no self-hosted binary). Delete the entry with the part '
@@ -4784,6 +4785,7 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
+    'test_match_comptime_fastpath.py': _STANDALONE_TEST_REASON,
     'test_match_mapping_pattern.py': _STANDALONE_TEST_REASON,
     'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
@@ -5587,10 +5589,10 @@ UNREGISTERED = {
     # register a job, and a cheap one wants a bucket beside
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
-    # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/focus/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
-    # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
-    # parameter, the bare-statement twin's expansion, and module-scope tuple
+    # The four per-part Done-when probes of the 2026-12-11 split of the
+    # tuple-slot spread arm of lower_call_args (part 3): None/bool slot
+    # kinds, a dict slot through an untyped parameter, the bare-statement
+    # twin's expansion, and module-scope tuple
     # facts. Each is red on exactly its part's shapes today, so none can be a
     # registered job; each runs in ~4 s through tools/pydiff.py (gcc on a tiny
     # program, no self-hosted binary).
@@ -5646,6 +5648,7 @@ UNREGISTERED = {
     'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
+    'test_dict_read_source_propagation.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_explicit_kw_beside_spread.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_duplicate_binding.py': (
         'A compiled-path pin of the `**`-spread binder\'s collision rule: '
@@ -5676,7 +5679,6 @@ UNREGISTERED = {
     'test_gimple_string_char_at_nul.py': _STANDALONE_TEST_REASON,
     'test_gimple_string_escape_utf8.py': _STANDALONE_TEST_REASON,
     'test_gimple_string_nul_literal.py': _STANDALONE_TEST_REASON,
-    'test_gimple_symbol_decl_agreement.py': _STANDALONE_TEST_REASON,
     'test_gir_spread_dict_midcall_listliteral.py': _STANDALONE_TEST_REASON,
     'test_gir_spread_fixed_default_star_extra.py': _STANDALONE_TEST_REASON,
     'test_gpu_offload_validation_nvidia_part1.py': _STANDALONE_TEST_REASON,
@@ -5775,6 +5777,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part7_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part7_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_stmt_dstar.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_hasvararg.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8.py': _GIR_WORKLIST_PART_REASON,
@@ -6077,6 +6080,57 @@ def test_cached_spec_names_its_own_test():
         missing = [s for s in scripts if s not in named]
         check(f'cache key: cached spec {name} hashes its own test',
               not missing, f'{missing} not in extra={sorted(named)}')
+
+
+def test_runtime_jobs_hash_textual_includes():
+    """Every job keying runtime/fire_runtime.c names its local #includes.
+
+    Regression pin for bug:SUITE_repr_printable_inc_cache_key. `checked_run`
+    replays a recorded PASS when none of a job's `extra` files changed, so a
+    job that compiles the runtime but does not name a textually included
+    sibling (fire_gc.inc, fire_re_engine.inc, fire_repr_printable.inc, ...)
+    serves a stale PASS when that sibling is regenerated. Parse the local
+    quoted includes directly from the runtime sources rather than trusting
+    suite.py's own helper, then require every registration whose `extra` or
+    artifact `inputs` names the runtime .c to name the whole closure.
+    """
+    local = set()
+    stack = ['runtime/fire_runtime.c']
+    while stack:
+        rel = stack.pop()
+        with open(os.path.join(suite.REPO, rel), encoding='utf-8') as fh:
+            text = fh.read()
+        for inc in re.findall(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"',
+                              text, re.M):
+            target = os.path.normpath(
+                os.path.join(os.path.dirname(rel), inc)).replace(os.sep, '/')
+            if target in local or target == '..' or target.startswith('../'):
+                continue
+            if os.path.isfile(os.path.join(suite.REPO, target)):
+                local.add(target)
+                stack.append(target)
+    check('runtime includes: the generated printable table is a local include',
+          'runtime/fire_repr_printable.inc' in local,
+          f'local includes seen: {sorted(local)}')
+    required = local | {'runtime/fire_runtime.c', 'runtime/fire_runtime.h'}
+    runtime_jobs = 0
+    missing = []
+    for name in sorted(suite.REGISTRY):
+        spec = suite.REGISTRY[name]
+        if isinstance(spec, suite.Fanout):
+            continue
+        for field in ('extra', 'inputs'):
+            entries = [str(e).replace(os.sep, '/')
+                       for e in (getattr(spec, field, ()) or ())]
+            if 'runtime/fire_runtime.c' not in entries:
+                continue
+            runtime_jobs += 1
+            absent = sorted(required - set(entries))
+            if absent:
+                missing.append(f'{name}.{field}: {absent}')
+    check('runtime includes: every job keying the runtime names its includes',
+          runtime_jobs > 0 and not missing,
+          f'{runtime_jobs} jobs checked; missing: ' + '; '.join(missing))
 
 
 def test_every_test_file_is_registered():
@@ -8047,6 +8101,7 @@ def main():
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,
+               test_runtime_jobs_hash_textual_includes,
                test_every_test_file_is_registered,
                test_the_trait_conformance_diagnostic_suites_are_gated,
                test_the_suite_self_test_registrations_are_gated,

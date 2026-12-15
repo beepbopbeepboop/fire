@@ -1222,3 +1222,228 @@ S4-S6 unchanged.
   dylib) end-to-end for the flagged program is blocked by the same red dylib and should be
   re-run once it is green; the generated-C + gcc rows above cover definition/prototype/layout
   agreement and stdout in the meantime. This doc is NOT deleted: S6 has not landed by default.
+
+### 2026-12-15 (lane a20n451: census + S6 loop targets land behind `FIRE_TSOLVE_LOCALS=1`)
+- **Census (ancestry vs this lane's base `88064436c`).** `git merge-base --is-ancestor`
+  answers YES for every prerequisite named at claim time: GIR part6 a20n441 closing
+  commit `a27cfa1e8` (land `f241b5602`), part2-part3 a20n443 closing commit `0fc68eebc`
+  (land `88064436c`, this base), part4-part3-part3-part3 a20n442 closing commit
+  `eeb3582ba` (land `80470b92a`), and the parent context commit `788a8e2d0`
+  (`_mo_obj_name` hoist + `TypeLattice.is_int64`). No prerequisite is missing.
+- **Current corpus measurements on this tree** (`tools/tsolve_report.py --corpus
+  tools/pydiff_corpus`, 297 programs, 0 errors, under `memslot --gb 8`): returns
+  MATCH 301, **CONFLICT 0, REFINED 0, ERASED 0** (the S2 corpus gate now also reads
+  REFINED/ERASED 0, because the S3 erased adoptions landed); params flag-off MATCH 252 /
+  REFINED 35 / CONFLICT 0, flag-on REFINED 5 (not the 7 of 2026-12-13: `Record.__init__ #5`,
+  `Printer.render #3`, `Printer.count_calls #1`, `Pair.__init__ #1`, `Node.__init__ #2`);
+  fields flag-off MATCH 91 / REFINED 5 / ERASED 5, flag-on REFINED 0; locals flag-off
+  MATCH 127 / CONFLICT 4 / REFINED 9, flag-on (before this locus) MATCH 143 / CONFLICT 0 /
+  REFINED 5. The 4 flag-off CONFLICT rows are SCHEDULED (they follow the parameter
+  adoption: with `FIRE_TSOLVE_PARAMS=1` the container parameter is `MojoList *` and the
+  loop target reads as the solver's `int`).
+- **What landed (S6 loop targets, plain list loops only).** A `for` target is not in the
+  inferred-locals dict `_solver_local_adoption` post-processes
+  (`_infer_local_var_types` never records a ForStmt target), so the `--locals` REFINED
+  rows for dict-key loops (`params/15` `show_labels.k`/`sum_counts.k`, `params/23`
+  `invert.k`) stayed `int64_t` even with the flag on.
+  `funcs_shared._solver_loop_target_ctype` is the same decision
+  `_solver_local_adoption` makes (same guards: flag, solver, same parameter
+  names/order, a method's `self` only under its `Cls.m` key, never a parameter,
+  pointer answers only, one `adopted-loop` ledger line), asked by
+  `emit_loops._gen_for_list` only for a plain (non-tuple, non-shared-arm) loop whose
+  element type is unknown and whose iterable has no runtime kinds row, no
+  dict-items pair record and no callable-element record. The answer is seeded as
+  the iterable's element type (`_elem_put`) so the target's declaration and its
+  read accessor (`mojo_list_get_str` for a `char *` answer) agree.
+  `tools/suite.py`'s `tsolve` cache key gains `emit_loops.py`.
+- **Measured.** `--locals --corpus` with all three flags on: MATCH 143 -> 146,
+  **REFINED 5 -> 2, CONFLICT 0** (the survivors are `containers/20 group key`, a
+  TUPLE-unpack target — out of this locus's plain-loop scope — and
+  `min/true_division_truncates g x`, a `double` local the adoption deliberately
+  never takes). `params/23` and `containers/20` built with `gcc -fgimple` + runtime
+  print exactly what CPython prints with the flag on. `params/15` misprints the
+  dict VALUES as pointer decimals on BOTH flag states through that same gcc harness
+  (`a -> 4298565520` off, `a -> 4298008216` on; keys themselves print correctly) — a
+  pre-existing string-as-address shape on this tree, reproduced unchanged with the
+  flag off, so it is not this locus; it sits in the `ec65f01d9c` merge-resolution set
+  owned by lane a20n446 (test_gimple baseline 499 passed / 19 failed) and is recorded
+  here as that external block for the `params/15` run row only (its declaration row
+  above is measured and moves).
+- **Tests.** `test_tsolve.py::AdoptLoopLocals` (4 rows: the decision on a fake
+  solver incl. flag-off/parameter/other-parameters keep-the-word, generated C
+  declaring `char * k;` for both loop shapes — over the `keys` local and inline
+  over `sorted(...)` — only with the flag, and the flagged program built with
+  gcc+runtime printing what CPython prints). `AdoptLoopLocals` +
+  `AdoptParameters` + `AdoptFieldsAndLocals` + `AdoptCrossModule` green (22 tests
+  incl. the 4 new).
+- **Still open.** (1) Flipping the three defaults (needs the closure evidence:
+  self-host `--params|--fields|--locals` reports + a from-tree fleet build probe;
+  in flight on this lane). (2) The 5 S4 method-parameter REFINED rows (nullable
+  bit on `STy`). (3) The tuple-unpack loop target (`group key`) and the other
+  loop families (dict/set/str/range targets go through their own emitters).
+  (4) The S3 `_gmp_infer_return_types` deletion decision (A vs B). (5) The
+  `--locals` MISSING rows (two `except ... as e`, one `_Bool` local the backend
+  does not declare under that name) and the 2 CAPTURED rows (by design).
+
+### 2026-12-15 (lane a20n451: S4 prototype wiring + adoption narrowing; corpus runtime harness)
+- **What the runtime harness found (the first runtime evidence for S4).** Every
+  prior S4 measurement was signature TEXT (`--params` parses C declarations) or
+  `tools/pydiff.py`, whose path has no solver at all (`compile_to_gimple_with_cpp`
+  defaults `do_imports=False`, and `_run_pipeline` builds `gen._tsolve` only
+  under `do_imports`/`link_mode`) — so the flags were inert there. A do_imports=True
+  harness over all 297 pydiff programs (compile flags off vs on, gcc-build both,
+  run vs CPython) found, with the wider adoption rule: prototype/definition
+  conflicts (`min/none_print`, `params/14`: gcc "conflicting types for 'find_...'")
+  and wrong answers exit 0 (`flow/13` printed `3.0` for `7 // 2`; `params/32`
+  read `show=False` as True; `params/35` lost a `(None, ...)` slot).
+- **Prototype wiring (the conflict).** `_gmp_emit_func_prototypes`' inferred-params
+  arm and `_gmp_fix_funcparam_ptr_types` bypass `_param_ctype`, so the forward
+  declaration and `func_param_types` stayed `int64_t` while the definition adopted
+  the solver's pointer. Both arms now ask the same
+  `funcs_shared._solver_param_adoption` decision (the Dec-13 method-registration
+  fix's free-function twin; the method arms were already wired).
+- **Adoption narrowing (the wrong answers), each measured:**
+  - `_Bool`/`double` answers are no longer taken (S5/S6 were already
+    pointer-only). A `double` answer can be the lattice's int⊔float promotion
+    over mixed call sites — not an ABI (`divide(7, 2)` beside `divide(7.0, 0)`).
+  - A stage-5c boxed parameter (`gen._param_box_names`: bool/None literal or
+    default at a call site, or a body contradiction) is never refined: callers
+    box its arguments by kind, so a refined declaration receives the box's
+    address as the value (`params/32`: `mojo_box_from_bool(0)` passed to a
+    `_Bool` parameter read True).
+  - A tuple-kind answer (`Solution.param_kind`, new) is not taken: declaring a
+    runtime-tuple parameter `MojoList *` changes its subscript readers to the
+    plain element accessors and loses per-slot boxed reads (`params/35`).
+- **Measured after the fix.** Full-corpus do_imports=True runtime harness (297
+  programs × flags off/on, run per theme): **0 regressions**, 1 improvement
+  (`classes/12_linked_list_nodes` WRONG→OK, the S5 field adoption), every other
+  program identical-in-kind (both correct, or both wrong the same pre-existing
+  way — the both-wrong set is the tree's existing corpus state on this path,
+  incl. `params/15`'s dict-value misprint recorded in the census entry).
+  `--params --corpus` flags on: MATCH 278, CONFLICT 0, REFINED 9 (the 5
+  stage-5c-boxed method rows + `divide #0` double + `maybe_print #1` _Bool +
+  `first_of #0` tuple + `set_flag #0` _Bool — all deliberate non-adoptions
+  above). `--locals` flags on unchanged from the census locus (REFINED 2).
+  Returns corpus unchanged: CONFLICT 0 / REFINED 0 / ERASED 0.
+- **Tests.** `AdoptParameters` grew the narrowing rows (bool/double/tuple/boxed
+  keep the word; pointer refines) and a gcc build+run row for the `find`
+  program (prototype regex + stdout == CPython; it gcc-fails before the wiring
+  fix). Full `test_tsolve.py`: 220 tests, 1 failure —
+  `ErasedMethodAdoption` (prints pointer addresses for `a`/`b`), reproduced
+  IDENTICALLY at the unchanged base `88064436c` in a detached baseline
+  worktree, so it is the pre-existing a20n446 string-as-address set (parent
+  baseline: test_gimple 499 passed / 19 failed), not this locus.
+  `test_import_cycle_sigs.py` PASS. `compile_stdlib.py` FAILED 0 (0 expected,
+  0 unexpected). `build_stdlib_dylib.py` exits 1 with 1 `skip` (host
+  python3.15 `warnings.py` gcc errors) and an ld fixup on `__mojo_repr_dict`:
+  that job is DISABLED on `bugs/gate-stdlib-dylib.md` (known red), and every
+  change here is inert on its no-solver path.
+- **Still open.** (1) Flipping the three defaults (evidence now: corpus runtime
+  0 regressions + reports above; the closure half — self-host reports + fleet
+  build probe — is next on this lane). (2) The 9 deliberate REFINED param rows
+  (nullable bit / promotion provenance for the double case). (3) Tuple-unpack
+  loop targets. (4) The S3 deletion decision (A vs B).
+
+### 2026-12-15 (lane a20n451: S4/S5/S6 defaults FLIPPED ON; fleet probe pending at commit time)
+- **What flipped.** `_tsolve_flag` is now "on unless exactly `0`" (was "on only
+  at exactly `1`"), so S4/S5/S6 adoption is the default wherever a solver exists
+  (link mode / `do_imports`); `FIRE_TSOLVE_PARAMS=0` / `_FIELDS=0` / `_LOCALS=0`
+  still turn each off (the corpus harness's off arm). `cas._tsolve_params_key`
+  folds the markers unless the switch is `0`, so a default-on compile never
+  collides with a pre-flip cache entry (no `--no-cache` needed or used).
+  Test helper `_with_flag`'s `''` now sets explicit `0` (every caller is a
+  tsolve switch); `AdoptParameters._generate(False)` sets `0`;
+  `test_flag_off_is_the_measured_type` pins unset≡on.
+- **Evidence at flip time.** Corpus runtime harness (previous entry): 0
+  regressions over 297 programs at flags-on, 1 improvement. Corpus reports
+  flags-on: returns CONFLICT 0 / REFINED 0 / ERASED 0; params CONFLICT 0 /
+  REFINED 9 (all deliberate exclusions); fields REFINED 0; locals CONFLICT 0 /
+  REFINED 2. Self-host closure reports against a fresh reference dump of
+  `fire.py` (generated this lane under `memslot --gb 30`, peak 14.7 GB):
+  returns MATCH 1,849 / CONFLICT 3 (three host-`contextlib` dunders:
+  solver `void` vs backend `_Bool`/`int64_t`) / REFINED 4 / ERASED 17;
+  params MATCH 3,107 / CONFLICT 13 / REFINED 821 / ERASED 219; fields MATCH
+  1,022 / CONFLICT 1 (`Scope.nonlocals`) / REFINED 49 / ERASED 98; locals MATCH
+  18,976 / CONFLICT 39 / REFINED 2,115 / ERASED 1,920. Every CONFLICT row is
+  both-concrete by construction, so no adoption touches it (adoptions refine
+  only a measured `int64_t`); the REFINED rows are the flip's closure effect
+  and are exactly what the fleet build + probe below must prove sound at
+  closure scale.
+- **Checked.** `AdoptParameters` + `AdoptFieldsAndLocals` + `AdoptCrossModule` +
+  `AdoptLoopLocals` 24/24 (one test needed PARAMS pinned off: with S4 on by
+  default, `cur = n` infers `Node *` from the adopted parameter before S6 is
+  consulted). `compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected).
+  `test_import_cycle_sigs.py` PASS.
+- **Fleet probe: PENDING at this commit** (from-tree `selfhost_probe build`
+  under `memslot --gb 30`, then `probe` identical verdicts; recorded in the
+  follow-up entry — if the probe diverges, this flip is reverted by a
+  follow-up commit with the divergence named, not defended).
+- **Still open.** (1) The 9 deliberate REFINED param rows + closure CONFLICT
+  rows (13 params / 39 locals / 3 returns / 1 field) — solver precision, not
+  adoption wiring. (2) Tuple-unpack loop targets (`group key`) and the other
+  loop families. (3) The S3 `_gmp_infer_return_types` deletion decision
+  (A vs B) and the `_gmp_infer_return_types_late` measurement that remains on
+  the no-solver path. (4) The two `--locals` CAPTURED rows and the MISSING
+  rows. This doc is NOT deleted: S3's deletion decision and S6's remaining
+  loop families are still open, and S6 "lands" by default only once the fleet
+  probe below reads identical.
+
+### 2026-12-15 (lane a20n451: the flip is REVERTED — closure dump bisect, measured)
+- **Fleet build FAILED at defaults-on.** From-tree
+  `tools/memslot.py --gb 30 -- tools/selfhost_probe.py build <dir>` on the
+  flipped tree (commit `4beb62475`): gcc rejects the closure C with 18 errors —
+  int-conversion assignments (`Solution *`/`MojoDict *`/`MojoList *` against
+  `int64_t` slots: `emit_resolve.py:1312`, `emit_funcs.py:2849`ff,
+  `funcs_shared.py:825`, `module_gen.py:23478`, `elab_intu.py:1689`), a lifted
+  closure signature conflict (`closures.py:336`), and prototype/definition
+  conflicts (`myinterpreter.py:9307`/`fire.py:1298 jit_compile_and_execute`).
+- **Bisect (reference dump of `fire.py` + `gcc -fgimple -fsyntax-only` per
+  switch-off, same tree): all-off 0 errors (clean) · params=0 17 · fields=0 4 ·
+  locals=0 16 · all-on 18.** Per flag: FIELDS drives the layout
+  int-conversions (struct field types adopted in the root gen's view disagree
+  with the views imported-module temp gens computed without the solver — e.g.
+  `GimpleGen._tsolve` read as `Solution *` on one side, stored as `int64_t` on
+  the other); PARAMS drives the lifted-closure conflict, the
+  `jit_compile_and_execute` prototype conflicts and `elab_intu.py:1689`
+  (signature tables the definition-side adoption does not reach — the Dec-13
+  wiring pattern, more arms); LOCALS adds the `coro.py:1391` elem-read
+  mismatch. The corpus runtime harness (0 regressions) does not generalize to
+  the closure: shapes it lacks (lifted closures, temp-gen layouts, multi-module
+  signature snapshots) are exactly the failing ones.
+- **Revert.** `_tsolve_flag`/`cas._tsolve_params_key` and the test helpers are
+  back to exactly-`1` semantics (this commit); loci 1–2 (loop targets,
+  prototype wiring, narrowing) stay — they are flag-gated and corpus-proven
+  under opt-in. Defaults are OFF again. Re-flipping needs, in order: (1) field
+  layout agreement across temp gens (build the solver before compiling imports,
+  or adopt layouts only in the defining module's gen and share the result);
+  (2) the remaining PARAMS bypass arms (lifted-closure env signatures,
+  `jit_compile_and_execute`'s snapshot path); (3) the LOCALS elem-read arm —
+  each proven by a closure-dump+gcc cycle, then the fleet build.
+- **Checked after revert.** `Adopt*` classes 24/24. The all-off bisect dump is
+  gcc-clean on this tree (0 errors) — the reverted default's code path. A fresh
+  fleet build + probe at the reverted default is queued next on this lane; its
+  verdict is recorded in a further entry.
+
+### 2026-12-15 (lane a20n451: fleet build at reverted default — link failure is pre-existing at base)
+- **Fleet build at the reverted default FAILED at link**, `tools/memslot.py
+  --gb 30 -- tools/selfhost_probe.py build <dir>` on this tree (HEAD
+  `3af89d2e8`): `ld: Undefined symbols for architecture arm64` —
+  `__mojo_dispatch_getattr/setattr/asdict/fields/is_dataclass/shallow_copy`,
+  `__mojo_repr_dict/list/set`, `__mojo_elem_repr_*` referenced from `fire.o`,
+  definitions absent. No binary, so no probe verdict can be taken on this base.
+- **Identical failure at the unchanged base.** The same fleet build in a
+  detached worktree at base `88064436c` (a20n443 land) failed at link with the
+  **byte-identical undefined-symbol set** (diff of the extracted symbol lists:
+  empty). So the link failure is pre-existing at this base on this machine —
+  external to this lane's loci (all flag-gated and inert at the reverted
+  default; the all-off closure dump is gcc-clean, above) — in the same
+  merge-regression territory as the parent baseline's a20n446-owned
+  string-as-address set (test_gimple 499 passed / 19 failed at claim time) and
+  the stdlib-dylib `__mojo_repr_dict` fixup error recorded earlier.
+- **Disposition.** Loci 1–2 stand (census, S6 loop targets, S4 prototype wiring
+  + narrowing — flag-gated, corpus-runtime-proven under opt-in, targeted tests
+  green). The flip is reverted with the bisect evidence above. Re-flip needs
+  (1) a linkable base (a20n446 set resolved and landed into this worktree's
+  base), then (2)–(4) the per-flag closure fixes named in the revert entry,
+  each proven by dump+gcc, then the fleet build + `identical` probe. This doc
+  stays open with those named blockers; nothing here is deleted.

@@ -1105,6 +1105,28 @@ def is_python_bool_expr(gen, node) -> bool:
             in getattr(gen, '_imported_alias_global_bool', ())
             and _as_str(node.obj.name) not in getattr(gen, 'var_types', {})):
         return True
+    # An own-module global whose module-level defining value is a Python bool
+    # (`g = False` read inside a function): the field is a C `int` (same
+    # `_TYPE_MAP` reason as the imported arms above), so the bool-ness rides
+    # in `_own_global_bool` -- seeded by the module-level binding scan
+    # (`module_gen._gmp_seed_own_global_bools`) BEFORE any function body is
+    # lowered, because function bodies emit before `_toplevel` lowers the
+    # toplevel store that would otherwise record the name in `_bool_valued`
+    # (the defect: a bare `print(g)` in a function printed 0/1 while the
+    # toplevel print said True/False).
+    # The shadow gate is the one `bare_global_read_plan` decides a bare read
+    # by: a same-named LOCAL (in `var_types`, not `global`-declared) shadows
+    # the global exactly as `_lower_IdentExpr` decides, so the local wins
+    # here too -- but a `global`-declared name does NOT: `_gen_stmt_GlobalStmt`
+    # seeds `var_types` for type inference while the read path checks
+    # `_func_declared_globals` FIRST, so `def f(): global g; print(g)` is a
+    # global read and must see the record.
+    if (isinstance(node, IdentExpr)
+            and _name_set_has(getattr(gen, '_own_global_bool', None), node.name)
+            and (_name_set_has(getattr(gen, '_func_declared_globals', None),
+                               node.name)
+                 or _as_str(node.name) not in getattr(gen, 'var_types', {}))):
+        return True
     if isinstance(node, MemberExpr):
         return _is_python_bool_field(gen, node)
     if isinstance(node, CallExpr):

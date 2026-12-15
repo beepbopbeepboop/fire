@@ -6,6 +6,60 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-15, lane a20n427 — PARTIAL: factory pin PASSES; real file reaches g++ companion compile, 3 emission loci left there)
+
+Branch `work/a20n427-compile-fail-tools-scripts-sum`, tip `5420247b7`
+on base `1d8858318` (9 prior loci commits below, `76594ab1c`..`983119bc6`).
+
+- **Factory pin PASSES** (`test_argparse_argumentparser_cross_unit_runs`
+  prints `hello`): locus (2) warnings determinism was already fixed
+  by `f5fe79a14`; this round's sequence after it: erased-receiver
+  word-field `is None` by box kind (`32fab24bb`), instance `__call__`
+  dispatch in `mojo_fnptr_call_N` (`1ef064f99`), bound methods not
+  classified as strings in heap containers (`e0c6c0b72`), local-copy
+  dispatch-read None evidence (`983119bc6`). Each locus pinned in
+  `test_gimple.py`.
+- **Real file:** staged tree copied from the parked lane's worktree
+  (`.tmp/Tools/scripts/summarize_stats.py` + `.tmp/Include/` +
+  `.tmp/Python/` + fixture `.tmp/stats1/a.txt`); CPython reference
+  runs clean (rc 0). `fire.py build` now gets past the generator
+  refusal (`956efe685`: yield sites tag free-function struct results
+  via `func_return_types`; .cpp casts spell `bool`) and the
+  range-for over a list-returning method call (`5420247b7`) to the
+  g++ companion compile, which fails with 6 errors in 2 generator
+  bodies (`iter_pre_succ_pairs_tables`, `iter_specialization_tables`),
+  measured on the generated `.cpp`:
+  1. lambda -> word-param cast: `Table(..., lambda *_: pred_rows)`
+     inside a generator body: the lambda lowers to
+     `std::function<int64_t(MojoList*)>` and the pad-cast wraps it
+     `(int64_t)(std::function...)` — invalid. Needs the word-lambda
+     expr (`_cpp_lambda_word_expr`) at constructor/method call args
+     whose param ctype is the int64_t word, in
+     `_cpp_pad_struct_method_call_args` callers (args are lowered
+     to text before padding sees them).
+  2. local typing: `opcode_head_stats = head_stats.get_opcode_stats(...)`
+     declared `int64_t` (join with the `= None` else arm) but assigned
+     `OpcodeStats*` — receiver param erased, method-return typer
+     cannot resolve; declaration should join to the struct pointer.
+  3. `names &= opcode_head_stats.get_opcode_names()` emitted
+     `names = names &= 0` — RHS dropped; `&=` on a MojoList* local in
+     a cpp body has no lowering (set-intersection semantics; only
+     reached when head_stats is not None).
+- **Verification (this round):** `test_gimple.py` direct **526 passed,
+  0 failed**; `tools/suite.py stdlib-syntax` exit 0; header scan
+  (`rthdrscan`) exit 0 after `--fix` census refix (1119 declarations);
+  dylib driver rc 0, 254 modules, 0 skips, export 1351/1352 (sole
+  undefined pre-existing `HelpFormatter._iter_indented_subactions`).
+  No gate/bootstrap/native/full-check (owner's call).
+
+Remaining, in order: (1) the three .cpp emission loci above;
+(2) real-file runtime loci after it links (Counter subscript /
+`values()` / `most_common()` per step 5 of the parked plan, Namespace
+reads already exercised by the factory pin); (3) Done-when (real
+`summarize_stats.py` output == CPython on `.tmp/stats1`, incl.
+Counter) -> delete THIS doc + `dangling_doc_refs.py --ratchet` clean
+in the same commit.
+
 ## Status (2026-12-14, lane a20n422 round 6 — PARTIAL: `**kwargs`-through-bound-value locus (1) fixed + pinned; factory pin this round blocked at load by the warnings locus (2))
 
 Branch `work/a20n422-compile-fail-tools-scripts-sum`, commit
@@ -462,9 +516,9 @@ above; (2) factory pin prints `hello`, recording following loci
 (`add_argument` dispatch, `parse_args`, Namespace reads) verbatim;
 (3) this doc's Done-when (real `summarize_stats.py` output == CPython
 on the fixture, incl. Counter) — ArgumentParser construction alone
-does not close it. LAND step 7 belongs to its holder's lane
-(`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`, not edited here)
-and follows the factory pin independent of (3).
+does not close it. LAND step 7 belonged to its holder's lane
+(the LAND typing-literal docs, since closed with the factory pin
+printing `hello`) and followed the factory pin independent of (3).
 
 ## Status (2026-12-14, lane a20n398-land-codegen-stdlib-dylib-typi, round 12 — PLANNING: locus claimed here; two-hop root cause measured; closing sequence recorded)
 
@@ -472,7 +526,7 @@ This stem is now ALSO claimed by lane `a20n398-land-codegen-stdlib-dylib-typi`
 (branch `work/a20n398-land-codegen-stdlib-dylib-typi`, 24 h), the lane that
 holds the LAND typing-literal docs whose step 7 this construction gates.
 No code landed this round; the full closing sequence is recorded in the
-LAND doc's round-12 Status (`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`)
+that lane's round-12 Status (since closed)
 and is summarized here so this doc stands alone.
 
 Fresh measurement (memslot gb8, linked binary, existing pin
@@ -556,7 +610,7 @@ and `py_tokenize`.
 Landed this round (each measured at its locus):
 
 - **`__dataclass_fields__` registration** (the `_typing_Literal`
-  successor defect in `bugs/focus/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`):
+  successor defect, fixed by `fbd90085e`/`1c1b478ff`):
   per-dataclass builder `_mojo_dataclass_fields_<S>` (cached dict,
   name→name-string values per the existing `dataclasses.fields()`
   fake-Field precedent), seeded into the minted slot by `_init_<S>`,

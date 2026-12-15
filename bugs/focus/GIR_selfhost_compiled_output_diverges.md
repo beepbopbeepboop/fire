@@ -1316,3 +1316,314 @@ Measurement caveat: master's own stdlib dylib is currently unloadable from any c
 in their unlanded trees); the corpus numbers above were taken with that lane's `a20n398` dylib dropped into
 `build/`. Harness: gir-artifacts/prog/cmp_one4.sh; the binary reads compiler sources from the tree it was
 built in, so keep that worktree (with an UNMERGED anchor commit) alive while measuring.
+
+## Status 2026-12-15 (lane a20n456, census first — committed before any code touch)
+
+Base `7347a4eaa` on `work/a20n456-gir-selfhost-compiled-output-d`. Every prerequisite this doc
+names was checked with `git merge-base --is-ancestor <h> HEAD` and `find bugs -name '<stem>.md'`
+before any code was touched:
+
+**Already ancestor (landed):** round 1 `daf668522`, round-2 checkpoint `36610b9c4`, park record
+`4c2fc656c` (all via merge `d5242cf75`); baselines `b02161c90`/`a6a0b8395`/`9690b16bf`; the
+2026-11-30 `char *` chain (`78b58e977`, `151fee1f3`, `377b3dda7`); GIR family closures landed since
+this doc's last Status — part6/a20n441 `a27cfa1e8` (strings/10 identical, doc deleted), part2-part3/
+a20n443 `0fc68eebc` (tuple-slot spreads identical, doc deleted), part9/a20n444 `e8cda04ca`
+(funcs/32+params/21 identical, docs deleted), part4 umbrella/a20n452 `fbce96c0a`+`88e7ebb3d` (census
+all-closed, gb30 link-red recorded), part2-part2/a20n449 `1c3cbb944`, part2-part4-part3/a20n448
+`72457e290`, fleet green `3169f082c`, last-green-for-family `71962515a`. SPLIT stems part1/part2/
+part3/part4/part5 of THIS doc: all absent (`find bugs` empty) — their landed pins stand
+(`test_ptr_registry.py --group kinds_table`, `test_statement_call_result_free.py`,
+`test_print_frees_fresh_temp.py`). The 2026-12-09d METHOD-callee planning guide is already
+implemented: `emit_methods.py:12994-13023` calls `ginf.free_fresh_nonescaping_call_args(...,
+methods= form)` and `emit_infra.py:2807` carries the generalised helper — not re-implemented here.
+
+**Known external block (present at this HEAD, pre-registered):** `ec65f01d9c` (merge resolution)
+and `eaec095e1` are ancestors; the reflection-dispatch gate at `module_gen.py:3805, 20098, 21272,
+21336, 31263, 31548` still reads `emit_registration_functions and not self._extra_no_mangle`
+(verified by grep this round). Fresh gb30 from-tree builds link-fail on undefined
+`__mojo_dispatch_*`/`__mojo_repr_*`/`__mojo_elem_repr_*` (a20n452 exit 1 peak 15.7 GB at
+`fbce96c0a`; a20n449/a20n448 corroborate on the same base). Fix commits `b563ef100`+`b1931a1a9`
+exist on lane a20n446's branch and are NOT ancestors of HEAD (`--is-ancestor` false) — not
+duplicated here. Consequence: every binary-probe clause below (PARKED items 1–2, the a20n93
+five pin-shape probes, any fresh corpus number) is blocked until that lane lands; no sibling/CAS
+binary is proof and none is claimed. `test_gimple.py` baseline on this line is 499 passed/19
+failed (a20n452 record); deltas vs that only are claimed for any code touched this round.
+`stdlib-dylib` remains registry-DISABLED behind `bugs/gate-stdlib-dylib.md` (present), so its
+skip count stays owed there, not here.
+
+**Genuinely open at this HEAD (after the census):**
+1. Binary clauses (blocked above): PARKED items 1–2 (fresh build + five pin-shape probes
+   `p_hash_int_slice`, `p_len_encode`, `p_mk_encode_len`, `p_bytes_ops`, `p_float_base` expecting
+   `identical`); the gir-hr 271/293 corpus measurement (2026-12-14 entry) is pre-ec65 and stale
+   at HEAD — its lost-vs-279 list (classes/06,09,11,17,25; containers/31; funcs/13,19,34,37) and
+   classic DIFFs are owned by the `GIR_selfhost_worklist` parts, not re-measured until a binary
+   links; `params/41` CRASH needs the `_mojo_dflt_` cell design (both engines refuse alike).
+2. a20n93 integrator step (2): bisect/own `flagged_re_compile_is_not_lowered_as_the_bare_pattern`
+   (sole failure at `a6a0b8395`, PASS at `b02161c90` and `36610b9c4`) — re-checked fresh this round.
+3. Design-(1) still-open classes (PARKED list, reference-checkable): `analyze_returns_fresh`
+   transitivity (a callee returning another fresh-returning callee's result is declined — the
+   docstring at `ownership_destruct.py:1558` states the deliberate refusal); `encode()` receivers
+   that are locals/members (declined by `_provably_str_expr`'s bound); subscript-of-slice
+   remaining receiver shapes; the raise path (b); cross-module methods beyond what landed.
+4. Whole-document scope: `native-dumpfull`/bootstrap byte-identity remains the owner's gate
+   (not run by lanes; `make gate`/`bootstrap` are owner's call per CLAUDE.md).
+
+Closing sequence for the binary clauses, in order: (1) a20n446's ec65 fix lands on master such
+that the monolith root still emits the reflection definitions while the dylib generic-instance
+dedup is kept; (2) one fresh sole gb30 fleet-form build from that master (`tools/memslot.py
+--gb 30 --minutes 240 -- tools/selfhost_probe.py build <absolute out_dir>`, no nested memcap,
+no `--no-cache`); (3) probes at step 1 above expecting `identical`, plus a fresh corpus count;
+(4) only then may this doc be deleted (with `dangling_doc_refs.py --ratchet` zero-NEW). Reference
+loci in item 3 are worked locus-by-locus below this entry as they land.
+
+## Status 2026-12-15b (lane a20n456): census + two design-(1) loci landed; binary clauses still blocked on ec65
+
+Commits on `work/a20n456-gir-selfhost-compiled-output-d`: `fa42d5c47` (census above),
+`cee71dbfe` + `7c3ec7dcb` (transitivity + chain-threading fix), `f415debfc` (list slice receiver).
+Reference-path verified only; the self-host build clause is recorded below.
+
+**Landed locus 1 — `analyze_returns_fresh` transitivity.** `_is_fresh_returning_call`
+(`ownership_destruct.py`) recurses into the full analysis for a plain identifier callee in
+`funcs` (presence + indexed read): a wrapper `return mk(s)` or `b = mk(s); return b` is now
+credited when `mk` is, at both the direct-return site and the single-assignment-local fact.
+Every existing refusal carries across the hop (identity/parameter callee, decorated/async/
+generator, non-fresh return path, closure capture); cycles decline. Measured leak before:
+direct/local/two-hop transitive shapes all declined, `len(wrapper(...))` leaked per call.
+Two bounds learned the hard way this round: (a) the accumulated chain must thread through
+`_summarize_params` too (its sub-facts reset `fresh_chain`, and an analyze<->summarize
+ping-pong then recursed 80 levels into `RecursionError` compiling `fire_compiler.py` -- the
+one-case `test_gimple` delta (`499/19 -> 498/20`) that caught it, fixed in `7c3ec7dcb`);
+(b) the cap is 4 names (3-hop credits, 6-hop declines). The shadowed-`bytes` pin in
+`test_returns_fresh_bytes_credit` was strengthened, not weakened: a user `bytes` returning
+its parameter still declines, while one provably returning `b"z"` now credits through its
+own proof. Pin: `test_fresh_return_transitivity.py` (registered `fresh-return-transitivity`,
+check bucket), RED before (6 credited shapes) / GREEN after incl. a linked 1000-iteration
+runtime where the identity-list shape stays alive.
+
+**Landed locus 2 — a fresh LIST receiver of a slice is freed behind the copy.** The char*/
+bytes arms of `_lower_slice` already freed their receivers (2026-12-10c); the list arm did
+not: `[1,2,3,4,5][1:4][1:2]` leaked the inner slice temp and `g(1)[::2]` the call result
+(measured 0 frees). `mojo_list_slice`/`_step` copy element words into a new list and never
+alias the receiver, so the list arm now frees a fresh receiver via
+`free_fresh_read_operand` -- plain `mojo_list_free` only, declining receivers in
+`_owned_str_elem_vals` (`s.split(",")[1:3]`), whose strings the outer slice borrows. Pins in
+`test_slice_frees_fresh_receiver.py` (RED 4 list shapes / GREEN after; stepped arm frees the
+call-result temp behind its materialized copy).
+
+**flagged_re_compile locus (census item 2): does not reproduce at this HEAD.** The exact
+test body replicated at base `7347a4eaa` (pre-edit build): `fire.py build` (inline fallback
+after the link-mode stdlib-dylib ld failure) prints `a\na`, rc=0 -- PASS. It is also absent
+from both full `test_gimple` failure lists below.
+
+**Investigated, not landed — `encode()` on a proven-str local/member receiver.** Sound
+extension needs a binding-form census `_scan_stmt` does not have: locals are rebound by
+`for` targets, except-handler names and comprehension targets outside the `note_assign`
+site, so "every assignment was provably-str" cannot be stated from the current facts; a
+member receiver additionally needs a field-type table the ownership facts do not carry
+(`structs` holds methods only). Next step for its own lane: add an `all_str_assign` fact
+recorded at every binding form (for/except/comprehension/walrus included) plus a
+definitely-assigned check at the encode site, then flip the two declined pins in
+`test_returns_fresh_bytes_credit` (`..._of_local_alias_...`, `..._of_member_...`).
+
+**Verification (this tree vs a detached baseline worktree at `7347a4eaa`, both fresh):**
+- `test_gimple.py` full runs: baseline 499 passed / 19 failed; after (all three code commits)
+  499 passed / 19 failed with IDENTICAL failure-name sets (set diff empty both ways).
+- `compile_stdlib.py`: PASSED 610, `FAILED: 0 (0 expected, 0 unexpected)`; GCC CAS 610/610
+  hits, i.e. generated C byte-identical for every stdlib module (neither new free shape
+  fires there).
+- `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`: exit 0 (stdlib-syntax PASS; stdlib-dylib
+  DISABLED behind `bugs/gate-stdlib-dylib.md`, skip count still owed there).
+- Pins: pytest batch over transitivity/returns-fresh-bytes/call-arg/slice/subscript neighbours
+  97 passed; `test_ownership_destruct.py` 184/184 fixture cases. Runtime-linked halves run
+  under memslot gb16 throughout.
+
+**Self-host build (sole from-tree gb30, this HEAD): exit 1 at LINK, peak 18.1 GB, no
+`mojo_selfhost` produced** (`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py
+build <abs out>`, no nested memcap, no `--no-cache`, no sibling/CAS binary). Every one of the
+67 undefined symbols is the ec65 family (`__mojo_dispatch_asdict/fields/getattr/is_dataclass/
+repr_owned/setattr/shallow_copy`, `__mojo_elem_repr_<Struct>` per struct,
+`__mojo_generic_elem_repr`, `__mojo_repr_dict/list/set`, all referenced from `fire.o`) --
+identical in kind to a20n452's fresh build at `fbce96c0a`. The load-bearing half for this
+round: codegen and C compilation of the touched files COMPLETED (`ownership_destruct` and
+`emit_calls` symbols are in `fire.o`; no undefined symbol names `_is_fresh_returning_call`
+or any slice-free helper), so both loci compile self-hosted; only the link is blocked, by
+the a20n446-owned gate. No probe verdict is claimed on this base.
+
+**Disposition:** this doc STAYS. Binary clauses (fresh gb30 build + pin-shape probes +
+corpus recount) remain blocked on the ec65/a20n446 external block named in the census;
+closing sequence unchanged. Still open unchanged: raise path (b), `sorted`/`min`/`max`
+inputs, encode local/member receivers (above), subscript-of-slice remaining shapes beyond
+the list twin landed here, and the whole-document owner gate.
+
+## Status 2026-12-15 (lane a20n463): ec65 landed, encode() remainder landed; fresh build red on a NEW pre-existing block (415 conflicting types)
+
+Base `b8057a713` on `work/a20n463-gir-selfhost-compiled-output-d`. Ancestry re-checked
+(`git merge-base --is-ancestor`): a20n456's loci `cee71dbfe`/`7c3ec7dcb`/`f415debfc` and
+census `fa42d5c47`, plus ec65 lineage `f08ffd1dd` (and its `b563ef100`/`b1931a1a9`), are ALL
+ancestors of HEAD. The ec65 link block is therefore discharged as a20n456 recorded it; the
+fresh build below is red on a different, newer block.
+
+**Landed locus — `encode()` receivers (commit `8cfd34eda`), closing a20n456's recorded
+remainder.** `analyze_returns_fresh` now credits `<recv>.encode()` when recv is:
+(a) a local every binding of which a new sequential whole-body census
+(`ownership_destruct._census_str_locals`) proved string — every other binding form
+poisons: for/comprehension targets (string-form targets included), except-handler and
+with names, walrus, augmented assigns, non-elementwise tuple unpacks, imports, `del`,
+globals, match-pattern captures, and nested-scope names (nested bodies are not walked);
+a string annotation on the binding proves it directly; a rebound parameter is governed
+by the census, not its annotation; and encode-receiver locals join the existing
+definite-assignment gate at the return (including via a bare-returned local's sole
+assignment RHS, and tuple-unpack targets now count as definitely assigned in `_dfa_stmt`);
+or (b) a member `recv.field` whose receiver struct is known (parameter annotation,
+`Struct(...)` prescan bind, or `var x: Struct`) and whose field is proven string-typed
+by the new `infra_infer._build_str_field_table` — EVERY `self.<field>` store in EVERY
+method of the full StructDef method list (not only the analysable subset), no augmented
+store, no `setattr` call; threaded through `_build_fresh_returning`
+(`gimple_codegen._prepare_analysis_funcs`, `emit_infra` re-export). Pin:
+`test_returns_fresh_bytes_credit.py` grown 18 -> 34 cases (the two declined pins flipped
+to credited; 14 new adversarial declines/credits incl. for/walrus/augassign/non-str
+rebinds, maybe-unassigned local, bytes-param alias, rebound parameter, bytes-valued and
+bytes-restored fields; two linked 1000-iteration runtime shapes). Adjacent pins:
+101 passed (transitivity/scalar/bytes-subscript/call-arg/slice batch);
+`test_ownership_destruct.py` 184/184.
+
+**Verification:** `test_gimple.py` 517 passed / 0 failed on this tree -- delta zero vs
+the master 517/0 baseline (no a20n456 numbers re-claimed). `compile_stdlib.py`:
+PASSED 610, `FAILED: 0 (0 expected, 0 unexpected)`, 0 refusals (cold CAS 0/610 hits --
+the fingerprint moved with the analysis change; all 610 regenerated green).
+`MEMLIMIT_GB=8 python3 tools/suite.py stdlib`: exit 0 (stdlib-syntax PASS;
+stdlib-dylib still DISABLED behind `bugs/gate-stdlib-dylib.md`, skip count still owed
+there). No gate/bootstrap/native run (owner's call).
+
+**Self-host build (sole from-tree gb30 fleet-form, this HEAD `8cfd34eda`): exit 1 at
+C COMPILE, peak 15.0 GB, no `mojo_selfhost` produced** (`tools/memslot.py --gb 30
+--minutes 240 -- tools/selfhost_probe.py build <abs out>`, no nested memcap, no
+`--no-cache`, no sibling/CAS binary): 415 `error: conflicting types for ...` in the
+reference-generated `fire.ci` -- the same symbol declared `void(GimpleGen *, ...)` in
+one module's externs and defined `void(void *, ...)` in another's (first instance:
+`mojo_backend_gimple_emit_infra__emit_cf_6b5e66` at `rt_call.py:457` vs declaration
+noted at `emit_resolve.py:84`; the family is emit_infra/emit_methods free-fresh and
+struct helpers). No error names a symbol this round added (`_census_*`,
+`_build_str_field_table`, `_provably_str_expr` compile with warnings only).
+
+**Attribution (second gb30, parent tree):** the identical build on unmodified parent
+`b8057a713` (detached temp worktree, ec65 `f08ffd1dd` verified ancestor there too) is
+red identically: exit 1, peak 17.7 GB, 415 conflicting-types errors, and the 418-symbol
+sets extracted from both logs are byte-identical (`diff` empty). So the block is
+PRE-EXISTING at `b8057a713` -- it appeared in the window after a20n456's C-compile-green
+build (`0ddd286c7` tree): the ec65 landing `f08ffd1dd` (module_gen reflection gate) is
+the prime suspect by elimination, with `aa7fa8040`'s emit_methods change and the formal
+merges in the same window; no lane has recorded a post-`f08ffd1dd` build verdict before
+this round. It is NOT the 67-symbol ec65 link failure a20n456 measured (that failure
+was at link after C compiled; this one stops gcc at compile).
+
+**Disposition: this doc STAYS.** Binary clauses (five pin-shape probes
+`p_hash_int_slice`/`p_len_encode`/`p_mk_encode_len`/`p_bytes_ops`/`p_float_base` --
+recreated in the build temp dir this round, plus local/member variants -- and the
+corpus recount) remain blocked, now on the conflicting-types block above, owned by
+the module_gen/extern-generation lane that landed `f08ffd1dd`. Closing sequence,
+updated: (1) that lane fixes the 415 `void *` vs `GimpleGen *` declaration conflicts
+so the reference-generated `fire.ci` compiles; (2) one fresh sole gb30 fleet-form
+build from that master; (3) the pin-shape probes expecting `identical`, plus a fresh
+corpus count; (4) only then may this doc be deleted (with `dangling_doc_refs.py
+--ratchet` zero-NEW). Still open unchanged: raise path (b), `sorted`/`min`/`max`
+inputs, subscript-of-slice remaining shapes beyond the landed list twin, and the
+whole-document owner gate (`native-dumpfull`/bootstrap byte-identity).
+
+## Status 2026-12-15 (lane a20n470): registration-ctor locus CLOSED (probes identical); _is_instance wall locus closed; corpus recount 288 identical / 25 DIFFERENT / 1 refused -- doc stays
+
+Base `63123f506` on `work/a20n470-gir-selfhost-compiled-output-d` (a20n460
+`5d2dab269`/`c26b48cdf` and a20n464 `4c96934fb` verified ancestors). Two loci
+landed, each with a pin; the binary clauses above are discharged.
+
+**Locus 1 -- the `_ctor_no_mangle` registration-ctor family (commit
+`ac0b60267`).** Root-caused at reference level before any build, with an
+exact-shape snippet (13-parameter class mirroring `GimpleGen.__init__`; caller
+mirroring `_run_pipeline`'s kwargs), reference-compiled and run: omitted
+`no_mangle` gave `len(_ctor_no_mangle) == 1` (want 0), and a temp-gen shape
+(`emit_struct_defs=False`, sentinel omitted) gave
+`emit_registration_functions == 1` (want 0). Dump inspection of the snippet
+named both mechanisms: (i) the `()` default travels as a tuple-list default
+CELL and reaches `set(no_mangle)` cast bare to `MojoSet *`
+(`_t8 = (MojoSet *)_root_globals._mojo_dflt_Gen___init___no_mangle`), and
+`set(x)` with a set-typed operand lowers to `mojo_set_copy`, which read the
+list as a set (len 1 phantom element) -- so every
+`len(self._ctor_no_mangle) == 0` gate in module_gen was false in the binary
+while ungated dispatch definitions emitted (a20n460/a20n464's measured
+shape exactly); (ii) `emit_registration_functions: bool = None` typed the
+slot `_Bool`, where the caller's padded `mojo_box_none()` coerces to TRUE
+and the body's `is None` folds constant-false
+(`_t7 = (_Bool)0` in the dump). Fixes: `mojo_set_copy`
+(`runtime/fire_runtime.c`) dispatches on the registered kind -- a genuine
+set keeps the verbatim slot copy, any other iterable converts via the
+existing kind-dispatching `mojo_set_from_iterable` (generated C unchanged
+everywhere; only the previously-UB list-as-set read changes); `arch` and
+`emit_registration_functions` in `GimpleGen.__init__` are unannotated now
+(plain-word sentinel slots; the fields they feed keep precise types), with
+the measured mechanism documented at both sites. Pin:
+`test_set_copy_and_none_sentinel.py` (registered `set-copy-none-sentinel`),
+linked and CPython-exact across root/temp/explicit-False/explicit-True/
+explicit-tuple/explicit-set shapes plus a 1000-iteration loop.
+
+**Locus 2 -- the build wall (commit `126e6bd29`).** The first sole gb30
+fleet build from this tree failed at gcc, peak 17.9 GB, with exactly 7
+errors, all `passing argument 3 of
+'myinterpreter_Interpreter__is_instance' makes pointer from integer
+without a cast` at the external `<MojoClass>.interpreter._is_instance(f,
+'<literal>')` sites (`myinterpreter.py:4706` x2, `:4752`, `:4775` x3,
+`:6061`) -- identical to the wall three sibling lanes corroborated at this
+HEAD, and earlier than the ctor probe point. Reproduced minimally with a
+`do_imports=True` two-class snippet (MojoClass before Interpreter, as in
+the real file): the external call coerced the literal through
+`(void *)`/`(int64_t)` temps into the temp-gen registration's placeholder
+`int64_t` for the unannotated `class_name` slot (the getattr-name body
+evidence only resolves once fire_compiler is inlined), while the
+definition and every post-definition `self._is_instance` call spell
+`char *`. Fix: `class_name: str` on `Interpreter._is_instance`
+(`myinterpreter.py:8110`, mechanism documented there) pins every
+registration to `char *`. Pin: `test_is_instance_arg_typing.py`
+(registered `is-instance-arg-typing`): do_imports C-text shape asserting
+the external arg3 IS the `char *` literal temp (verified red with the
+annotation stripped from the snippet: arg3 becomes the `(int64_t)` cast
+temp), plus a source assertion on the annotation itself. The general
+form (an unannotated getattr-name parameter in an imported module
+registering the int64 placeholder) is recorded as residual; the
+annotation is this codebase's established pinning mechanism for exactly
+this inference gap.
+
+**Verification (fresh, this tree):** `test_gimple.py` 528 passed / 0 failed
+-- delta zero vs the master 528/0 baseline, run both before and after the
+`_is_instance` annotation. `compile_stdlib.py`: PASSED 610, `FAILED: 0
+(0 expected, 0 unexpected)` (cold CAS 0/610; U unchanged). Adjacent pins
+green: `test_reflection_dispatch_registration_gate.py` 4/4,
+`test_inline_extern_home_struct_spelling.py` 3/3. No gate/bootstrap/native
+run (owner's call).
+
+**Self-host builds (sole gb30 fleet-form, no `--no-cache`):** build 1
+(pre-annotation-fix tree): exit 1 at gcc compile, peak 17.9 GB, exactly
+the 7 `_is_instance` errors above, first-hand. Build 2 (both fixes):
+**exit 0, `mojo_selfhost` linked, peak 18.1 GB.**
+
+**Probes on build 2 -- all identical:** trivial `print(1)` (binary
+`__mojo_register_*` mentions 8 = reference 8; was 0), `strings/17` (was 31
+diff lines), `strings/19` (57), `strings/20` (51), and the five pin-shapes
+`p_hash_int_slice`/`p_len_encode`/`p_mk_encode_len`/`p_bytes_ops`/
+`p_float_base` (recreated) -- 9/9 `identical`, 0 diff lines.
+**Corpus recount:** `probe corpus pydiff:296` = 314 probes: **288
+identical / 25 DIFFERENT / 1 refused** (corpus 18/18 identical; pydiff
+270 identical, 25 DIFFERENT, `params_41` refused-by-both). The 25
+DIFFERENT are the other-locus families already on this doc's worklist
+(classes_09/11/25/28, containers_23 (binary rc=1, `unknown declaration
+'rest'` on a star-unpack -- unattributed this round), containers_31,
+flow_14/24/30/35, funcs_19/22/24/27/34/37, min_big_int_bitwise,
+min_ptr_print, params_14/20/22/30/32/33, strings_32); none is a
+registration-line diff.
+
+**Disposition: this doc STAYS.** This lane's named locus (the
+`_ctor_no_mangle` registration-ctor family) and its build wall are
+closed with pins and identical probes. Still open unchanged: the 25
+corpus DIFFERENT above (owned by the worklist parts), design-(1)
+remainders (raise path (b), `sorted`/`min`/`max` inputs,
+subscript-of-slice remaining shapes), the general unannotated-param
+registration residual noted at locus 2, and the whole-document owner
+gate (`native-dumpfull`/bootstrap byte-identity). Deletion awaits those.

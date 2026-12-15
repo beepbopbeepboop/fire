@@ -21,6 +21,13 @@ the definition-side inference stores are what make the two halves agree; this
 test pins the invariant on the emitted text rather than on any one reader.
 
 Cases:
+  * NORM: the normalisation the other cases depend on, pinned directly —
+    a lone `...` parameter list counts as the same shape as the empty
+    one, because the preamble's builtin weak stubs emit the
+    compiler-conditional `()`/`(...)` pair (`#if defined(__clang__)`
+    picks one spelling per compiler, so only one ever reaches the
+    compiler), while a named parameter followed by `...` stays a real
+    signature that must not normalise.
   * OVERLOAD: `lib` defines `f(gen: GimpleGen, val) -> str | None` and
     `f(gen: GimpleGen, val: int) -> int`. Both erase to one parameter tuple,
     so the duplicate-suffix split makes two symbols with DIFFERENT returns; an
@@ -31,6 +38,18 @@ Cases:
     definer is annotated `-> str | None`, one has no annotation and a body
     that returns a string (the scan would call it `int64_t`). Each declaration
     must still match its definition.
+  * STRUCTPARAM (a20n460): the cycle shape with a STRUCT-POINTER parameter
+    (`fa(g: Gadget, ...)` defined in `a_mod`, called from `b_mod` which
+    imports `Gadget` directly, so the importer extern rebuilds to
+    `Gadget *`). The a20n446 locus-D foreign-pointer rewrite spelled that
+    parameter `void *` in the importer extern — the per-file TU repair
+    firing in a whole-program `do_imports` TU, where the root struct-defs
+    pass typedefs `Gadget` and the definition's own spelling must stand:
+    415 gcc `conflicting types` diagnostics on the self-host `fire.ci`
+    (`GimpleGen *` vs `void *`), measured 2026-12-15. Sensitivity: with
+    the rewrite ungated this case reports
+        STRUCTPARAM: a_mod_fa_* declared with 2 shapes:
+          [('int64_t', ('Gadget *', 'char *')), ('int64_t', ('void *', 'char *'))]
 
 Run:  python3 test_gimple_symbol_decl_agreement.py
 
@@ -115,6 +134,33 @@ def main():
     pass
 '''
 
+# Struct-pointer parameter, importer section emitted before the definer's
+# (the cycle ordering above): `b_mod` imports `Gadget`/`fa` directly, so its
+# extern for `a_mod.fa` rebuilds to `Gadget *` — the exact spelling locus D
+# rewrote to `void *` in a `do_imports` TU before the a20n460 gate.
+STRUCT_A = '''\
+import b_mod
+
+class Gadget:
+    def __init__(self, x):
+        self.x = x
+    def get(self):
+        return self.x
+
+def fa(g: Gadget, val: str) -> int:
+    return g.get() + val.__len__()
+
+def callb(g: Gadget) -> int:
+    return b_mod.fb(g)
+'''
+
+STRUCT_B = '''\
+from a_mod import Gadget, fa
+
+def fb(g: Gadget) -> int:
+    return fa(g, "k")
+'''
+
 # A top-level (column 0) declaration or definition of one C function. The
 # return type is everything before the symbol; group 3 is the raw parameter
 # text. A definition's `{` is on the NEXT line, so end-of-line is a terminator.
@@ -140,6 +186,15 @@ def _param_types(text):
             if m:
                 toks = toks[:-1] + ([m.group(1)] if m.group(1) else [])
         out.append(' '.join(toks))
+    if out == ['...']:
+        # `f()` and `f(...)` with the same return are COMPATIBLE C
+        # declarations (unspecified-parameters vs variadic): gcc accepts
+        # both in one TU — measured, neither the dylib rc0 build nor the
+        # 415-diagnostic fire.ci failure ever named this pair, while the
+        # builtin stubs emit both forms since the vararg sig rows were
+        # restored (a20n446 locus J). Count them as one shape, or the
+        # sweep drowns every real disagreement under 231 builtin lines.
+        return ()
     return tuple(out)
 
 
@@ -188,6 +243,31 @@ def _suffix_symbols(decls, module_prefix):
 
 def main():
     problems = []
+
+    # ---- case 0: the ()/(...) compatible pair is ONE shape ----------------
+    # The preamble's builtin weak stubs are emitted compiler-conditionally
+    # (`#if defined(__clang__) T f(); #else T f(...); #endif` — clang
+    # rejects a bare `...` declaration outright, gcc's -fgimple accepts
+    # it), so only ONE spelling ever reaches the compiler and the pair is
+    # not a conflicting-types defect. This file's scans read the EMITTED
+    # TEXT, not the preprocessed TU, so they see both lines: without the
+    # normalisation in `_param_types` every stub is "two shapes" — the
+    # 231-line shape disagreement (77 of them CYCLE-tagged) that aa0015aa2
+    # fixed by counting a lone `...` against the empty list. Pin the
+    # normalisation directly so a regression points HERE, not under 231
+    # builtin lines. A list that merely CONTAINS `...` behind a named
+    # parameter is a real signature and must NOT normalise: `f()` against
+    # `f(int64_t, ...)` is a genuinely incompatible pair in C.
+    if (_param_types('...') != () or _param_types('') != ()
+            or _param_types('void') != ()):
+        problems.append('NORM: the compiler-conditional ()/(...) pair must '
+                        'count as one shape, got %r / %r / %r'
+                        % (_param_types('...'), _param_types(''),
+                           _param_types('void')))
+    if _param_types('int64_t, ...') != ('int64_t', '...'):
+        problems.append('NORM: a named parameter followed by ... is a real '
+                        'signature and must not normalise, got %r'
+                        % (_param_types('int64_t, ...'),))
 
     # ---- case 1: overload set, one erased tuple, two returns -------------
     c_src = _compile({'lib_ov.py': OVERLOAD_LIB}, 'use_ov.py', OVERLOAD_USE)
@@ -242,8 +322,33 @@ def main():
                             'prototype, not an importer extern — the ordering '
                             'this case exists to cover did not occur' % sym)
 
-    # ---- every symbol in both TUs: no two shapes ------------------------
-    for tag, src in (('OVERLOAD', c_src), ('CYCLE', c_cyc)):
+    # ---- case 3: struct-pointer param, importer extern before definer ---
+    c_struct = _compile({'a_mod.py': STRUCT_A, 'b_mod.py': STRUCT_B},
+                        'root.py', CYCLE_ROOT)
+    decls_struct = _top_level_decls(c_struct)
+    fa_struct = [s for s in decls_struct if s.startswith('a_mod_fa_')]
+    if not fa_struct:
+        problems.append('STRUCTPARAM: expected an a_mod_fa_* declaration, '
+                        'got %s' % (sorted(decls_struct),))
+    for sym in fa_struct:
+        shapes = decls_struct[sym]
+        if len(set(shapes)) > 1:
+            problems.append('STRUCTPARAM: %s declared with %d shapes: %s'
+                            % (sym, len(set(shapes)), sorted(set(shapes))))
+        if len(shapes) < 2:
+            problems.append('STRUCTPARAM: %s has %d declaration(s), expected '
+                            'the importer extern and the definer prototype'
+                            % (sym, len(shapes)))
+        for _ret, params in shapes:
+            if not params or params[0] != 'Gadget *':
+                problems.append('STRUCTPARAM: %s first parameter is %r, not '
+                                "the definition's 'Gadget *' (the locus-D "
+                                'void* rewrite in a do_imports TU)'
+                                % (sym, params[:1]))
+
+    # ---- every symbol in all TUs: no two shapes -------------------------
+    for tag, src in (('OVERLOAD', c_src), ('CYCLE', c_cyc),
+                     ('STRUCTPARAM', c_struct)):
         for sym, shapes in _top_level_decls(src).items():
             if len(set(shapes)) > 1:
                 problems.append('%s: %s declared with %d shapes: %s'
@@ -256,7 +361,8 @@ def main():
         return 1
     print('PASS  symbol_decl_agreement: every free-function symbol in the '
           'emitted TU carries one signature, including overloads with equal '
-          'parameter tuples and declarations emitted before their definition')
+          'parameter tuples, declarations emitted before their definition, '
+          'and struct-pointer parameters in a do_imports TU')
     return 0
 
 

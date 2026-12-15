@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1, GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part3, GIR_selfhost_worklist-part2-part4
+SPLIT: GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part4 (part1 closed a20n433 8bf0e85cf; part3 closed a20n443 0fc68eebc)
 
 # GIR self-host worklist part 2: funcs/28 "object is not subscriptable" in lower_call_args
 
@@ -480,3 +480,329 @@ the root worklist citation rewritten to name the shapes, all in the
 closing commit; `dangling_doc_refs.py --ratchet` exit 0 zero-NEW.
 This umbrella stays open: the part1 probe DIFFERENTs and the part4
 neighbour recorded above remain for their owning lanes.
+
+## Status (2026-12-14, a20n443: tuple-slot spread part closed on a from-tree binary)
+
+The tuple-slot spread shapes — `add3(*(1, 2), 3)`, the in-function tuple
+variable spread `t = (1, 2, 3); print(add3(*t))`, and the call-returned
+tuple spread `add3(*pair(), 3)` with `pair() -> tuple[Int, Int]` — are
+probe-identical on a binary built from this tree, so that part's doc is
+deleted in closing commit `0fc68eebc` (lane
+`a20n443-gir-selfhost-worklist-part2-pa`). Evidence on this tree (base
+`908efc772`; fleet green `3169f082c` verified ancestor with
+`git merge-base --is-ancestor`): sole from-tree fleet-form build
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`, no nested memcap, no
+sibling/CAS binary) exit 0, peak 19.9 GB. Direct probe: a trivial
+control, all three shapes, and `funcs/28_star_double_star_unpack` all
+rc=0, `identical` (0 diff lines). Fresh reference half:
+`test_reference_matches_cpython_on_each_shape` PASS, then the full
+named test with `SELFHOST_OUT` at that build PASS (2 tests).
+Call-shape reading measured on the binary's `.ci` (byte-identical to
+the reference `.ref`): `MojoList * pair(void)`, the result read with
+`mojo_list_get_int(_t1, ...)` — a plain list-pointer read, NOT the
+boxed `int64_t` handle; the literal shape likewise reads
+`mojo_list_get_int` off the `mojo_mark_as_tuple` list and the variable
+shape reads `mojo_list_get_int(t, ...)`. No production code was touched
+this round (the tuple-slot arm is not the crash site for these
+shapes), so no stdlib/test_gimple run is owed; the pin test
+`test_gir_selfhost_worklist_part2_part3.py` stays. The SPLIT line above
+is repaired (part3 removed), the hard-index row is removed, the sibling
+part1/part2/part4 citations and the `test_suite.py` tuple-spread
+comment are rewritten to name the shapes, all in the closing commit;
+`tools/dangling_doc_refs.py --ratchet` exit 0 zero-NEW. This umbrella
+stays open: the part1 and part4 lanes recorded above remain.
+
+## Status (2026-12-15, a20n453 census + reference round): descendant census vs HEAD `36559e0f4`; umbrella binary re-probe queued on a from-tree build
+
+Branch `work/a20n453-gir-selfhost-worklist-part2`, at master `36559e0f4`
+(a20n444 part9 DONE). No production code touched this round.
+
+### Census (verified `git merge-base --is-ancestor` vs HEAD + `ls bugs/focus`)
+
+| stem | at HEAD | closing/evidence commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2-part1 | present | sub-closures `1704e2ec3`, `b98cd90e6` (yes/yes); its SPLIT-named part1-part1/part1-part3 absent at HEAD | a20n433-owned per spawn; not edited here |
+| part2-part2 | present | interim `31e24792d` (yes); children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open | a20n449-owned; its own 3-shape binary half still owed there |
+| part2-part3 | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| part2-part4 | present | SPLIT records part1/part2 closures below | parent; stays until part4-part3 closes |
+| part2-part4-part1 | absent | `ccde47e27`, land `1bb257593` (yes) | FULL-closed a20n439 (four `**dict` shapes) |
+| part2-part4-part2 | absent | `51467edc4`, land `a1ff4570b` (yes) | FULL-closed a20n438 |
+| part2-part4-part3 | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open; 28/28 identical measured in a20n413 round (above) | a20n448-owned; its own deletion still owed there |
+
+Fleet-green `3169f082c` verified ancestor. All seven spawn-named
+stems accounted for; `ls bugs/focus` shows exactly part1, part2,
+part4, part4-part3 and this umbrella among part2* docs.
+
+### Reference half (fresh, this tree)
+
+`test_gir_selfhost_worklist_part2.py` under memcap gb8: `PASS:
+reference path matches CPython (stdout and exit code)`, then the
+designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.2 GB). This
+python-interpreter reference half needs no binary.
+
+### Umbrella Done-when disposition
+
+The doc's own Done-when (funcs/28 probe `identical`, crash sentence
+absent) was met with from-tree binaries in the a20n402, a20n429 and
+a20n443 rounds above; acceptance item 3 (absent `**` pair, word 0,
+`_has_kwp` flag `fca35dff23` / typed `_has_kw` `70e005550`) stands as
+recorded there. A fresh identical verdict on THIS tree (HEAD
+`36559e0f4`) is still owed before any deletion claim here and is
+queued as the single fleet-form build next (gb30 queue was saturated
+at census: 90/96 GB reserved, a20n452-build ahead; hence reference
+half landed first, this commit).
+
+Full close of THIS umbrella additionally requires every SPLIT child
+closed and deleted — part1, part2 and part4/part4-part3 above are
+still present and sibling-owned (a20n433/a20n449/a20n448), precisely
+the external block recorded in the a20n402/a20n429/a20n443 rounds.
+Descendant closures above count only for their own leaves, not as
+this umbrella's binary evidence.
+
+### Exact next steps
+
+1. Single from-tree fleet build (no nested memcap, no sibling/CAS
+   binary): `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n453-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n453`, then
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS (reference +
+   probe `identical`, rc=0, no `object is not subscriptable`).
+2. On that binary, re-probe the a20n429 DIFFERENT neighbours for the
+   owning lanes' census (part1 `method_var_spread` /
+   `method_vararg_spread`; part4 `g(a, **k)` via `g(*[1])`): record
+   verdicts here; fixes belong to a20n433/a20n448, not this lane.
+3. When part1, part2 and part4 (incl. part4-part3) are each closed
+   and deleted by their lanes, delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+### Addendum (2026-12-15, a20n453): sole from-tree build attempted — link-blocked by the external ec65 registration regression (a20n446-owned); no binary verdict claimed
+
+Sole build, fleet form (`tools/memslot.py --gb 30 --minutes 240
+--label a20n453-p2-build -- python3 tools/selfhost_probe.py build
+<abs>/build/selfhost-a20n453`, no nested memcap, no sibling/CAS
+binary as proof, no `--no-cache`): admitted after the FIFO wait
+(system used 82.8/120 GB at go), **exit 1 at link, peak 19.2 GB, no
+`mojo_selfhost` produced** (out dir empty; log
+`build/selfhost-a20n453-build.log` in this worktree). Undefined
+symbols are the dispatch/prelude registration family verbatim:
+`__mojo_dispatch_asdict/fields/getattr/is_dataclass/repr_owned/
+setattr/shallow_copy`, `__mojo_generic_elem_repr`,
+`__mojo_repr_dict/list/set`, and ~55 `__mojo_elem_repr_<Node>`
+symbols (AssignStmt, CallExpr, FunctionDef, GimpleGen, ...).
+No cas.py bug is proven or claimed here (the build reached the real
+link stage; a cas fix requires proof + pin per lane rules, neither
+attempted — sibling a20n449's investigation, recorded in its own
+doc, likewise found no cas bug proven).
+
+Discriminated as the same external block, not this locus:
+
+- `ec65f01d9c` (merge introducing the regression) and `788a8e2d0`
+  (which already names this symptom as a20n446-scope fallout) are
+  both verified ancestors of this base `36559e0f4`. The ec65 diff
+  against `b051cb759` is dominated by `module_gen.py` (1647 lines
+  changed — the prelude/registration emission that defines those
+  dispatch symbols).
+- Corroborated on clean same-era trees by sibling lanes: a20n448
+  (part4-part3 final, peak 16.4 GB) and a20n449 (part2-part2, peak
+  16.9 GB) failed at link with the identical family, and a20n452
+  (part4 umbrella, 2026-12-15) was still link-red on it.
+- a20n446's fix commits (`b563ef100`, `b1931a1a9`) are NOT ancestors
+  of this base (verified) — they sit on that lane's branch.
+- `test_gimple.py` baseline on this era is 499 passed / 19 failed
+  (the ec65 regression, a20n446-owned, per spawn context); not
+  re-run here — this round changed no production code (doc-only
+  commits), so no delta is owed or claimed.
+
+Therefore funcs/28 under a binary built from THIS tree remains
+unmeasured this round (the a20n402/a20n429/a20n443 identical
+verdicts stand for their bases only), the step-2 neighbour probes
+above were not run (no binary exists to probe with), and this doc
+is NOT deleted: both the ec65 external block and the still-present
+sibling SPLIT children (part1/part2/part4-part3, above) remain.
+
+Exact closing sequence once a20n446's ec65 fix lands on master
+(re-check its ancestry against the then-base first):
+
+1. Sole gb30 fleet-form build as above; binary must appear as
+   `<abs-dir>/mojo_selfhost`. Same link family ⇒ fix not landed —
+   stop there.
+2. `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+3. Re-probe the step-2 neighbours (part1 method spreads, part4
+   `g(a, **k)` shape) on that binary for their owning lanes.
+4. When part1/part2/part4 docs are also closed and deleted by their
+   lanes, delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n433): part1 parent closed — both probe DIFFERENTs fixed on a from-tree binary; three unpinned neighbours recorded here
+
+Fix commits `cc5128556` and `80affbe4d` (branch
+`work/a20n433-gir-selfhost-worklist-part2-pa`). The part1 parent doc is
+deleted in the closing commit for this round (its SPLIT entry above is
+removed); step 2's chain-probe items are done, its shim item is recorded
+below as a remainder.
+
+- `method_var_spread` (`identical`, was 11 diff lines): `_exp` in
+  `_expand_method_unknown_spread` appended the boxed `mojo_word_subscript`
+  result, storing box pointers as type strings; the consumer unboxed once
+  and declared the three slot temps with the box-sentinel type. A
+  `str`-typed local for the element read (and `full_param_list: list`)
+  makes the compiled read unbox to the string value (`cc5128556`).
+- `method_vararg_spread` (`identical`, was 57 diff lines): traced on an
+  instrumented from-tree binary — dispatch found the star slot and aligned
+  names, but `ptypes_override=_exp` arrived as `None` inside
+  `_bind_spread_vararg_call` (keyword binding at the sibling-module call
+  site did not carry it compiled), so the binder fell back to the
+  free-function layout lookup, missed for the method, and declined to the
+  generic pack. Passed positionally (`80affbe4d`); `cc5128556` also splices
+  `'*'` at the fallback star index when candidate names arrive unspliced.
+- Verification: part1 Done-when test full PASS on the from-tree binary
+  (reference 6/6, compiler 59/59, self-hosted 6/6 `identical` rc=0);
+  reference `.ci` byte-identical before/after for both probe programs;
+  `test_gimple.py` 506/0; `tools/suite.py stdlib` PASS (`stdlib-syntax`
+  peak 4.4 GB, `stdlib-dylib` DISABLED by its doc switch). Discriminating
+  shapes measured on the pre-fix binary: free-function vararg spreads
+  `identical`, instance/static vararg spreads DIFFERENT — the method
+  candidate chain was the locus, as diagnosed.
+
+Remainders recorded here (measured BAD on the reference compiler this
+round; unpinned, no probe shape in the part1 test):
+
+1. Free-function written-kwargs spread: `show3(*args, b=None, c=False)`
+   compiles to `[1]|None|0` for CPython's `1|None|False` (container bound
+   as parameter 0). Locus: `_expand_sole_spread_into_fixed_slots` declines
+   on `node.kwargs`; `_lower_named_call` has already lowered the written
+   kwargs into `kwarg_dict` by the consumer call, so a shim must pack from
+   that dict (or run before it), mirroring the method shim in emit_methods
+   including its leftover-keyword arm for fixed callees.
+2. `print(*args)` with an unknown-arity list variable prints the list
+   (`[1, 2, 3]` for `1 2 3`). Locus: `_gen_print`'s compile-time parts list
+   (emit_infra) needs a runtime-loop arm for unknown containers.
+3. `len(*"ab")` answers `2` where CPython raises TypeError. Locus:
+   `_lower_builtin_len`'s unknown-container arm declines non-list types.
+
+Generator-method spreads measured MATCH this round (no longer a
+remainder). The `_fwd` neighbour above remains the part4 lane's.
+
+## Status (2026-12-15, a20n473 census vs HEAD `63123f506`): descendant census fresh; umbrella deletion still blocked on three present SPLIT children
+
+Branch `work/a20n473-gir-selfhost-worklist-part2`, at master
+`63123f506` (`git rev-list --left-right --count HEAD...master` =
+0/0 at census; `HEAD` == `master` sha). No production code touched
+this round.
+
+### Census (every part2 descendant vs HEAD; `ls bugs/focus` + `git merge-base --is-ancestor`)
+
+| stem | at HEAD | closing commit (ancestor of HEAD?) | disposition |
+|---|---|---|---|
+| part2-part1 | absent | `8bf0e85cf` (yes); subs `c4a4be87b`, `88e94a165`, `f3a3958c3`, `b98cd90e6`, `1704e2ec3` (all yes); fix `cc5128556`/`80affbe4d` (yes/yes) | FULL-closed a20n433 |
+| part2-part3 | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| part2-part4-part1 | absent | `ccde47e27` (yes), land `1bb257593` (yes) | FULL-closed a20n439 (four `**dict` shapes) |
+| part2-part4-part2 | absent | `51467edc4` (yes), land `a1ff4570b` (yes); sub `db05136e3` (yes) | FULL-closed a20n438 |
+| part2-part2 | present | children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open; sub part2-part2 absent | sibling lane a20n469 retrying (branch `work/a20n469-gir-selfhost-worklist-part2-pa` exists, 0 commits ahead of HEAD); its own deletion/binary half owed there |
+| part2-part4-part3 | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open; sub part3-part2 absent | sibling lane a20n472 retrying (branch `work/a20n472-gir-selfhost-worklist-part2-pa` exists, 0 commits ahead); its own deletion owed there |
+| part2-part4 | present | SPLIT line records part1 `ccde47e27` + part2 `51467edc4` closures above | parent; stays until part4-part3 closes |
+| part2 (this umbrella) | present | — | stays until part2 + part4 (+part4-part3) close |
+
+`ls bugs/focus/GIR_selfhost_worklist-part2*` shows exactly
+part2-part2, part2-part4-part3, part2-part4 and this umbrella.
+Fleet-green `3169f082c` verified ancestor. All spawn-named stems
+accounted for; the a20n453 census table is superseded by this one
+(part1, absent at a20n453 only as a future closure, is now
+FULL-closed a20n433 per the Status above).
+
+### Reference half (fresh, this tree)
+
+`test_gir_selfhost_worklist_part2.py` under memcap gb8: `PASS:
+reference path matches CPython (stdout and exit code)`, then the
+designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.1 GB).
+
+### Known wall check (a20n470 registration-ctor lane)
+
+Branch `work/a20n470-gir-selfhost-compiled-output-d` exists with 0
+commits ahead of HEAD, so no a20n470 ctor fix is on this base. The
+a20n460 locus-C commit `5d2dab269` and the a20n446 commits
+`b563ef100`/`b1931a1a9`/`dab15d191` ARE ancestors, and the landed
+a20n460/a20n464 statuses (`c26b48cdf`, `4c96934fb`, lands
+`63123f506`/`6064a12dc`) record gb30 builds linking green while
+probes still DIFFER on the registration-ctor (`_ctor_no_mangle`)
+family. A DIFFERENT on that family in the probe below is therefore
+an expected external locus (a20n470-owned), recorded verbatim, not
+a funcs/28 verdict against this doc.
+
+### Exact next steps
+
+1. Sole from-tree fleet build (next commit's measurement):
+   `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n473-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n473` (no nested memcap, no
+   sibling/CAS binary, no `--no-cache`).
+2. Umbrella Done-when probe on that binary:
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` — PASS =
+   reference + probe `identical` rc=0, crash sentence absent.
+3. When part2 (a20n469) and part4/part4-part3 (a20n472) are each
+   closed and deleted by their lanes, delete this doc in that
+   commit and run `python3 tools/dangling_doc_refs.py --ratchet`
+   to zero-NEW.
+
+### Addendum (2026-12-15, a20n473): sole gb30 build red at C-compile (myinterpreter sibling); no binary, probe not run
+
+Sole build, fleet form (`tools/memslot.py --gb 30 --minutes 240
+--label a20n473-p2-build -- python3 tools/selfhost_probe.py build
+<abs>/build/selfhost-a20n473`, no nested memcap, no sibling/CAS
+binary as proof, no `--no-cache`): admitted after 1 ahead in line
+(log head: 80.0 of 96.0 GB in use), **exit 1 at C-compile, peak
+17.6 GB, no `mojo_selfhost` produced** (out dir empty; log
+`build/selfhost-a20n473-build.log`, 608721 lines, in this
+worktree). The only real gcc `error:` lines in the log (7,
+excluding source-text quotations) are verbatim of one family:
+
+    myinterpreter.py:4706:58: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4752:65: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4775:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:6061:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+
+(4706 and 4775 each appear at two columns.) The source call sites
+are `self.interpreter._is_instance(f, 'VarDecl')`-shaped reads in
+`myinterpreter.py`. The root `fire.ci` TU shows warnings only, and
+no link-stage output appears: link and probe were never reached,
+so the expected a20n470 registration-ctor wall was neither
+confirmed nor cleared this round (its branch is still 0 commits
+ahead of HEAD, above). No cas.py bug is proven or claimed (the
+build reached the real gcc compile of the sibling TU; no
+`--no-cache` used). Attribution was not bisected this round; a
+sibling lane (a20n463) had already recorded a HEAD-era gb30
+C-compile red of a different family (415 conflicting-types
+errors, identical on its parent), so base build health was
+already known-red — this int-conversion family is recorded
+verbatim for its owning lane, not claimed as the same defect.
+
+Umbrella Done-when test with `SELFHOST_OUT` at the empty out dir:
+reference `PASS`, then the designed no-binary FAIL (child exit 1,
+peak 0.0 GB). funcs/28 under a binary built from THIS tree
+therefore remains UNMEASURED this round (the a20n402/a20n429/
+a20n443 `identical` verdicts stand for their bases only). This
+doc is NOT deleted: no binary verdict on this tree, and
+part2/part4/part4-part3 remain present and sibling-owned (census
+above). No production code was touched, so no stdlib/test_gimple
+delta is owed or claimed.
+
+Exact closing sequence once the myinterpreter-sibling C-compile
+red lands (re-check ancestry against the then-base first):
+
+1. Sole gb30 fleet-form build as above; binary must appear as
+   `<abs-dir>/mojo_selfhost`. Same int-conversion family ⇒ fix
+   not landed — stop there.
+2. If it links but the probe is `DIFFERENT` on the
+   registration-ctor family, that is the a20n470 locus — record
+   verbatim; do not re-attribute to funcs/28.
+3. `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+4. When part2/part4 (incl. part4-part3) docs are also closed and
+   deleted by their lanes, delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.

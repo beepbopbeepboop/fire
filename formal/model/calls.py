@@ -659,6 +659,7 @@ class ValueKinds:
         # The scan records NODES; their kinds are read at query time, after
         # both `_scan` passes have filled `locals`/`_own_shape`.
         self._dict_store_evidence_cache = None
+        self._dict_key_evidence_cache = None
         self._resolving_store_kind = False
         # The DICT-NESS axis, parallel to `locals`: `{name: True|False}` for the
         # names this function's own statements bound to a dict (or to something
@@ -2414,6 +2415,22 @@ class ValueKinds:
                 if ctor in BYTE_BLOB_CTORS:
                     return byte_blob_kind()
                 return LIST_PREFIX
+            # A FILE read: `f.read()` yields TEXT (a `char *` the backends
+            # build by looping `read(2)`), gated on the receiver being a
+            # descriptor the way the emitter's guard gates it — an `open(...)`
+            # call result, or a name classified integer. The emitter refuses
+            # every non-descriptor receiver by name
+            # (`VALUE_METHOD_RECEIVERS`), so this classification only ever
+            # describes a value a built program actually holds. Asked BEFORE
+            # the `callee is None` return below: for the chained spelling
+            # `open(p, "r").read()` the callee has no flat name (its receiver
+            # is itself a call), and that return would answer None — binding
+            # the result to the integer default, so `len(s)` refused a
+            # string it plainly holds. Measured on both architectures.
+            if isinstance(e.func, F.MemberExpr) and e.func.member == "read" \
+                    and (is_open_call(e.func.obj)
+                         or self.kind_of(e.func.obj) == INT_KIND):
+                return STR_KIND
             if callee is None:
                 return None
             # A call that hands one of its arguments straight back keeps that
@@ -2717,6 +2734,207 @@ class ValueKinds:
         if kind in (INT_KIND, STR_KIND, FLOAT_KIND) or is_list_kind(kind):
             return kind
         return None
+
+    def _dict_key_evidence(self):
+        """`(keys, retracted)` for this function's `d[k] = v` KEY sites.
+
+        `keys` is `{name: [key node, …]}`, one entry per plain subscript
+        store on a bare name in THIS function's own body (a nested
+        `def`/`lambda` store is not counted — its keys are written in its
+        own scope). `retracted` starts from `_dict_store_evidence`'s escape
+        set — a name handed anywhere else than a subscript base, an
+        augmented store or `|=` rebinding, an `update`/`setdefault`, a
+        loop/with/comprehension rebind — and adds every name that OCCURS
+        inside a nested `def`/`lambda` in this body: a capture there is a
+        write this scan cannot follow either, and unlike the VALUE-kind
+        reader this census feeds, the claim it gates is not benign when it
+        is wrong (see `dict_keys_are_all_containers`).
+        """
+        if self._dict_key_evidence_cache is not None:
+            return self._dict_key_evidence_cache
+        nodes = [n for n, _trips in walk_stmt_trips(
+            getattr(self._fn, "body", None) or [], lambda _s: 1)]
+        keys: dict = {}
+        for node in nodes:
+            if isinstance(node, F.AssignStmt) \
+                    and isinstance(node.target, F.SubscriptExpr) \
+                    and isinstance(node.target.obj, F.IdentExpr):
+                keys.setdefault(node.target.obj.name, []).append(
+                    node.target.index)
+        _stores, retracted = self._dict_store_evidence()
+        retracted = set(retracted)
+        for node in iter_nodes(getattr(self._fn, "body", None) or []):
+            if isinstance(node, (F.FunctionDef, F.LambdaExpr)):
+                for inner in iter_nodes(node):
+                    if isinstance(inner, F.IdentExpr):
+                        retracted.add(inner.name)
+        self._dict_key_evidence_cache = (keys, retracted)
+        return self._dict_key_evidence_cache
+
+    def _key_node_writes_a_blob(self, node) -> bool:
+        """True when `node`, evaluated as a dict key, writes a BLOB POINTER.
+
+        A container literal writes its blob whatever its elements are — the
+        candidate-safety question this answers ("may the scan dereference
+        this word as `[count][elem]…`?") is about the WORD, not about
+        whether the key itself is admissible as a needle, which is
+        `container_key_is_admissible`'s separate question. Anything else is
+        its value kind: a list-kind word is a blob pointer, and every other
+        word a scalar — including a string's `char *`, whose first eight
+        bytes the scan would read as a count. An unclassified word (an
+        unannotated parameter reads back the integer default) is scalar,
+        which is the conservative direction for the claim below.
+        """
+        if node is None:
+            return False
+        if isinstance(node, (F.TupleExpr, F.ListExpr, F.SetExpr,
+                             F.DictExpr, F.Comprehension)):
+            return True
+        try:
+            kind = self.kind_of(node)
+        except Exception:
+            return False
+        return kind is not None and is_list_kind(kind)
+
+    def dict_literal_keys_are_all_containers(self, init) -> bool:
+        """True when every pair key of a dict LITERAL writes a blob pointer.
+
+        A `**` splat pair has no stated key at all, so it declines the
+        claim — the same gate `_dict_store_value_kind` puts on pair VALUES.
+        An empty literal is vacuously True: it wrote no candidate the
+        element-wise scan could dereference.
+        """
+        for pair in (getattr(init, "pairs", None) or []):
+            if len(pair) < 2 or pair[0] is None or (
+                    isinstance(pair[0], F.UnaryOp)
+                    and pair[0].op in ("**", "*")):
+                return False
+            if not self._key_node_writes_a_blob(pair[0]):
+                return False
+        return True
+
+    def dict_keys_are_all_containers(self, name) -> bool:
+        """True when every key this function can have written into `name`'s
+        dict is a container blob — the candidate-safety condition for the
+        element-wise dict scan.
+
+        The scan `_emit_key_blob_eq` (and its x86-64 twin) dereferences
+        EVERY candidate key word as a blob: count first, then element
+        words. That is sound only while every pair in the table holds a
+        blob, and it was measured faulting on both architectures, signal
+        11, on `d = {1: "x"}` read with the tuple needle `(1, 2)` — the
+        integer `1` taken for a blob address — and on the legitimate
+        mixed dict `{1: "x"}` later storing and reading back `(1, 2)`,
+        where CPython answers the stored value. A refusal is the honest
+        answer for a table whose writers this function cannot establish
+        are all containers, so the claim is unanimity over BOTH writer
+        sets with the escape retractions, exactly `_dict_store_value_kind`'s
+        shape turned from values to keys:
+
+          * the name's every binding is the ONE dict literal in
+            `_dict_inits` (its tombstone) and the name is not in
+            `_conflicts` — a dict this function did not build from a
+            literal it can see (a parameter, a call result, a field)
+            states no writers here, so it declines;
+          * the name is not retracted (`_dict_key_evidence`): no handoff,
+            no nested-def capture, no `update`, no augmented store;
+          * every literal pair key and every `d[k] = v` store key writes
+            a blob (`_key_node_writes_a_blob`).
+
+        Zero writers (a bare `{}` nothing stored into) is vacuously True:
+        the scan then runs over zero candidates and misses, which is
+        CPython's `KeyError` stop, reached without dereferencing anything.
+        """
+        if name in self._conflicts:
+            return False
+        init = self._dict_inits.get(name)
+        if init is None:
+            return False
+        keys, retracted = self._dict_key_evidence()
+        if name in retracted:
+            return False
+        if not self.dict_literal_keys_are_all_containers(init):
+            return False
+        return all(self._key_node_writes_a_blob(k)
+                   for k in keys.get(name, ()))
+
+    def _key_element_node_is_string(self, node) -> bool:
+        """True when `node`'s established kind is a non-pointer string.
+
+        The element half of the key-content question: a call element
+        (`k("a")`) answers through the func-kind hook (the callee's
+        return statements, with its parameters classified by the
+        call-site table), a name through its binding, a literal through
+        itself. Anything else — an int, an unclassified word — is not a
+        string the scan may dereference. """
+        try:
+            kind = self.kind_of(node)
+        except Exception:
+            return False
+        return kind is not None and is_non_pointer_string(kind)
+
+    def dict_literal_key_element_is_string(self, init, pos) -> bool:
+        """True when every pair key of a dict LITERAL that HAS a position
+        `pos` holds a string there.
+
+        A pair whose key is shorter than `pos` never compares at `pos`
+        (the count check rejects it first), so it neither grants nor
+        denies the position. A non-container-literal key, or a `**`
+        splat, states no elements at all and declines — the same gates
+        `dict_literal_keys_are_all_containers` puts on pair keys.
+        """
+        for pair in (getattr(init, "pairs", None) or []):
+            if len(pair) < 2 or pair[0] is None or (
+                    isinstance(pair[0], F.UnaryOp)
+                    and pair[0].op in ("**", "*")):
+                return False
+            key = pair[0]
+            if not isinstance(key, (F.TupleExpr, F.ListExpr)):
+                return False
+            elems = list(getattr(key, "elements", None) or [])
+            if len(elems) <= pos:
+                continue
+            if not self._key_element_node_is_string(elems[pos]):
+                return False
+        return True
+
+    def dict_key_element_kind_is_string(self, name, pos) -> bool:
+        """True when every key this function writes into `name`'s dict
+        holds a STRING at element position `pos` (among keys that have
+        one) — the condition for comparing that position by content.
+
+        The element-wise scan compares element WORDS, which is content
+        equality only for interned literals: a computed string element
+        (a concatenation's fresh `strdup` buffer, a call's result) is a
+        different address from an equal one built at another site, and
+        the word compare misses a key that is there. Comparing by
+        content (`strcmp`-equivalent byte walk) is sound only while
+        every candidate's element at `pos` is a `char *` — a scalar
+        candidate there would be dereferenced as text and fault, the
+        element-level twin of locus 1's mixed-key fault. So: the
+        all-containers census must hold (every candidate is a blob),
+        and every writer — literal pairs and `d[k] = v` stores — must
+        state a string at `pos` or state no element there. A writer
+        whose elements are not stated (a name-bound tuple key, a call
+        result) declines the position outright.
+        """
+        if not self.dict_keys_are_all_containers(name):
+            return False
+        init = self._dict_inits.get(name)
+        if init is None:
+            return False
+        if not self.dict_literal_key_element_is_string(init, pos):
+            return False
+        keys, _retracted = self._dict_key_evidence()
+        for w in keys.get(name, ()):
+            if not isinstance(w, (F.TupleExpr, F.ListExpr)):
+                return False
+            elems = list(getattr(w, "elements", None) or [])
+            if len(elems) <= pos:
+                continue
+            if not self._key_element_node_is_string(elems[pos]):
+                return False
+        return True
 
     def _store_value_kind(self, value):
         """The evidence kind of one stored VALUE, or None.

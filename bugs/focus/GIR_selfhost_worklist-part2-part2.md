@@ -10,8 +10,10 @@ the `**` family is part 4. This part takes the list-LITERAL spread arm,
 element.
 
 The other arms are separate parts and must not be touched here:
-`GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
-`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`), and
+the unknown-arity `*x` arm (part1, closed by cc5128556/80affbe4d, a20n433; doc deleted),
+the tuple-slot spreads (part 3, closed by probe-identical on a
+from-tree binary; its pin test `test_gir_selfhost_worklist_part2_part3.py`
+stays), and
 `GIR_selfhost_worklist-part2-part4.md` (the `**dict` binder, `emit_calls.py:331`).
 
 ## Goal
@@ -446,3 +448,682 @@ pid after `ps` identification and the light test run directly.
    delete this doc (from `bugs/hard/`) in the same commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW.
    funcs/28 as a whole also needs parts 1, 3 and 4 — separate docs.
+
+## Status (2026-12-14, a20n449 census + reference round): both child prerequisites already landed; reference half PASS on HEAD `1bb257593`; binary half (all three shapes, this tree) still owed
+
+Census (measured, `git merge-base --is-ancestor` against HEAD `1bb257593`):
+
+- `51a2237de` (child part1: `print(*[1, 2, 3])` spliced in `_gen_print` /
+  `_splice_known_arity_spreads`, `mojo/backend_gimple/emit_infra.py:13837,13863`)
+  — ancestor, YES. Its child doc was deleted with the fix; its pin
+  `test_gir_selfhost_worklist_part2_part2_part1.py` stays.
+- `5415aa2cf` (child part2-part2, lane a20n437: both `add3` list-literal
+  spread shapes probe-`identical` on a from-tree binary built at base
+  `bf0eb0c04`, fleet-green `3169f082c` also an ancestor of HEAD) —
+  ancestor, YES. Its child doc was deleted; its pin
+  `test_gir_selfhost_worklist_part2_part2_part2.py` stays.
+- No recorded binary-`identical` verdict exists anywhere for the third
+  shape, `print(*[1, 2, 3])` (s3): `51a2237de`'s message states its
+  self-host half "was not run". And HEAD has moved well past
+  `bf0eb0c04` since the s1/s2 verdict, so this doc's Done-when (all
+  three shapes `identical` on a binary built from THIS tree) is not yet
+  discharged by the ancestor commits alone. No production code is
+  expected to change: if s1/s2/s3 all probe `identical` on the fresh
+  build, this arm closes as "not the crash site" exactly as the
+  2026-12-10 Notes prescribe.
+
+Reference half re-verified on this HEAD (`memslot --gb 8` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no `SELFHOST_OUT`):
+  `PASS: reference path matches CPython on 3 shapes`, then the designed
+  `FAIL: SELFHOST_OUT is unset` (exit 1) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`: PASS
+  (`print(*[1, 2, 3])` lowers without a list repr), exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`: PASS
+  (reference dump calls `add3` with 3 arguments and `fire.py run`
+  matches CPython for 2 shapes), exit 0.
+
+Current loci (supersede the stale line refs above):
+`lower_call_arg_pairs` at `emit_calls.py:15648`;
+`_expand_sole_spread_into_fixed_slots` at `emit_calls.py:15966`
+(wrapper `gimple_codegen.py:5801`); print splice at
+`emit_infra.py:13837` consumed by `_gen_print` at `:13863`.
+
+Exact next step (this lane, in order): queue the single fleet build
+`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n449-p2p2-build -- python3 tools/selfhost_probe.py build <abs-dir>`
+(memslot was saturated at census: 90/96 GB reserved, gb30 ahead in
+FIFO — hence reference first). Then ladder sanity (`print(1)`,
+`x = 1; print(x)`, def-only `10 * b`) rc=0, probe s1/s2/s3, and
+`SELFHOST_OUT=<abs-dir> python3
+test_gir_selfhost_worklist_part2_part2.py` must pass BOTH halves. If
+all three `identical`: delete this doc in the same commit, repair the
+`bugs/focus/GIR_selfhost_worklist-part2.md` SPLIT line and sibling
+citations, and run `python3 tools/dangling_doc_refs.py --ratchet` to
+zero NEW. If a shape is DIFFERENT, fix only this part's named place
+(per-element expansion vs kinds-length decline vs positional binding
+vs print path, per the decision rules above), rebuild, re-probe.
+
+## Status (2026-12-15, a20n449 build round): sole gb30 from-tree build fails at link on the ec65 dispatch-prelude family (a20n446-owned); binary locus blocked external, doc stays
+
+The single fleet-form build for the census Status above ran
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n449-p2p2-build -- python3 tools/selfhost_probe.py build
+/Users/mrs/net/chatgpt/claude/a20-a20n449-gir-selfhost-worklist-part2-pa/build/selfhost-a20n449-p2p2`,
+no nested memcap, no sibling/CAS binary, no `--no-cache`): **link
+exit 1, peak 16.9 GB, no `mojo_selfhost` produced**. The generated
+whole-closure object (`fire.o`) fails to link with 67 undefined
+symbols: the whole reflection-dispatch/prelude family —
+`__mojo_dispatch_asdict/fields/getattr/is_dataclass/repr_owned/
+setattr/shallow_copy`, `__mojo_generic_elem_repr`,
+`__mojo_repr_dict/list/set`, and ~55 `__mojo_elem_repr_<Node>`
+symbols (AssignStmt, CallExpr, FunctionDef, GimpleGen,
+MojoFunction, ...). Full list in this worktree's
+`build/a20n449-build.log` (234 lines).
+
+Discriminated as an external ec65 block, not this arm:
+
+- Mechanism named by the owning lane: a20n446 locus C commit
+  `b563ef100` (branch `work/a20n446-codegen-python-stdlib-closure`,
+  verified NOT an ancestor of this HEAD by `git merge-base
+  --is-ancestor`): eaec095e1 gated `_emit_reflection_dispatch` (and
+  every registration site) on `emit_registration_functions and not
+  self._extra_no_mangle`; `_extra_no_mangle` is MUTATED during
+  lowering (coro.register adds generator body names, elaboration
+  adds instance names), so any ordinary module that lowered a
+  generator lost every static dispatch definition while prototypes
+  remained. Locus E correction `b1931a1a9` (also not an ancestor):
+  dispatch gate rides `emit_struct_defs`. The gate site on this
+  HEAD is `module_gen.py:31262-31265`
+  (`_emit_reg = self.emit_registration_functions and not
+  self._extra_no_mangle; if _emit_reg: _emit_reflection_dispatch(...)`).
+- Same-base corroboration, independent tree: lane a20n448's sole
+  gb30 build on this base failed at link identically (peak
+  16.4 GB, commit `72457e290`, also not an ancestor here), naming
+  this lane's build as corroboration and `788a8e2d0` (this HEAD's
+  parent chain) as already naming the symptom as a20n446 fallout
+  of the ec65f01d9c merge resolution (test_gimple baseline
+  499 passed / 19 failed on this base — reported by the parent
+  lane, not re-run here; this round changed no production code).
+- Reference codegen is not uniformly broken: a reference
+  `--dump-full` of a dataclasses `asdict`/repr/getattr program on
+  this HEAD emits the definitions (measured in the generated
+  `.ci`: `_mojo_dispatch_getattr` definition, `_mojo_elem_repr_P`
+  definition, `_mojo_generic_elem_repr` and `_mojo_repr_list`
+  definitions all present). The whole-closure `fire.py` compile
+  lowers generators, mutating `_extra_no_mangle` — the locus-C
+  mechanism. No cas.py bug is proven or claimed (no `--no-cache`
+  used; `compile_key` folds `compiler_fingerprint()`, which hashes
+  every `mojo/**/*.py` — cas.py:84ff,220ff). A queued diagnostic
+  dump to separate fresh-vs-cached C was killed by exact pid while
+  still WAIT in memslot (ticket confirmed gone) once the locus-C /
+  a20n448 evidence made it redundant; no verdict is claimed from it.
+
+Therefore: reference locus complete (previous Status, `bfb4c6dbd`),
+binary locus blocked before measurement by the external ec65
+link-form regression. NO shape is claimed `identical` on a binary
+built from this base; the s1/s2 evidence stands for base
+`bf0eb0c04` only (5415aa2cf) and s3 remains reference-only
+(51a2237de). The doc is NOT deleted. No production code changed, so
+no stdlib-compile delta is owed.
+
+Exact closing sequence once a20n446's ec65 fix (`b563ef100` +
+`b1931a1a9` corrections) lands on master — re-check ancestry of
+the fix against the then-base first:
+
+1. Sole gb30 fleet-form build as above (ABSOLUTE out_dir); the
+   binary must appear as `<abs-dir>/mojo_selfhost`. If link fails
+   again on the same family, the fix has not landed — stop here.
+2. Ladder sanity: `print(1)`, `x = 1; print(x)`, def-only `10 * b`
+   must all `--dump-full` rc=0 on the new binary.
+3. Probe trivial + s1/s2/s3 (`tools/selfhost_probe.py probe
+   <abs-dir> ...`, shapes in `.tmp/a20n449-shapes/` or regenerate
+   from the test's `SHAPES`). Record per-shape verdicts.
+4. `SELFHOST_OUT=<abs-dir> python3
+   test_gir_selfhost_worklist_part2_part2.py` must pass BOTH
+   halves (reference already passes; see decision rules in the
+   2026-12-10 Status for which place a DIFFERENT verdict indicts).
+5. On all-`identical`: delete this doc in the same commit, repair
+   citations — `bugs/focus/GIR_selfhost_worklist-part2.md:1`
+   SPLIT line, header citations in sibling docs
+   `...-part2-part1.md:15`, `...-part2-part3.md:15`,
+   `...-part2-part4.md:15` (each cites this stem's `.md` path),
+   and the `bugs/hard/README.md:44` row — then
+   `python3 tools/dangling_doc_refs.py --ratchet` to exit 0
+   zero-NEW.
+
+## Status (2026-12-15, a20n459 ancestry + reference round on HEAD `f780077b9`): ec65 fix ancestors verified; reference half fresh PASS (3 shapes + both child pins); sole gb30 build queued next
+
+Interim commit landed before queueing the gb30 build because the
+memslot ledger was saturated for a 30 GB ticket at this point
+(reserved 80/96 GB, free 16 GB, one unrelated `WAIT 30.0 GB`
+ticket ahead, system used 82.0/120 GB).
+
+Ancestry re-check (`git merge-base --is-ancestor <h> HEAD`, HEAD
+`f780077b9`): `b563ef100` YES, `b1931a1a9` YES, land commit
+`f08ffd1dd` (a20n446 ec65 family cleared) YES, child closures
+`51a2237de` (part2-part2-part1) YES and `5415aa2cf`
+(part2-part2-part2) YES. The a20n449 external block is therefore
+gone on this base; the binary verdict for this tree is still owed
+(no binary built from this tree yet, no shape claimed
+`identical` here).
+
+Reference half re-verified fresh (memslot `--gb 8` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on 3
+  shapes`, then the designed `FAIL: SELFHOST_OUT is unset`
+  (child exit 1, peak 0.2 GB) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr), exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0.
+
+Exact next step (unchanged closing sequence above): queue the
+sole fleet-form build `python3 tools/memslot.py --gb 30
+--minutes 240 --label a20n459-p2p2-build -- python3
+tools/selfhost_probe.py build <abs-dir>` (no nested memcap, no
+sibling/CAS binary, no `--no-cache`), measure its link verdict
+directly, then ladder sanity, probe s1/s2/s3, and the Done-when
+test with `SELFHOST_OUT` set. Deletion + citer repair (parent
+SPLIT line in `bugs/focus/GIR_selfhost_worklist-part2.md:1`,
+sibling `...-part2-part4.md:15`, and the
+`bugs/hard/README.md:41` row — part1/part3 sibling docs no
+longer exist at HEAD) only on all-`identical`.
+
+## Status (2026-12-15, a20n459 build round): sole gb30 from-tree build fails at gcc compile (415 conflicting-types, GimpleGen*/void* first-param family, NOT the ec65 link family); binary locus blocked external, doc stays
+
+The sole fleet-form build queued in the previous Status ran
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n459-p2p2-build -- python3 tools/selfhost_probe.py build
+/Users/mrs/net/chatgpt/claude/a20-a20n459-gir-selfhost-worklist-part2-pa/build/selfhost-a20n459-p2p2`,
+no nested memcap, no sibling/CAS binary as proof, no
+`--no-cache`): **BUILD_RC=1, peak 17.2 GB, no `mojo_selfhost`
+produced** (out dir empty; log
+`build/a20n459-build.log` in this worktree, 610609 lines).
+
+This is NOT the a20n449 ec65 link signature, measured:
+
+- The linker never ran: gcc failed compiling the generated
+  whole-closure TU (`Compilation failed:` at the log head),
+  so there is no undefined-symbol block at all (every
+  `Undefined symbols` / `symbol(s) not found` hit in the
+  log is a source comment). Zero of the errors name the
+  ec65 dispatch family (`__mojo_dispatch_*`,
+  `__mojo_generic_elem_repr`, `__mojo_repr_*`,
+  `__mojo_elem_repr_*`): the `f08ffd1dd` fix cleared that
+  family on this base (ancestry YES, previous Status).
+- Instead: 415 `error: conflicting types for ...` lines,
+  233 unique symbols, EVERY one a first-parameter
+  `GimpleGen *` vs `void *` spelling disagreement between
+  the previous declaration and the definition (the two
+  directions occur; per-shape counts pair up exactly,
+  e.g. 78 `void(GimpleGen *, ...)` vs
+  `void(void *, ...)`, 28 `char *(GimpleGen *, int64_t)`
+  vs `char *(void *, int64_t)`, 18 `_Bool(...)` pairs).
+  First instance verbatim:
+
+      rt_call.py:457:13: error: conflicting types for 'mojo_backend_gimple_emit_infra__emit_cf_6b5e66'; have 'void(void *, char *, char *, char *, int64_t)'
+      emit_resolve.py:84:13: note: previous declaration of 'mojo_backend_gimple_emit_infra__emit_cf_6b5e66' with type 'void(GimpleGen *, char *, char *, char *, int64_t)'
+
+Base check: this tree is HEAD `f780077b9` + the interim doc
+commit; `f08ffd1dd` is an ancestor (previous Status), and
+the `f08ffd1dd..f780077b9` diff touches only `formal/`
+files, a FORMAL doc and `test_formal_run.py` — no
+fire-closure file differs, so this failure is present at
+the f08 base itself, not introduced on top of it. No
+cas.py bug is proven or claimed (no `--no-cache` used;
+the mismatched prototype/definition pair is inside the
+one generated TU).
+
+Discriminated as an external block, not this arm: the
+mismatch locus is the prototype/definition self-parameter
+spelling machinery (`funcs_shared` home-struct adoption /
+`module_gen` prototype emission; candidate introducer
+a39b3261e locus D's foreign-pointer `void *` spelling is
+named as a candidate only, NOT proven). It is not the
+list-literal spread arm (`lower_call_arg_pairs`), the
+kinds-length decline, or the `print` path: no shape was
+probed, because no binary exists to probe with. Sibling
+gb30 builds a20n461/a20n462 were in flight on post-f08
+bases at record time — corroboration pending, none
+claimed here.
+
+Therefore: reference locus complete (previous Status,
+`b7d08fe0f`); binary locus blocked before measurement by
+this external conflicting-types build failure. NO shape
+is claimed `identical` on a binary built from this base;
+the s1/s2 evidence stands for base `bf0eb0c04` only
+(`5415aa2cf`) and s3 remains reference-only
+(`51a2237de`). The doc is NOT deleted. No production code
+changed, so no stdlib-compile delta is owed.
+
+Verbatim conflicting-types symbol list (233 unique,
+from `build/a20n459-build.log`):
+
+imports_resolve_d719e0
+mojo_backend_gimple_emit_calls__adopt_emitted_sig_ba2192
+mojo_backend_gimple_emit_calls__bind_spread_vararg_call_76cbcb
+mojo_backend_gimple_emit_calls__box_escaping_dict_slot_read_48f492
+mojo_backend_gimple_emit_calls__callee_has_vararg_97e6c5
+mojo_backend_gimple_emit_calls__callee_is_fnptr_value_74ddf0
+mojo_backend_gimple_emit_calls__callee_slot_layout_c307e6
+mojo_backend_gimple_emit_calls__class_struct_of_arg_ba2192
+mojo_backend_gimple_emit_calls__comptime_conformance_map_c6639c
+mojo_backend_gimple_emit_calls__comptime_conforms_to_pred_c6639c
+mojo_backend_gimple_emit_calls__direct_call_binding_message_7d5e19
+mojo_backend_gimple_emit_calls__emit_binding_type_error_74ddf0
+mojo_backend_gimple_emit_calls__ensure_libc_self_extern_74ddf0
+mojo_backend_gimple_emit_calls__expand_sole_spread_into_fixed_slots_62e585
+mojo_backend_gimple_emit_calls__free_fresh_args_of_local_call_b259d2
+mojo_backend_gimple_emit_calls__imported_overload_call_symbol_414f0f
+mojo_backend_gimple_emit_calls__lnc_keyword_only_check_c307e6
+mojo_backend_gimple_emit_calls__lower_call_d1d4ed
+mojo_backend_gimple_emit_calls__lower_check_bounds_call_d1d4ed
+mojo_backend_gimple_emit_calls__lower_device_launch_d1d4ed
+mojo_backend_gimple_emit_calls__lower_future_done_callback_d1d4ed
+mojo_backend_gimple_emit_calls__lower_gettext_call_638988
+mojo_backend_gimple_emit_calls__mark_varargs_pack_74ddf0
+mojo_backend_gimple_emit_calls__pack_generator_star_args_18a595
+mojo_backend_gimple_emit_calls__pdefs_for_638988
+mojo_backend_gimple_emit_calls__refuse_namedtuple_tuple_use_4bdd1c
+mojo_backend_gimple_emit_calls__root_function_def_74ddf0
+mojo_backend_gimple_emit_calls__spread_default_value_a39f3a
+mojo_backend_gimple_emit_calls__tagged_dict_reread_ba2192
+mojo_backend_gimple_emit_calls__try_lower_call_with_dict_spreads_8ab138
+mojo_backend_gimple_emit_calls__try_lower_constrained_d1d4ed
+mojo_backend_gimple_emit_calls_lower_call_arg_pairs_7e9a9f
+mojo_backend_gimple_emit_calls_self_recursive_uninstantiable_ba2192
+mojo_backend_gimple_emit_exprs__const_int_fold_text_ba2192
+mojo_backend_gimple_emit_exprs__emit_dict_pair_store_9adbdc
+mojo_backend_gimple_emit_exprs__fw_note_field_store_af5774
+mojo_backend_gimple_emit_exprs__fw_note_field_store_force_638988
+mojo_backend_gimple_emit_exprs__fw_scan_module_globals_638988
+mojo_backend_gimple_emit_exprs__fw_single_store_names_c6639c
+mojo_backend_gimple_emit_exprs__fw_store_evidence_638988
+mojo_backend_gimple_emit_exprs_record_fw_return_fns_66abdc
+mojo_backend_gimple_emit_funcs__def_param_ctypes_ba2192
+mojo_backend_gimple_emit_funcs__effective_def_name_9adbdc
+mojo_backend_gimple_emit_funcs__effective_param_types_74ddf0
+mojo_backend_gimple_emit_funcs__ensure_struct_typedef_for_home_4bdd1c
+mojo_backend_gimple_emit_funcs__func_home_qualifier_74ddf0
+mojo_backend_gimple_emit_funcs__home_def_return_type_4bdd1c
+mojo_backend_gimple_emit_funcs__home_def_return_type_by_module_4bdd1c
+mojo_backend_gimple_emit_funcs__home_private_struct_pts_d08fb7
+mojo_backend_gimple_emit_funcs__imported_def_pts_74ddf0
+mojo_backend_gimple_emit_funcs__mark_erased_body_ba2192
+mojo_backend_gimple_emit_funcs__pop_dead_handler_imports_c6639c
+mojo_backend_gimple_emit_funcs__publish_method_return_1bb470
+mojo_backend_gimple_emit_funcs__push_dead_handler_imports_1a8f95
+mojo_backend_gimple_emit_funcs__record_home_def_return_type_48f492
+mojo_backend_gimple_emit_funcs__solver_erased_word_ee1b12
+mojo_backend_gimple_emit_funcs__statically_bound_import_names_ba2192
+mojo_backend_gimple_emit_funcs__struct_method_csym_1bb470
+mojo_backend_gimple_emit_funcs_imported_main_symbol_74ddf0
+mojo_backend_gimple_emit_funcs_method_definer_ret_9adbdc
+mojo_backend_gimple_emit_funcs_record_inferred_return_type_48f492
+mojo_backend_gimple_emit_infra__bind_local_decl_638988
+mojo_backend_gimple_emit_infra__box_float_call_args_2a23cb
+mojo_backend_gimple_emit_infra__box_param_call_args_d59f71
+mojo_backend_gimple_emit_infra__close_block_scope_7e9a9f
+mojo_backend_gimple_emit_infra__compr_bind_target_638988
+mojo_backend_gimple_emit_infra__conforms_to_pred_c6639c
+mojo_backend_gimple_emit_infra__copy_dict_metadata_4bdd1c
+mojo_backend_gimple_emit_infra__dict_key_int_74ddf0
+mojo_backend_gimple_emit_infra__dict_key_list_elem_74ddf0
+mojo_backend_gimple_emit_infra__dict_key_runtime_kinded_74ddf0
+mojo_backend_gimple_emit_infra__dict_slot_none_is_box_74ddf0
+mojo_backend_gimple_emit_infra__emit_cf_6b5e66
+mojo_backend_gimple_emit_infra__emit_inline_asm_3f86fa
+mojo_backend_gimple_emit_infra__erasure_free_context_c6639c
+mojo_backend_gimple_emit_infra__eval_const_int_ba2192
+mojo_backend_gimple_emit_infra__eval_const_int_flagged_ba2192
+mojo_backend_gimple_emit_infra__field_store_classes_789b7e
+mojo_backend_gimple_emit_infra__float_param_arith_48155c
+mojo_backend_gimple_emit_infra__float_param_arith_applies_4ea330
+mojo_backend_gimple_emit_infra__float_param_arith_flags_1c1016
+mojo_backend_gimple_emit_infra__fw_note_vardecl_ba2192
+mojo_backend_gimple_emit_infra__fw_set_local_9acf4f
+mojo_backend_gimple_emit_infra__is_may_hold_str_param_ba2192
+mojo_backend_gimple_emit_infra__key_word_text_c307e6
+mojo_backend_gimple_emit_infra__len_of_boxed_74ddf0
+mojo_backend_gimple_emit_infra__local_bindings_ba2192
+mojo_backend_gimple_emit_infra__merge_dict_key_domain_4bdd1c
+mojo_backend_gimple_emit_infra__note_global_callable_store_4bdd1c
+mojo_backend_gimple_emit_infra__open_block_scope_c6639c
+mojo_backend_gimple_emit_infra__repr_fix_args_2a23cb
+mojo_backend_gimple_emit_infra__restore_binding_638988
+mojo_backend_gimple_emit_infra__scalar_mixed_prescan_ba2192
+mojo_backend_gimple_emit_infra__tag_mixed_list_call_args_2a23cb
+mojo_backend_gimple_emit_infra__ternary_arms_need_word_789b7e
+mojo_backend_gimple_emit_infra__unbox_float_param_operand_48f492
+mojo_backend_gimple_emit_infra_ann_container_ctype_ba2192
+mojo_backend_gimple_emit_infra_body_text_c6639c
+mojo_backend_gimple_emit_infra_box_mixed_store_6f5c88
+mojo_backend_gimple_emit_infra_box_word_value_7f624f
+mojo_backend_gimple_emit_infra_boxed_capture_none_store_ca3608
+mojo_backend_gimple_emit_infra_boxed_param_names_c6639c
+mojo_backend_gimple_emit_infra_call_is_void_ba2192
+mojo_backend_gimple_emit_infra_carry_callable_ret_from_call_a39f3a
+mojo_backend_gimple_emit_infra_carry_callable_ret_types_4bdd1c
+mojo_backend_gimple_emit_infra_carry_dict_items_pair_shape_4bdd1c
+mojo_backend_gimple_emit_infra_carry_value_info_4bdd1c
+mojo_backend_gimple_emit_infra_collect_mixed_field_param_names_ba2192
+mojo_backend_gimple_emit_infra_collect_param_value_obs_66abdc
+mojo_backend_gimple_emit_infra_cur_func_param_set_c6639c
+mojo_backend_gimple_emit_infra_dict_get_call_is_tagged_ba2192
+mojo_backend_gimple_emit_infra_dict_items_sort_kind_74ddf0
+mojo_backend_gimple_emit_infra_dict_loop_key_domain_ba2192
+mojo_backend_gimple_emit_infra_elem_repr_operand_74ddf0
+mojo_backend_gimple_emit_infra_emit_dict_none_key_store_6b5e66
+mojo_backend_gimple_emit_infra_emit_loop_exit_frees_c6639c
+mojo_backend_gimple_emit_infra_emit_return_frees_c6639c
+mojo_backend_gimple_emit_infra_emit_set_add_struct_9adbdc
+mojo_backend_gimple_emit_infra_emit_set_probe_struct_734d04
+mojo_backend_gimple_emit_infra_emit_statement_temp_frees_ba2192
+mojo_backend_gimple_emit_infra_field_value_class_789b7e
+mojo_backend_gimple_emit_infra_fold_kinds_may_mix_638988
+mojo_backend_gimple_emit_infra_free_fresh_container_4bdd1c
+mojo_backend_gimple_emit_infra_free_fresh_nonescaping_call_args_70e3cf
+mojo_backend_gimple_emit_infra_free_fresh_read_operand_48f492
+mojo_backend_gimple_emit_infra_free_fresh_render_temp_74ddf0
+mojo_backend_gimple_emit_infra_imported_struct_method_table_74ddf0
+mojo_backend_gimple_emit_infra_is_box_word_expr_97e6c5
+mojo_backend_gimple_emit_infra_is_fresh_container_operand_a39f3a
+mojo_backend_gimple_emit_infra_is_module_globals_call_ba2192
+mojo_backend_gimple_emit_infra_is_typing_cast_call_ba2192
+mojo_backend_gimple_emit_infra_lower_dict_keys_view_74ddf0
+mojo_backend_gimple_emit_infra_lower_module_globals_delitem_ba2192
+mojo_backend_gimple_emit_infra_lower_module_globals_read_ba2192
+mojo_backend_gimple_emit_infra_lower_module_globals_setitem_ba2192
+mojo_backend_gimple_emit_infra_lower_module_overflow_read_74ddf0
+mojo_backend_gimple_emit_infra_lower_typing_cast_call_d1d4ed
+mojo_backend_gimple_emit_infra_mark_runtime_kinded_container_74ddf0
+mojo_backend_gimple_emit_infra_maybe_push_owned_local_c307e6
+mojo_backend_gimple_emit_infra_maybe_stack_alloc_owned_ctor_9adbdc
+mojo_backend_gimple_emit_infra_mixed_box_name_ba2192
+mojo_backend_gimple_emit_infra_mixed_container_locals_c6639c
+mojo_backend_gimple_emit_infra_mixed_field_read_638988
+mojo_backend_gimple_emit_infra_mixed_value_locals_c6639c
+mojo_backend_gimple_emit_infra_module_has_overflow_dict_c6639c
+mojo_backend_gimple_emit_infra_note_call_result_4bdd1c
+mojo_backend_gimple_emit_infra_note_container_callable_ret_c4b25c
+mojo_backend_gimple_emit_infra_note_field_slot_kinds_638988
+mojo_backend_gimple_emit_infra_note_fresh_result_74ddf0
+mojo_backend_gimple_emit_infra_note_set_elem_kind_4bdd1c
+mojo_backend_gimple_emit_infra_note_toplevel_bindings_ba2192
+mojo_backend_gimple_emit_infra_param_bigint_names_ba2192
+mojo_backend_gimple_emit_infra_param_mixed_field_names_ba2192
+mojo_backend_gimple_emit_infra_pop_emit_frame_c6639c
+mojo_backend_gimple_emit_infra_pure_none_locals_c6639c
+mojo_backend_gimple_emit_infra_push_emit_frame_b418b4
+mojo_backend_gimple_emit_infra_restore_func_state_6466c7
+mojo_backend_gimple_emit_infra_retype_boxed_container_4bdd1c
+mojo_backend_gimple_emit_infra_save_func_state_c6639c
+mojo_backend_gimple_emit_infra_seed_global_generator_apis_18a595
+mojo_backend_gimple_emit_infra_str_accumulator_store_48f492
+mojo_backend_gimple_emit_infra_str_accumulator_value_74ddf0
+mojo_backend_gimple_emit_infra_struct_instance_truthiness_1bb470
+mojo_backend_gimple_emit_infra_struct_repr_owned_call_6b5e66
+mojo_backend_gimple_emit_infra_struct_truth_dunder_74ddf0
+mojo_backend_gimple_emit_infra_tagged_for_target_name_ba2192
+mojo_backend_gimple_emit_infra_tagged_next_bind_name_638988
+mojo_backend_gimple_emit_infra_tagged_recv_name_ba2192
+mojo_backend_gimple_emit_infra_truncate_scope_live_ba2192
+mojo_backend_gimple_emit_infra_value_class_of_af5774
+mojo_backend_gimple_emit_methods__cattr_cell_type_ba2192
+mojo_backend_gimple_emit_methods__cattr_leave_c6639c
+mojo_backend_gimple_emit_methods__cattr_restore_emit_ba2192
+mojo_backend_gimple_emit_methods__cattr_snapshot_c6639c
+mojo_backend_gimple_emit_methods__is_frame_expr_ba2192
+mojo_backend_gimple_emit_methods__lower_struct_subscript_dunder_d43d4b
+mojo_backend_gimple_emit_methods__pointer_element_address_at_bdbd6a
+mojo_backend_gimple_emit_methods__resolve_class_attr_write_target_ba2192
+mojo_backend_gimple_emit_methods__struct_method_candidates_638988
+mojo_middle_calls_shared__build_call_args_for_candidate_33aedc
+mojo_middle_calls_shared__callable_value_symbol_9acf4f
+mojo_middle_calls_shared__default_expr_to_pair_cd2a45
+mojo_middle_calls_shared__pack_kwargs_dict_638988
+mojo_middle_calls_shared__py_box_expr_ba2192
+mojo_middle_calls_shared__resolve_overload_9cb67f
+mojo_middle_calls_shared__struct_operator_receiver_6aa6a3
+mojo_middle_calls_shared_user_dunder_repr_call_181d23
+mojo_middle_calls_shared_user_dunder_repr_owner_2a23cb
+mojo_middle_funcs_shared__ctor_cname_via_module_4bdd1c
+mojo_middle_funcs_shared__definer_committed_pts_1bb470
+mojo_middle_funcs_shared__find_symbol_home_module_181d23
+mojo_middle_funcs_shared__find_symbol_home_pair_181d23
+mojo_middle_funcs_shared__inferred_param_entry_638988
+mojo_middle_funcs_shared__module_member_home_1bb470
+mojo_middle_funcs_shared__parsed_import_74ddf0
+mojo_middle_funcs_shared__published_def_pts_4bdd1c
+mojo_middle_funcs_shared__resolve_import_module_qualifier_74ddf0
+mojo_middle_funcs_shared__resolve_reexported_closure_func_ee1b12
+mojo_middle_funcs_shared__resolve_struct_cname_4bdd1c
+mojo_middle_funcs_shared__resolved_export_entry_ee1b12
+mojo_middle_funcs_shared__selfhost_gen_self_param_ctype_9adbdc
+mojo_middle_funcs_shared__sgfs_resolve_ann_74ddf0
+mojo_middle_funcs_shared__signature_ctypes_f063ce
+mojo_middle_funcs_shared__solver_field_adoption_1bb470
+mojo_middle_funcs_shared__solver_param_adoption_c637e6
+mojo_middle_funcs_shared__struct_method_overload_ids_b8e3da
+mojo_middle_funcs_shared__upgrade_home_struct_params_e03710
+mojo_middle_funcs_shared__upgrade_home_struct_return_ee1b12
+mojo_middle_funcs_shared_annotated_return_ctype_4b4aec
+mojo_middle_funcs_shared_annotated_return_ctype_ba2192
+mojo_middle_funcs_shared_body_returns_mixed_word_ba2192
+mojo_middle_funcs_shared_callee_return_slot_unknown_74ddf0
+mojo_middle_funcs_shared_generator_home_spellings_74ddf0
+mojo_middle_funcs_shared_module_member_function_csym_4bdd1c
+mojo_middle_funcs_shared_module_member_is_struct_4bdd1c
+mojo_middle_funcs_shared_module_receiver_ref_ba2192
+mojo_middle_funcs_shared_param_aug_rebinding_ctype_48f492
+mojo_middle_funcs_shared_param_binding_ctype_1bb470
+mojo_middle_funcs_shared_publish_definer_committed_pts_c6639c
+mojo_middle_funcs_shared_record_annotated_tuple_slots_c307e6
+mojo_middle_funcs_shared_register_module_member_function_ee1b12
+mojo_middle_funcs_shared_register_module_member_value_4bdd1c
+mojo_middle_funcs_shared_resolve_module_attr_ref_4bdd1c
+mojo_middle_funcs_shared_returns_struct_union_d4e4c9
+mojo_middle_funcs_shared_sanitize_module_qualifier_ba2192
+mojo_middle_infra_infer_multi_kind_locals_c6639c
+mojo_middle_resolve_shared__aug_assign_value_type_638988
+mojo_middle_resolve_shared__body_pybox_locals_7e9a9f
+mojo_middle_resolve_shared__infer_local_var_types_b497a7
+mojo_middle_resolve_shared__local_value_type_ba2192
+mojo_middle_resolve_shared__quick_type_ba2192
+mojo_middle_resolve_shared__type_expr_to_ann_ba2192
+mojo_tsolve_summarize_summarize_closure_6d20d1
+
+Exact closing sequence once the conflicting-types locus
+is fixed on master (re-check ancestry against the
+then-base first): steps 2-5 of the a20n449 closing
+sequence above — sole gb30 build (binary must appear as
+`<abs-dir>/mojo_selfhost`), ladder sanity, probe
+trivial + s1/s2/s3, Done-when test both halves with
+`SELFHOST_OUT` set, then delete this doc + repair the
+citers that still exist (parent SPLIT line
+`bugs/focus/GIR_selfhost_worklist-part2.md:1`, sibling
+`...-part2-part4.md:15`, `bugs/hard/README.md:41` row;
+part1/part3 sibling docs no longer exist) and
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n469 build round): both named loci ancestors verified and prototype-spelling measured cleared (0 conflicting-types gcc errors), but sole gb30 build fails at gcc compile on 7 new `_is_instance` int-conversion errors (merged-HEAD compiled-output family); binary locus blocked external before probe, doc stays
+
+Ancestry re-check (`git merge-base --is-ancestor <h> HEAD`, HEAD
+`63123f506` — the land merge of a20n460/a20n463/a20n466):
+`f08ffd1dd` (ec65 family) YES, `c4450e721` (prototype-spelling,
+a20n464) YES, `b563ef100` YES, `b1931a1a9` YES, child closures
+`51a2237de` YES and `5415aa2cf` YES; also a20n464's `4c96934fb`
+and a20n460's `c26b48cdf` (gb30 LINK rc0 on their pre-land
+bases) are ancestors.
+
+Reference half re-verified fresh on this HEAD (direct runs,
+each light; gb8 memslot saturated):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on 3
+  shapes`, then the designed `FAIL: SELFHOST_OUT is unset`
+  (exit 1) — reference PASS, binary half unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS, exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS, exit 0.
+
+The sole fleet-form build ran
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n469-p2p2-build -- python3 tools/selfhost_probe.py build
+/Users/mrs/net/chatgpt/claude/a20-a20n469-gir-selfhost-worklist-part2-pa/build/selfhost-a20n469-p2p2`,
+no nested memcap, no sibling/CAS binary as proof, no
+`--no-cache`): **BUILD_RC=1, peak 17.9 GB, no `mojo_selfhost`
+produced** (out dir empty; log `build/a20n469-build.log`,
+608722 lines). No ladder, probe, or Done-when binary half was
+run — there is no binary to run them on — and NO shape is
+claimed `identical` on a binary built from this base.
+
+Measured failure signature — neither prior wall:
+
+- The linker never ran: gcc failed compiling the generated
+  whole-closure TU, so there is no undefined-symbol block at
+  all (the sole `ld: symbol(s) not found` grep hit is a source
+  comment, log line 193245).
+- **0 gcc conflicting-types errors** (vs 415 at `f780077b9`):
+  the `c4450e721` prototype-spelling fix is measured effective
+  on this HEAD as far as compilation reaches.
+- **7 real gcc errors, one message**, every one
+  `passing argument 3 of 'myinterpreter_Interpreter__is_instance'
+  makes pointer from integer without a cast
+  [-Wint-conversion]`, note `expected 'char *' but argument is
+  of type 'int64_t'`. First instance verbatim:
+
+      myinterpreter.py:4706:58: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+       4706 |             if self.interpreter._is_instance(f, 'VarDecl'):
+      myinterpreter.py:3885:71: note: expected 'char *' but argument is of type 'int64_t' {aka 'long long int'}
+
+  All seven, by generated function: `myinterpreter_MojoClass___call__`
+  ×6 (`4706:58`, `4706:60`, `4752:65`, `4775:61` ×2, `4775:65`
+  — three source lines) and
+  `myinterpreter__mojo_host_layout_size_2dbb98` ×1 (`6061:61`).
+  Every erroring call site reaches the method through a
+  MojoClass's `.interpreter` field
+  (`self.interpreter._is_instance(f, 'VarDecl')`,
+  `t.interpreter._is_instance(f, 'VarDecl')`) against the
+  definition `Interpreter._is_instance(self, obj, class_name)`
+  at `myinterpreter.py:8110`; direct `self._is_instance(...)`
+  calls inside Interpreter methods produce no diagnostic.
+  (The same-spelling sites at `myinterpreter.py:4741` and
+  `:4779-4780` in `MojoClass.__call__` produced none — recorded
+  as measured, unexplained here.)
+
+Discriminated as an external block, not this arm and not
+a20n470's named locus: HEAD `63123f506` is the land merge that
+combined a20n460's green-twice base with the a20n463/a20n465/
+a20n466 bases (`c26b48cdf..HEAD` spans 83 files), so the
+prototype (`char *`) vs call-site literal (`int64_t`) signature
+divergence is a merged-view compiled-output defect — candidate
+family only, introducer NOT proven. It precedes any probe, so
+it is not the `_ctor_no_mangle` registration-ctor wall
+(`__mojo_register_*` absent in self-hosted output, a20n470's
+compiled-output locus): no verdict on that family either way
+can be claimed from a build that never linked. No cas.py bug
+is proven or claimed (no `--no-cache` used; the mismatched
+call is inside the one generated TU). No production code
+changed, so no stdlib-compile delta is owed. Fresh
+`test_gimple` this round (memslot `--gb 8`): **528 passed /
+0 failed**, peak 2.0 GB — delta 0 against the post-n458
+baseline 528/0, so the reference codegen suite is unchanged
+on this HEAD; the `_is_instance` divergence appears only in
+the whole-closure self-host TU compile.
+
+Therefore: reference locus complete; binary locus blocked
+before measurement by this external gcc-compile failure. The
+s1/s2 evidence stands for base `bf0eb0c04` only (`5415aa2cf`)
+and s3 remains reference-only (`51a2237de`). The doc is NOT
+deleted and no citer is touched.
+
+Exact closing sequence once BOTH this `_is_instance`
+gcc-compile locus and a20n470's `_ctor_no_mangle` registration
+locus have landed on master (re-check ancestry of each against
+the then-base first):
+
+1. Sole gb30 fleet-form build as above (ABSOLUTE out_dir); the
+   binary must appear as `<abs-dir>/mojo_selfhost`. If compile
+   or link fails again, stop there and record the signature.
+2. Ladder sanity: `print(1)`, `x = 1; print(x)`, def-only
+   `10 * b` must all `--dump-full` rc=0.
+3. Probe trivial + s1/s2/s3 (`tools/selfhost_probe.py probe
+   <abs-dir> ...`, shapes in `.tmp/a20n469-shapes/` or
+   regenerate from the test's `SHAPES`). If still DIFFERENT
+   on the registration family alone, that is a20n470's locus:
+   record verbatim diff counts here and stop — do not
+   duplicate its fix. If DIFFERENT elsewhere, fix only this
+   part's named place (per-element expansion vs kinds-length
+   decline vs positional binding vs print path) and rebuild.
+4. `SELFHOST_OUT=<abs-dir> python3
+   test_gir_selfhost_worklist_part2_part2.py` must pass BOTH
+   halves.
+5. On all-`identical`: delete this doc in the same commit,
+   repair the citers that still exist (parent SPLIT line
+   `bugs/focus/GIR_selfhost_worklist-part2.md:1`, sibling
+   `...-part2-part4.md:15`, `bugs/hard/README.md:41` row, and
+   the two citations in
+   `bugs/focus/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`
+   at its lines 720/748, observed this round), then
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n486 ancestry + reference round on HEAD `7b60d3190`): `_is_instance` fix still NOT on master; reference half fresh PASS (3 shapes + both child pins, gb8); no gb30 build burned on the known wall, doc stays
+
+Ancestry re-checked twice this round (`git merge-base --is-ancestor
+<h> master` and `<h> HEAD`, before runs and again before the build
+decision): HEAD is `7b60d3190` (= master tip). `126e6bd29`
+(a20n470 `_is_instance` fix, branch
+`work/a20n470-gir-selfhost-compiled-output-d`) is **NOT** an
+ancestor of master or of HEAD; it exists only on that lane's
+branch. The other named locus, ctor fix `ac0b60267`, **is** on
+master. Wall state on this HEAD confirmed by inspection without
+a build: `myinterpreter.py:8110` still reads
+`def _is_instance(self, obj, class_name):` (unannotated) — the
+`class_name: str` annotation lives only in `126e6bd29`. Per the
+a20n469/a20n482 records, a gb30 build on this lineage fails at
+gcc on exactly those 7 int-conversion errors before any probe
+can run, so no gb30 build was queued this round (known wall;
+the re-check above is the build-decision gate, and it said
+not landed). No shape is claimed `identical` on a binary built
+from this base.
+
+Reference half re-verified fresh (memslot `--gb 8` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on 3
+  shapes`, then the designed `FAIL: SELFHOST_OUT is unset`
+  (child exit 1, peak 0.2 GB) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr), exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0.
+
+No production code changed, so no stdlib-compile or
+`test_gimple` delta is owed. Citers verified still present
+(not touched, doc not closing): parent SPLIT line
+`bugs/focus/GIR_selfhost_worklist-part2.md:1`, sibling
+`...-part2-part4.md:15` (plus `:949`), `bugs/hard/README.md:40`
+row (line moved from 41), and
+`bugs/focus/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:720,748`.
+
+Exact next step (unchanged from the a20n469 closing sequence
+above): once `126e6bd29` (or its landed equivalent) is an
+ancestor of master — re-check ancestry against the then-base
+first — run the sole gb30 fleet-form build
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+<label> -- python3 tools/selfhost_probe.py build <abs-dir>`),
+ladder sanity (`print(1)`, `x = 1; print(x)`, def-only
+`10 * b` rc=0), probe s1/s2/s3, then the Done-when test with
+`SELFHOST_OUT` set must pass BOTH halves. Only on
+all-`identical`: delete this doc in the same commit, repair
+the citers named above, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.

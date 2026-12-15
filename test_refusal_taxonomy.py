@@ -86,8 +86,13 @@ from formal.model import dotted_specialization_refusal  # noqa: E402
 # largest unowned row in the 2026-10-04 b11 corpus (114 of 722 files). Both
 # wordings are here because `classify_message` and `_refusal_family` each see
 # only the message, and one sample is one proof a marker matches: the
-# interpolated literal (refused over the whole module body) and the binary
-# operator on two strings (refused at the operator) share no clause.
+# interpolated literal (refused over the whole module body) and the augmented
+# operator on two strings (refused at the operator) share no clause. The
+# binary `+` spelling of the second sample became a LOWERING (strdup +
+# strcat onto the runtime buffer, step-22a locus 2), so the live sample is
+# the `+=` spelling the augmented emitters still refuse — the family this
+# row names is composition the buffer cannot serve, and `+=` is its
+# remaining operator shape.
 STRING_COMPOSITION_FAMILY = "string composition has no buffer"
 STRING_COMPOSITION_CAUSE = "string composition: nothing to compose into"
 
@@ -104,12 +109,12 @@ class _AnInterpolatedLiteral:
 def _string_composition_messages():
     """`(the f-string refusal, the two-strings refusal)`, built not copied."""
     lit = FM.interpolated_literal_refusal(_AnInterpolatedLiteral(), 451)
-    cat = FM.string_concat_refusal("+", FM.STR_KIND, FM.STR_KIND)
+    cat = FM.string_concat_refusal("+=", FM.STR_KIND, FM.STR_KIND)
     if lit is None or cat is None:
         raise AssertionError(
             "formal/model.py no longer refuses one of the two string "
             f"composition wordings (f-string: {lit is not None}, "
-            f"`+` on two strings: {cat is not None}). A sample of a message "
+            f"`+=` on two strings: {cat is not None}). A sample of a message "
             "the backend cannot produce is a sample that can only rot — see "
             "this file's docstring, point 3 — so the pair goes with the "
             "refusal rather than outliving it.")

@@ -466,8 +466,19 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     `resolve_shared._infer_local_var_types`'s `_multi_kind_locals` and
     `_gen_stmt_AssignStmt`'s `_pin_to_ground_truth`).
     """
-    _bound = (getattr(gen, '_inferred_var_types', None) or {}).get(
-        func_name, {}).get(pname)
+    # Membership, then indexing -- never a chained `.get(fn, {}).get(p)` on
+    # a `getattr(...) or {}` local: its value type is unrecorded, so a miss
+    # has no single spelling across the two paths and the inner `.get`
+    # would run on whatever the outer miss produced (see
+    # `_callsite_container_ctype`).
+    _vts: dict = getattr(gen, '_inferred_var_types', None) or {}
+    _bound = None
+    _fn_key: str = _as_str(func_name)
+    if _fn_key in _vts:
+        _own: dict = _as_dict(_vts[_fn_key])
+        _p_key: str = _as_str(pname)
+        if _p_key in _own:
+            _bound = _own[_p_key]
     if (gimple_ctypes.TypeLattice.is_set(_bound) or gimple_ctypes.TypeLattice.is_dict(_bound) or gimple_ctypes.TypeLattice.is_list(_bound)) and _bound != ctype:
         return _bound
     # ...and the third estimator: what every call site of this function
@@ -769,7 +780,12 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
 
 
 def _tsolve_flag(name: str) -> bool:
-    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches)."""
+    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches).
+
+    Default OFF: flipped on 2026-12-15 (lane a20n451) and reverted the same
+    day when the closure dump bisect showed each switch breaking the self-host
+    compile at closure scale (bugs/focus/GIR_type_solver.md, 2026-12-15
+    follow-up) — the corpus evidence does not generalize to the closure yet."""
     return _str_eq(_as_str(os.environ.get(name, '')), '1')
 
 
@@ -859,8 +875,8 @@ def _solver_param_lookup(gen, apath: str, node, struct_name: str = '') -> tuple:
 
 def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: str = '') -> str:
     """The S4 decision for one unannotated parameter: the solver's ctype when it REFINES the
-    backend's boxed word `measured` (`int64_t`) into a pointer, `_Bool` or `double`, else
-    `measured`. Off unless FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
+    backend's boxed word `measured` (`int64_t`) into a POINTER, else `measured`. Off unless
+    FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
 
     The solver answers by `(definer path, key)`. The definer's own compile reads the path from
     `_current_filename`; an importer's snapshot of the definer's signature
@@ -872,7 +888,23 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     `self_struct`); otherwise `_current_struct_name` stands in. A method with no
     snapshot naming its definer's file (every importer-side signature pass) falls
     back to the unique defining path (`_solver_param_lookup`). One ledger
-    line per parameter (`adopted <key>#<i> solver=<ctype>`)."""
+    line per parameter (`adopted <key>#<i> solver=<ctype>`).
+
+    Three measured exclusions (flags-on corpus runtime harness, 2026-12-15; each
+    was a wrong answer exit 0 with the wider rule):
+    - `_Bool`/`double` answers are NOT taken (the S5/S6 pointer-only rule). A
+      `double` answer can be the lattice's int⊔float promotion over MIXED
+      call sites (`divide(7, 2)` beside `divide(7.0, 0)`), which is not an ABI:
+      declaring the parameter `double` turned `7 // 2` into `3.0`.
+    - A parameter stage 5c boxed (`gen._param_box_names`: a bool/None literal
+      or default at some call site, or a body contradiction) is NEVER refined:
+      callers box its arguments by kind (`mojo_box_from_bool(...)`), and a
+      refined pointer/`_Bool` declaration would receive the box's address as
+      the value (`params/32`'s `show=False` read True).
+    - A tuple-kind answer is NOT taken: a runtime tuple lowers to
+      `MojoList *`, but the declaration changes the body's subscript readers
+      to the plain element accessors and loses the per-slot boxed reads
+      (`params/35`'s `(None, ...)` slot came back as the bare word 0)."""
     if not _tsolve_params_enabled():
         return measured
     sol = getattr(gen, '_tsolve', None)
@@ -900,9 +932,20 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     solver = _as_str(sol.param_ctype(gen, apath, key, idx))
     if not solver or _str_eq(solver, measured):
         return measured
-    if not (gimple_ctypes.TypeLattice.is_bool(solver) or gimple_ctypes.TypeLattice.ends_in_star(solver)
-            or _str_eq(solver, 'double')):
+    if not gimple_ctypes.TypeLattice.ends_in_star(solver):
         return measured
+    if _str_eq(_as_str(sol.param_kind(apath, key, idx)), 'tuple'):
+        return measured
+    _pb_tbl = getattr(gen, '_param_box_names', None) or {}
+    _pb_keys = [_as_str(node.name)]
+    _hint = _solver_struct_hint(gen, struct_name)
+    if _hint:
+        _pb_keys.append(_hint + '_' + _as_str(node.name))
+    for _pbk in _pb_keys:
+        if _pbk in _pb_tbl:
+            _pb_set = _pb_tbl[_pbk]
+            if _pb_set is not None and _as_str(pname) in _pb_set:
+                return measured
     _lk = 'adopted-param:' + apath + ':' + key + '#' + str(idx)
     if _lk not in gen._tsolve_logged:
         gen._tsolve_logged[_lk] = True
@@ -980,6 +1023,61 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
             gen._tsolve_logged[_lk] = True
             gen._tsolve_ledger.append('adopted-local ' + key + ':' + ln + ' solver=' + solver + ' measured=int64_t')
     return out
+
+
+def _solver_loop_target_ctype(gen, varname: str) -> str:
+    """The S6 decision for ONE loop target: the solver's pointer ctype for the local
+    `varname` of the function currently being emitted (`gen._current_func_node`), or
+    '' when the solver claims nothing (FIRE_TSOLVE_LOCALS off, no solver, a
+    parameter, a non-pointer answer). The same guards as `_solver_local_adoption`
+    (same parameter names in the same order, a method's `self` only under its
+    `Cls.m` key): a name the solver answers for a DIFFERENT function must never
+    type this loop. One ledger line per (function, local)
+    (`adopted-loop <key>:<name> solver=<ctype> measured=int64_t`).
+
+    This is the loop twin `_solver_local_adoption` cannot reach: a `for` target
+    is not in the inferred-locals dict it post-processes (`_infer_local_var_types`
+    never records a ForStmt target), so its declaration and element read come
+    from the loop emitter's own element type — which is `int64_t` whenever the
+    iterable's element type nothing recorded (a `sorted(d.keys())` result, say).
+    The emitter asks here, before it declares the target and chooses the read
+    accessor, and only when its own element type is unknown."""
+    if not _tsolve_locals_enabled():
+        return ''
+    sol = getattr(gen, '_tsolve', None)
+    if not sol:
+        return ''
+    node = getattr(gen, '_current_func_node', None)
+    if not node:
+        return ''
+    apath = _tsolve_where(gen)
+    if not apath:
+        return ''
+    key = _solver_param_key(gen, apath, node)
+    if not key:
+        return ''
+    names = sol.param_names(apath, key)
+    plist = _as_list(getattr(node, 'params', None) or [])
+    if len(names) != len(plist):
+        return ''
+    pnames: list = []
+    for i in range(len(plist)):
+        if not _str_eq(_as_str(names[i]), _as_str(plist[i][0])):
+            return ''
+        pnames.append(_as_str(plist[i][0]))
+    if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
+        return ''
+    vn = _as_str(varname)
+    if vn in pnames:
+        return ''
+    solver = _as_str(sol.local_ctype(gen, apath, key, vn))
+    if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return ''
+    _lk = 'adopted-loop:' + apath + ':' + key + ':' + vn
+    if _lk not in gen._tsolve_logged:
+        gen._tsolve_logged[_lk] = True
+        gen._tsolve_ledger.append('adopted-loop ' + key + ':' + vn + ' solver=' + solver + ' measured=int64_t')
+    return solver
 
 
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
@@ -1081,7 +1179,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
     # S4 (bugs/focus/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
-    # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer/_Bool/double.
+    # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer.
     # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
     # the mixed-kind box): those box to `int64_t` on purpose and must still win.
     if _ann_absent(ptype):
