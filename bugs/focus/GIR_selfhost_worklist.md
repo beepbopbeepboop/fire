@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
+SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -14,7 +14,6 @@ Open crashes:
 Open, untraced (agent notes in /tmp/gcdev/patches/*.md):
 - repr of containers holding None/bool use the generic `_mojo_repr_list` instead of `mojo_repr_list_kinds` (`_RuntimeKinded` list-subclass tag lost compiled): strings/17, strings/19, strings/20.
 - `repr("\x00")` prints `''` (a `'\x00'` literal compiles to an empty C string): strings/18.
-- `!a` conversion dropped on a literal f-string: strings/10.
 - keyword-argument packing for bare-statement calls: funcs/26; `*extra` slot padded with 0: params/30.
 - untyped `acc` parameter gets int64_t: funcs/32, params/21.
 
@@ -474,3 +473,26 @@ The part 1 doc is deleted in closing commit `a9bb69e2e`
 (this lane a20n425); the SPLIT line and the open-crashes bullet
 above are repaired, and its hard-README citation row is dropped.
 This parent doc is not deleted here: it stays for its own lane.
+
+### Status 2026-12-14 (lane a20n441): part 6 closed — `!a` on literal f-strings probe `identical`
+
+Part 6 (the `!a` conversion dropped on a literal f-string, `strings/10`) is
+closed and its doc deleted in closing commit `a27cfa1e8` (lane a20n441): the reference fixes
+are ancestors of this base (`7f2ea7f3d`/`6aa8ab5bf` part 1 annotated `gen`,
+`b4943719c` part 2 re-tags `_spec`/`_conv` with `_as_str`, `b7aba5e16` the
+parallel cpp-path consumer mirror). The non-literal f-string path already
+handled `!a` through the shared `_parse_fstring_parts` parser and its
+consumers, so no parallel path was added. Measured fresh on this tree:
+reference guards pass (`test_gir_selfhost_worklist_part6.py` with
+`SELFHOST_OUT` unset fails as designed naming the env var; part1/part2 pins
+PASS; reference dump carries 2 `mojo_ascii_escape` calls for the two `!a`
+interpolations), then a sole from-tree fleet-form gb30/240 build (exit 0,
+peak 17.9 GB; no sibling/CAS binary, no nested memcap) and the Done-when
+test with `SELFHOST_OUT` set PASS: `10_fstring_conversions rc=0 utf8-ok
+identical (0 diff lines)`. The cpp-path generator shape (a generator body
+with `f"{s!a}"` etc.) also probes `identical`, and the self-hosted dump
+carries 5 `mojo_ascii_escape` calls. The SPLIT line above drops part 6, the
+open bullet for strings/10 is removed, and the hard-README row is dropped,
+all in this commit. No production code was touched this round, so no
+compiled-path verification beyond the named test halves is owed. This
+umbrella stays open for its remaining parts.
