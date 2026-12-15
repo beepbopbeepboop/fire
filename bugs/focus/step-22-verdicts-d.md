@@ -3,13 +3,13 @@
 | # | file | verdict | message (first 100 chars) | reason / fix | commit |
 |---|------|---------|---------------------------|-------------|--------|
 | 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'Never' is initialized from an MLIR type template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): `Never`/`EllipsisType` admitted as OPAQUE compile-time tokens (`OPAQUE_MLIR_TOKEN_BINDINGS`, `formal/model/layout.py`) -- no folded word, usable in type/bracket positions, refused at every read that needs a word (pinned). `type_aliases.mojo` builds on both architectures |  |
-| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15); lowering the trait's method set per concrete instantiation remains the programme |  |
-| 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
+| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15). Round 12 (locus iii) measured the bounded slice: the instantiated clone cannot live in the defining library (the concrete receiver type exists only in the consumer image) -- consumer-image publication for trait-bound instantiations is the named programme, pinned as a refusal-hold |  |
+| 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1). Round 12 (locus iii): with a concrete witness the existential method NOW clones cross-module and its defining library builds symbol-less instead of `no function definitions` (divert landed, pinned); the remaining wall is FormatStruct's effectful `__init__` (`writer.write_string(name)` + store) vs straight-line-store inlining -- shared with rows 39-next/30. Standalone `alloc.mojo` has no witness in-file, so the row's first construct is unchanged |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): the row-37 decision is OPAQUE origin tokens (not MLIR-attribute lowering) -- `ImmStaticOrigin`/`OriginSet` admitted as tokens with no word, reads refuse (pinned); parametric templates exempt since round 7. `origin/__init__.mojo` builds on both architectures, which also unblocks row 40's alias |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fstat` exports (both archs, round 10) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status round 10 | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | argv returns a frame address, and the returned-frame convention needs a caller to reserve a block ... argv is this image's ENTRY (both archs, round 11; advanced PAST Span construction) | ADVANCED (round 11 locus (ii), 2026-12-15): `Span[StaticString, ImmStaticOrigin]` now BINDS -- opaque tokens (row 37) + `instantiate` completion for Span's deduced `mut` prefix and defaulted `address_space` (measured: EVERY Span[...] construction demand failed exact-arity before, MutOrigin included) + `Self._PointerType` expansion in the inlined `__init__`. The standalone file build now stops at the returned-frame convention for `argv` (multiword Span return from this image's entry; as an imported library that wall is unmeasured). Classification (round 4, 25fc064bc) stands, gap clause narrowed -- see Status round 11 | 25fc064bc |
-| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
+| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208). Round 12 (locus iii) measured both forwarding shapes (imported bracketed: refused at the call site; same-module: refused inside the forwarder at the forwarded bracket) and pinned them as refusal-holds with the closing sequence (admit a bracketed demand whose function-valued element names a declared concrete function) | d37f7d208 |
 
 T=5 M=1 S=0 C=2
 
@@ -934,3 +934,73 @@ architectures: `origin/__init__.mojo` rc=0,
 (above). `elaborate.py` is compiled-path-shared (additive table
 entries only): lane-close verification owes the full `test_gimple`
 count and the stdlib-compile verdicts; see this lane's final entry.
+
+## 2026-12-15 (round 12): locus (iii) landed the bounded slice -- demand-emptied libraries build symbol-less; rows 35/36/41 remaining walls measured to their exact loci and pinned
+
+**(iii-a) Landed: the empty-library divert.** An existential
+method demanded per witness is dropped from its defining library
+(chunk-c round 7) and cloned in the consumer image. When that drop
+emptied the library entirely, the backend refused
+`no function definitions to compile` -- c locus 1's recorded next
+shape. `compile_formal_dylib` now diverts a post-drop empty
+`ordered` to the existing `_namespace_library` symbol-less path
+(empty trie, publishable constants, slot split, declared traits):
+the module's remaining API is its declared types, whose layout
+consumers read from source, and the clone in the consumer is the
+only definition. Measured minimal shape (both architectures): an
+existential `write_to` constructing a FormatStruct-shaped struct,
+called with a concrete witness cross-module -- holderlib now
+builds, the clone publishes, the call rewrites, and the build
+advances to the FormatStruct construction inline (below). A
+direct dylib build with NO demand keeps its body and its refusal
+(the divert asks post-drop emptiness, not source shape).
+
+**The three remaining walls, each measured minimal-shape-first
+(both architectures, identical):**
+
+1. *Effectful `__init__` inlining (rows 36, 39-next, c-row-30).*
+   `FormatStruct.__init__` is `writer.write_string(name)` plus a
+   store -- not a straight line of stores -- so
+   `init_body_stores` refuses by name at the construction site in
+   the witness clone. Closing sequence: effectful statements in
+   inlined constructor bodies (the stores contract both backends'
+   construction emitters consume), or an out-of-line `__init__`
+   call fallback when the body is not straight-line. Standalone
+   `alloc.mojo`/`builtin_slice.mojo` additionally have no witness
+   in-file, so their rows' first constructs (round 9/10) stand
+   until a concrete caller exists in the build.
+2. *Trait-bound generic receiver (row 35).* A bare or bracketed
+   call to an imported `show[T: ReprLike]` whose body dispatches
+   `value.bump_repr(...)` refuses in the DEFINING library at the
+   generic body, naming the trait-bound parameter. Dropping the
+   original under demand was built and measured to move nothing:
+   the clone compiles in the defining library, where the concrete
+   receiver type (consumer-defined) does not exist -- the same
+   reason existential clones publish in the CALLER's image.
+   Closing sequence: consumer-image publication for FN-template
+   instantiations whose bodies dispatch on a bound receiver (the
+   witness machinery generalized from `Some[Trait]` parameters to
+   trait-bound template parameters).
+3. *Function-valued forwarding (row 41).* Imported bracketed
+   `outer[cb=sink](v)` refuses at the call site ("calls a name this
+   unit does not compile"); same-module forwarding refuses inside
+   the forwarder at `inner[cb=cb, compact=True]`, correctly
+   classifying `cb`. Closing sequence: admit a bracketed demand
+   whose function-valued element names a declared concrete
+   function (provenance by that declaration, never by name list),
+   substitute it through the clone, and flip both pins.
+
+**Tests run 2026-12-15 (round 12, memslot gb8).** NEW pins in
+`test_formal_monomorph.py` (all registered, both architectures):
+`test_an_existential_method_constructing_a_format_struct`
+(empty-lib wall absent, inline wall named),
+`test_a_trait_bound_generic_receiver_refuses_in_the_defining_library`
+(bare + bracketed needles),
+`test_a_function_valued_forwarding_bracket_still_refuses` (both
+shapes' needles): PASS. Neighbours direct, all PASS:
+`test_a_by_reference_receiver_and_same_module_existential_writer`,
+`test_existential_witness_demands_and_instantiation`. No
+compiled-path (gimple) file was touched this locus
+(`formal/build.py` symbol-less divert + pins); the elaborate
+table extension from round 11 remains the lane's only
+compiled-path-adjacent change, owed its full counts at close.

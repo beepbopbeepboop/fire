@@ -1596,6 +1596,188 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
         check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
 
 
+def test_an_existential_method_constructing_a_format_struct(tmpdir):
+    """Step-22-d locus (iii), row 36/39-next shape: an existential
+    method (`write_to(mut writer: Some[WriterLike])`) whose body
+    CONSTRUCTS a FormatStruct-shaped generic struct, called with a
+    concrete witness across the module boundary. Measured this round
+    (both architectures): the witness clone publishes in the caller
+    image, the defining library -- emptied of its sole method by the
+    witness drop -- now builds as a symbol-less library (the divert
+    in `compile_formal_dylib`), and the build then stops at the
+    FormatStruct CONSTRUCTION INLINE: its `__init__` body is a call
+    (`writer.write_string(name)`) plus a store, not a straight line
+    of stores, so `init_body_stores` refuses it by name. That refusal
+    is the pin: the empty-library wall (`no function definitions to
+    compile`) must not come back, and the inline wall must name the
+    call. Closing sequence: effectful statements in inlined
+    `__init__` bodies (both backends' construction emit), recorded
+    in the chunk-d doc."""
+    lib = ("trait WriterLike:\n"
+           "    def write_string(mut self, s: String):\n"
+           "        ...\n"
+           "\n"
+           "struct FormatStruct[T: WriterLike, o: MutOrigin](Movable):\n"
+           "    var _dummy: Int\n"
+           "    def __init__(out self, ref[o] writer: Self.T, "
+           "name: StaticString):\n"
+           "        writer.write_string(name)\n"
+           "        self._dummy = 0\n"
+           "\n"
+           "struct Holder:\n"
+           "    var z: Int\n"
+           "    def write_to(self, mut writer: Some[WriterLike]):\n"
+           "        var fs = FormatStruct(writer, \"Holder\")\n"
+           "        self.z = fs._dummy\n")
+    prog = ("from holderlib import Holder, WriterLike\n"
+            "\n"
+            "struct W(WriterLike):\n"
+            "    var a: Int\n"
+            "    var b: Int\n"
+            "    def write_string(mut self, s: String):\n"
+            "        self.a += 1\n"
+            "    def total(self) -> Int:\n"
+            "        return self.a + self.b\n"
+            "\n"
+            "def main():\n"
+            "    var w = W(10, 0)\n"
+            "    var h = Holder(0)\n"
+            "    h.write_to(w)\n"
+            "    print(w.total())\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_formatstruct", lib,
+                             prog, "", expect_ok=False,
+                             libname="holderlib.mojo")
+        check("no function definitions to compile" not in text,
+              f"[{arch}] the demand-emptied library refuses empty "
+              f"again: {text.strip()[-400:]}")
+        check("whose body this path does not inline" in text
+              and "write_string" in text,
+              f"[{arch}] the FormatStruct construction no longer "
+              f"refuses at the __init__ inline wall: "
+              f"{text.strip()[-400:]}")
+
+
+def test_a_trait_bound_generic_receiver_refuses_in_the_defining_library(tmpdir):
+    """Step-22-d locus (iii), row 35 (`std/format/repr.mojo`'s
+    `value.write_repr_to(string)` on `repr[T: Writable]`): a bare call
+    to an imported trait-bound generic whose body dispatches a trait
+    method on the RECEIVER. Measured this round (both architectures,
+    bare and bracketed spellings alike): the defining library refuses
+    at the generic body itself, naming the trait-bound parameter --
+    the instantiated clone cannot be published there either, because
+    the concrete receiver type (`W`) exists only in the consumer
+    image, where the clone would have to live (the existential
+    witness rule). The bounded first slice when it resumes is
+    consumer-image publication for trait-bound generic instantiations
+    whose bodies dispatch on the bound receiver; the refusal held
+    here flips then."""
+    lib = ("trait ReprLike:\n"
+           "    def bump_repr(self, counter: Counter):\n"
+           "        ...\n"
+           "\n"
+           "struct Counter:\n"
+           "    var n: Int\n"
+           "    def bump(mut self):\n"
+           "        self.n += 1\n"
+           "\n"
+           "def show[T: ReprLike](value: T, counter: Counter) -> None:\n"
+           "    value.bump_repr(counter)\n")
+    prog = ("from reprlib import Counter, ReprLike, show\n"
+            "\n"
+            "struct W(ReprLike):\n"
+            "    def bump_repr(self, counter: Counter):\n"
+            "        counter.bump()\n"
+            "\n"
+            "def main():\n"
+            "    var w = W()\n"
+            "    var c = Counter(10)\n"
+            "    show(w, c)\n"
+            "    print(c.n)\n")
+    bracketed = prog.replace("show(w, c)", "show[W](w, c)")
+    for arch in ARCHES:
+        for tag, text_prog in (("bare", prog), ("bracket", bracketed)):
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_traitbound_{tag}",
+                                 lib, text_prog, "", expect_ok=False,
+                                 libname="reprlib.mojo")
+            check("trait-bound generic parameter" in text
+                  and "bump_repr" in text,
+                  f"[{arch}/{tag}] the trait-bound receiver no longer "
+                  f"refuses by name in the defining library: "
+                  f"{text.strip()[-400:]}")
+
+
+def test_a_function_valued_forwarding_bracket_still_refuses(tmpdir):
+    """Step-22-d locus (iii), row 41 (`_serialize_elements[
+    serialize_fn=serialize_fn, compact=True]` in `_serialize`):
+    forwarding a function-valued comptime parameter through a
+    bracketed specialization. Measured this round (both
+    architectures): the IMPORTED bracketed form (`outer[cb=sink](v)`,
+    row 41's real caller shape in `tensor.mojo`) refuses at the call
+    site -- a bracketed value specialization of an imported function
+    template is the local machinery's, and no boundary symbol is
+    demanded for it; the SAME-MODULE form refuses inside the generic
+    forwarder's own body at the forwarded bracket, classifying `cb`
+    as the function-valued parameter it is (round 3's classification,
+    still the true one). Closing sequence: admit a bracketed demand
+    whose function-valued element names a declared concrete function
+    (provenance: the element is a name of a function this unit
+    declares, never a value-parameter placeholder), publish the
+    forwarded clone, and flip both halves."""
+    lib = ("trait Writable:\n"
+           "    def write_to(mut self):\n"
+           "        ...\n"
+           "\n"
+           "def inner[cb: def[T: Writable](elem: T) capturing[_] -> None, "
+           "compact: Bool = False](v: Int) -> None:\n"
+           "    cb(v)\n"
+           "\n"
+           "def outer[cb: def[T: Writable](elem: T) capturing[_] -> None]"
+           "(v: Int) -> None:\n"
+           "    inner[cb=cb, compact=True](v)\n")
+    prog = ("from serlib import outer\n"
+            "\n"
+            "def sink[T](elem: T) -> None:\n"
+            "    print(7)\n"
+            "\n"
+            "def main():\n"
+            "    outer[cb=sink](1)\n")
+    same_module = ("trait Writable:\n"
+                   "    def write_to(mut self):\n"
+                   "        ...\n"
+                   "\n"
+                   "def inner[cb: def[T: Writable](elem: T) capturing[_] "
+                   "-> None, compact: Bool = False](v: Int) -> None:\n"
+                   "    cb(v)\n"
+                   "\n"
+                   "def outer[cb: def[T: Writable](elem: T) capturing[_] "
+                   "-> None](v: Int) -> None:\n"
+                   "    inner[cb=cb, compact=True](v)\n"
+                   "\n"
+                   "def sink[T](elem: T) -> None:\n"
+                   "    print(7)\n"
+                   "\n"
+                   "def main():\n"
+                   "    outer[cb=sink](1)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_fnval_imported", lib,
+                             prog, "", expect_ok=False,
+                             libname="serlib.mojo")
+        check("calls a name this unit does not compile" in text,
+              f"[{arch}] the imported forwarded bracket no longer "
+              f"refuses at the call site: {text.strip()[-400:]}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_fnval_same", None,
+                             same_module, "", expect_ok=False)
+        check("function-valued comptime parameter" in text,
+              f"[{arch}] the same-module forwarded bracket no longer "
+              f"classifies the function parameter: "
+              f"{text.strip()[-400:]}")
+
+
 def test_existential_witness_demands_and_instantiation(_tmpdir):
     """Step-22-c round 7, locus 5 (unit half): the witness reader, the
     occurrence-wise instantiation, and the per-site rewrite.
@@ -6305,6 +6487,12 @@ TESTS = [
      test_a_by_reference_receiver_and_same_module_existential_writer),
     ("existential-witness demands and instantiation (step-22-c locus 5)",
      test_existential_witness_demands_and_instantiation),
+    ("existential method constructing a FormatStruct (step-22-d locus iii)",
+     test_an_existential_method_constructing_a_format_struct),
+    ("trait-bound generic receiver in defining library (step-22-d locus iii)",
+     test_a_trait_bound_generic_receiver_refuses_in_the_defining_library),
+    ("function-valued forwarding bracket (step-22-d locus iii)",
+     test_a_function_valued_forwarding_bracket_still_refuses),
     ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
      test_a_variadic_for_loop_instantiates_same_module_and_imported),
     ("a bare call binds a bounded parameter to a conforming struct",
