@@ -1859,6 +1859,22 @@ name-valued stores refuse in the fold as before.  Tests:
 readback layer 16 flips (scan unit, generation, full-file Lean
 0 sorries) — PASS (gb8, peak 2.5 GB).
 
+Slice D landed (`str(t)` proof term): a str/repr/String spelling
+walks its operand as a print operand in every gated scan
+(`_str_call_ctx` — readback, param, field, ident field and
+call-result scans, plus the literal-event scanner), so
+`printf("%s", str(t))` / `repr(t)` term the binding with a
+print-site readback, a member read inside `str()` keeps its
+readback, and a literal spelling terms like a literal-base read
+(def + readback + chain, was halt-only).  A bound `x = str(t)`
+binds the new str sentinel (the conversion sentinel's twin:
+word uses refuse by name at both Var arms, printf/print uses
+prove); a direct value-position spelling keeps the call refusal,
+and `f"{t}"` stays with the f-string programme (emitter refusal,
+unchanged).  Tests: readback layer 17 (both archs, refusals
+pinned, bound-str full file Lean-checked 0 sorries) — PASS
+(gb8, peak 2.4 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

@@ -1901,6 +1901,91 @@ class TestGeneratorSource(unittest.TestCase):
                 "a store-established readback was admitted rather "
                 "than proved: " + detail[-400:])
 
+        # ── 17. str(t)/repr(t) proof terms (round 25) ──
+        # A str/repr/String spelling of a Template walks its operand
+        # as a print operand in every gated scan: printf("%s", str(t))
+        # and repr(t) term the binding with a print-site readback,
+        # a bound `x = str(t)` binds the str sentinel (word uses
+        # refuse by name, printf uses prove), a literal spelling
+        # terms like a literal-base read, and a member read inside
+        # str() keeps its readback.  Direct value-position spellings
+        # keep their refusals.
+        for _tag, _src_s in (
+                ("printf_str", 'def main(n) -> Int:\n'
+                 '    t = t"n={n}"\n    printf("%s", str(t))\n'
+                 '    return 0\n'),
+                ("printf_repr", 'def main(n) -> Int:\n'
+                 '    t = t"n={n}"\n    printf("%s", repr(t))\n'
+                 '    return 0\n'),
+                ("bound_str", 'def main(n) -> Int:\n'
+                 '    t = t"n={n}"\n    x = str(t)\n'
+                 '    printf("%s", x)\n    return 0\n'),
+                ("member_str", 'def main(n) -> Int:\n'
+                 '    t = t"n={n}"\n'
+                 '    printf("%s", str(t.strings[0]))\n'
+                 '    return 0\n')):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_s,
+                                       f"tstring_str17_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    self.assertIn("theorem main_template_read_0_0",
+                                  open(p).read())
+        # Literal spelling terms like a literal-base read (def +
+        # readback + chain), where it was halt-only before.
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(
+                    tmp,
+                    'def main(n) -> Int:\n'
+                    '    printf("%s", str(t"n={n}"))\n    return 0\n',
+                    f"tstring_str17_lit_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+        # A bound str returned as a word refuses by name on arm64;
+        # x86_64 records the same refusal in its placeholder NOTE.
+        _src_sret = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                     '    x = str(t)\n    return x\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, _src_sret, "tstring_str17_ret")
+            self.assertIsNotNone(err)
+            self.assertIn("`str(…)`", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_sret, "tstring_str17_ret_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertIn("`str(…)`", open(p).read())
+        # A direct value-position spelling keeps the call refusal.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(
+                tmp,
+                'def main(n) -> Int:\n    t = t"n={n}"\n'
+                '    return str(t)\n',
+                "tstring_str17_direct")
+            self.assertIsNotNone(err)
+            self.assertIn("call to `str` has no model", err)
+        # The bound-str full file Lean-checks at 0 sorries on arm64.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(
+                tmp,
+                'def main(n) -> Int:\n    t = t"n={n}"\n'
+                '    x = str(t)\n    printf("%s", x)\n    return 0\n',
+                "tstring_str17_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the str text checks ran, "
+                    "but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

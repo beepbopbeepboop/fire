@@ -505,6 +505,32 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
                 _who = _ci[2].name if isinstance(_ci[2], Var) else "lit"
                 return {**env,
                         name: f"{_TSTRING_CONVERSION_SENTINEL_PREFIX}{_who}"}
+            # A `str(t)`/`repr(t)`/`String(t)` spelling bound to a
+            # name binds the STR sentinel, intercepted HERE on the
+            # same reasoning as the conversion binding above: the
+            # via-name shape's uses are the ones the folds skip
+            # (printf/print), every other use refuses at the Var
+            # arms, and a DIRECT value-position spelling keeps its
+            # refusal at the call rendering.  The operand evidence
+            # is a sentinel-bound Template name, a t-string literal,
+            # or a registered gated member read — nothing else.
+            if isinstance(value, Call) and isinstance(value.func, Var) \
+                    and value.func.name in ("str", "repr", "String") \
+                    and len(getattr(value, "args", None) or []) == 1:
+                _sa = value.args[0]
+                _sinfo = _tstring_member_info(_sa, env, scope,
+                                              typed=False) \
+                    or _tstring_member_info(_sa, env, scope, typed=True)
+                _sterm = env.get(_sa.name) if isinstance(_sa, Var) \
+                    else None
+                if _is_tstring(_sa) or _sinfo is not None \
+                        or (isinstance(_sterm, str)
+                            and _sterm.startswith(_TSTRING_SENTINEL_PREFIX)):
+                    _who = _sa.name if isinstance(_sa, Var) else "lit"
+                    if _sinfo is not None and isinstance(_sinfo[2], Var):
+                        _who = _sinfo[2].name
+                    return {**env,
+                            name: f"{_TSTRING_STR_SENTINEL_PREFIX}{_who}"}
             # A name bound FROM a Template-returning helper binds the
             # TEMPLATE sentinel, not the call term: the returned word
             # has no model term (the callee's dummy return is a
@@ -870,6 +896,30 @@ def _tstring_value_term(e, env, scope, typed=False):
 #: through the conversion chain's contract hypothesis, never as a term.
 _TSTRING_CONVERSION_SENTINEL_PREFIX = "__tstring_conversion__"
 
+#: The env term a via-name `str(t)`/`repr(t)` binding carries: the
+#: spelling helper's fresh `char *` has no model word (its address is
+#: the runtime allocation's, unpublished), so the binding carries
+#: this sentinel instead — refused by name at the Var arms (`in`
+#: check, so a typed wrap cannot smuggle it past), reaching a
+#: theorem only through the binding's Template readback, never as a
+#: term.  The conversion sentinel's twin.
+_TSTRING_STR_SENTINEL_PREFIX = "__tstring_str__"
+
+
+def _str_call_ctx(node_, ctx):
+    """Effective walk context for a Call's arguments: a str/repr/String
+    call over a Template operand walks its argument as a PRINT
+    operand (in gated printf/print position and in value position
+    alike — a bound `x = str(t)` is intercepted in `_bind_one`, and
+    a direct value-position `str(t)` still refuses at the fold's
+    call rendering).  The readback such a walk appends is the print
+    site's: the TemplateAt fact (or member read) the text spelling
+    renders through `mojo_template_repr`."""
+    if ctx in (None, "print", "printf") \
+            and _call_name(node_) in ("str", "repr", "String"):
+        return "print"
+    return ctx
+
 
 def _tstring_readback_sites(fn, binding_st, name, node):
     """The gated read sites of `name`, or None when any read is ungated.
@@ -975,6 +1025,7 @@ def _tstring_readback_sites(fn, binding_st, name, node):
             # it ungated, and only its arguments inherit the context.
             if not walk(node_.func, None):
                 return False
+            _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
                 # A bare call ARGUMENT in value position is gated as a
                 # supply site: the word flow renders it only through
@@ -985,13 +1036,15 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                 # argument to an ordinary call still refuses, at the
                 # call, by name.  A nested expression containing the
                 # name is not a direct argument and stays ungated.
-                if ctx is None and isinstance(a, Var) \
+                # A str/repr/String argument is NOT a supply site:
+                # `_actx` walks it as a print operand instead.
+                if _actx is None and isinstance(a, Var) \
                         and a.name == name:
                     if not seen[0]:
                         return False
                     out.append(("callarg", None))
                     continue
-                if not walk(a, ctx):
+                if not walk(a, _actx):
                     return False
             return walk(getattr(node_, "kwargs", None) or [], None)
         for f in getattr(node_, "__dataclass_fields__", {}):
@@ -1145,8 +1198,9 @@ def _tstring_stmt_events(st, bindings):
             return
         if isinstance(node_, Call):
             walk(node_.func, None)
+            _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
-                if ctx is None and _is_tstring(a):
+                if _actx is None and _is_tstring(a):
                     # A t-string literal SUPPLIED as a call argument:
                     # its own Template event (def + chain in this
                     # function, in BL order), with the callarg site
@@ -1157,7 +1211,7 @@ def _tstring_stmt_events(st, bindings):
                     # refuses there, at the fold.
                     record(a, ("callarg", None))
                     continue
-                walk(a, ctx)
+                walk(a, _actx)
             walk(getattr(node_, "kwargs", None) or [], None)
             return
         for f in getattr(node_, "__dataclass_fields__", {}):
@@ -1383,8 +1437,9 @@ def _tstring_param_sites(fn, pname):
         if isinstance(node_, Call):
             if not walk(node_.func, None):
                 return False
+            _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
-                if not walk(a, ctx):
+                if not walk(a, _actx):
                     return False
             return walk(getattr(node_, "kwargs", None) or [], None)
         for f in getattr(node_, "__dataclass_fields__", {}):
@@ -1502,8 +1557,9 @@ def _tstring_field_sites(fn, root, field):
         if isinstance(node_, Call):
             if not walk(node_.func, None):
                 return False
+            _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
-                if not walk(a, ctx):
+                if not walk(a, _actx):
                     return False
             return walk(getattr(node_, "kwargs", None) or [], None)
         for f in getattr(node_, "__dataclass_fields__", {}):
@@ -1598,8 +1654,9 @@ def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
         if isinstance(node_, Call):
             if not walk(node_.func, None):
                 return False
+            _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
-                if not walk(a, ctx):
+                if not walk(a, _actx):
                     return False
             return walk(getattr(node_, "kwargs", None) or [], None)
         for f in getattr(node_, "__dataclass_fields__", {}):
@@ -1798,8 +1855,9 @@ def _tstring_call_result_sites(fn, binding_st, name):
         if isinstance(node_, Call):
             if not walk(node_.func, None):
                 return False
+            _actx = _str_call_ctx(node_, ctx)
             for a in (node_.args or []):
-                if not walk(a, ctx):
+                if not walk(a, _actx):
                     return False
             return walk(getattr(node_, "kwargs", None) or [], None)
         for f in getattr(node_, "__dataclass_fields__", {}):
@@ -3957,6 +4015,17 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
                     f"word it has no model term — refused rather than "
                     f"modelled as an address or zero")
             if isinstance(_v, str) \
+                    and _TSTRING_STR_SENTINEL_PREFIX in _v:
+                # A via-name `str(t)` value: its word is the repr
+                # helper's fresh text pointer, tied only by the
+                # Template readback its binding's print site states.
+                raise NotImplementedError(
+                    f"model: `{e.name}` holds a Template `str(…)` "
+                    f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
+                    f"`print`) where both folds skip it, but read as a "
+                    f"word it has no model term — refused rather than "
+                    f"modelled as an address or zero")
+            if isinstance(_v, str) \
                     and _v.startswith(_TSTRING_SENTINEL_PREFIX):
                 # A Template read as a word: only its gated `.value`
                 # reads have a term (handled at the MemberExpr arm);
@@ -4527,7 +4596,8 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
             return {k: v for k, v in env.items()
                     if not (isinstance(v, str)
                             and (v.startswith(_TSTRING_SENTINEL_PREFIX)
-                                 or _TSTRING_CONVERSION_SENTINEL_PREFIX in v))}
+                                 or _TSTRING_CONVERSION_SENTINEL_PREFIX in v
+                                 or _TSTRING_STR_SENTINEL_PREFIX in v))}
 
         try:
             body_env = _fold_stmt_list(st.body, body_env)
@@ -4760,6 +4830,15 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
             # The typed twin of `_expr_go`'s conversion-sentinel refusal.
             raise NotImplementedError(
                 f"typed model: `{e.name}` holds a Template `.conversion` "
+                f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
+                f"`print`) where both folds skip it, but read as a word "
+                f"it has no model term — refused rather than modelled "
+                f"as an address or zero")
+        if isinstance(_v, str) \
+                and _TSTRING_STR_SENTINEL_PREFIX in _v:
+            # The typed twin of `_expr_go`'s str-sentinel refusal.
+            raise NotImplementedError(
+                f"typed model: `{e.name}` holds a Template `str(…)` "
                 f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
                 f"`print`) where both folds skip it, but read as a word "
                 f"it has no model term — refused rather than modelled "
