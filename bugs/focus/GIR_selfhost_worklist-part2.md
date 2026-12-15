@@ -1426,3 +1426,107 @@ to this Status.
    incl. part4-part3, all absent) AND step 3 passes on that
    tree; then delete this doc in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n534 census vs HEAD `f05d30c8e`): walls ancestry-checked FIRST and stand; census refreshed, committed first
+
+Branch `work/a20n534-gir-selfhost-worklist-part2`, at master
+`f05d30c8e` (`git rev-list --left-right --count HEAD...master` =
+0/0 at census; `HEAD` == `master` sha). No production code touched
+this round.
+
+### Binary-wall ancestry (checked FIRST, on master)
+
+- emit_loops x13 C-compile wall — **STANDS**.
+  `git log b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  is EMPTY (0 commits; `git rev-list --count b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` = 0, of 125 commits total in
+  that range), and likewise 0 commits on
+  `b44d5772e..work/a20n493-gir-selfhost-compiled-output-d` for
+  that file. Branch
+  `work/a20n493-gir-selfhost-compiled-output-d` tip is exactly
+  `f33b2f55b` (`git rev-list --count
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` = 0;
+  `HEAD...` that branch = 194/0; `master..` that branch = 0
+  commits), so the tip is NOT beyond `f33b2f55b` and no
+  follow-on emit_loops fix exists on that branch either.
+  `f33b2f55b` itself IS an ancestor of HEAD (landed via
+  `2f5f7fa28`), but it does not touch the emit_loops family.
+- `gen_module` int-len shape — **fixed5 corpus verdict still
+  owed; no verdict commits (read-only git only)**. Loci 1-5
+  (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`) are all verified ancestors of HEAD. Beyond
+  `f33b2f55b` the n493 branch has 0 commits, so no
+  fixed5/recount/corpus-verdict commit exists on that branch;
+  `git log --grep=fixed5` on master names only sibling lanes
+  recording the verdict still owed and the `2f5f7fa28` interim
+  ("lane continues, fixed5 building" — the in-flight state at
+  last measure, with stdlib UΔ0 recorded by that lane per spawn;
+  no corpus-verdict commit follows it in read-only git).
+  The corpus probe verdict remains owed by the owner lane.
+  This lane used read-only git reads only for this wall — it
+  did not touch, wait on, or signal any sibling tree or
+  process, and claims no fixed5 verdict here.
+- `_mojo_dup` dylib wall — **CLEARED**: `f08fd5e7d` verified
+  ancestor of HEAD (`git merge-base --is-ancestor`).
+- `_fwg_children` wall — **landed**: locus1 `1bc63a1c6` verified
+  ancestor of HEAD; locus4 `85bff83a3` also verified ancestor.
+  Fleet-green `3169f082c` also verified ancestor. These ancestry
+  facts do NOT clear the emit_loops C-compile wall above, which
+  is upstream of any binary these fixes would run in.
+
+### Census (every part2 descendant vs HEAD; `ls bugs/focus` + ancestry)
+
+| stem | at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2-part1 | absent | `8bf0e85cf` (yes) | FULL-closed a20n433 |
+| part2-part3 | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| part2-part4-part1 | absent | `ccde47e27` (yes), land `1bb257593` (yes) | FULL-closed a20n439 |
+| part2-part4-part2 | absent | `51467edc4` (yes), land `a1ff4570b` (yes) | FULL-closed a20n438 |
+| part2-part2 | present | children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open (verified head line) | present; deletion owed by its own lane once its binary half dispositions |
+| part2-part4-part3 | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open (verified head line) | present; deletion owed by its own lane |
+| part2-part4 | present | SPLIT head line names part4-part3 open; part1/part2 closures above | parent; stays until part4-part3 closes |
+| part2 (this umbrella) | present | — | stays until part2 + part4 (+part4-part3) close AND its own Done-when re-probed on this tree |
+
+`ls bugs/focus/GIR_selfhost_worklist-part2*` shows exactly
+part2-part2, part2-part4-part3, part2-part4 and this umbrella.
+All spawn-named stems accounted for (part1/part3/part4-part1/
+part4-part2 absent; part2-part2, part4-part3, part2-part4
+present); the a20n529 census is superseded by this one (same
+present/absent picture, refreshed against `f05d30c8e`).
+
+Disposition at census: both walls stand (emit_loops x13 with
+zero touching commits since `b44d5772e`; int-len fixed5 corpus
+verdict still owed with no verdict commits on the n493 branch
+beyond `f33b2f55b`), so no gb30 build is warranted on this base
+unless the pre-build re-check below finds them cleared. The
+fresh reference half and that re-check follow in the addendum
+to this Status.
+
+### Exact next steps (closing sequence once walls clear)
+
+1. Re-check ancestry against the then-base first: an
+   emit_loops-family fix commit landed (a commit touching
+   `mojo/backend_gimple/emit_loops.py` after `b44d5772e`) AND
+   the n493 lane has recorded its fixed5 corpus verdict (a
+   recount/verdict commit on its branch beyond `f33b2f55b`).
+   Either still missing ⇒ stop, no gb30.
+2. Sole gb30 fleet-form build (no nested memcap, no sibling/CAS
+   binary as proof, no `--no-cache` unless cas.py is PROVEN):
+   `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n534-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n534`. Binary must appear as
+   `<abs-dir>/mojo_selfhost`; same emit_loops int-conversion
+   family ⇒ fix not landed, record verbatim and stop.
+3. Umbrella Done-when probe on that binary:
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+   Ladder sanity first (`print(1)` `--dump-full` rc=0):
+   `_fwg_children` AttributeError ⇒ ancestry claim refuted;
+   `gen_module` int-len `TypeError` ⇒ pending-n493 locus,
+   record verbatim, not a funcs/28 verdict.
+4. Umbrella deletion ONLY when every SPLIT child is also
+   closed and deleted by its lane (part2-part2, and part4
+   incl. part4-part3, all absent) AND step 3 passes on that
+   tree; then delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
