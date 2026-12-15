@@ -1,8 +1,8 @@
 # CODEGEN: f-string `{x:Nc}` left-aligns the padded character; CPython right-aligns it
 
-Found 2026-12-15 while measuring the `%c` truncation family (probe for
-`bugs/CODEGEN_percent_c_non_ascii_truncated.md`). ASCII-general — not a
-Unicode issue: the bytes are right, the padding side is not.
+Found 2026-12-15 while measuring the `%c` truncation family (the non-ASCII
+`%c` truncation bug, since fixed). ASCII-general — not a Unicode issue: the
+bytes are right, the padding side is not.
 
 ## What was run
 
