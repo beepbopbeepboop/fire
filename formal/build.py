@@ -450,18 +450,8 @@ def _rewrite_closures_in_stmt(stmt, visible_keys, closures):
 
 
 def _rewrite_closures_in_exprs_on_stmt(stmt, visible_keys, closures):
-    # Assign-like: value, target. The target DOES have calls when it is a
-    # subscript store — `d[k(1)] = v` calls the nested `k` from inside the
-    # target's bracket, and AugAssign's target is the same shape — so the
-    # target was walked here after measuring the alternative: a store
-    # through a nested-def call in index position kept the UNLIFTED callee
-    # name, the emitter bound it as an extern symbol nothing provides, and
-    # the image refused at link ("would bind 1 symbol(s): k") where the
-    # same call in a value position (`print(k(1))`, a read subscript)
-    # rewrote to the lifted `main_k__def1` and answered. A bare-name
-    # target is a no-op in the walker, so walking it changes nothing else.
-    for attr in ("value", "iterable", "condition", "subject", "test",
-                 "target"):
+    # Assign-like: value, target (target won't have calls usually)
+    for attr in ("value", "iterable", "condition", "subject", "test"):
         e = getattr(stmt, attr, None)
         if e is not None and not isinstance(e, list):
             _rewrite_closures_in_expr(e, visible_keys, closures)
@@ -2203,34 +2193,21 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # binds.  Read from `stmts`, so it must be asked BEFORE any rewrite
         # turns `Pair[Int]()` into the concrete `Pair_Int()` — afterwards the
         # brackets are gone and the answer would be empty.
-        from formal.imports import (check_library_free_calls,
-                                    _instantiation_demands_with_provenance,
+        from formal.imports import (check_library_free_calls, instantiation_demands,
                                     library_free_edges, module_source_text,
                                     template_closure)
         # ONE closure walk for all direct imports — the product that §4a measures.
         closure = template_closure(
             [path for _, path in resolved], project_root=source_path)
         demands = {}
-        # The bare-inferred provenance half of the same merge (step-22-c
-        # round 5), carried beside `demands` into `build_module_dylib` so the
-        # defining library publishes a bare-inferred value-function
-        # instantiation the importer's demap binds.  `library_free_edges`
-        # below reads `demands` alone, as it always has.
-        demands_bare = {}
         for mod, path in resolved:
-            dep_demands, dep_bare = _instantiation_demands_with_provenance(
+            for other, wanted in instantiation_demands(
                     path, module_source_text(source_path),
-                    project_root=source_path, closure=closure)
-            for other, wanted in dep_demands.items():
+                    project_root=source_path, closure=closure).items():
                 merged = dict(demands.get(other) or {})
                 for tmpl, args in wanted.items():
                     merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
                 demands[other] = merged
-            for other, wanted in dep_bare.items():
-                merged = dict(demands_bare.get(other) or {})
-                for tmpl, args in wanted.items():
-                    merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
-                demands_bare[other] = merged
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2269,8 +2246,7 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
                                            project_root=source_path,
                                            _parent=parent, demands=demands,
-                                           closure=closure,
-                                           demands_bare_inferred=demands_bare)
+                                           closure=closure)
             except ImportBuildError as e:
                 # A host module whose source exports nothing (constants only) is
                 # refused by the host-module wording and its advice, not by the
@@ -7769,145 +7745,6 @@ def _erase_literal_attribute_reads(node):
         if replacement is not value:
             setattr(node, fname, replacement)
     return node
-
-
-def _rewrite_isinstance_literal_answers(functions, stmts) -> None:
-    """`isinstance(<pure literal>, <plain builtin type>)` → its boolean.
-
-    The same shape of rewrite, in the same place, for the same measured
-    reason as `_rewrite_literal_attribute_reads`: the refusal pre-pass
-    (`model.not_lowered_builtin_refusal`) runs BEFORE this point and steps
-    aside for exactly the calls `model.isinstance_literal_answer` accepts,
-    so the answer has to be materialised as the literal it is before
-    anything downstream reads a call nothing classifies.
-
-    **What it buys, and what the refusal said instead.** The table row said
-    "a value's answer at run time, against a type object, is a question no
-    register here can be asked" — true of a VALUE, false of this call: in
-    `isinstance(3, int)` there is no run-time value and no type object, only
-    a literal whose kind the build can read and a plain name denoting a
-    builtin. Measured before on both architectures:
-    `printf("%d", 1 if isinstance(3, int) else 0)` refused by name while
-    CPython answers 1.
-
-    **Everything the rewrite does NOT touch keeps the refusal.** A name or
-    call receiver (`isinstance(v, int)`, `isinstance(f(), int)` — the walk
-    result in `test_regress_stale_budget_literal_fix.py`), an impure literal
-    (a call inside a list literal, an interpolated string — folding would
-    DROP its evaluation), a tuple of types, and a type name this function
-    or module binds (`var int = ...`) all stay refused, guarded by the same
-    predicate the pre-pass consumed and by this module not defining or
-    importing `isinstance` itself.
-    """
-    from formal.imports import imported_bound_names
-    module_shadow = {getattr(st, "name", None)
-                     for st in (stmts or [])
-                     if isinstance(st, (F.FunctionDef, F.StructDef))}
-    module_shadow.discard(None)
-    module_shadow |= set(imported_bound_names(stmts))
-    if "isinstance" in module_shadow:
-        return
-    for fn in functions:
-        _erase_isinstance_literal_answers(getattr(fn, "body", None),
-                                          fn, module_shadow)
-
-
-def _erase_isinstance_literal_answers(node, fn, module_shadow):
-    """`node` with every foldable `isinstance(...)` replaced by its boolean.
-
-    The `_erase_literal_attribute_reads` traversal, unchanged: functional
-    over lists, in place over dataclass fields, children first so a nested
-    `isinstance(isinstance(3, int), bool)` folds inside-out. A folded call
-    is replaced whole — sound because the predicate only accepts PURE
-    literal receivers, whose evaluation has no effects to drop.
-    """
-    return _erase_call_rewrites(node, fn, module_shadow,
-                                _isinstance_literal_replacement)
-
-
-def _isinstance_literal_replacement(call, fn, module_shadow):
-    answer = M.isinstance_literal_answer(call, fn, module_shadow)
-    if answer is None:
-        return None
-    return F.BoolLiteral(value=answer,
-                         line=getattr(call, "line", 0),
-                         col=getattr(call, "col", 0))
-
-
-def _erase_call_rewrites(node, fn, module_shadow, replace):
-    """`node` with every call `replace` answers replaced by its answer.
-
-    The one traversal behind both erasures above and below (`isinstance`
-    literals and GPU introspection answers): functional over lists, in
-    place over dataclass fields, children first. `replace(call, fn,
-    module_shadow)` returns the replacement node or None; a replaced call
-    is substituted whole, which is sound for both predicates — a pure
-    literal receiver has no effects to drop, and an introspection call
-    takes no arguments at all.
-    """
-    if isinstance(node, (list, tuple)):
-        moved = None
-        for i, x in enumerate(node):
-            replacement = _erase_call_rewrites(x, fn, module_shadow, replace)
-            if replacement is x:
-                continue
-            if moved is None:
-                moved = list(node)
-            moved[i] = replacement
-        if moved is None:
-            return node
-        return tuple(moved) if isinstance(node, tuple) else moved
-    for fname in getattr(node, "__dataclass_fields__", ()):
-        if fname in ("line", "col"):
-            continue
-        value = getattr(node, fname, None)
-        if value is None or isinstance(value, (int, float, str, bool)):
-            continue
-        replacement = _erase_call_rewrites(value, fn, module_shadow, replace)
-        if replacement is not value:
-            setattr(node, fname, replacement)
-    if isinstance(node, F.CallExpr):
-        replacement = replace(node, fn, module_shadow)
-        if replacement is not None:
-            return replacement
-    return node
-
-
-def _rewrite_gpu_introspection_answers(functions, stmts) -> None:
-    """`_mojo_gpu_kernel_count()` and its three siblings → 0.
-
-    Beside the `isinstance` rewrite, in the same place, for the companion
-    measured reason: these four calls name the gimple path's device
-    runtime, which the formal path does not compile at all — there are no
-    registered kernels, no device and no dispatches in a formal image, so
-    the honest answer to "did anything go to the GPU?" is 0, which is
-    exactly what the gimple empty sidecar says
-    (`device_glue_common.empty_sidecar`). Left in the tree, the calls
-    reached the link audit as symbols nothing provides
-    (`test_llm/dumb_gemm.mojo`, measured: three undefined `_mojo_gpu_*`
-    symbols after the Float32 conversion slice). Gated per name by
-    `model.gpu_introspection_answer`: a module definition/import or a
-    function-local binding of the name keeps the call untouched.
-    """
-    from formal.imports import imported_bound_names
-    module_shadow = {getattr(st, "name", None)
-                     for st in (stmts or [])
-                     if isinstance(st, (F.FunctionDef, F.StructDef))}
-    module_shadow.discard(None)
-    module_shadow |= set(imported_bound_names(stmts))
-    for fn in functions:
-        _erase_call_rewrites(getattr(fn, "body", None),
-                             fn, module_shadow,
-                             _gpu_introspection_replacement)
-
-
-def _gpu_introspection_replacement(call, fn, module_shadow):
-    answer = M.gpu_introspection_answer(call, fn, module_shadow)
-    if answer is None:
-        return None
-    return F.IntLiteral(value=int(answer), raw="0",
-                        line=getattr(call, "line", 0),
-                        col=getattr(call, "col", 0))
 
 
 def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
@@ -16804,34 +16641,31 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 call.args[0], dialect_ctx, unit_fields, struct_names))
             if isinstance(call.func, F.SubscriptExpr):
                 dialect_brackets.setdefault(id(root), call.func)
-        # Whether a subscript's base is a KNOWN DICT WHOSE KEYS ARE ALL
-        # CONTAINERS, for the tuple-index question in the loop below (built
-        # lazily, on the first subscript that asks, so a function with no
-        # tuple-key subscript never pays for the scan). This pass runs
-        # before emission, so the emitters' flow-sensitive `_dict_vars` is
-        # not available here; the evidence is the whole-function writer
-        # census `ValueKinds.dict_keys_are_all_containers` carries — every
-        # literal pair key and every `d[k] = v` store key in this function
-        # writes a blob, the name's every binding is the one literal in
-        # `dict_inits()` (a plain `d = {}` ASSIGNMENT reaches that
-        # tombstone even though it never reaches `_dict_names`), and no
-        # escape retracts it. Dict-NESS alone stopped being the question
-        # when the scan went element-wise: `_emit_key_blob_eq` dereferences
-        # every candidate key as a blob, so a known dict with a scalar key
-        # in it faulted (signal 11, both architectures) on
-        # `{1: "x"}` read with `(1, 2)` — measured. A dict this function
-        # did not build from a visible literal (a parameter, a call
-        # result, a member field) states no writers and declines, which
-        # keeps its refusal; the emitters ask the same census as defence
-        # in depth for the bases this loop skips. The element conjunct is
-        # the emitters' contract, not an invention: both materialise a
-        # container-literal key and compare it element-wise at RUN time
-        # against the candidate blob, so a computed element (a name, an
-        # arithmetic expression, a call) whose value is one word compares
-        # by that word — the same model scalar dict keys use. What keeps a
-        # spelling refused is an element that builds a container (or a
-        # float) anywhere in its subtree, whose word is a blob address or
-        # a bit pattern rather than its equality
+        # Whether a subscript's base is a KNOWN DICT, for the tuple-index
+        # question in the loop below (built lazily, on the first subscript
+        # that asks, so a function with no tuple-key subscript never pays for
+        # the scan). This pass runs before emission, so the emitters'
+        # flow-sensitive `_dict_vars` is not available here; the evidence is
+        # the whole-function one `ValueKinds` already carries, read two ways
+        # because the two binding arms record differently: `is_dict_value`
+        # (a dict literal or comprehension base, a `var`-declared dict, a
+        # `Dict[…]`-annotated parameter) UNION the `dict_inits()` tombstone
+        # names — a plain `d = {}` ASSIGNMENT never reaches `_dict_names`
+        # (measured: `is_dict_value(d)` answers None for row 9's `d = {}`,
+        # while `dict_inits()` holds `d`), and the tombstone drops a name
+        # the moment any binding disagrees, so unanimity holds either way.
+        # No `slot_key`/`declared_is_dict`/`callee_is_dict` hooks are
+        # supplied: member and call-result bases answer None/False here and
+        # keep their refusal, which is conservative — the emitters' declared-
+        # field evidence needs frame-candidate resolution this pass does not
+        # own. The element conjunct is the emitters' contract, not an
+        # invention: both now materialise a container-literal key and compare
+        # it element-wise at RUN time against the candidate blob, so a
+        # computed element (a name, an arithmetic expression, a call) whose
+        # value is one word compares by that word — the same model scalar
+        # dict keys use. What keeps a spelling refused is an element that
+        # builds a container (or a float) anywhere in its subtree, whose
+        # word is a blob address or a bit pattern rather than its equality
         # (`model.container_key_is_admissible` is the one rule both emitters
         # and this pass ask).
         _dict_scan = []
@@ -16840,8 +16674,12 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
             if not M.container_key_is_admissible(s.index):
                 return False
             if not _dict_scan:
-                _dict_scan.append(M.ValueKinds(fn))
-            return M.dict_scan_keys_are_containers(_dict_scan[0], s.obj)
+                _vk = M.ValueKinds(fn)
+                _dict_scan.append((_vk, frozenset(_vk.dict_inits())))
+            _vk, _inits = _dict_scan[0]
+            if _vk.is_dict_value(s.obj) is True:
+                return True
+            return isinstance(s.obj, F.IdentExpr) and s.obj.name in _inits
 
         for sub in M.iter_nodes(fn.body):
             if isinstance(sub, F.IdentExpr):
@@ -20246,19 +20084,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # string literal — `bugs/FORMAL_dataclass_runtime_reflection.md`'s three
     # `fields()` loops all name a field with `f.name`, and those keep refusing.
     _rewrite_literal_attribute_reads(functions, stmts)
-    # …and `isinstance(<pure literal>, <plain builtin type>)` → its boolean,
-    # for the same reason, in the same place, beside the `getattr` rewrite:
-    # the pre-pass above stepped aside for exactly the calls
-    # `model.isinstance_literal_answer` accepts, and an unanswered call left
-    # in the tree is a call nothing downstream classifies. Gated on this
-    # module not defining or importing `isinstance`, and on the type name
-    # not being bound by the enclosing function or module.
-    _rewrite_isinstance_literal_answers(functions, stmts)
-    # …and the GPU introspection entry points → 0, beside it: this path
-    # compiles no device code, so "did anything go to the GPU?" is answered
-    # 0 in the text (the gimple empty sidecar's semantics) rather than at
-    # the link audit as symbols nothing provides.
-    _rewrite_gpu_introspection_answers(functions, stmts)
     # …and a target query IN a body, which the constant substitution cannot
     # reach: `__mlir_attr[...]` is an expression, not a name, and a function
     # that asks the build what it is compiling for has to get the answer
@@ -22737,7 +22562,6 @@ def _runtime_word_calls(ordered: list) -> list:
     # together after the walk — see the arm at the end of this function.
     saw_print = []
     saw_tstring = []
-    saw_template_text_call = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -22752,14 +22576,6 @@ def _runtime_word_calls(ordered: list) -> list:
             fn = node.func
             if isinstance(fn, F.IdentExpr) and fn.name == "print":
                 saw_print.append(True)
-            if isinstance(fn, F.IdentExpr) \
-                    and fn.name in ("str", "repr", "String"):
-                # `str(t)`/`repr(t)`/`String(t)` over a Template invent the
-                # same `mojo_template_repr` call the `print(t)` arm does
-                # (the emitters' intercept), and no CallExpr spells it —
-                # the conjunction at the end of this function asks for
-                # this half exactly as it asks for the `print` half.
-                saw_template_text_call.append(True)
             if isinstance(fn, F.IdentExpr) and fn.name not in local \
                     and fn.name.startswith(M.GIMPLE_RUNTIME_PREFIX):
                 entry = abi.get(fn.name)
@@ -22833,17 +22649,14 @@ def _runtime_word_calls(ordered: list) -> list:
 
     for fn in (ordered or []):
         walk(getattr(fn, "body", None))
-    if (saw_print or saw_template_text_call) and saw_tstring \
+    if saw_print and saw_tstring \
             and abi.get(M.TSTRING_REPR_HELPER) is not None \
             and M.TSTRING_REPR_HELPER not in local:
         # A `print(<template>)` invents this call at emission too (the
         # `TemplatePrintOperand` arm hands the struct pointer to
-        # `mojo_template_repr`), and so does a `str(<template>)` /
-        # `repr(<template>)` / `String(<template>)` call (the emitters'
-        # intercept hands the same operand to the same arm), and no
-        # CallExpr in the source spells it. Asked as the CONJUNCTION of
-        # its two halves — a `print` or text-conversion call somewhere
-        # and a t-string literal somewhere — because
+        # `mojo_template_repr`), and no CallExpr in the source spells
+        # it. Asked as the CONJUNCTION of its two halves — a `print`
+        # call somewhere and a t-string literal somewhere — because
         # the scan has no kind map to ask whether THIS print's operand
         # is the Template: the superset direction the docstring
         # states (a program that prints only integers beside a bound
@@ -22864,7 +22677,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1241 entry points, 610 of them word-shaped,
+    §3.1 for the word-shaped surface (1236 entry points, 607 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

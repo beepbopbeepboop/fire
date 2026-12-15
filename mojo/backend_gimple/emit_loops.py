@@ -157,16 +157,6 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     # affects the loop's own iteration count).
     ctr = gen._new_temp('int64_t')
     # Coerce start/stop/step to int64_t — GIMPLE requires same types in binary ops
-    # A boxed bound (a kind-'i' box from an int field read) is unboxed by
-    # kind first (`_to_int64` passes an 'I' bignum box through for the
-    # big dispatch below): compared raw it walks box addresses forever
-    # (the comprehension twin of this fix is in `_compr_range_loop`).
-    if gimple_ctypes.TypeLattice.is_word(start_t) and gen._word_may_be_box(start_v):
-        start_v = gen._to_int64(start_t, start_v)
-    if gimple_ctypes.TypeLattice.is_word(stop_t) and gen._word_may_be_box(stop_v):
-        stop_v = gen._to_int64(stop_t, stop_v)
-    if gimple_ctypes.TypeLattice.is_word(step_t) and gen._word_may_be_box(step_v):
-        step_v = gen._to_int64(step_t, step_v)
     gen._safe_coerce_emit(start_t, 'int64_t', start_v, ctr)
     if not gimple_ctypes.TypeLattice.is_word(stop_t):
         stop_tmp = gen._new_temp('int64_t')
@@ -2862,35 +2852,6 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # `for (a,) in [(1,)]` printed `1` where CPython prints `(1,)`.
     is_tuple = for_target_is_tuple(var)
     elem = None if is_tuple else gen._elem_of(it_val)
-    # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
-    # loop whose element type nothing recorded declares its target `int64_t`
-    # and reads it through the boxed accessor, even when the solver proves the
-    # target a pointer (`for k in sorted(d.keys())` — the dict-key loops the
-    # S6 shadow report measured REFINED). The solver's answer for the TARGET
-    # is its element proof (every flow into it is the container's element), so
-    # seeding it as the iterable's element type makes the declaration below
-    # and the read accessor (`suf`) agree on it. Deliberately narrow: plain
-    # (non-tuple) loops only; never a shared sibling dispatch arm (both arms
-    # must declare the identical variable); never when a runtime kinds row
-    # would take the boxed read anyway (its store casts through `int64_t`);
-    # never a dict-items pair list (its element is the pair); never over a
-    # callable-element list (the boxed read's fnptr arm); and only a pointer
-    # answer (`_solver_loop_target_ctype` owns the flag/solver/key guards).
-    # A local import, at the use site: funcs_shared is a middle module and
-    # this backend module sits downstream of it in the import cycle the
-    # `_gmi_slot_kind_long` note below describes.
-    if not is_tuple and not share_var_with_sibling_arm:
-        _elem_unknown = elem is None or _as_str(elem) == ''
-        if not _elem_unknown and gimple_ctypes.TypeLattice.is_word(_as_str(elem)):
-            _elem_unknown = True
-        if _elem_unknown and it_val not in gen._dict_items_val_elems:
-            if not gen._word_has_slot_kinds(it_val) and not gen._word_has_slot_kinds(_as_str(it_val)):
-                if not gen._container_callable_ret.get(_as_str(it_val)):
-                    import mojo.middle.funcs_shared as _funcs_shared
-                    _solve_elem = _as_str(_funcs_shared._solver_loop_target_ctype(gen, _as_str(var)))
-                    if _solve_elem and gimple_ctypes.TypeLattice.ends_in_star(_solve_elem):
-                        elem = _solve_elem
-                        _elem_put(gen, it_val, _solve_elem)
     if is_tuple:
         # Bracket-aware split (a naive `inner.split(',')` turned a nested
         # target like `(report_type, (old_mode, old_file))` into the bogus

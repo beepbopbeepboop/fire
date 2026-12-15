@@ -699,10 +699,7 @@ group(
 # annotations, literals and constructions — but at BUILD time, from the source,
 # which is a different question from the one these four ask. That is the whole
 # reason each refuses, and it is worth stating in the refusal rather than
-# leaving a reader to think the model has no idea what a value is. The one
-# exception is `isinstance` on a pure LITERAL against a plain builtin type:
-# there both sides are already build facts, so the answer folds and the case
-# RUNS (below) — what refuses is the question about a value.
+# leaving a reader to think the model has no idea what a value is.
 group(
     "runtimetype",
     "These four ask a question about a value's type AT RUN TIME. This build "
@@ -711,18 +708,15 @@ group(
     "different question. So each refusal says that, rather than leaving a reader "
     "to conclude the model has no idea what a value holds.",
     [
-        # A LITERAL receiver against a plain builtin type is folded at
-        # build time (`model.isinstance_literal_answer`): both sides are
-        # build facts, so these two are RUN cases CPython decides. A NAME
-        # receiver is the run-time question the refusal is about, and
-        # stays one.
         ("isinstance_of_an_int_literal",
-         ["printf(\"L%lld\\n\", 1 if isinstance(3, int) else 0)"]),
+         ["printf(\"L%lld\\n\", 1 if isinstance(3, int) else 0)"],
+         "refuse:`isinstance(...)` is not lowered on this path"),
         ("isinstance_of_a_name",
          ["var v = 3", "printf(\"L%lld\\n\", 1 if isinstance(v, int) else 0)"],
          "refuse:`isinstance(...)` is not lowered on this path"),
         ("isinstance_of_a_string_literal",
-         ["printf(\"L%lld\\n\", 1 if isinstance(\"s\", str) else 0)"]),
+         ["printf(\"L%lld\\n\", 1 if isinstance(\"s\", str) else 0)"],
+         "refuse:`isinstance(...)` is not lowered on this path"),
         ("issubclass_of_two_types",
          ["printf(\"L%lld\\n\", 1 if issubclass(int, int) else 0)"],
          "refuse:`issubclass(...)` is not lowered on this path"),

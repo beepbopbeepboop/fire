@@ -3971,24 +3971,29 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # decimal address while `str(x)`, `print(x)` and `'%s' % x` were right.
     # The container arms below are the same ones `_stringify_value` uses.
     rat, rav = ginf.retype_boxed_container(gen, rat, rav)
-    # A `d[k]` read whose value type was unknown at compile time: the read's
-    # word IS the value, so its repr is the word's own kind (`mojo_repr_word`
-    # dispatches by kind: a box by its kind byte, a str slot QUOTED, any other
-    # word its decimal). This used to RE-READ the slot through (dict, key):
-    # the re-read answers the slot's CURRENT value, so a mutation between the
-    # read and the repr changed the answer — measured 2026-12-14
-    # (reference-compiled vs CPython): `i = d["i"]; d["i"] = 99; repr(i)`
-    # printed 99 for the stored 3 (an int-domain read is not dyn-marked, so
-    # the kind arm above did not fire and this fallback re-read). The word
-    # carries the kind itself, so the re-read is gone (the same principle as
-    # `_box_escaping_dict_slot_read`'s fix); the record is still the gate that
-    # says this word came from a `d[k]` read.
+    # A `d[k]` read whose value type was unknown at compile time: the slot's
+    # runtime kind (None/True/1.5/...) is recoverable from (dict,key).
     _dsr = getattr(gen, '_dict_slot_reads', {})
     _dsr_hit = _dsr.get(rav)
     if _dsr_hit is None and enode is not None and isinstance(enode, gimple_ctypes.IdentExpr):
         _dsr_hit = _dsr.get(_as_str(enode.name))
     if gimple_ctypes.TypeLattice.is_int_word(rat) and _dsr_hit is not None:
-        return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
+        _dv, _kv, _kk = _dsr_hit
+        if _kk == 'str':
+            return gen._call_expr('char *', 'mojo_dict_repr_slot',
+                                  [('MojoDict *', _dv), ('char *', _kv)])
+        if _kk == 'word':
+            # The recorded key is the raw word, not a char* (BUG-2026-032):
+            # the `_kw` twin renders the same slot, where the char* spelling
+            # cast the word to a C string pointer and dereferenced it.
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_kw',
+                                  [('MojoDict *', _dv), ('int64_t', _kv)])
+        if _kk == 'bytes':
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
+                                  [('MojoDict *', _dv), ('MojoBytes *', _kv)])
+        if _kk == 'none':
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_none',
+                                  [('MojoDict *', _dv)])
     # A call result may be a boxed dict-slot value carrying its runtime kind.
     if gimple_ctypes.TypeLattice.is_int_word(rat) and isinstance(enode, gimple_ctypes.CallExpr):
         return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
@@ -4094,13 +4099,10 @@ def _intern_string(gen, escaped: str) -> str:
 
 
 def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
-                         enode=None, width_ints: list | None = None,
-                         bstr: bool = False) -> str:
+                         enode=None, width_ints: list | None = None) -> str:
     """Render one %-spec's operand to `char *`, applying any width or
-    precision in `full_spec` via a real C sprintf (see _sprintf_n) for the
-    conversions that can use it; str-formatting `%c` goes to the runtime's
-    UTF-8/code-point renderer instead (bytes `%c` keeps its single-byte
-    sprintf/char-table path).
+    precision in `full_spec` via a real C sprintf (see _sprintf_n)
+    rather than reimplementing printf-style padding by hand.
 
     `enode` is the operand's AST node when the caller has it. It carries the
     only thing that distinguishes a bool from an int 0/1 — a bool's lowered C
@@ -4162,75 +4164,43 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         ginf.note_fresh_result(gen, buf)
         return buf
     if conv == 'c':
-        # CPython's `%c` accepts an integer CODE POINT in [0, 0x110000) or a
-        # ONE-CHARACTER STRING, renders it as UTF-8, and pads by code point
-        # (width forms included). The old lowering routed the bare form
-        # through `mojo_char_to_str((char)n)` and every width/prefixed form
-        # through C `sprintf("%c")` -- both byte-level, so 233 came out as
-        # raw E9 and 0x1f600 as the empty string (low byte 00). The runtime
-        # helpers own the whole contract (UTF-8 encode, code-point padding,
-        # CPython's OverflowError/TypeError messages); the codegen only
-        # classifies the operand so a statically-typed str never goes
-        # through a word cast and a float/bignum keeps its runtime kind.
-        #
-        # `bstr` is the BYTES %-formatting path: `b"%c" % 233` is one raw
-        # byte (and raises above 255), so it keeps the old single-byte
-        # lowering unchanged.
-        if bstr:
-            if gimple_ctypes.TypeLattice.is_cstr(et):
-                if full_spec != '%c':
-                    buf = gen._sprintf_n(full_spec[:-1] + 's',
-                                         list(width_ints) + [ev])
-                    ginf.free_fresh_read_operand(gen, enode, et, ev)
-                    ginf.note_fresh_result(gen, buf)
-                    return buf
-                return ev
-            nv = gen._to_int64(et, ev)
+        # CPython's `%c` accepts an integer CODE or a ONE-CHARACTER STRING;
+        # a str operand is the character itself, never its pointer. Reading
+        # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
+        # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
+        # the character as text, so the spec's conversion becomes `s`.
+        # Any spec that is not the bare `%c` carries a width or precision --
+        # a static one (`%5c`, in the spec text) or a dynamic one (`%*c`, whose
+        # operand is in `width_ints`) -- and goes through sprintf, which
+        # applies it. Only the bare `%c` reaches the char_to_str / operand
+        # paths below, which have no width to apply. (They used to drop a
+        # static width: `"%5c" % 72` printed `H`, not `    H`.)
+        # Not a leak on the bare path: `mojo_char_to_str` answers a pointer
+        # into a static 256-entry table (fire_runtime.c), never a fresh block,
+        # so its result must NOT be freed here or anywhere.
+        if gimple_ctypes.TypeLattice.is_cstr(et):
             if full_spec != '%c':
-                args = list(width_ints)
-                args.append(nv)
-                buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
+                # The sprintf copies the character out of the operand into a
+                # buffer it mallocs: the operand is dead once it returns, and
+                # the buffer is the piece.
+                buf = gen._sprintf_n(full_spec[:-1] + 's',
+                                     list(width_ints) + [ev])
+                ginf.free_fresh_read_operand(gen, enode, et, ev)
                 ginf.note_fresh_result(gen, buf)
                 return buf
-            cv = gen._cast('char', nv)
-            return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
-        _spec_t = gen._new_val('char *', gen._intern_string(
-            gimple_ctypes._c_escape(full_spec)))
-        _dyn1 = (gen._to_int64('int', width_ints[0])
-                 if len(width_ints) > 0 else '0LL')
-        _dyn2 = (gen._to_int64('int', width_ints[1])
-                 if len(width_ints) > 1 else '0LL')
-        if gimple_ctypes.TypeLattice.is_cstr(et):
-            buf = gen._call_expr(
-                'char *', 'mojo_percent_c_str',
-                [('char *', _spec_t), ('int64_t', _dyn1),
-                 ('int64_t', _dyn2), ('char *', ev)])
-            ginf.free_fresh_read_operand(gen, enode, et, ev)
-        else:
-            if (gimple_ctypes.TypeLattice.is_fp16(et)
-                    or gimple_ctypes.TypeLattice.is_double(et)
-                    or gimple_ctypes.TypeLattice.is_c_float(et)):
-                fv = (ev if gimple_ctypes.TypeLattice.is_double(et)
-                      else gen._cast('double', ev))
-                word = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                      [('double', fv)])
-            elif enode is not None and gen._is_none_literal(enode):
-                word = gen._call_expr('int64_t', 'mojo_box_none', [])
-            elif (gimple_ctypes.TypeLattice.is_int_word(et)
-                  and (gen._word_may_be_box(_as_str(ev))
-                       or gen._word_is_dyn(_as_str(ev)))):
-                # A tagged word: pass it whole so the runtime can see a
-                # float/bignum/str/None box instead of `mojo_box_int`
-                # truncating a float or unwrapping a box's payload.
-                word = _as_str(ev)
-            else:
-                word = gen._to_int64(et, ev)
-            buf = gen._call_expr(
-                'char *', 'mojo_percent_c_word',
-                [('char *', _spec_t), ('int64_t', _dyn1),
-                 ('int64_t', _dyn2), ('int64_t', word)])
-        ginf.note_fresh_result(gen, buf)
-        return buf
+            return ev
+        nv = gen._to_int64(et, ev)
+        if full_spec != '%c':
+            # A width form (`%5c` or `%*c`): C takes the code as an `int`, so
+            # route it through sprintf rather than the `mojo_char_to_str` path
+            # below, which has no width to apply and takes a `char`.
+            args = list(width_ints)
+            args.append(nv)
+            buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
+            ginf.note_fresh_result(gen, buf)
+            return buf
+        cv = gen._cast('char', nv)
+        return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
         nv = gen._to_int64(et, ev)
         # A may-be-box operand (`"%d" % (run_batch(...) & MASK)` -- the

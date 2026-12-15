@@ -1243,17 +1243,6 @@ def container_membership_refusal(spelled_needle: str, spelled_haystack: str,
     touched here; `d[(1, 2)]` is refused too, by the pre-existing
     `multi_index_refusal_for`, which is a fact about this tree rather than
     something this change took away.
-
-    **One shape is admitted around this refusal** (`container_dict_
-    membership_admitted`, asked by both membership emitters before this
-    function): a DICT haystack whose every key is established to be a
-    container blob by the writer census (`dict_scan_keys_are_
-    containers` — the same evidence the dict lookup scan asks), with a
-    container-literal or name-bound needle. There the scan compares
-    element-wise at run time (the lookup scan's dyn compare), so every
-    candidate it dereferences is a blob this build established. A LIST
-    haystack keeps the refusal: its elements carry no key census, and a
-    scalar element would be dereferenced as a blob by the same loop.
     """
     if not container_operand_is_blob(needle_kind):
         return None
@@ -3389,33 +3378,7 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
         # be one kind or the emitter reads one layout and `len` another.
         return byte_blob_kind()
     if base in BLOB_TYPE_CTORS:
-        # The ELEMENT kind, when the declaration states one. `List[Float64]`
-        # as a parameter type used to classify as a bare `list` — no element
-        # kind at all — so `a[0]` over a `List[Float64]` parameter was an
-        # unestablished kind: `a[0] * 0.5` refused as a type mix, and in
-        # `acc + A[i] * B[j]` over `List[Float32]` parameters the product
-        # silently took the INTEGER multiply over two double bit patterns
-        # (measured: the image built and trapped on integer overflow at run
-        # time — `test_llm/dumb_gemm.mojo`'s `gemm_dumb`, step-22b row 17).
-        # The element annotation is in the source text, so it is read here,
-        # recursively, with the same vocabularies: `List[Float64]` →
-        # `list:float64`, `List[String]` → `list:str`, a nested container
-        # likewise. A declaration without brackets (`List`) or with an
-        # element this vocabulary cannot map keeps `list_kind(None)` —
-        # unestablished, exactly as before. `Dict` is deliberately NOT
-        # given an element kind here: a dict subscript's kind is its
-        # initializer/store axis (`_dict_subscript_kind`), and the value
-        # kind is not the element kind a blob walk reads.
-        elem = None
-        if base in ("List", "list", "HeapList", "heap_list",
-                    "Tuple", "tuple", "Set", "set"):
-            text = _strip_type_decorations(ann.strip())
-            args = _split_type_args(text) if text else []
-            if args:
-                elem = declared_type_kind(
-                    args[0], int_names, string_names, decls,
-                    bool_names, dtype_names, float_names)
-        return list_kind(elem)
+        return list_kind(None)
     return None
 
 

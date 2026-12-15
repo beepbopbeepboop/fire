@@ -1304,35 +1304,16 @@ def import_bindings(stmt) -> list:
     if kind == "ImportStmt":
         mod = getattr(stmt, "module", None) or getattr(stmt, "name", None)
         out = []
-        # The parser records `import a, b as c, d` as module=`a` plus
-        # `extra`=[(`b`, `c`), (`d`, None)] — measured on
-        # `import ast, os`: ImportStmt(module='ast', alias=None,
-        # extra=[('os', None)]). The comma-split below is the older shape
-        # that spelling also had to survive, and `extra` is the current
-        # one; BOTH are folded here now. Before this, `extra` was dropped
-        # whole, so `import ast, os` bound only `ast` and every read of
-        # `os` refused with "'os' has no home" — a claim the import line
-        # itself contradicts, at module level and inside a function
-        # alike (`test_regress_stale_budget_literal_fix.py`'s
-        # `import ast, os` is the measured case, step-22b row 22).
-        entries = []
         for part in str(mod or "").split(","):
             part = part.strip()
-            if part:
-                entries.append((part, getattr(stmt, "alias", None)))
-        for pair in (getattr(stmt, "extra", None) or []):
-            if isinstance(pair, (tuple, list)) and pair \
-                    and isinstance(pair[0], str) and pair[0].strip():
-                entries.append((pair[0].strip(),
-                                pair[1] if len(pair) > 1 else None))
-            elif isinstance(pair, str) and pair.strip():
-                entries.append((pair.strip(), None))
-        for part, alias in entries:
+            if not part:
+                continue
             out.append((part.split(".")[0], part, part))
             # `import a.b` binds `a`, and `a.b` is a module the dylib resolver
             # owns; the alias `as` form binds the alias. The parser records the
             # `as` name in `alias` (there is no `asname`), and it is None when
             # the import has no `as`, so the guard keeps the base binding alone.
+            alias = getattr(stmt, "alias", None)
             if alias:
                 out.append((alias, part, part))
         return out

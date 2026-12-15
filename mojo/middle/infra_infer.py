@@ -3826,32 +3826,6 @@ def _boxed_local_binding_kinds(gen, body: list) -> dict:
         elif isinstance(n, gimple_ctypes.VarDecl):
             nm = _as_str(getattr(n, 'name', ''))
             val = getattr(n, 'value', None)
-        elif isinstance(n, gimple_ctypes.MatchStmt):
-            # A bare capture binds like `name = subject`: record the
-            # subject's kind for the capture name, so a capture rebound to
-            # another kind inside the arm reads as the mixed binding it
-            # is. A bool-typed subject (a bool local) is 'bool' here even
-            # though `_param_value_binding_kind` only trusts literals.
-            for _mc in (getattr(n, 'cases', None) or []):
-                for _pat in (getattr(_mc, 'patterns', None) or []):
-                    if (isinstance(_pat, gimple_ctypes.IdentExpr)
-                            and _as_str(_pat.name) != '_'):
-                        _cnm = _as_str(_pat.name)
-                        _ck = _param_value_binding_kind(gen, n.subject)
-                        if _ck is None:
-                            try:
-                                _cqt = _as_str(gen._quick_type(n.subject))
-                            except Exception:
-                                _cqt = ''
-                            if gimple_ctypes.TypeLattice.is_bool(_cqt):
-                                _ck = 'bool'
-                            elif gimple_ctypes.TypeLattice.is_float(_cqt):
-                                _ck = 'float'
-                            elif gimple_ctypes.TypeLattice.is_cstr(_cqt):
-                                _ck = 'str'
-                        if _ck is not None:
-                            out.setdefault(_cnm, set()).add(_ck)
-            continue
         if not nm:
             continue
         k = _param_value_binding_kind(gen, val)
@@ -4267,12 +4241,6 @@ def _each_binding(body: list, include_defs: bool = False) -> list:
                     walk(getattr(h, 'body', None))
                 walk(getattr(s, 'else_body', None))
                 walk(getattr(s, 'finally_body', None))
-            elif isinstance(s, gimple_ctypes.MatchStmt):
-                # Case bodies bind this function's locals like any branch:
-                # without this the binding-kind overlays below could not
-                # see a capture rebound inside an arm.
-                for _mc in (getattr(s, 'cases', None) or []):
-                    walk(getattr(_mc, 'body', None))
     walk(body)
     return out
 
@@ -4876,32 +4844,6 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     # and this runs once per function per nesting level.
     _saved_dv = getattr(gen, '_dict_val_types', None)
     _merged_dv: dict = gen._scratch_dict_copy(_saved_dv if _saved_dv else {})
-    # The function's own dict-parameter value contract (`_param_dict_val_types`:
-    # the call sites' unanimous evidence for what `d[k]` reads). The definers
-    # seed it into `_dict_val_types` before they infer (`gen_func`'s `_pdv`
-    # block, `_gen_struct_method`'s `_mpdv` twin), so at the DEFINITION a
-    # `return d[k]` arm types as the recorded value; an inference PASS, which
-    # never seeded it, typed the same arm the `int64_t` word and could answer
-    # a different return type for the same body -- module_gen's
-    # `_subst_ident_tree` inferred `MojoList *` in the passes (the
-    # `mapping[...]` arm a word, no struct arm, no widening) and `int64_t` at
-    # its definition (`IdentExpr *` arm, struct-union widening), and the
-    # caller emitted before the definition took the pass's answer
-    # (gimple-lint `copy-int-ptr`). Same window, same order the definers use
-    # (overwrite, then the body's own locals additive below); '' (disagreeing
-    # call sites) seeds nothing, exactly as they do — see `gen_func`'s `_pdv`.
-    if func_def is not None:
-        _pdv_all = _as_dict(getattr(gen, '_param_dict_val_types', None) or {})
-        _fd_name = _as_str(getattr(func_def, 'name', ''))
-        _pdv_keys = [_fd_name]
-        _csn = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if _csn and _fd_name:
-            _pdv_keys.append(_csn + '_' + _fd_name)
-        for _pdvk in _pdv_keys:
-            for _pn, _pt in _as_dict(_pdv_all.get(_pdvk) or {}).items():
-                _pt_s = _as_str(_pt)
-                if _pt_s:
-                    _merged_dv[_as_str(_pn)] = _pt_s
     for _n, _t in _dict_vals.items():
         if _n not in _merged_dv:
             _merged_dv[_n] = _t
@@ -5344,22 +5286,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                 vt = gen._quick_type(n.value)
                 if v not in _opaque and vt and ((gimple_ctypes.TypeLattice.is_list(vt) or gimple_ctypes.TypeLattice.is_cstr(vt) or gimple_ctypes.TypeLattice.is_dict(vt) or gimple_ctypes.TypeLattice.is_set(vt) or gimple_ctypes.TypeLattice.is_double(vt))
                            or gimple_ctypes.TypeLattice.ends_in_star(vt)):
-                    # The same rule `_join_dict_store` applies at codegen
-                    # time: an `int64_t` already recorded for this dict is the
-                    # empty-literal STORAGE default, not evidence of an int
-                    # value domain, so a pointer store replaces it. Without
-                    # this, `d = {}; d[k] = SomeStruct(...)` kept the
-                    # literal's int64_t in the cross-call contract and the
-                    # callee's `d.get(k, 'char *')` stringified the struct
-                    # pointer as a decimal address instead of returning it.
-                    _prev_dv = dict_val.get(v)
-                    if (_prev_dv is not None
-                            and gimple_ctypes.TypeLattice.is_int_word(_prev_dv)
-                            and gimple_ctypes.TypeLattice.ends_in_star(vt)
-                            and not gimple_ctypes.TypeLattice.is_cstr(vt)):
-                        dict_val[v] = vt
-                    else:
-                        dict_val.setdefault(v, vt)
+                    dict_val.setdefault(v, vt)
                     # `lst[i] = <float>` is a LIST store when the key is
                     # not a string literal, and it is the only evidence
                     # there is for a list this codegen built by writing
@@ -6058,79 +5985,7 @@ def _build_global_callable_names(stmts: list, methods: dict = None, extra_fns: d
                 _changed = True
     return out
 
-def _build_str_field_table(stmts: list, structs: dict) -> dict:
-    """`{struct name: {field names proven string-typed}}` for the structs in
-    `structs` (the `_build_analysis_structs` table: uniquely named, no base,
-    no `__new__`). A field is proven iff it is declared `str`/`char *` in the
-    struct's field list or stored at least once, EVERY `self.<field>` store
-    in EVERY method of the StructDef (decorated/async/generator methods
-    included -- the full `s.methods` list is scanned, not the analysable
-    subset) is provably string against that method's `str` parameters or is
-    itself annotated `str`/`char *`, and no method augments the field or
-    calls `setattr`. Anything else declines: a member `encode()` credit
-    frees the encode result in the caller, which is a use-after-free if the
-    field can hold bytes (whose encode lowering returns the receiver)."""
-    out = {}
-    if not structs:
-        return out
-    for s in stmts:
-        if not isinstance(s, StructDef):
-            continue
-        sn = _as_str(s.name)
-        if sn not in structs:
-            continue
-        stores_ok: dict[str, bool] = {}
-        stores_n: dict[str, int] = {}
-        poisoned = set()
-        declared: set = set()
-        for _fd in (s.fields or []):
-            if isinstance(_fd, VarDecl) and _fd.type_ann in ('str', 'char *'):
-                declared.add(_as_str(_fd.name))
-        setattr_seen = False
-        for _m0 in (s.methods or []):
-            _mm = _as_funcdef_node(_m0)
-            _mstr = set()
-            for _pnn, _paa in (_mm.params or []):
-                if _paa in ('str', 'char *'):
-                    _mstr.add(_as_str(_pnn).lstrip('*'))
-            for _st in gimple_exprtypes._walk_ast(_mm.body):
-                if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
-                        and isinstance(_st.target.obj, IdentExpr) \
-                        and _as_str(_st.target.obj.name) == 'self':
-                    _fld = _as_str(_st.target.member)
-                    _prov = _st.type_ann in ('str', 'char *') or ownership_destruct._provably_str_expr(
-                        _st.value, _mstr)
-                    _prev_ok = True
-                    if _fld in stores_ok:
-                        _prev_ok = bool(stores_ok[_fld])
-                    stores_ok[_fld] = _prev_ok and bool(_prov)
-                    _prev_n = 0
-                    if _fld in stores_n:
-                        _prev_n = int(stores_n[_fld])
-                    stores_n[_fld] = _prev_n + 1
-                elif isinstance(_st, AugAssignStmt) and isinstance(_st.target, MemberExpr) \
-                        and isinstance(_st.target.obj, IdentExpr) \
-                        and _as_str(_st.target.obj.name) == 'self':
-                    poisoned.add(_as_str(_st.target.member))
-                elif isinstance(_st, CallExpr) and isinstance(_st.func, IdentExpr) \
-                        and _as_str(_st.func.name) == 'setattr':
-                    setattr_seen = True
-        proven = set()
-        for _fld2 in stores_ok:
-            if _fld2 in poisoned or setattr_seen:
-                continue
-            if stores_ok[_fld2] and stores_n[_fld2] > 0:
-                proven.add(_fld2)
-        for _fld3 in declared:
-            if _fld3 in poisoned or setattr_seen:
-                continue
-            if _fld3 not in stores_ok or stores_ok[_fld3]:
-                proven.add(_fld3)
-        out[sn] = proven
-    return out
-
-
-def _build_fresh_returning(funcs: dict, structs: dict = None, str_fields: dict = None) -> set:
+def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:
     """Names in the analysis table whose every call provably returns a
     brand-new container (ownership_destruct.analyze_returns_fresh). A failure
     inside the analysis drops the name: an optional optimisation must never
@@ -6138,7 +5993,7 @@ def _build_fresh_returning(funcs: dict, structs: dict = None, str_fields: dict =
     out = set()
     for name in funcs:
         try:
-            if ownership_destruct.analyze_returns_fresh(funcs[name], funcs, {}, structs, str_fields):
+            if ownership_destruct.analyze_returns_fresh(funcs[name], funcs, {}, structs):
                 out.add(name)
         except Exception:
             pass

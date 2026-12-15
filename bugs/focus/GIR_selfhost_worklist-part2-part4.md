@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part3 (part1 closed by probe-identical in the a20n439 round (ccde47e27); part2 closed by a20n438, doc deleted 51467edc4)
+SPLIT: GIR_selfhost_worklist-part2-part4-part1, GIR_selfhost_worklist-part2-part4-part3
 
 # GIR self-host worklist part 2 part 4: the `**dict` spread family
 
@@ -11,11 +11,9 @@ a `**dict` spread is bound by parameter NAME in `_try_lower_call_with_dict_sprea
 `_kwp` pair read the call falls to when the binder DECLINES.
 
 The `*` arms are separate parts and must not be touched here:
-the unknown-arity `*x` arm (closed by cc5128556/80affbe4d),
+`GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
 `GIR_selfhost_worklist-part2-part2.md` (list-literal spreads, `emit_calls.py:13184-13193`), and
-the tuple-slot spreads (part 3, closed by probe-identical on a
-from-tree binary; its pin test `test_gir_selfhost_worklist_part2_part3.py`
-stays).
+`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`).
 
 ## Goal
 
@@ -831,123 +829,3 @@ verdict, bound-by-name reading, or `_kwp` value is claimed.
 4. Only then delete this doc (from `bugs/hard/`) in the same commit
    and run `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW
    citations. `cap_param` stays dispositioned out above regardless.
-
-## Status (2026-12-15, lane a20n479 census-interim: descendants census + reference/compiler halves fresh PASS; sole gb30 build next)
-
-Branch `work/a20n479-gir-selfhost-worklist-part2-pa`, base
-`f6c620b76`. Census-first entry; this umbrella doc is NOT deleted
-(part4-part3 is still present, below, and the Done-when self-hosted
-half has no binary yet on this base).
-
-- **Descendant census (fresh, this worktree):**
-  `GIR_selfhost_worklist-part2-part4-part1.md` **ABSENT** — closed
-  by a20n439, deletion `ccde47e27`, `git merge-base
-  --is-ancestor ccde47e27 HEAD` TRUE.
-  `GIR_selfhost_worklist-part2-part4-part2.md` **ABSENT** — closed
-  by a20n438, deletion `51467edc4`, ancestor TRUE.
-  `GIR_selfhost_worklist-part2-part4-part3.md` **PRESENT** —
-  partial-blocked per its a20n472 Status (read here, not edited by
-  this lane): sole gb30 build gcc-red pre-probe on 7 external
-  `_is_instance` int-conversion errors.
-  This umbrella `GIR_selfhost_worklist-part2-part4.md` **PRESENT**.
-- **Ctor locus ancestry (re-verified this round):** a20n470's fix
-  `ac0b60267` ("mojo_set_copy dispatches on runtime kind; GimpleGen
-  None-sentinel params unannotated", 2026-12-15 05:48) IS an
-  ancestor of HEAD (`git merge-base --is-ancestor` TRUE; contained
-  in `master` and this branch). At a20n472's round it was not yet
-  an ancestor, so that wall's ancestry blocker is cleared; its
-  build/probe effect is measured by the build below, not claimed
-  here. The `_is_instance` gcc wall (owned by lane a20n470) is the
-  expected pre-probe blocker — measured or cleared by that build.
-- **Reference-half verification (fresh, gb8 memslot):**
-  `python3 tools/memslot.py --gb 8 --minutes 60 --label
-  a20n479-ref-half -- python3
-  test_gir_selfhost_worklist_part2_part4.py`: `PASS: reference,
-  6 shapes match CPython`, `PASS: compiler, 49 shapes match
-  CPython`, exit 1 only at the by-design `SELFHOST_OUT` unset
-  self-hosted half; peak 1.0 GB, ceiling 8.0 GB.
-
-Next in this lane: the sole gb30 fleet-form build MEASURE
-(absolute out dir, no nested memcap, no `--no-cache`, no
-sibling/CAS binary probed), then the build result recorded
-verbatim in a dated Status below and, only if part4-part3 closes
-AND this doc's Done-when is met, deletion of this doc.
-
-## Status (2026-12-15, lane a20n479 final: census + reference/compiler PASS fresh; sole gb30 build gcc-red pre-probe on the 7 external _is_instance errors — doc stays)
-
-Verdict: partial (census-interim commit `fa1ed0481` plus this
-entry). No production code changed. This umbrella doc is NOT
-deleted: part4-part3 is still PRESENT (below) and this doc's
-Done-when self-hosted half has no binary on this base.
-
-- **Census (fresh, unchanged since the interim commit):**
-  part4-part1 ABSENT (`ccde47e27`, a20n439, ancestor TRUE),
-  part4-part2 ABSENT (`51467edc4`, a20n438, ancestor TRUE),
-  part4-part3 PRESENT (partial-blocked, a20n472 Status; read-only
-  here, not edited by this lane), this umbrella PRESENT.
-  Ctor locus: `ac0b60267` (a20n470) IS an ancestor of HEAD
-  (re-verified `git merge-base --is-ancestor` TRUE).
-- **Reference/compiler halves (fresh, gb8 memslot, peak 1.0 GB):**
-  `PASS: reference, 6 shapes match CPython` and `PASS: compiler,
-  49 shapes match CPython`; exit 1 only at the by-design
-  `SELFHOST_OUT` unset self-hosted half.
-- **Sole gb30 fleet-form build MEASURE (the only build this
-  lane ran; no nested memcap, no `--no-cache`, no sibling/CAS
-  binary probed):**
-  `python3 tools/memslot.py --gb 30 --minutes 240 --label
-  a20n479-part4-build -- python3 tools/selfhost_probe.py build
-  /Users/mrs/net/chatgpt/claude/a20-a20n479-gir-selfhost-worklist-part2-pa/build/selfhost-a20n479`
-  **exit 1, peak 17.8 GB** (ceiling 30.0 GB), no `mojo_selfhost`
-  produced (out dir empty), log
-  `build/selfhost-a20n479-build.log` in this worktree (608,966
-  lines; head is the whole-closure gcc stderr dump,
-  `Compilation failed:`). Counted from the log: exactly **7 real
-  `error:` diagnostics, 1 distinct message**, first verbatim:
-
-      myinterpreter.py:4706:58: error: passing argument 3 of
-      'myinterpreter_Interpreter__is_instance' makes pointer from
-      integer without a cast [-Wint-conversion]
-
-  Sites (identical to a20n472's measurement): 4706:58, 4706:60,
-  4752:65, 4775:61 x2, 4775:65, 6061:61; notes expect `char *`,
-  argument is `int64_t`. Zero `collect2:` lines and no link
-  diagnostics (every `ld:` grep hit is a source-comment line):
-  the build died at gcc compile, before link and before any
-  probe. No cas.py anomaly is claimed.
-- **Discriminated as external to this locus:** `ac0b60267` is
-  now an ancestor, yet the build still dies pre-probe at the
-  `_is_instance` gcc wall, so the ctor locus was neither reached
-  nor cleared on this base — ancestry only. No error names
-  `emit_calls.py`'s binder/`_kwp` path or any spread helper;
-  the wall is owned by lane a20n470. (Inference, labelled as
-  such: same erased-receiver string-argument typing class
-  a20n472 recorded.) No shape is claimed `identical` on a
-  binary from this base; the per-shape bound-by-name vs
-  declined reading and any `_kwp` value remain unmeasured.
-
-Exact closing sequence (re-check ancestry first):
-
-1. The `_is_instance` gcc-error family lands on master (lane
-   a20n470 owns it) AND a20n470's `ac0b60267` (or its landed
-   successor) is an ancestor of the then-base.
-2. Sole gb30 fleet-form build again (absolute out dir, no
-   `--no-cache`); binary must appear as `<abs-dir>/mojo_selfhost`.
-3. Probe the six shapes + `funcs/28` with
-   `tools/selfhost_probe.py probe -v`, recording bound-by-name
-   vs declined per shape (static reading: all six bind by name;
-   confirm or correct from the binary, and record `_kwp[0]` for
-   any decline).
-4. Part4-part3 closes FIRST on its own Done-when
-   (`SELFHOST_OUT=<dir> python3
-   test_gir_selfhost_worklist_part2_part4_part3.py` exit 0, its
-   doc deleted by its lane).
-5. `SELFHOST_OUT=<dir> python3
-   test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference
-   6/6, compiler 49/49, self-hosted six shapes `identical`
-   rc=0). Only then DELETE this doc in the same commit, fix the
-   then-live citers (at this writing: `bugs/hard/README.md:44`,
-   `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17`;
-   part4-part3's citations go with step 4 — re-check existence
-   then; no `tools/suite.py` registration names this doc,
-   checked this round), and run
-   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.

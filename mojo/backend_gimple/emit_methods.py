@@ -1367,15 +1367,11 @@ def _bound_call_kw_dict(gen, kwargs, spreads):
             else:
                 gen._rt_void('mojo_dict_update', [_kw, _sv])
         if kwargs:
-            # Keys through this module's `str` view (`_gmm_as_str`): the raw
-            # tuple-unpacked `kn` erases to int64_t on the self-hosted path
-            # and `_pack_kwargs_dict` embeds each key as a literal, so the
-            # literal would be its pointer decimal.
             _lit = gen._pack_kwargs_dict(
-                {_gmm_as_str(kn): gen.lower_expr(kv) for kn, kv in kwargs})
+                {kn: gen.lower_expr(kv) for kn, kv in kwargs})
             gen._rt_void('mojo_dict_update', [_kw, _lit])
         return _kw
-    return gen._pack_kwargs_dict({_gmm_as_str(kn): gen.lower_expr(kv) for kn, kv in kwargs})
+    return gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in kwargs})
 
 
 def _lower_maybe_bound_call(gen, fname_raw: str,
@@ -8942,28 +8938,6 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     elif len(args) > 1:
         dflt_ty, dflt_val = gen.lower_expr(args[1])
         dflt_is_none = bool(_is_none_literal(args[1]))
-        if not dflt_is_none and isinstance(args[1], gimple_ctypes.IdentExpr):
-            # A forwarded `= None` PARAMETER (`kwargs.pop('action', default)`
-            # in argparse's `_pop_action_class`, `default=None`): the default
-            # expression is an identifier, not a literal, but the word it
-            # reads is the bind-tagged None word (`_cur_default_none_params`
-            # seeds the read temp tagged), and the plain int arm below handed
-            # it to `mojo_dict_pop_int` through `_to_int64` -- `mojo_box_int`
-            # DE-boxes it to the bare 0, indistinguishable from int 0 and
-            # from a stored None slot's raw word, so the caller answered int
-            # 0 where CPython answers None (`unknown action 0`). Declaring
-            # the default may-be-None routes this pop through the tagged arm
-            # below (slot read by kind, default boxed by kind), one
-            # implementation with the literal-`None` default. Only a
-            # parameter DECLARED `= None` counts (`param_default_is_none`):
-            # `_cur_default_none_params` also holds call-site-literal-tagged
-            # parameters, whose rejected other-kind arguments keep today's
-            # plain-arm behaviour.
-            _dn = _as_str(args[1].name)
-            if _dn in (getattr(gen, '_cur_default_none_params', None) or ()) \
-                    and ginf.param_default_is_none(
-                        getattr(gen, '_current_func_node', None), _dn):
-                dflt_is_none = True
     else:
         dflt_ty, dflt_val = None, None
     # Whether a default was SUPPLIED, as a bool. `dflt_val` is None for an absent
@@ -9018,15 +8992,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         return 'int64_t', _pb
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and _dflt_given and _pop_tagged_ok(dflt_ty)
-            and (val_mixed or dflt_is_none or gen._word_may_be_box(dflt_val)
+            and (val_mixed or dflt_is_none
                  or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
-        # `gen._word_may_be_box(dflt_val)`: a default arriving as a boxed
-        # word (a `= None` parameter's box) must ride the tagged spelling
-        # too — the typed branch below runs it through `_to_int64`, which
-        # flattens a kind-'n' box to its bits (0), and the pop answer
-        # then reads as the integer 0 downstream (`kwargs.pop('action',
-        # default)` in argparse answering 0 instead of None, and the
-        # registry lookup for the None action key missing).
         _pbv, _pbt = ginf.box_word_value(gen, args[1], dflt_ty, dflt_val)
         _pt = gen._call_expr(
             'int64_t', 'mojo_dict_pop_none_key_tagged' if _none_key else 'mojo_dict_pop_tagged',
@@ -9051,8 +9018,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             f"type is not statically known)")
     if (val_known and not _pop_spread_done and not _container_vt
             and _dflt_given and not dflt_is_none
-            and not _pop_tagged_ok(dflt_ty)
-            and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty)):
+            and not _pop_tagged_ok(dflt_ty)):
         # The same refusal for the other half: a DEFAULT with no tagged
         # spelling (a dict or set default — see `_pop_tagged_ok`) on a dict
         # whose slot is in another domain. Refused rather than tagged because
@@ -9062,17 +9028,6 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         # takes the int-word path below and keeps working through dynamic
         # dispatch, so `val_known` gates this exactly as it gates the refusal
         # above.
-        #
-        # A default in the slot's OWN domain needs neither refusal: when
-        # both sides are the same struct pointer (`Type *` values with a
-        # `Type *` default), no tagged word is needed to tell the halves
-        # apart, and the word path below (pop the raw int64_t slot word,
-        # cast it back to the value type) already carries a struct pointer
-        # on both the hit and the miss. The domain test is therefore part
-        # of the condition, exactly as in the refusal above: without it a
-        # same-type struct default was refused even though the refusal
-        # above's own suggested remedy ("use a default of the dict's own
-        # value type") was the thing being written.
         raise RuntimeError(
             f"d.pop(key, default) with a {dflt_ty} default on a dict whose "
             f"values are {val_type}: this runtime has no way to answer that "
@@ -9365,36 +9320,19 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
         _pres_word = None
         if (gimple_ctypes.TypeLattice.is_cstr(result_type) and not gimple_ctypes.TypeLattice.is_cstr(val_type)
                 and not _container_vt):
-            # A `char *` result can hold a scalar domain's word only by
-            # rendering an int/bool as text (`mojo_cstr_or_int_str`). That
-            # rendering is WRONG for a pointer/struct value domain: the slot's
-            # word already IS the object pointer, and turning it into its
-            # decimal spelling loses the object (`gen.var_types.get(k, 'char *')`
-            # over a dict of Type objects then fed `_elem_name` the address as
-            # text: funcs/32's compiled-compiler loop dispatch picked the
-            # wrong arm and emitted `_shadow1_x = (char *) key` instead of
-            # boxing the key). Detect the pointer/struct domain positively
-            # (`TypeLattice.is_pointer`, the spelling `*` test) so every
-            # scalar spelling -- including the aliases outside the ranked
-            # table, e.g. `ssize_t`/`long` -- keeps the text conversion.
-            if gimple_ctypes.TypeLattice.is_pointer(val_type):
+            # An int-valued dict's `raw` above IS the int getter's word:
+            # reuse it. A second call would read the key again, and a
+            # container key's placeholder was consumed by the first, so the
+            # second call missed (`t.get(("a", 1), "dflt")` printed the
+            # default for a stored value).
+            if gimple_ctypes.TypeLattice.is_int_word_or_bool(val_type):
                 _pres_word = raw
-                _raw_vp = gen._cast('void *', gen._to_int64('int64_t', raw))
-                raw = gen._cast('char *', _raw_vp)
             else:
-                # An int-valued dict's `raw` above IS the int getter's word:
-                # reuse it. A second call would read the key again, and a
-                # container key's placeholder was consumed by the first, so the
-                # second call missed (`t.get(("a", 1), "dflt")` printed the
-                # default for a stored value).
-                if gimple_ctypes.TypeLattice.is_int_word_or_bool(val_type):
-                    _pres_word = raw
-                else:
-                    _pres_word = gen._call_expr(
-                        'int64_t', f'mojo_dict_get{_sfx}_int',
-                        [('MojoDict *', ov), (key_type, key_val)])
-                raw = gen._call_expr('char *', 'mojo_cstr_or_int_str',
-                                     [('int64_t', _pres_word)])
+                _pres_word = gen._call_expr(
+                    'int64_t', f'mojo_dict_get{_sfx}_int',
+                    [('MojoDict *', ov), (key_type, key_val)])
+            raw = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+                                 [('int64_t', _pres_word)])
             val_type = 'char *'
         if (gimple_ctypes.TypeLattice.is_cstr(result_type) and not (gimple_ctypes.TypeLattice.is_str(default_ty) or gimple_ctypes.TypeLattice.is_cstr(default_ty))
                 and default_ty is not None):
@@ -9417,17 +9355,6 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
                 # then typed every unknown method call's result `0`.
                 _dm = gen._new_temp('char *')
                 build.assign(gen, f'{_dm}', f'(char *)0')
-            elif gimple_ctypes.TypeLattice.is_pointer(default_ty):
-                # Same rule as the HIT arm above for a pointer-valued default
-                # beside a scalar/unknown value domain: keep its bits, do not
-                # spell an object pointer as its decimal address. Scalar
-                # defaults (including the ranked aliases such as `int32_t`
-                # that `_dflt_scalar` omits) keep the numeric text conversion
-                # below -- casting a scalar as a pointer would print its
-                # value as an address or let `print` dereference it.
-                _dval64 = gen._to_int64(default_ty, default_val)
-                _dvp = gen._cast('void *', _dval64)
-                _dm = gen._cast('char *', _dvp)
             else:
                 _dm = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                                      [('int64_t', gen._to_int64(default_ty, default_val))])
@@ -12512,11 +12439,9 @@ def _repack_method_call_spread_args(gen, mangled: str, struct_name: str,
     if not has_spread:
         return arg_pairs
     # Through `_callee_has_vararg` (typed-local presence tests, bool read
-    # back by `== True` comparison, same-module `str` view): an untyped
-    # `.get()` chain here read a stored `False` back as a truthy box word,
-    # the same defect that file documents for `_pack_kwargs_slot_call`'s
-    # readers. One implementation of this lookup, with the
-    # primary/secondary key order and the `True` default unchanged.
+    # back by `== True` comparison): an untyped `.get()` chain here read a
+    # stored `False` back as a truthy box word, the same defect that file
+    # documents for `_pack_kwargs_slot_call`'s readers.
     has_vararg = ggc._callee_has_vararg(
         gen, mangled, f"{struct_name}_{method}", True)
     # kw_i counts `self` at index 0 and the vararg (`*args`, collapsed
@@ -13139,17 +13064,9 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
             _nm_k: str = _gmm_as_str(_names_m[_ni2])
             if _nm_k.startswith('**'):
                 _kw_m = _ni2
-        # `ptypes_override` is passed POSITIONALLY (with the omitted
-        # `kwarg_exprs` as its None default): as a keyword it arrived as
-        # None in the self-hosted binary — the by-name binding of a
-        # keyword at a sibling-module call site did not carry it — and
-        # the binder fell back to the free-function layout lookup, which
-        # misses for a method callee and declined (`_ptypes_raw` empty),
-        # leaving the generic pack to bind the container as one vararg
-        # element (`method_vararg_spread`, traced on the binary).
         return ggc._bind_spread_vararg_call(
             gen, mangled, _fname_raw_m, node, arg_pairs, _kw_m, _names_m,
-            _star_m, arg_kinds, None, _exp)
+            _star_m, arg_kinds, ptypes_override=_exp)
     if _names_m and len(_names_m) == len(_exp):
         return ggc._expand_sole_spread_into_fixed_slots(
             gen, node, mangled, _fname_raw_m, arg_pairs, _exp, arg_kinds,
