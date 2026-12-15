@@ -410,8 +410,8 @@ parts stay open for their own Done-when.
 
 The integration part (strings/17, 19 and 20 all `identical` under the
 self-hosted binary, with `mojo_repr_list_kinds (` wherever the reference has
-it) is deleted in its closing commit on lane
-`a20n436-gir-selfhost-worklist-part4-pa`. Evidence on this tree (base
+it) is deleted in closing commit `8192ee09e` (lane
+`a20n436-gir-selfhost-worklist-part4-pa`). Evidence on this tree (base
 `fe4f2c0d9`; fleet green `3169f082c` and the scan fix `b4c7e0669` verified
 ancestors with `git merge-base --is-ancestor`, as are the three owning
 closures: strings/17 by a20n428, strings/19 by a20n414, strings/20 by
