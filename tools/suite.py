@@ -6693,6 +6693,12 @@ test('cpp-minted-field-presence-assign',
           'method carries its presence-set suffix (Instr.note form); '
           'the Instr+str form crashed asyncio.base_events standalone')
 BUCKETS['check'].append('cpp-minted-field-presence-assign')
+test('is-instance-arg-typing',
+     [PY, 'test_is_instance_arg_typing.py'], mem='tiny',
+     desc='an external <MojoClass>.interpreter._is_instance call passes '
+          'its string literal as char * (annotated class_name param; '
+          'unannotated, the temp-gen registration coerces it to int64_t)')
+BUCKETS['check'].append('is-instance-arg-typing')
 test('fw-walker-scalar-entries', [PY, 'test_fw_walker_scalar_entries.py'],
      mem='tiny',
      desc='the fw census walkers stop at scalar list/tuple entries and '
