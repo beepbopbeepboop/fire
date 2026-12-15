@@ -22562,6 +22562,7 @@ def _runtime_word_calls(ordered: list) -> list:
     # together after the walk — see the arm at the end of this function.
     saw_print = []
     saw_tstring = []
+    saw_template_text_call = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -22576,6 +22577,14 @@ def _runtime_word_calls(ordered: list) -> list:
             fn = node.func
             if isinstance(fn, F.IdentExpr) and fn.name == "print":
                 saw_print.append(True)
+            if isinstance(fn, F.IdentExpr) \
+                    and fn.name in ("str", "repr", "String"):
+                # `str(t)`/`repr(t)`/`String(t)` over a Template invent the
+                # same `mojo_template_repr` call the `print(t)` arm does
+                # (the emitters' intercept), and no CallExpr spells it —
+                # the conjunction at the end of this function asks for
+                # this half exactly as it asks for the `print` half.
+                saw_template_text_call.append(True)
             if isinstance(fn, F.IdentExpr) and fn.name not in local \
                     and fn.name.startswith(M.GIMPLE_RUNTIME_PREFIX):
                 entry = abi.get(fn.name)
@@ -22649,14 +22658,17 @@ def _runtime_word_calls(ordered: list) -> list:
 
     for fn in (ordered or []):
         walk(getattr(fn, "body", None))
-    if saw_print and saw_tstring \
+    if (saw_print or saw_template_text_call) and saw_tstring \
             and abi.get(M.TSTRING_REPR_HELPER) is not None \
             and M.TSTRING_REPR_HELPER not in local:
         # A `print(<template>)` invents this call at emission too (the
         # `TemplatePrintOperand` arm hands the struct pointer to
-        # `mojo_template_repr`), and no CallExpr in the source spells
-        # it. Asked as the CONJUNCTION of its two halves — a `print`
-        # call somewhere and a t-string literal somewhere — because
+        # `mojo_template_repr`), and so does a `str(<template>)` /
+        # `repr(<template>)` / `String(<template>)` call (the emitters'
+        # intercept hands the same operand to the same arm), and no
+        # CallExpr in the source spells it. Asked as the CONJUNCTION of
+        # its two halves — a `print` or text-conversion call somewhere
+        # and a t-string literal somewhere — because
         # the scan has no kind map to ask whether THIS print's operand
         # is the Template: the superset direction the docstring
         # states (a program that prints only integers beside a bound

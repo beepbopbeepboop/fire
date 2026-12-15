@@ -3232,6 +3232,55 @@ CASES = [
      "    return 0\n", 0,
      "x|Template(strings=('n=', ''), interpolations=(Interpolation(10, "
      "'n', None, '', self_documenting=False),))|y!"),
+    # `str(t)` / `repr(t)` / `String(t)`: CPython answers all three with
+    # the repr text (`str(t) == repr(t)`), and the interpreter's `String`
+    # too, so all three lower through `mojo_template_repr` — the
+    # `print(t)` helper — when the operand is a Template kind. Before:
+    # `str` refused in the string-constructor guard, `repr` at the bind
+    # audit, `String` in printf's Template evidence. The bound row pins
+    # the name binding as text (`%s` and `len` take it); the equality row
+    # pins content comparison of two fresh helper buffers — which on
+    # x86-64 measured 0 (`a == a` included) until `_emit_strcmp` tested
+    # the result register instead of reading the callee's flags.
+    ("tstring_str_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", str(t))\n"
+     "    return 0\n", 0,
+     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))]"),
+    ("tstring_repr_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", repr(t))\n"
+     "    return 0\n", 0,
+     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))]"),
+    ("tstring_string_ctor_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", String(t))\n"
+     "    return 0\n", 0,
+     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))]"),
+    ("tstring_print_str_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(str(t))\n"
+     "    return 0\n", 0,
+     "Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))"),
+    ("tstring_str_bound_is_text_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    s = str(t)\n"
+     "    printf(\"%d\", len(s))\n"
+     "    return 0\n", 0, "104"),
+    ("tstring_str_equals_repr_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", 1 if str(t) == repr(t) else 0)\n"
+     "    return 0\n", 0, "1"),
     # The `print` door is the only one: `%s` of the Template itself
     # still refuses by name (its word is a struct pointer, not text),
     # so the repr spelling cannot be reached by dressing the pointer
@@ -28286,7 +28335,13 @@ def main():
                          "tstring_print_template_on_literal_builds_and_"
                          "evaluate",
                          "tstring_print_template_mixed_operands_build_and_"
-                         "evaluate"}) - {
+                         "evaluate",
+                         "tstring_str_builds_and_evaluates",
+                         "tstring_repr_builds_and_evaluates",
+                         "tstring_string_ctor_builds_and_evaluates",
+                         "tstring_print_str_builds_and_evaluates",
+                         "tstring_str_bound_is_text_builds_and_evaluates",
+                         "tstring_str_equals_repr_builds_and_evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything

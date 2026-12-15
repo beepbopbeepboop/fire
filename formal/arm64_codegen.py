@@ -6113,6 +6113,19 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._dict_vars.discard(name)
             self._blob_vars.discard(name)
             self._blob_var_est.pop(name, None)
+        elif isinstance(value, F.CallExpr) \
+                and isinstance(value.func, F.IdentExpr) \
+                and value.func.name in ("str", "repr", "String") \
+                and len(value.args) == 1 and not value.kwargs \
+                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
+            # `s = str(t)`: the repr helper's fresh `char *` — text exactly
+            # as a string method's answer is, so the name binds as a string
+            # name and `%s`/`print`/string `==`/`len` take it as text. The
+            # twin of the `_emit_call` intercept that lowers the call.
+            self._string_vars.add(name)
+            self._dict_vars.discard(name)
+            self._blob_vars.discard(name)
+            self._blob_var_est.pop(name, None)
         else:
             self._string_vars.discard(name)
             self._dict_vars.discard(name)
@@ -7574,6 +7587,20 @@ ctor_field_value=self._ctor_field_value_for(name),
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if isinstance(expr, F.CallExpr) \
+                and isinstance(expr.func, F.IdentExpr) \
+                and expr.func.name in ("str", "repr", "String") \
+                and len(expr.args) == 1 and not expr.kwargs \
+                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
+            # `String(t)` over a Template: the repr helper's fresh `char *`
+            # (the `_emit_call` intercept's lowering), so the call's flow
+            # kind is text — without this arm `ValueKinds` answers the
+            # operand's TEMPLATE_KIND for the identity constructor and
+            # printf's `%s` scrutiny refuses the call by name before the
+            # intercept can lower it, while `str(t)`/`repr(t)` (whose
+            # kinds the model already fixes as text) build. Asked of the
+            # operand's kind, so every other operand is untouched.
+            return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
         # it classifies as a string (so `%s`, `print` and a string `==`
         # take it), and `_is_template_conversion_value` is what still
@@ -13686,6 +13713,25 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_struct_constructor(e, name, self._structs[name])
             return
         if not is_extern_call and name not in self._functions:
+            # `str(t)` / `repr(t)` / `String(t)` over a TEMPLATE: the one
+            # operand kind the identity conversion cannot pass through (a
+            # Template word is a struct pointer, not text, and
+            # `string_conversion_refusal` refuses it by name) and the one
+            # `repr` cannot reach at all (no type-constructor row, so it
+            # fell to the extern path and the bind audit refused it).
+            # CPython answers both spellings with the repr text
+            # (`str(t) == repr(t)`), and the interpreter's `String(t)` too,
+            # so all three take the `print(t)` arm's lowering: evaluate
+            # the Template and hand it to `mojo_template_repr`, whose fresh
+            # `char *` is the call's word. Asked on the operand KIND, so a
+            # `str`/`String` over any other value keeps the identity arm
+            # below exactly as before. x86-64's twin asks the same here.
+            if name in ("str", "repr", "String") and len(e.args) == 1 \
+                    and not e.kwargs \
+                    and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
+                self._emit_template_print_operand(
+                    M.TemplatePrintOperand(e.args[0]))
+                return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(
                     name, self._structs, nargs):

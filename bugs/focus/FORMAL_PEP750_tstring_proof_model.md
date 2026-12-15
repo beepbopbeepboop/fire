@@ -1626,6 +1626,43 @@ is the landed round-8 policy's (methods transform the same text
 `%s`/`print` render); the None-sensitive questions stay refused
 by locus (a) and round 8.  T-string set PASS=163 FAIL=0.
 
+Locus (c) landed same round: `str(t)` / `repr(t)` / `String(t)`
+over a Template KIND operand lower through `mojo_template_repr`
+(the `print(t)` helper) on both backends — an intercept in
+`_emit_call` ahead of the type-constructor arm, asked on the
+operand kind so every other operand keeps its arm; a name bound
+from such a call binds as text (`%s`, `print`, string `==`,
+`len` all take it: `_note_binding` arm + `_string_vars` mark,
+both backends); `String(t)` needed two more gates, both
+measured: `_expr_str_kind` answers text for the call (without
+it the operand's `TEMPLATE_KIND` propagated through the
+identity constructor into printf's scrutiny), and
+`printf_arg_text_evidence` no longer unwraps `String(...)`
+over a Template operand (the identity unwrap handed the
+operand to the Template evidence arm; `String(42)` still
+refuses through its operand, pinned by probe).  The link-line
+scan's conjunction now counts a str/repr/String call as the
+`print` half.  Measured: printf/print/bound/literal spellings
+build and print the runtime repr text byte-for-byte on both
+backends (bound `len` = 104), `String(42)` still refuses.
+En route, a pre-existing x86_64 bug measured by lldb and fixed
+at its site: `_emit_strcmp`'s `sete` read the callee's residue
+flags after the extern `strncmp` call — on a 104-char text
+`strncmp` returned 0 with ZF clear (vectorized equal path), so
+`a == a` printed 0 on x86_64 while arm64 printed 1; a
+`test rax,rax` before the setcc makes it read the result
+(short strings had survived on the scalar loop's flags).
+Six answered rows (`both_arch_names`), the equality row
+pinning the setcc fix; parity suite PASS=91 FAIL=0, t-string
+set PASS=169 FAIL=0.  Proof level: `printf("%s", str(t))`
+refuses cleanly on both backends ("no proof was generated …
+the semantic model has no value") — the proof member-domain
+remainder below, unchanged.  `f"{t}"` stays refused with the
+f-string programme generally (this path composes no fielded
+f-string at all); the measured `f"{t:>5}"` prints `>5`
+pre-existing fold anomaly is recorded in the census above and
+belongs to that programme, not this locus.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
