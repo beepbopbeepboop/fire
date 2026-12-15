@@ -836,6 +836,129 @@ def _arg_is_list_display(text: str) -> bool:
     return len(t) >= 2 and t.startswith("[") and t.endswith("]")
 
 
+def _variadic_tag_parts(text):
+    """`(extras, fixed, trailing)` for a `__variadic_…__` arity spelling,
+    or None when `text` is not one.
+
+    The spellings in the tree: `__variadic_<extras>__` (the oldest bare
+    form), `__variadic_<extras>_<fixed>__` (`variadic_demands`'s), and —
+    step-22-c round 9, locus W2 — `__variadic_<extras>_<fixed>_<trailing>__`
+    for a JOINT bracket×variadic demand, where the trailing count is what
+    lets the consumer rewrite pick the one clone a call's total supplied
+    arguments name.  `fixed`/`trailing` are None for the shorter spellings;
+    a non-numeric spelling is not a tag at all.
+    """
+    t = str(text).strip()
+    if not (t.startswith("__variadic_") and t.endswith("__")):
+        return None
+    inner = t[len("__variadic_"):-len("__")]
+    try:
+        nums = [int(p) for p in inner.split("_")]
+    except ValueError:
+        return None
+    if len(nums) == 1:
+        return (nums[0], None, None)
+    if len(nums) == 2:
+        return (nums[0], nums[1], None)
+    if len(nums) == 3:
+        return (nums[0], nums[1], nums[2])
+    return None
+
+
+def _expand_variadic_fn(source_text: str, fn_name: str, extras: int,
+                        out_name: str, expect_fixed=None,
+                        expect_trailing=None) -> str:
+    """The variadic clone of `fn_name` in `source_text`, rendered under
+    `out_name` with `extras` variadic parameters spelled out.
+
+    The one expansion both variadic shapes share (step-22-c round 9,
+    locus W2-b): the bare variadic specialization below, and the JOINT
+    bracket×variadic form, which expands the BRACKET clone (already
+    substituted, still variadic) under the joint mangled name.  Fixed
+    and trailing counts, when the demand's tag states them, are checked
+    against the declaration this expansion actually read — a tag that
+    disagrees is a demand formed against a different declaration, and
+    publishing its clone would bind a body under the wrong arity.
+    """
+    try:
+        from formal.build import parse_module
+        import fire_compiler as F
+        stmts = parse_module(source_text)
+        fn = None
+        for st in stmts:
+            if isinstance(st, F.FunctionDef) and st.name == fn_name:
+                fn = st
+                break
+        if fn is None:
+            raise MonomorphError(f"could not find function {fn_name}")
+        var_name = None
+        var_ann = None
+        fixed_params = []
+        trailing_params = []
+        for pentry in getattr(fn, 'params', []) or []:
+            if isinstance(pentry, (list, tuple)) and pentry:
+                pname = pentry[0]
+                if isinstance(pname, str):
+                    if pname.startswith('**'):
+                        break
+                    elif pname.startswith('*') and not pname.startswith('**'):
+                        var_name = pname[1:] if len(pname) > 1 else pname
+                        var_ann = pentry[1] if len(pentry) > 1 else None
+                    elif var_name is not None:
+                        # A parameter AFTER the star (`tile2(…, *sizes,
+                        # wg)` — tile overload 2): it follows the extras
+                        # in the clone, bound by name at the rewritten
+                        # call.  Dropping it (the old `break`) published
+                        # a clone whose body named a parameter its
+                        # signature never declared.
+                        trailing_params.append(pentry)
+                    else:
+                        fixed_params.append(pentry)
+        if var_name is None:
+            raise MonomorphError(f"{fn_name} is not variadic")
+        if expect_fixed is not None and len(fixed_params) != expect_fixed:
+            raise MonomorphError(
+                f"{fn_name}: the variadic demand's tag states "
+                f"{expect_fixed} fixed parameter(s) but the declaration "
+                f"read here has {len(fixed_params)} before the star — the "
+                f"demand was formed against a different declaration")
+        if expect_trailing is not None \
+                and len(trailing_params) != expect_trailing:
+            raise MonomorphError(
+                f"{fn_name}: the variadic demand's tag states "
+                f"{expect_trailing} trailing parameter(s) after the star "
+                f"but the declaration read here has "
+                f"{len(trailing_params)} — the demand was formed against "
+                f"a different declaration")
+        new_params = list(fixed_params)
+        for i in range(extras):
+            new_params.append((f'{var_name}_{i}', var_ann))
+        new_params.extend(trailing_params)
+        new_fn = F.FunctionDef(
+            name=out_name,
+            params=new_params,
+            body=list(fn.body or []),
+            return_type=getattr(fn, 'return_type', None),
+            kwonly=getattr(fn, 'kwonly', None),
+            param_has_default=getattr(fn, 'param_has_default', None),
+            param_defaults=getattr(fn, 'param_defaults', None),
+            decorators=getattr(fn, 'decorators', None),
+            # Conversions (`mut`/`ref` prefixes) are the parameter's
+            # meaning, not decoration: the clone drops none of them
+            # (step-22-c round 7 — the renderer keys on this table).
+            param_convs=getattr(fn, 'param_convs', None),
+            line=getattr(fn, 'line', 0),
+            col=getattr(fn, 'col', 0),
+        )
+        new_fn.body = [_rewrite_variadic_node(node, var_name, extras)
+                       for node in new_fn.body]
+        return _render_function(new_fn)
+    except MonomorphError:
+        raise
+    except Exception as e:
+        raise MonomorphError(str(e))
+
+
 def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
@@ -873,26 +996,48 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
     asks it and then checks what it left. The refusal that survives is the one
     that is still true: too FEW arguments is a bracket that cannot bind the
     declaration, whatever the declaration says.
+
+    **A JOINT bracket×variadic demand** (step-22-c round 9, row 27
+    overload 3) appends the variadic arity tag AFTER the bracket
+    arguments (`args == (bracket…, "__variadic_<e>_<f>_<t>__")`): the
+    bracket clone is composed first, then its variadic parameter is
+    spelled out under the joint mangled name.  A trailing element that
+    merely looks like a tag on a NON-variadic template refuses in the
+    expansion (`is not variadic`), never publishing a clone.
     """
     import elaborate, monomorphize                 # lazy — module docstring
     args_list = [str(a) for a in args]
+    # JOINT bracket×variadic demand (step-22-c round 9, locus W2-b):
+    # the bracket arguments followed by ONE variadic arity tag
+    # (`tile3[[4, 2], 1, __variadic_2_2_2__](…)` in demand spelling,
+    # never in source).  Neither axis alone publishes a compilable
+    # clone — the bracket clone keeps `*primary` and its body reads
+    # `primary[i]` with no home in any image, the variadic clone alone
+    # leaves the bracket parameters free — so the composition expands
+    # the BRACKET clone: bracket-substitute first (the existing
+    # admission, display rule and declaration-kind check included),
+    # then spell the variadic extras out under a joint mangled name
+    # (the bracket mangling plus the arity field, injective in both
+    # axes).  The tag's fixed/trailing counts were read off the
+    # declaration when the demand was formed and are re-checked
+    # against the clone read here.
+    if len(args_list) >= 2:
+        _joint = _variadic_tag_parts(args_list[-1])
+    else:
+        _joint = None
+    if _joint is not None:
+        _extras, _fixed_tag, _trailing_tag = _joint
+        _b_mangled, _b_concrete = instantiate(
+            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred)
+        _mangled = monomorphize.mangle(
+            _b_mangled, {"__variadic_arity": str(_extras)})
+        _concrete = _expand_variadic_fn(
+            _b_concrete, _b_mangled, _extras, _mangled,
+            expect_fixed=_fixed_tag, expect_trailing=_trailing_tag)
+        return _mangled, _concrete
     # Check if this is a variadic function specialization request
-    if args_list and len(args_list) == 1 and args_list[0].startswith('__variadic_') and args_list[0].endswith('__'):
-        try:
-            arity_str = args_list[0][len('__variadic_'):-len('__')]
-            # Could be just extras, or extras_fixed
-            if '_' in arity_str:
-                extras_str, fixed_str = arity_str.split('_')
-                extras = int(extras_str)
-                fixed_orig = int(fixed_str)
-            else:
-                extras = int(arity_str)
-                fixed_orig = None
-        except Exception:
-            extras = 0
-            fixed_orig = None
-        arity = extras
-        # Handle variadic function specialization
+    if args_list and len(args_list) == 1 and _variadic_tag_parts(args_list[0]) is not None:
+        extras, _fixed_tag, _trailing_tag = _variadic_tag_parts(args_list[0])
         try:
             kind = template_kind(src, name)
         except Exception:
@@ -901,81 +1046,11 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
             template_src = _template_source(src, name, KIND_FN)
         except Exception:
             raise MonomorphError(f"no fn template {name!r} for variadic specialization")
-        # Use monomorphize.mangle for the mangled name
         mangled = monomorphize.mangle(name, {"__variadic_arity": str(extras)})
-        # Parse and rewrite the function
-        try:
-            from formal.build import parse_module
-            import fire_compiler as F
-            from formal import model as M
-            stmts = parse_module(template_src)
-            # Find the function
-            fn = None
-            for st in stmts:
-                if isinstance(st, F.FunctionDef) and st.name == name:
-                    fn = st
-                    break
-            if fn is None:
-                raise MonomorphError(f"could not find function {name}")
-            # Determine variadic param name and fixed params
-            var_name = None
-            var_ann = None
-            fixed_params = []
-            trailing_params = []
-            for pentry in getattr(fn, 'params', []) or []:
-                if isinstance(pentry, (list, tuple)) and pentry:
-                    pname = pentry[0]
-                    if isinstance(pname, str):
-                        if pname.startswith('**'):
-                            break
-                        elif pname.startswith('*') and not pname.startswith('**'):
-                            var_name = pname[1:] if len(pname) > 1 else pname
-                            var_ann = pentry[1] if len(pentry) > 1 else None
-                        elif var_name is not None:
-                            # A parameter AFTER the star (`tile2(…, *sizes,
-                            # wg)` — tile overload 2): it follows the extras
-                            # in the clone, bound by name at the rewritten
-                            # call.  Dropping it (the old `break`) published
-                            # a clone whose body named a parameter its
-                            # signature never declared.
-                            trailing_params.append(pentry)
-                        else:
-                            fixed_params.append(pentry)
-            if var_name is None:
-                raise MonomorphError(f"{name} is not variadic")
-            # Create new function with fixed + extra + trailing params
-            new_params = list(fixed_params)
-            for i in range(extras):
-                new_params.append((f'{var_name}_{i}', var_ann))
-            new_params.extend(trailing_params)
-            new_fn = F.FunctionDef(
-                name=mangled,
-                params=new_params,
-                body=list(fn.body or []),
-                return_type=getattr(fn, 'return_type', None),
-                kwonly=getattr(fn, 'kwonly', None),
-                param_has_default=getattr(fn, 'param_has_default', None),
-                param_defaults=getattr(fn, 'param_defaults', None),
-                decorators=getattr(fn, 'decorators', None),
-                # Conversions (`mut`/`ref` prefixes) are the parameter's
-                # meaning, not decoration: the clone drops none of them
-                # (step-22-c round 7 — the renderer keys on this table).
-                param_convs=getattr(fn, 'param_convs', None),
-                line=getattr(fn, 'line', 0),
-                col=getattr(fn, 'col', 0),
-            )
-            # Rewrite body: len(var_name) -> extras, var_name[i] -> var_name_i
-            new_body = []
-            for node in new_fn.body:
-                new_body.append(_rewrite_variadic_node(node, var_name, extras))
-            new_fn.body = new_body
-            # Render back to source (simple approach)
-            concrete = _render_function(new_fn)
-            return mangled, concrete
-        except MonomorphError:
-            raise
-        except Exception as e:
-            raise MonomorphError(str(e))
+        concrete = _expand_variadic_fn(template_src, name, extras, mangled,
+                                       expect_fixed=_fixed_tag,
+                                       expect_trailing=_trailing_tag)
+        return mangled, concrete
     kind = template_kind(src, name)
     template_src = _template_source(src, name, kind)
     params = elaborate.type_param_names(template_src)

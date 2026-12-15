@@ -2355,6 +2355,67 @@ def test_a_variadic_clone_renders_comptime_statements(tmpdir):
         check(got == "38\n", f"[{arch}] comptime variadic printed {got!r}")
 
 
+def test_a_joint_bracket_and_variadic_instantiation_composes(_tmpdir):
+    """Step-22-c round 9, row 27 overload 3 (locus W2-b, unit half):
+    `instantiate` composes the bracket and variadic axes for a joint
+    demand `(bracket…, __variadic_<extras>_<fixed>_<trailing>__)`.
+
+    Measured in the round-8 census: the bracket clone alone publishes
+    still-variadic (`*primary: Int`, body reading `primary[i]` — a
+    name with no home in any image), and the variadic clone alone
+    leaves the bracket parameters free and dropped its comptime
+    statements as `pass` (locus W2-a).  The joint clone expands the
+    bracket clone: bracket substitutions landed (`len([4, 2])`,
+    `[4, 2][i]`, `+ 1` for cleanup), extras spelled out
+    (`primary_0`, `primary_1`), trailing parameter carried, tuple
+    subscript over the extras, no `pass`, no bare `primary`.  A tag
+    whose fixed count disagrees with the declaration refuses by name,
+    and a joint tag on a non-variadic template refuses as not
+    variadic — neither publishes a clone."""
+    import formal.monomorph as MM
+    lib = ("def tile3[sec: List[Int], cleanup: Int]("
+           "offset: Int, upperbound: Int, *primary: Int, "
+           "primary_cleanup: Int) -> Int:\n"
+           "    var acc: Int = offset\n"
+           "    comptime n = len(sec)\n"
+           "    comptime for i in range(n):\n"
+           "        acc += primary[i] + sec[i] + cleanup\n"
+           "    return acc + primary_cleanup * 0\n")
+    mangled, concrete = MM.instantiate(
+        lib, "tile3", ("[4, 2]", "1", "__variadic_2_2_1__"))
+    check("primary_0: Int, primary_1: Int, primary_cleanup: Int"
+          in concrete
+          and "comptime n = len([4, 2])" in concrete
+          and "(primary_0, primary_1)[i]" in concrete
+          and "*primary" not in concrete
+          and "pass" not in concrete
+          and mangled.startswith("tile3_"),
+          f"joint clone text wrong:\n{mangled}\n{concrete}")
+    try:
+        MM.instantiate(lib, "tile3",
+                       ("[4, 2]", "1", "__variadic_2_9_1__"))
+    except MM.MonomorphError as e:
+        check("9 fixed parameter" in str(e),
+              f"a disagreeing tag refused for the wrong reason: {e}")
+    else:
+        raise TestFailure("a tag with a wrong fixed count published "
+                          "a joint clone")
+    plain = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+             "    var acc: Int = v\n"
+             "    comptime for s in sizes:\n"
+             "        acc += s\n"
+             "    return acc + cleanup\n")
+    try:
+        MM.instantiate(plain, "tile3",
+                       ("[4, 2]", "1", "__variadic_2_1_0__"))
+    except MM.MonomorphError as e:
+        check("not variadic" in str(e),
+              f"a joint tag on a plain template refused wrongly: {e}")
+    else:
+        raise TestFailure("a joint tag published a clone of a "
+                          "non-variadic template")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6829,6 +6890,8 @@ TESTS = [
      test_a_twin_list_bracket_tile2d_shape_builds_and_runs),
     ("variadic clone renders comptime statements (step-22-c row 27 o3)",
      test_a_variadic_clone_renders_comptime_statements),
+    ("joint bracket and variadic instantiation composes (step-22-c o3)",
+     test_a_joint_bracket_and_variadic_instantiation_composes),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
