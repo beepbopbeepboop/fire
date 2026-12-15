@@ -627,7 +627,70 @@ def _layout_independent_struct(src: str, name: str) -> bool:
     return not any(re.search(rf"\b{re.escape(p)}\b", code) for p in params)
 
 
-def without_template_bodies(stmts: list, src: str, keep=()) -> list:
+def _dead_fn_template_names(stmts: list, src: str) -> set:
+    """The FUNCTION-template names declared in `src` that no statement in
+    `stmts` binds — the dead originals of step-22-c round 10 (the
+    executable half of round 5 locus 3(ii)'s uninstantiated-body decision).
+
+    `stmts` is the POST-REWRITE statement list of the image being compiled
+    (the call sites a demand rewrote now name the mangled clones; the
+    clones themselves were appended to the same list), so the question is
+    read off what is LEFT: a name a remaining `IdentExpr` still spells is
+    bound by something in the image and its original stays; a name nobody
+    spells is compiled by no call site, and analysing its body is the
+    refusal the W1 pin measured — the same-module spelling refused at
+    `comptime n = len(sizes)` though its clone (the only definition any
+    call reached) folded, and standalone `tile.mojo` refused at
+    `'primary_tile_size_list' has no home` in a body no caller in the
+    file reached.
+
+    Liveness is a reachability fixpoint over NAMES, not a one-pass scan:
+    a template called only from another template that is itself unbound
+    is dead too (the imported-callee check on the OUTER generic body was
+    locus 3(ii)'s second half), so edges are collected per top-level
+    definition and only names reachable from a ROOT — a non-template
+    function, a struct's methods, or a module-level statement — stay
+    live.  Any `IdentExpr` spelling counts as a binding (a call callee,
+    a bracket base, a function passed as a value), which over-keeps
+    rather than under-keeps: a shadowed local of the same spelling keeps
+    its template alive, and that costs a wasted body, never a stranded
+    call.  Overloads share a name and share its verdict: the name is
+    what a call site binds.
+    """
+    import fire_compiler as F                        # lazy — the AST classes
+    from formal import model as M                    # lazy — cycle
+    candidates = set()
+    for name in template_names(src):
+        try:
+            if template_kind(src, name) == KIND_FN:
+                candidates.add(name)
+        except MonomorphError:
+            continue
+    if not candidates:
+        return set()
+    edges: dict = {}
+    roots: set = set()
+    for s in stmts or ():
+        hits = {n.name for n in M.iter_nodes(s)
+                if isinstance(n, F.IdentExpr) and n.name in candidates}
+        if not hits:
+            continue
+        if isinstance(s, F.FunctionDef) and s.name in candidates:
+            edges.setdefault(s.name, set()).update(hits)
+        else:
+            roots |= hits
+    live = roots & candidates
+    frontier = list(live)
+    while frontier:
+        for nxt in edges.get(frontier.pop(), ()):
+            if nxt in candidates and nxt not in live:
+                live.add(nxt)
+                frontier.append(nxt)
+    return candidates - live
+
+
+def without_template_bodies(stmts: list, src: str, keep=(),
+                            drop_dead_fn_templates: bool = False) -> list:
     """`stmts` with this source's GENERIC TEMPLATE declarations removed.
 
     **A template's own body is not in any image, so compiling it is work with no
@@ -668,6 +731,15 @@ def without_template_bodies(stmts: list, src: str, keep=()) -> list:
     in the process, and a template removed from one build's view of them would be
     gone from the next build's too.
 
+    **Function templates drop only when dead, and only where the caller
+    asks** (`drop_dead_fn_templates`, the executable path): the original
+    of a function template this image binds locally (`widen[3]`) is the
+    body the backends emit and stays; one no remaining call spells —
+    rewritten to its clone, or never called — is dropped unanalysed
+    (`_dead_fn_template_names`).  Struct templates above drop
+    unconditionally because no backend emits a struct template's body
+    under its own name; a function template has no such blanket answer.
+
     **A struct template whose type parameters are all PHANTOM need not be
     dropped, and an executable keeps it** — via `keep=concrete_struct_templates(
     src)`. Its body mentions none of the parameters, so dropping the `[…]` from
@@ -687,11 +759,31 @@ def without_template_bodies(stmts: list, src: str, keep=()) -> list:
             if template_kind(src, n) == KIND_STRUCT
             and not (n in bare and n not in bracketed
                      and _layout_independent_struct(src, n))} - set(keep or ())
-    if not drop:
+    # The FUNCTION-template twin, on the executable path only
+    # (`drop_dead_fn_templates`, step-22-c round 10): a function template
+    # this image still binds through the local-specialization machinery
+    # (`widen[3](…)`, an all-literal bracket no demand rewrote) MUST keep
+    # its original — that body is the one the backends emit — while one
+    # every call site was rewritten away from (its clone is in the image)
+    # or none reaches is analysed to no consumer and refuses there
+    # instead (`'primary' has no home` in the same-module joint shape).
+    # `_dead_fn_template_names` reads the post-rewrite list, so the two
+    # populations are told apart by what the calls say now, not by which
+    # reader ran earlier.  The library path does not pass this: its
+    # per-source statement lists are not the whole image (a dylib compiles
+    # several sources, and a call in a sibling source is invisible here),
+    # and its demanded originals already drop by name in
+    # `build_module_dylib` (round 8's W1); an undemanded original there
+    # is a later importer's question, not this source's silence.
+    fn_drop = (_dead_fn_template_names(stmts, src) - set(keep or ())
+               if drop_dead_fn_templates else set())
+    if not drop and not fn_drop:
         return stmts
     return [s for s in stmts
-            if not (isinstance(s, F.StructDef)
-                    and getattr(s, "name", None) in drop)]
+            if not ((isinstance(s, F.StructDef)
+                     and getattr(s, "name", None) in drop)
+                    or (isinstance(s, F.FunctionDef)
+                        and getattr(s, "name", None) in fn_drop))]
 
 
 def concrete_struct_templates(src: str) -> set:

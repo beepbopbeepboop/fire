@@ -2163,11 +2163,12 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
     the `_drop_var` rule's twin and rides `mine` in the artifact
     identity. An own-module bracketed call to the same template is
     rewritten to the mangled name by the combined demap, so dropping
-    the original strands no call site. The SAME-MODULE spelling still
-    refuses at the fold sentence: the executable path compiles the
-    original template body beside its clone (round 5 locus 3's
-    uninstantiated-body decision, still open there). Both
-    architectures, CPython differential for the building halves."""
+    the original strands no call site. The SAME-MODULE spelling builds
+    too (step-22-c round 10): the executable twin drops a function
+    template's original when no remaining call in the image binds its
+    name (`monomorph._dead_fn_template_names`, read off the
+    post-rewrite list), so the clone is the only body compiled there
+    as well. Both architectures, CPython differential."""
     lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
            "    comptime n = len(sizes)\n"
@@ -2200,12 +2201,10 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
         check(got == "15\n", f"[{arch}] own-call printed {got!r}, "
               f"expected '15\\n'")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
-                             same, "def main():\n    print(18)\n",
-                             expect_ok=False)
-        check("does not fold to a compile-time constant" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the fold: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
+                            same, "def main():\n    print(18)\n")
+        check(got == "18\n", f"[{arch}] same-module printed {got!r}, "
+              f"expected '18\\n'")
 
 
 def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
@@ -2220,10 +2219,10 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
     (the defining-library clone, where `sizes[i]` became `[4, 2][i]`),
     both architectures, CPython differential: `acc` gains `4*1` then
     `2*2` over `[4, 2]` from 10, printing 18. The same-module spelling
-    still refuses at the fold sentence: the executable path compiles
-    the original generic body, whose `range(len(sizes))` over the
-    parameter does not fold to a loop at all (W1's executable half,
-    held in the W1 pin above)."""
+    builds too (step-22-c round 10): the executable drops the dead
+    original — whose `range(len(sizes))` over the parameter does not
+    fold to a loop at all — when no remaining call binds its name, so
+    only the folded clone is compiled."""
     lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
            "    comptime for i in range(len(sizes)):\n"
@@ -2242,11 +2241,9 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
                             prog, py, libname="tlib.mojo")
         check(got == "18\n", f"[{arch}] imported printed {got!r}")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
-                             same, py, expect_ok=False)
-        check("does not fold to a compile-time constant" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the fold: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
+                            same, py)
+        check(got == "18\n", f"[{arch}] same-module printed {got!r}")
 
 
 def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
@@ -2519,20 +2516,20 @@ def test_a_joint_bracket_and_variadic_instantiation_composes(tmpdir):
                             two_prog, two_py, libname="tlib.mojo")
         check(got == "28\n38\n",
               f"[{arch}] two-arity printed {got!r}")
-        # Same-module neighbour HELD: the executable compiles the
-        # original generic body beside its clone (W1's executable
-        # half, round 5 locus 3(ii)'s uninstantiated-body decision) —
-        # refused at the original body's bare variadic name, both
-        # architectures.  This is the generic-body axis; the imported
-        # axis above is what W2 closes.
+        # Same-module neighbour (step-22-c round 10): the executable
+        # drops the original generic body when no remaining call binds
+        # its name — the joint call rewrote to the clone, so the
+        # original's bare variadic name (`'primary' has no home`) is
+        # never analysed and the clone alone is compiled, printing 26
+        # like the imported axis above.  A template a remaining call
+        # still binds (the local machinery's all-literal bracket)
+        # keeps its original; that neighbour is pinned by the
+        # specialization cases in the full file.
         same = arith_lib + "\ndef main():\n    print(tile3[[4, 2], 1](10, 99, 3, 5, 7))\n"
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_o3real_same", None, same,
-                             "def main():\n    print(26)\n",
-                             expect_ok=False)
-        check("'primary' has no home" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the original body: {text.strip()[:400]}")
+        got = run_pair_case(tmpdir, arch, "mm_o3real_same", None, same,
+                            "def main():\n    print(26)\n")
+        check(got == "26\n", f"[{arch}] same-module printed {got!r}")
 
 
 def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
