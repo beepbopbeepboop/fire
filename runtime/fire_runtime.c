@@ -17943,7 +17943,7 @@ char *mojo_fmt_int(int64_t v, char *spec) {
         char cbuf[5] = {0};
         uint32_t cp = (uint32_t)v;
         mojo_cp_to_utf8(cp, cbuf);
-        return _fmt_finish("", cbuf, &f, '<');
+        return _fmt_finish("", cbuf, &f, '>');
     }
     int neg = v < 0;
     uint64_t m = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
