@@ -1116,12 +1116,6 @@ EXPECT_ESCAPE = (
 # printed 99 (stored 3 -- an int-domain read is not dyn-marked, so the repr
 # kind arm did not fire and the slot re-read fallback did). The no-mutation and
 # direct-shape guards passed before and after.
-# (The str-slot rows -- `str-fstring`/`str-str` after mutation, `g-str`,
-# `g-direct-str` -- were removed on the 2026-12-15 rebase to aed34b63b:
-# master's ec65 string-as-address regression (a20n446-owned) prints the box
-# pointer for ANY dict-read string, measured identical on a pure-master
-# snapshot. Restore those rows when ec65 lands; the bool/None/double/int
-# mutation rows below are this test's core and are unaffected.)
 SRC_MUTATION = '''
 def probes():
     # bool slot: read, mutate, every consumer answers off the read's value
@@ -1150,6 +1144,14 @@ def probes():
     else:
         print("none-is: no")
     print("none-repr:", repr(n))
+
+    # str slot: read, mutate, f-string / str
+    d3 = {}
+    d3["s"] = "ab"
+    s = d3["s"]
+    d3["s"] = "zz"
+    print("str-fstring:", f"{s}")
+    print("str-str:", str(s))
 
     # double slot in a MIXED dict (read recorded): read, mutate, `==` double
     d4 = {}
@@ -1199,6 +1201,7 @@ def guards():
         print("g-none: yes")
     else:
         print("g-none: no")
+    print("g-str:", f"{s}")
     print("g-repr:", repr(x))
     if xb == 1.5:
         print("g-eq-dbl: true")
@@ -1213,6 +1216,7 @@ def guards():
         print("g-direct-none: yes")
     else:
         print("g-direct-none: no")
+    print("g-direct-str:", f"{d['s']}")
 
 guards()
 '''
@@ -1224,6 +1228,8 @@ EXPECT_MUTATION = (
     "bool-fstring: False\n"
     "none-is: yes\n"
     "none-repr: None\n"
+    "str-fstring: ab\n"
+    "str-str: ab\n"
     "eq-dbl: true\n"
     "eq-dbl2: false\n"
     "int-repr: 3\n"
@@ -1231,10 +1237,12 @@ EXPECT_MUTATION = (
     "g-bool: falsy\n"
     "g-not: true\n"
     "g-none: yes\n"
+    "g-str: ab\n"
     "g-repr: False\n"
     "g-eq-dbl: true\n"
     "g-direct-bool: falsy\n"
     "g-direct-none: yes\n"
+    "g-direct-str: ab\n"
 )
 
 
@@ -1247,12 +1255,8 @@ EXPECT_MUTATION = (
 # the stored False; `nA is None` no (and `print(nA is None)` False) for the
 # stored None; `nA = 0` after the None read answered `is None` yes. Guards
 # that passed before and must stay correct: the reprs, the True read, the
-# double read, the same-named LOCAL shadowing the
+# double read, the f-string str slot, the same-named LOCAL shadowing the
 # global, the plain-int rebind, and the direct shapes.
-# (The f-string str slot guard row was removed on the 2026-12-15 rebase to
-# aed34b63b: master's ec65 string-as-address regression (a20n446-owned)
-# prints the box pointer for ANY dict-read string, measured identical on a
-# pure-master snapshot; restore the row when ec65 lands.)
 SRC_GLOBAL_READ = '''
 d = {}
 d["f"] = False
@@ -1295,6 +1299,7 @@ else:
 print("nA-is-print:", nA is None)
 print("xA-repr:", xA)
 print("nA-repr:", nA)
+print("sA-fstring:", f"{sA}")
 if xbA == 1.5:
     print("xbA-eq: true")
 else:
@@ -1371,6 +1376,7 @@ EXPECT_GLOBAL_READ = (
     "nA-is-print: True\n"
     "xA-repr: False\n"
     "nA-repr: None\n"
+    "sA-fstring: ab\n"
     "xbA-eq: true\n"
     "xbA-eq9: false\n"
     "mut-mA: falsy\n"
