@@ -1006,3 +1006,67 @@ demands); (3) row 27 tile overload/variadic remainder. Baselines
 names, `test_formal_imports` 87/14 zero-delta (identical names on a
 disposable clean worktree if it moves). No code touched this census
 commit.
+
+## 2026-12-15 (round 7, locus 1): existential-witness demands landed — `Some[Trait]`-taking definitions instantiate per concrete witness across the dylib boundary (free-function and method forms)
+
+Round 6's locus-5 programme, implemented. The reader
+(`formal/monomorph.py::existential_witness_demands` /
+`existential_method_witness_demands`) reads a call's declared argument
+types exactly as the bare-template reader does (16d): a concrete declared
+type — or a constructor-initialised local (`var w = W(…)`, no annotation)
+— is the witness; an existential-typed, generic-parameter, or literal
+argument states no demand, by the same `_inferred_binding_ok` guard the
+template inference uses.  `instantiate_existential` /
+`instantiate_existential_method` clone the definition with each
+`Some[…]` annotation replaced occurrence-wise by its witness (textual,
+from `extract_fn_source` — `_render_function` measured lossy: it drops the
+`mut` conversion and a body statement) under a `__existential_` mangled
+name.  Publication is in the CALLER's image — the only image that can see
+the witness type (the consumer-struct filter's reason) — appended by
+`imported_instantiations` on the executable path and compiled as extra
+sources of the consumer library on the dylib path, grown to a fixpoint
+over clone bodies (`_existential_clone_fixpoint`: a clone calling a second
+existential definition at a now-concrete parameter demands that clone),
+and rewritten per call site from that site's own declared types (never
+the bare-template sole-candidate rule).  The defining side has two halves:
+`build_module_dylib` drops the original declaration under a witness
+demand (the template rule; part of the artifact identity via `dkey`), and
+`library_free_edges` gains the existential twin of the template rule — an
+edge whose bindings are all traits / witnessed existentials builds no
+library at all, since the clone in the consumer is the only definition
+and the original body is the one that refuses for want of a witness
+(`check_library_free_calls` exempts exactly the witness-bearing calls,
+recomputed by the same reader).  The method form (row 33's
+`NoneType.write_to` shape) clones as a free function
+(`NT_write_to__existential_W(self: NT, mut writer: W)`) with the receiver
+explicit at the rewritten call; the defining library drops the method.
+
+Measured end-to-end (both architectures, CPython differential): the
+round-6 cross-module sink shape prints 12 (was CODEGEN at the writer
+table); the cross-module method shape prints 16; the generic-forwarder
+neighbour (`wrap[W]` calling `sink`) still refuses at the defining build;
+the same-module halves of the flipped pin are unchanged (16/16, 11).
+Pins: `test_a_by_reference_receiver_and_same_module_existential_writer`
+flipped (cross-module free-function and method build-and-run, generic
+neighbour held) and `test_existential_witness_demands_and_instantiation`
+(unit: reader incl. ctor-var witness and both refusals, occurrence-wise
+two-witness substitution, per-site rewrite count, method defs/demands/
+clone text).  Bounded first-slice limits, stated: witness spellings are
+bare/dotted identifiers backed by a visible struct (or builtin scalar);
+the library-free rule attributes by the edge's own path (a re-exported
+existential keeps its library and drops via `mine_exist` instead — and a
+defining library emptied of its sole function by that drop still meets
+the backends' `no function definitions` refusal, the recorded next
+shape); pause/resume and bracketed witnesses are not demands.  Row 31's
+file and row 33's file still refuse standalone (no concrete caller in
+either file); locus 3(iii)'s `simd.mojo` chain now has the demand shape
+it was waiting on (a concrete `SIMD[…].write_to(w)` caller states both
+witness demands through the fixpoint) — unmeasured end-to-end on the real
+file, recorded as such.  No compiled-path (gimple) file was touched.
+
+### Remaining, in order
+
+1. Locus 3 executable-path half (`_resolve_imports` instantiated-body
+   demands).
+2. Row 27 remainder (tile overloads/variadic name-home; the existential
+   workgroup function is now the same witness programme — measured next).

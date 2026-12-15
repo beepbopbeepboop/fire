@@ -1129,14 +1129,16 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
     existential `Some[WriterLike]` receiver dispatches when the concrete
     writer is bound in the SAME image (a struct method
     `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
-    prints the mutated total, 11). What still refuses is the cross-module
-    spelling — row 33's stack: the existential sink compiled into its own
-    dylib (`sinklib`) has no concrete writer bound at its build, and is
-    refused by the writer-method table ("a multi-field struct"). Closing
-    that is existential monomorphisation (instantiate the sink per
-    concrete writer type across the boundary), the programme this pin's
-    refusal half holds. Both architectures, CPython differential for the
-    building halves."""
+    prints the mutated total, 11). The cross-module spelling — row 33's
+    stack, the existential sink compiled into its own dylib (`sinklib`)
+    with no concrete writer bound at its build — now BUILDS by
+    existential-witness monomorphisation (round 7, locus 5): the sink is
+    instantiated per concrete witness (`W`) into the CALLER's image under
+    `sink__existential_W`, the call rewrites to it, and the sinklib edge
+    is library-free (its bindings are a trait and a demanded existential,
+    neither a boundary symbol there). A generic forwarder (`wrap[W]`)
+    states no witness and still refuses at the defining build. Both
+    architectures, CPython differential for the building halves."""
     concrete = ("struct W:\n"
                 "    var a: Int\n"
                 "    var b: Int\n"
@@ -1235,6 +1237,88 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
                  "    var r: Int = sink(w)\n"
                  "    var n: Int = w.total()\n"
                  "    print(n + r)\n")
+    xmod_py = ("class W:\n"
+               "    def __init__(self, a, b):\n"
+               "        self.a = a\n"
+               "        self.b = b\n"
+               "    def write_string(self, s):\n"
+               "        self.a += 1\n"
+               "    def total(self):\n"
+               "        return self.a + self.b\n"
+               "\n"
+               "def sink(writer):\n"
+               "    writer.write_string('x')\n"
+               "    return 1\n"
+               "\n"
+               "def main():\n"
+               "    w = W(10, 0)\n"
+               "    r = sink(w)\n"
+               "    print(w.total() + r)\n")
+    ntlib = ("trait WriterLike:\n"
+             "    def write_string(mut self, s: String):\n"
+             "        ...\n"
+             "\n"
+             "struct NT:\n"
+             "    var z: Int\n"
+             "    def describe(self) -> Int:\n"
+             "        return self.z\n"
+             "    def write_to(self, mut writer: Some[WriterLike]) -> Int:\n"
+             "        writer.write_string(\"None\")\n"
+             "        return self.z\n")
+    nt_prog = ("from ntlib import NT, WriterLike\n"
+               "\n"
+               "struct W(WriterLike):\n"
+               "    var a: Int\n"
+               "    var b: Int\n"
+               "    def write_string(mut self, s: String):\n"
+               "        self.a += 1\n"
+               "    def total(self) -> Int:\n"
+               "        return self.a + self.b\n"
+               "\n"
+               "def main():\n"
+               "    var nt = NT(5)\n"
+               "    var w = W(10, 0)\n"
+               "    var r: Int = nt.write_to(w)\n"
+               "    var n: Int = w.total()\n"
+               "    print(n + r)\n")
+    nt_py = ("class W:\n"
+             "    def __init__(self, a, b):\n"
+             "        self.a = a\n"
+             "        self.b = b\n"
+             "    def write_string(self, s):\n"
+             "        self.a += 1\n"
+             "    def total(self):\n"
+             "        return self.a + self.b\n"
+             "\n"
+             "class NT:\n"
+             "    def __init__(self, z):\n"
+             "        self.z = z\n"
+             "    def write_to(self, writer):\n"
+             "        writer.write_string('None')\n"
+             "        return self.z\n"
+             "\n"
+             "def main():\n"
+             "    nt = NT(5)\n"
+             "    w = W(10, 0)\n"
+             "    r = nt.write_to(w)\n"
+             "    print(w.total() + r)\n")
+    generic_prog = ("from sinklib import WriterLike, sink\n"
+                    "\n"
+                    "struct W(WriterLike):\n"
+                    "    var a: Int\n"
+                    "    var b: Int\n"
+                    "    def write_string(mut self, s: String):\n"
+                    "        self.a += 1\n"
+                    "    def total(self) -> Int:\n"
+                    "        return self.a + self.b\n"
+                    "\n"
+                    "def wrap[W: WriterLike](mut w: W) -> Int:\n"
+                    "    return sink(w)\n"
+                    "\n"
+                    "def main():\n"
+                    "    var w = W(10, 0)\n"
+                    "    var r: Int = wrap(w)\n"
+                    "    print(r)\n")
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_byref_concrete", None,
@@ -1245,12 +1329,152 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
                             exist, exist_py)
         check(got == "11\n", f"[{arch}] printed {got!r}")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_exist_cross_module",
-                             sinklib, xmod_prog, "", expect_ok=False,
+        got = run_pair_case(tmpdir, arch, "mm_exist_cross_module",
+                            sinklib, xmod_prog, xmod_py,
+                            libname="sinklib.mojo")
+        check(got == "12\n", f"[{arch}] printed {got!r}, expected '12\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_cross_generic",
+                             sinklib, generic_prog, "", expect_ok=False,
                              libname="sinklib.mojo")
-        check("multi-field struct" in text and "write_string" in text,
-              f"[{arch}] the cross-module existential no longer refuses "
-              f"at the writer-method table: {text.strip()[-400:]}")
+        check("write_string" in text,
+              f"[{arch}] the generic forwarder no longer refuses at the "
+              f"defining sink build: {text.strip()[-400:]}")
+        # The method form (row 33's `NoneType.write_to` shape): the clone is
+        # a free function in this image, the call rewrites to it with the
+        # receiver explicit, and the defining library drops the method.
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_exist_cross_method",
+                            ntlib, nt_prog, nt_py, libname="ntlib.mojo")
+        check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
+
+
+def test_existential_witness_demands_and_instantiation(_tmpdir):
+    """Step-22-c round 7, locus 5 (unit half): the witness reader, the
+    occurrence-wise instantiation, and the per-site rewrite.
+
+    Reader: a constructor-initialised local (`var w = W(…)`, no annotation)
+    and an annotated local both state witness `W`; a generic forwarder
+    (`wrap[W](w: W)`) and an existential forwarder (`fwd(w: Some[…])`)
+    state none — the loci-2/16e refusals, by the same guard.  Instantiation:
+    two parameters sharing one `Some[…]` annotation take their witnesses in
+    parameter order (never both the first), the mangled name is the
+    `__existential_` spelling, an existential or miscounted witness refuses.
+    Rewrite: two call sites at two witnesses rewrite to two different
+    mangled names — recomputed per site, never the bare-template rewrite's
+    sole-candidate rule."""
+    import formal.monomorph as MM
+    import fire_compiler as F
+
+    sinklib = ("trait WriterLike:\n"
+               "    def write_string(mut self, s: String):\n"
+               "        ...\n"
+               "\n"
+               "def sink(mut writer: Some[WriterLike]) -> Int:\n"
+               "    writer.write_string(\"x\")\n"
+               "    return 1\n"
+               "\n"
+               "def sink2(mut a: Some[WriterLike],\n"
+               "          mut b: Some[WriterLike]) -> Int:\n"
+               "    return 2\n")
+    check(MM.existential_definitions(sinklib) == {
+        "sink": [(0, "Some[WriterLike]")],
+        "sink2": [(0, "Some[WriterLike]"), (1, "Some[WriterLike]")]},
+        f"definitions read wrong: {MM.existential_definitions(sinklib)!r}")
+    consumer = ("from sinklib import sink, sink2\n"
+                "\n"
+                "struct W:\n"
+                "    var a: Int\n"
+                "\n"
+                "struct V:\n"
+                "    var a: Int\n"
+                "\n"
+                "def main():\n"
+                "    var w = W(1)\n"
+                "    var v: V = V(2)\n"
+                "    var r: Int = sink(w)\n"
+                "    var s: Int = sink2(w, v)\n"
+                "    print(r + s)\n")
+    got = MM.existential_witness_demands(consumer, sinklib)
+    check(got == {"sink": [("W",)], "sink2": [("W", "V")]},
+          f"demands read wrong: {got!r}")
+    generic = ("from sinklib import sink\n"
+               "def wrap[W: WriterLike](mut w: W) -> Int:\n"
+               "    return sink(w)\n")
+    check(MM.existential_witness_demands(generic, sinklib) == {},
+          "a generic forwarder stated a concrete witness")
+    exist_arg = ("from sinklib import sink\n"
+                 "def fwd(mut w: Some[WriterLike]) -> Int:\n"
+                 "    return sink(w)\n")
+    check(MM.existential_witness_demands(exist_arg, sinklib) == {},
+          "an existential argument stated a witness")
+    mangled, concrete = MM.instantiate_existential(sinklib, "sink2",
+                                                   ("W", "V"))
+    check(mangled == "sink2__existential_W_x002CV",
+          f"mangled name wrong: {mangled!r}")
+    check("mut a: W," in concrete and "mut b: V" in concrete,
+          f"occurrence-wise substitution wrong: {concrete!r}")
+    for bad, why in ((("Some[WriterLike]",), "existential witness accepted"),
+                     (("W",), "miscounted witnesses accepted")):
+        try:
+            MM.instantiate_existential(sinklib, "sink2", bad)
+        except MM.MonomorphError:
+            pass
+        else:
+            raise TestFailure(f"{why}: {bad!r}")
+    made, failed = MM.instantiate_existential_all(
+        sinklib, {"sink": [("W",), ("Some[WriterLike]",)]})
+    check([m[1] for m in made] == ["sink__existential_W"] and failed,
+          f"instantiate_existential_all wrong: {made!r} {failed!r}")
+    # Per-site rewrite: two witnesses, two clones.
+    from formal.build import parse_module
+    stmts = parse_module(consumer)
+    defs = {n: (names, some) for n, names, some in
+            MM._existential_defs_of(sinklib)}
+    demap = {("sink", ("W",)): "sink__existential_W",
+             ("sink", ("V",)): "sink__existential_V",
+             ("sink2", ("W", "V")): "sink2__existential_W_x002CV"}
+    n = MM.rewrite_existential_uses(stmts, consumer, defs, demap, {"W", "V"})
+    check(n == 2, f"rewrite count {n}, expected 2")
+    # The method form: compound demand key, receiver-gated witness, and the
+    # free-function clone text (`self` annotated, `Some[…]` substituted).
+    ntlib = ("trait WriterLike:\n"
+             "    def write_string(mut self, s: String):\n"
+             "        ...\n"
+             "\n"
+             "struct NT:\n"
+             "    var z: Int\n"
+             "    def write_to(self, mut writer: Some[WriterLike]) -> Int:\n"
+             "        writer.write_string(\"None\")\n"
+             "        return self.z\n")
+    check(MM.existential_method_definitions(ntlib) == {
+        ("NT", "write_to"): [(1, "Some[WriterLike]")]},
+        f"method definitions read wrong: "
+        f"{MM.existential_method_definitions(ntlib)!r}")
+    m64, mtext = MM.instantiate_existential_method(ntlib, "NT", "write_to",
+                                                   ("W",))
+    check(m64 == "NT_write_to__existential_W", f"mangled wrong: {m64!r}")
+    check("def NT_write_to__existential_W(self: NT, mut writer: W)" in mtext
+          and "return self.z" in mtext,
+          f"method clone text wrong: {mtext!r}")
+    mconsumer = ("from ntlib import NT\n"
+                 "\n"
+                 "struct W:\n"
+                 "    var a: Int\n"
+                 "    var b: Int\n"
+                 "\n"
+                 "def main():\n"
+                 "    var nt = NT(5)\n"
+                 "    var w = W(1, 2)\n"
+                 "    var r: Int = nt.write_to(w)\n"
+                 "    print(r)\n")
+    mgot = MM.existential_method_witness_demands(mconsumer, ntlib)
+    check(mgot == {"NT.write_to": [("W",)]}, f"method demands wrong: {mgot!r}")
+    mgeneric = ("from ntlib import NT\n"
+                "def wrap[W: WriterLike](mut nt: NT, mut w: W) -> Int:\n"
+                "    return nt.write_to(w)\n")
+    check(MM.existential_method_witness_demands(mgeneric, ntlib) == {},
+          "a generic method forwarder stated a witness")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
@@ -5686,6 +5910,8 @@ TESTS = [
      test_a_comptime_for_over_a_list_parameter_builds_and_runs),
     ("by-reference receiver + same-module existential writer (step-22-c locus 5)",
      test_a_by_reference_receiver_and_same_module_existential_writer),
+    ("existential-witness demands and instantiation (step-22-c locus 5)",
+     test_existential_witness_demands_and_instantiation),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

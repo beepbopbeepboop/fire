@@ -3022,6 +3022,631 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
     return result
 
 
+# ── existential-witness demands (step-22-c round 7, locus 5) ─────────────
+#
+# A plain (non-template) function taking a `Some[Trait]` parameter cannot
+# dispatch a trait method inside the DEFINING module's library: the concrete
+# type behind the existential is known only at a call site, in the CALLER's
+# image.  Measured (round 6, locus 5): the same-module spelling builds
+# (the concrete writer is in the image being compiled) and the cross-module
+# spelling refuses at the defining dylib build, at the writer-method table.
+# The witness demand is the existential analogue of a bare-inferred template
+# demand (locus 1): the caller's declared argument type is the witness, the
+# definition is instantiated per witness with `Some[Trait]` replaced by that
+# type in the signature, the instantiated body is published in the CALLER's
+# image (the only image that can see the witness type — the consumer-struct
+# filter in `formal/imports.py` exists because a defining library cannot),
+# and the call is rewritten to the mangled name.  The defining library drops
+# the original declaration under the same demand (the template rule: an
+# instantiation's body replaces the declaration wherever a witness demands
+# one), driven from `formal/imports.py`/`formal/build.py`, which thread the
+# demand table beside the template demands.
+#
+# Bounded first slice, stated plainly: top-level FUNCTION definitions only
+# (a struct METHOD taking `Some[Trait]` — row 33's `NoneType.write_to` — is
+# the recorded next shape, not this slice); witness spellings are bare or
+# dotted identifiers (a bracketed witness type is not yet a demand); the
+# argument must be a name whose DECLARED type (or constructor-initialised
+# local) names the witness.  An existential-typed, generic-parameter, or
+# literal argument states no demand and keeps today's refusal — the
+# generic forwarder must never take a concrete spelling (the locus-2 rule).
+
+_EXISTENTIAL_BUILTIN_WITNESSES = frozenset(_SCALAR_ALIAS_DTYPES) | {
+    "Bool", "String"}
+
+
+def _existential_defs_of(src: str) -> tuple:
+    """`((name, (param name, …), ((param index, `Some[…]` annotation), …)), …)`
+    for the top-level functions `src` declares with an existential parameter.
+
+    Template names are excluded: a generic template is instantiated through
+    the bracket/bare-inferred machinery, and an existential spelling on one
+    of its parameters is that machinery's business, not a second publisher
+    for the same body.  A `*`/`**` parameter names no positional witness."""
+    from formal.build import parse_module
+    templates = set(template_names(src))
+    out = []
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
+        return ()
+    for st in stmts:
+        if not isinstance(st, F.FunctionDef) or st.name in templates:
+            continue
+        params = getattr(st, "params", None) or []
+        names, some = [], []
+        for i, pentry in enumerate(params):
+            if not (isinstance(pentry, (list, tuple)) and pentry
+                    and isinstance(pentry[0], str)):
+                names.append(None)
+                continue
+            pname = pentry[0]
+            names.append(pname)
+            ann = pentry[1] if len(pentry) > 1 else None
+            if pname.startswith("*") or not isinstance(ann, str):
+                continue
+            ann = ann.strip()
+            if ann.startswith("Some[") and ann.endswith("]"):
+                some.append((i, ann))
+        if some:
+            out.append((st.name, tuple(names), tuple(some)))
+    return tuple(out)
+
+
+def existential_definitions(src: str) -> dict:
+    """`{name: [(param index, `Some[…]` annotation), …]}` for `src`'s
+    existential-taking top-level functions — the public projection of
+    `_existential_defs_of`, memoised on the source text like every other
+    derived answer in this module."""
+    return {name: list(some)
+            for name, _names, some in _derived_from_source(
+                "existential_defs", src, lambda: _existential_defs_of(src))}
+
+
+def _existential_units(stmts):
+    """`(unit stmt, enclosing FunctionDef or None)` per callable scope in
+    `stmts`: top-level functions, struct methods, and everything else at
+    module level — the scopes a witness can be read in.  A method is its
+    own scope (its parameters declare the witness at a `Some[…]`-forwarding
+    call site, locus 3(iii)'s shape), where `inferred_demands_for` reads
+    method bodies at module scope only."""
+    for st in stmts or []:
+        if isinstance(st, F.FunctionDef):
+            yield st, st
+        elif isinstance(st, F.StructDef):
+            for m in (getattr(st, "methods", None) or []):
+                if isinstance(m, F.FunctionDef):
+                    yield m, m
+        else:
+            yield st, None
+
+
+def _existential_ctor_vars(unit, known_structs) -> dict:
+    """`{local: struct name}` for `var w = W(…)` locals in `unit` — a
+    constructor-initialised local with no written annotation names its
+    witness by the constructor it calls, exactly as `_declared_types_in_scope`
+    reads a call-initialised local through a declared `->`."""
+    from formal import model as M
+    out: dict = {}
+    for node in M.iter_nodes(unit):
+        if not isinstance(node, F.VarDecl) or not getattr(node, "name", None):
+            continue
+        ann = getattr(node, "type_ann", None)
+        if isinstance(ann, str) and ann.strip():
+            continue                       # the annotation reader has it
+        value = getattr(node, "value", None)
+        if isinstance(value, F.CallExpr):
+            func = getattr(value, "func", None)
+            if isinstance(func, F.IdentExpr) and func.name in known_structs:
+                out.setdefault(node.name, func.name)
+    return out
+
+
+def _existential_witness_for_call(call, param_names, some, declared,
+                                  ctor_vars, enclosing_tparams,
+                                  known_structs):
+    """The witness tuple for `call` under one existential definition, or
+    `None` when any `Some[…]` parameter's argument names no concrete type
+    this reader can publish: an existential argument, a literal, an
+    enclosing template's own parameter, or a spelling no visible struct
+    declaration backs.  Shared by the demand reader and the rewrite, so the
+    two cannot disagree about which tuple a call site made."""
+    eff = _effective_fn_args(call, list(param_names))
+    witnesses = []
+    for idx, _annot in some:
+        if idx >= len(eff):
+            return None
+        arg = eff[idx]
+        ann = None
+        if isinstance(arg, F.IdentExpr):
+            ann = declared.get(arg.name) or ctor_vars.get(arg.name)
+        elif isinstance(arg, F.UnaryOp) and isinstance(
+                getattr(arg, "operand", None), F.IdentExpr):
+            ann = declared.get(arg.operand.name) \
+                or ctor_vars.get(arg.operand.name)
+        if not isinstance(ann, str) or not ann.strip():
+            return None
+        wit = ann.strip()
+        # A conversion prefix on the annotation (`ref[origin] T` spellings
+        # the parser leaves in the annotation text) names no witness.
+        wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?", "", wit)
+        if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
+            return None
+        if wit.startswith("Some") and (len(wit) == 4 or wit[4] == "["):
+            return None
+        if not _inferred_binding_ok({str(idx): wit}, enclosing_tparams):
+            return None
+        if (known_structs and wit not in known_structs
+                and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
+                and "." not in wit):
+            return None
+        witnesses.append(wit)
+    return tuple(witnesses)
+
+
+def existential_witness_demands(consumer_src: str, module_src: str) -> dict:
+    """`{name: [(witness, …), …]}` — what `consumer_src` asks of
+    `module_src`'s existential-taking functions, per concrete witness.
+
+    Admission is `instantiate_existential` itself, exactly as
+    `_bare_call_demand` asks `instantiate` with bare-inferred provenance:
+    a witness tuple the instantiator refuses is no demand, so the defining
+    library keeps (and the call binds or refuses against) the original
+    declaration rather than a demand with no body behind it."""
+    import elaborate
+    defs = {name: (names, some)
+            for name, names, some in _derived_from_source(
+                "existential_defs", module_src,
+                lambda: _existential_defs_of(module_src))}
+    if not defs:
+        return {}
+    from formal import model as M
+    stmts = _consumer_statements(consumer_src)
+    known = set()
+    for st in stmts or []:
+        if isinstance(st, F.StructDef):
+            known.add(st.name)
+    known |= declared_struct_names(module_src)
+    out: dict = {}
+    for unit, enclosing in _existential_units(stmts):
+        declared = _declared_types_in_scope(stmts, enclosing)
+        ctor_vars = _existential_ctor_vars(unit, known)
+        enclosing_tparams = _enclosing_template_params(
+            stmts, enclosing, consumer_src)
+        for node in M.iter_nodes(unit):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.IdentExpr) or func.name not in defs:
+                continue
+            names, some = defs[func.name]
+            wit = _existential_witness_for_call(
+                node, names, some, declared, ctor_vars,
+                enclosing_tparams, known)
+            if wit is None:
+                continue
+            try:
+                instantiate_existential(module_src, func.name, wit)
+            except MonomorphError:
+                continue
+            got = out.setdefault(func.name, [])
+            if wit not in got:
+                got.append(wit)
+    return out
+
+
+def instantiate_existential(src: str, name: str, witnesses) -> tuple:
+    """`(mangled_name, concrete_source)` for `name` at concrete witnesses.
+
+    The signature is the only text substituted: each `Some[…]` annotation
+    is replaced by its witness, occurrence by occurrence in parameter
+    order (two parameters sharing one annotation take their witnesses in
+    order, never both the first), and the definition is renamed.  The body
+    is carried verbatim from `elaborate.extract_fn_source` — `_render_function`
+    is NOT used: measured, it drops the `mut` conversion and a body
+    statement, and a clone rebuilt from it would be a different function."""
+    witnesses = tuple(str(w) for w in witnesses or ())
+    defs = {n: (names, some) for n, names, some in _existential_defs_of(src)}
+    if name not in defs:
+        raise MonomorphError(
+            f"{name!r} declares no `Some[…]` parameter to instantiate per "
+            f"witness")
+    _names, some = defs[name]
+    if len(witnesses) != len(some):
+        raise MonomorphError(
+            f"{name}[{', '.join(witnesses)}] supplies {len(witnesses)} "
+            f"witnesses but `{name}` declares {len(some)} `Some[…]` "
+            f"parameter{'s' if len(some) != 1 else ''}")
+    for wit in witnesses:
+        if wit.startswith("Some[") or not re.fullmatch(
+                r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
+            raise MonomorphError(
+                f"{name}: witness `{wit}` is not a concrete type spelling")
+    import elaborate
+    import monomorphize
+    fn_src = elaborate.extract_fn_source(src, name) or ""
+    if not fn_src.strip():
+        raise MonomorphError(f"no readable definition of `{name}` to clone")
+    header_end = fn_src.find(":\n")
+    if header_end < 0:
+        raise MonomorphError(
+            f"`{name}`'s definition has no readable signature line to "
+            f"substitute its witnesses into")
+    header, rest = fn_src[:header_end], fn_src[header_end:]
+    # Occurrence-wise substitution per annotation spelling.
+    by_annot: dict = {}
+    for (_idx, annot), wit in zip(some, witnesses):
+        by_annot.setdefault(annot, []).append(wit)
+    for annot, wits in by_annot.items():
+        it = iter(wits)
+        def _sub(_m, _annot=annot, _it=it):
+            try:
+                return next(_it)
+            except StopIteration:
+                return _m.group(0)
+        header = re.sub(re.escape(annot), _sub, header)
+    mangled = (f"{name}__existential_"
+               f"{monomorphize.safe_suffix(','.join(witnesses))}")
+    header2, nsub = re.subn(r"^(\s*def\s+)" + re.escape(name) + r"\s*\(",
+                            r"\g<1>" + mangled + "(", header, count=1,
+                            flags=re.M)
+    if not nsub:
+        raise MonomorphError(
+            f"`{name}`'s definition does not spell `def {name}(` at the "
+            f"line the witness substitution read")
+    return mangled, header2 + rest
+
+
+def instantiate_existential_all(module_src: str, wanted: dict) -> tuple:
+    """`([(name, mangled, witnesses, path), …], [(name, witnesses, reason), …])`
+    — `instantiate_all`'s twin for existential-witness demands, same
+    drop-with-reason contract: a demand that cannot be satisfied comes back
+    in the second list and publishes nothing, so no call can bind a body
+    that was never emitted."""
+    made, failed = [], []
+    for name in sorted(wanted or {}):
+        for wit in sorted({tuple(w) for w in wanted[name]}):
+            try:
+                mangled, concrete = instantiate_existential(
+                    module_src, name, wit)
+            except MonomorphError as e:
+                failed.append((name, tuple(wit), str(e)))
+                continue
+            made.append((name, mangled, tuple(wit),
+                         publish_source(mangled, concrete)))
+    return made, failed
+
+
+def rewrite_existential_uses(stmts, consumer_src: str, defs: dict,
+                             demap: dict, known_structs=()) -> int:
+    """Rewrite bare calls to existential definitions to their per-witness
+    mangled names, in place; returns the rewrite count.
+
+    `defs` is `{name: (param names, [(index, annotation), …])}` and `demap`
+    is `{(name, witnesses): mangled}` — the same two tables
+    `existential_witness_demands` and `instantiate_existential_all` produce
+    and consume, so a rewritten call names exactly the clone the demand
+    published.  The witness is recomputed at each call site from THAT
+    site's declared types (never "the sole candidate", the bare-template
+    rewrite's rule): two witnesses for one name rewrite to two clones, and
+    a site whose argument names no witness is left alone to refuse against
+    the original declaration, which the defining library kept for it."""
+    from formal import model as M
+    if not defs or not demap:
+        return 0
+    known = {getattr(st, "name", None) for st in (stmts or [])
+             if isinstance(st, F.StructDef)} - {None}
+    known |= set(known_structs or ())
+    n = 0
+    for unit, enclosing in _existential_units(stmts):
+        declared = _declared_types_in_scope(stmts, enclosing)
+        ctor_vars = _existential_ctor_vars(unit, known)
+        enclosing_tparams = _enclosing_template_params(
+            stmts, enclosing, consumer_src)
+        for node in M.iter_nodes(unit):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.IdentExpr) or func.name not in defs:
+                continue
+            names, some = defs[func.name]
+            wit = _existential_witness_for_call(
+                node, names, some, declared, ctor_vars,
+                enclosing_tparams, known)
+            if wit is None:
+                continue
+            mangled = demap.get((func.name, wit))
+            if mangled is None:
+                continue
+            node.func = F.IdentExpr(name=mangled,
+                                    line=getattr(func, "line", 0),
+                                    col=getattr(func, "col", 0))
+            n += 1
+    return n
+
+
+# ── existential-witness demands: struct METHOD form (round 7, locus 5) ───
+#
+# Row 33's own shape is a method (`NoneType.write_to(self, mut writer:
+# Some[Writer])` in `none.mojo`), not a free function.  The method slice
+# mirrors the free-function slice with one structural difference: the clone
+# is a FREE function in the consumer's image —
+# `NT_write_to__existential_W(self: NT, mut writer: W)` — and the call
+# `nt.write_to(w)` rewrites to `NT_write_to__existential_W(nt, w)`.  A
+# mangled METHOD on a cloned struct would need a second struct declaration
+# and a dispatch the consumer has no receiver spelling for; a free function
+# needs neither, and `self` keeps its name so field reads in the body mean
+# the same thing.  Demand keys are compound (`"NT.write_to"`) so the tables
+# in `formal/imports.py` carry both forms under one merge rule.
+
+
+def _existential_method_defs_of(src: str) -> tuple:
+    """`((struct, method, (param name, …), ((index, annot), …)), …)` for
+    struct methods `src` declares with an existential parameter, indices in
+    the FULL parameter list (`self` at 0).  A method whose name is a
+    template name is excluded for the free-function reason."""
+    from formal.build import parse_module
+    templates = set(template_names(src))
+    out = []
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
+        return ()
+    for st in stmts:
+        if not isinstance(st, F.StructDef):
+            continue
+        for m in (getattr(st, "methods", None) or []):
+            if not isinstance(m, F.FunctionDef) or m.name in templates:
+                continue
+            params = getattr(m, "params", None) or []
+            names, some = [], []
+            for i, pentry in enumerate(params):
+                if not (isinstance(pentry, (list, tuple)) and pentry
+                        and isinstance(pentry[0], str)):
+                    names.append(None)
+                    continue
+                pname = pentry[0]
+                names.append(pname)
+                ann = pentry[1] if len(pentry) > 1 else None
+                if pname.startswith("*") or not isinstance(ann, str):
+                    continue
+                ann = ann.strip()
+                if ann.startswith("Some[") and ann.endswith("]"):
+                    some.append((i, ann))
+            if some:
+                out.append((st.name, m.name, tuple(names), tuple(some)))
+    return tuple(out)
+
+
+def existential_method_definitions(src: str) -> dict:
+    """`{(struct, method): [(param index, `Some[…]` annotation), …]}` — the
+    public projection of `_existential_method_defs_of`."""
+    return {(s, m): list(some)
+            for s, m, _names, some in _derived_from_source(
+                "existential_method_defs", src,
+                lambda: _existential_method_defs_of(src))}
+
+
+def _existential_method_witness(call, param_names, some, declared,
+                                ctor_vars, enclosing_tparams, known_structs,
+                                struct_name):
+    """The witness tuple for a METHOD call, or `None` — `_existential_
+    witness_for_call` over the non-self parameters, gated on the receiver's
+    declared base type being `struct_name` (two structs may declare one
+    method name; the demand belongs to the receiver's own)."""
+    func = getattr(call, "func", None)
+    obj = getattr(func, "obj", None)
+    if not isinstance(obj, F.IdentExpr):
+        return None
+    recv_ann = declared.get(obj.name) or ctor_vars.get(obj.name)
+    if not isinstance(recv_ann, str):
+        return None
+    m = re.match(r"\s*([A-Za-z_]\w*)", recv_ann)
+    if not m or m.group(1) != struct_name:
+        return None
+    shifted = [(i - 1, a) for i, a in some]
+    return _existential_witness_for_call(
+        call, list(param_names[1:]), shifted, declared, ctor_vars,
+        enclosing_tparams, known_structs)
+
+
+def existential_method_witness_demands(consumer_src: str,
+                                       module_src: str) -> dict:
+    """`{"Struct.method": [(witness, …), …]}` — what `consumer_src` asks of
+    `module_src`'s existential-taking methods.  Admission is
+    `instantiate_existential_method`, as on the free-function side."""
+    defs = {(s, m): (names, some)
+            for s, m, names, some in _derived_from_source(
+                "existential_method_defs", module_src,
+                lambda: _existential_method_defs_of(module_src))}
+    if not defs:
+        return {}
+    from formal import model as M
+    stmts = _consumer_statements(consumer_src)
+    known = {getattr(st, "name", None) for st in stmts or []
+             if isinstance(st, F.StructDef)} - {None}
+    known |= declared_struct_names(module_src)
+    out: dict = {}
+    for unit, enclosing in _existential_units(stmts):
+        declared = _declared_types_in_scope(stmts, enclosing)
+        ctor_vars = _existential_ctor_vars(unit, known)
+        enclosing_tparams = _enclosing_template_params(
+            stmts, enclosing, consumer_src)
+        for node in M.iter_nodes(unit):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.MemberExpr) or not func.member:
+                continue
+            for (sname, mname), (names, some) in defs.items():
+                if func.member != mname:
+                    continue
+                wit = _existential_method_witness(
+                    node, names, some, declared, ctor_vars,
+                    enclosing_tparams, known, sname)
+                if wit is None:
+                    continue
+                try:
+                    instantiate_existential_method(module_src, sname,
+                                                   mname, wit)
+                except MonomorphError:
+                    continue
+                got = out.setdefault(f"{sname}.{mname}", [])
+                if wit not in got:
+                    got.append(wit)
+    return out
+
+
+def instantiate_existential_method(src: str, struct_name: str, method: str,
+                                   witnesses) -> tuple:
+    """`(mangled_name, concrete_source)` — the free-function clone of
+    `struct_name.method` at `witnesses`: dedented method text, `self`
+    annotated with the struct when it carries none, each `Some[…]` replaced
+    occurrence-wise by its witness, renamed `Struct_method__existential_…`."""
+    witnesses = tuple(str(w) for w in witnesses or ())
+    defs = {(s, m): (names, some) for s, m, names, some
+            in _existential_method_defs_of(src)}
+    if (struct_name, method) not in defs:
+        raise MonomorphError(
+            f"{struct_name}.{method} declares no `Some[…]` parameter to "
+            f"instantiate per witness")
+    names, some = defs[(struct_name, method)]
+    if len(witnesses) != len(some):
+        raise MonomorphError(
+            f"{struct_name}.{method} supplies {len(witnesses)} witnesses "
+            f"but declares {len(some)} `Some[…]` parameters")
+    for wit in witnesses:
+        if wit.startswith("Some[") or not re.fullmatch(
+                r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
+            raise MonomorphError(
+                f"{struct_name}.{method}: witness `{wit}` is not a concrete "
+                f"type spelling")
+    import elaborate
+    import monomorphize
+    import textwrap
+    fn_src = elaborate.extract_fn_source(src, method) or ""
+    if not fn_src.strip():
+        raise MonomorphError(
+            f"no readable definition of `{struct_name}.{method}` to clone")
+    fn_src = textwrap.dedent(fn_src)
+    header_end = fn_src.find(":\n")
+    if header_end < 0:
+        raise MonomorphError(
+            f"`{struct_name}.{method}`'s definition has no readable "
+            f"signature line to substitute its witnesses into")
+    header, rest = fn_src[:header_end], fn_src[header_end:]
+    by_annot: dict = {}
+    for (_idx, annot), wit in zip(some, witnesses):
+        by_annot.setdefault(annot, []).append(wit)
+    for annot, wits in by_annot.items():
+        it = iter(wits)
+        def _sub(_m, _it=it):
+            try:
+                return next(_it)
+            except StopIteration:
+                return _m.group(0)
+        header = re.sub(re.escape(annot), _sub, header)
+    # Annotate a bare `self` with the struct: as a free function the clone's
+    # first parameter must name the receiver type for field reads to mean
+    # anything.  An already-annotated `self` keeps its annotation.
+    _stmts = None
+    try:
+        from formal.build import parse_module
+        _stmts = parse_module(src)
+    except Exception:                                    # noqa: BLE001
+        _stmts = None
+    self_ann = None
+    for st in _stmts or []:
+        if isinstance(st, F.StructDef) and st.name == struct_name:
+            for m in (getattr(st, "methods", None) or []):
+                if getattr(m, "name", None) == method:
+                    p0 = (getattr(m, "params", None) or [None])[0]
+                    if isinstance(p0, (list, tuple)) and len(p0) > 1:
+                        self_ann = p0[1]
+    if not (isinstance(self_ann, str) and self_ann.strip()):
+        header = re.sub(r"(\(\s*(?:mut\s+|ref\s+|inout\s+)?self\b)",
+                        r"\g<1>: " + struct_name, header, count=1)
+    mangled = (f"{struct_name}_{method}__existential_"
+               f"{monomorphize.safe_suffix(','.join(witnesses))}")
+    header2, nsub = re.subn(r"^(\s*def\s+)" + re.escape(method) + r"\s*\(",
+                            r"\g<1>" + mangled + "(", header, count=1,
+                            flags=re.M)
+    if not nsub:
+        raise MonomorphError(
+            f"`{struct_name}.{method}`'s definition does not spell "
+            f"`def {method}(` at the line the witness substitution read")
+    return mangled, header2 + rest
+
+
+def instantiate_existential_method_all(module_src: str, wanted: dict) -> tuple:
+    """`([("Struct.method", mangled, witnesses, path), …], failed)` —
+    `instantiate_existential_all`'s twin for compound method keys."""
+    made, failed = [], []
+    for compound in sorted(wanted or {}):
+        if "." not in compound:
+            continue
+        sname, mname = compound.split(".", 1)
+        for wit in sorted({tuple(w) for w in wanted[compound]}):
+            try:
+                mangled, concrete = instantiate_existential_method(
+                    module_src, sname, mname, wit)
+            except MonomorphError as e:
+                failed.append((compound, tuple(wit), str(e)))
+                continue
+            made.append((compound, mangled, tuple(wit),
+                         publish_source(mangled, concrete)))
+    return made, failed
+
+
+def rewrite_existential_method_uses(stmts, consumer_src: str, defs: dict,
+                                    demap: dict, known_structs=()) -> int:
+    """Rewrite `recv.method(args)` existential calls to the free-function
+    clone call `Struct_method__existential_…(recv, args)`, in place.
+
+    `defs` is `{"Struct.method": (param names, [(index, annot), …])}` and
+    `demap` is `{("Struct.method", witnesses): mangled}` — the method twin
+    of `rewrite_existential_uses`, sharing its per-site witness rule."""
+    from formal import model as M
+    if not defs or not demap:
+        return 0
+    known = {getattr(st, "name", None) for st in (stmts or [])
+             if isinstance(st, F.StructDef)} - {None}
+    known |= set(known_structs or ())
+    n = 0
+    for unit, enclosing in _existential_units(stmts):
+        declared = _declared_types_in_scope(stmts, enclosing)
+        ctor_vars = _existential_ctor_vars(unit, known)
+        enclosing_tparams = _enclosing_template_params(
+            stmts, enclosing, consumer_src)
+        for node in M.iter_nodes(unit):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.MemberExpr) or not func.member:
+                continue
+            for compound in defs:
+                if compound.rsplit(".", 1)[-1] != func.member:
+                    continue
+                sname = compound.rsplit(".", 1)[0]
+                names, some = defs[compound]
+                wit = _existential_method_witness(
+                    node, names, some, declared, ctor_vars,
+                    enclosing_tparams, known, sname)
+                if wit is None:
+                    continue
+                mangled = demap.get((compound, wit))
+                if mangled is None:
+                    continue
+                node.func = F.IdentExpr(name=mangled,
+                                        line=getattr(func, "line", 0),
+                                        col=getattr(func, "col", 0))
+                node.args = [func.obj] + list(
+                    getattr(node, "args", None) or [])
+                n += 1
+                break
+    return n
+
+
 def _rewrite_variadic_node(node, var_name, arity):
     """Rewrite a node in a variadic function body for specialization."""
     try:
