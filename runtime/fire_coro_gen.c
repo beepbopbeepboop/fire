@@ -308,14 +308,23 @@ __mojo_gen_dyn_setcont(void *h, void *cont)
 static mojo_dyn_bool_t
 __mojo_gen_dyn_take_exc(void *h, int64_t *tid, char **msg, void **obj)
 {
-    (void)h;
-    /* Staged means: pending flag OR a nonzero type tag. A raise that
-     * longjmp'd into `__mojo_async_run_ss_gen`'s pad stages type/msg
-     * (and obj) without necessarily setting the pending flag the
-     * generated try machinery maintains -- measured: pending read 0
-     * with a ValueError staged, and the awaiter then reported
-     * "did not complete" instead of converting the exception. */
-    if (!mojo_exc_pending_get() && !mojo_exc_type_get()) return 0;
+    MojoGen *g = (MojoGen *)(uintptr_t)h;
+    /* Staged means: THIS handle's drive longjmp'd into
+     * `__mojo_async_run_ss_gen`'s pad (which sets `pending_exc`).
+     * The global type/msg slots alone are NOT evidence: they are
+     * never cleared after a caught raise, so a stale tag from an
+     * unrelated earlier catch (measured: Lib/warnings.py's load-time
+     * `except ImportError` around the absent `_warnings` accelerator
+     * leaves ModuleNotFoundError staged) was read here as this
+     * callee's exception -- destroying a merely-parked callee and
+     * propagating the stale exc into the awaiting cpp body instead
+     * of the "did not complete" refusal, or the real result on a
+     * completed drive. The pad also clears the globals on entry, so
+     * when `pending_exc` is set they still hold this drive's exc
+     * (nothing runs between the pad catch and this call: the
+     * DynAwaiter's tail-resume goes straight to `await_resume`). */
+    if (!g || !g->pending_exc) return 0;
+    g->pending_exc = 0;
     *tid = mojo_exc_type_get();
     *msg = mojo_exc_msg_get();
     *obj = mojo_exc_obj_get();
@@ -413,8 +422,18 @@ __mojo_async_run_ss_gen(int64_t h)
     _mojo_exc_top = saved_top + 1;
     mojo_cleanup_pad_checkpoint(_mojo_exc_top, 0);
     volatile int done = 0;
+    MojoGen *g = (MojoGen *)(uintptr_t)h;
     if (setjmp(_mojo_exc_stack[_mojo_exc_top]) == 0) {
-        MojoGen *g = (MojoGen *)(uintptr_t)h;
+        /* Fresh exc channel for this drive: clear any tag a previously
+         * CAUGHT raise left staged in the globals (handlers pop the
+         * exc stack but do not clear type/msg/obj -- see
+         * `__mojo_gen_dyn_take_exc`). Without this, a stale tag is
+         * indistinguishable from this callee's own raise landing in
+         * the pad below. */
+        mojo_exc_type_set(0);
+        mojo_exc_msg_set(0);
+        mojo_exc_obj_set(0);
+        mojo_exc_pending_set(0);
         /* Bounded alternation: drive the SS scheduler; if the handle
          * parked on something only the C++ scheduler can resolve (a
          * Future a C++ task completes), drain that scheduler once
@@ -452,6 +471,18 @@ __mojo_async_run_ss_gen(int64_t h)
             p_mojo_sched_run();
         }
         if (g->done) done = 1;
+    } else {
+        /* The body's uncaught raise landed in this pad: the handle
+         * completed via exception. Mark it per-handle (the caller's
+         * `take_exc` gates on `pending_exc`, never on the globals
+         * alone) and done, so the awaiter surfaces this exc instead
+         * of "did not complete". The globals still hold the exc --
+         * nothing runs between here and `take_exc`. */
+        if (g) {
+            g->pending_exc = 1;
+            g->done = 1;
+        }
+        done = 1;
     }
     _mojo_exc_top = saved_top;
     return done;
