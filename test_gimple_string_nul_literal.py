@@ -23,6 +23,14 @@ CPython prints `\\xa0`. The escape set is the generated table
 `runtime/fire_repr_printable.inc` (from `tools/gen_repr_printable.py`;
 its currency is pinned by `check_repr_table_current` below).
 
+`chr()` of a code point above U+007F must return that code point's UTF-8
+character, not its truncated low byte (added 2026-12-15): `mojo_chr` used
+to end with `mojo_char_to_str((char)code)`, so `chr(0xe9)` was a raw E9,
+`chr(0x3000)` an empty string and `chr(0x10ffff)` a raw FF. `mojo_chr`
+now encodes the code point through the shared `mojo_cp_to_utf8`, keeping
+the ASCII immortal table and the C0 80 NUL, and the `chr` program below
+pins repr/len/ord/equality/containment/print against CPython.
+
 The program below must print, byte for byte, what CPython prints. The output
 is compared as bytes because `print(s)` for a NUL-bearing `s` must emit a real
 NUL byte, which text capture would hide.
@@ -125,11 +133,53 @@ PRINTABLE_CODEPOINTS = [
     0x200b, 0x200e, 0xfeff, 0xe000, 0x378, 0x10ffff, 0x1f600, 0x4e2d,
     0x20, 0x21, 0x100, 0xd7ff, 0x10000,
 ]
-# Spelled as string-literal escapes, not chr(): chr() of a code point above
-# U+007F is a separate defect (mojo_chr truncates it to one byte; filed as its
-# own bug doc), so it must not be the thing that builds these inputs.
+# Spelled as string-literal escapes, not chr(): this program pins the repr
+# path over LITERAL strings, and chr() is pinned separately by CHR_PROGRAM
+# below, so the two paths stay independent (chr() of a code point above
+# U+007F used to truncate to one byte — fixed 2026-12-15).
 PRINTABLE_PROGRAM = (''.join(f'print(repr("\\U{cp:08x}"))\n' for cp in PRINTABLE_CODEPOINTS)
                      + 'print(repr("a\\u2028b\\u00e9\\u0001"))\n')
+
+
+# chr() of the code-point classes, the full way round. mojo_chr used to end
+# with mojo_char_to_str((char)code), which truncated every code point above
+# U+007F to its low byte: chr(0xe9) was a raw E9 where CPython has 'é'
+# (C3 A9), chr(0x3000) an EMPTY string (its low byte is 0x00), chr(0x2028) a
+# raw '(' and chr(0x10ffff) a raw FF. The fix encodes the code point's UTF-8
+# (mojo_cp_to_utf8 in runtime/fire_runtime.c); this program pins repr, len
+# (one code point), the ord round-trip, equality with the literal spelling of
+# the same code point, containment in a literal, and the printable cases' raw
+# bytes on stdout, for one code point of each UTF-8 length class (boundaries
+# 0x7F/0x80, 0x7FF/0x800, 0xFFFF/0x10000), the NUL/control/DEL classes, and
+# the printable/non-printable split repr must escape. Surrogates
+# (U+D800..U+DFFF) are deliberately absent: CPython keeps them, but a UTF-8
+# str cannot hold one, so there is no CPython byte string to compare against
+# (the runtime encodes them as the 3-byte WTF-8 form, documented at
+# mojo_cp_to_utf8).
+CHR_CODEPOINTS = [
+    0x0, 0x1, 0x7f,                     # NUL, control, DEL
+    0x80, 0xff, 0xe9,                   # 2-byte class: C1, ÿ, é
+    0x7ff, 0x800,                       # 2-/3-byte boundary
+    0x2028, 0x3000,                     # Zl / Zs — the bug doc's cases
+    0xffff, 0x10000,                    # 3-/4-byte boundary
+    0x1f600, 0x10ffff,                  # emoji, last code point
+]
+CHR_PROGRAM = (
+    ''.join(
+        f'print(repr(chr({cp})))\n'
+        f'print(len(chr({cp})))\n'
+        f'print(ord(chr({cp})))\n'
+        f'print(chr({cp}) == "\\U{cp:08x}")\n'
+        f'print(chr({cp}) in "a\\U{cp:08x}b")\n'
+        for cp in CHR_CODEPOINTS)
+    + 'print(chr(65))\n'                # the ASCII table path, unchanged
+    + 'print(chr(0xe9))\n'              # printable: raw UTF-8 on stdout
+    + 'print(chr(0x1f600))\n'           # printable 4-byte
+    + 'print(chr(0xe9) == chr(0xe9))\n'  # two builds, one value
+    + 'd = {}\n'
+    + 'd[chr(0xe9)] = 1\n'
+    + 'print(d[chr(0xe9)])\n'           # dict key round-trip (content hash)
+)
 
 
 def check_repr_table_current() -> int:
@@ -186,11 +236,13 @@ def main() -> int:
     try:
         for name, text in (('literal', PROGRAM), ('format', FORMAT_PROGRAM),
                            ('index', INDEX_PROGRAM), ('sinks', SINK_PROGRAM),
-                           ('printable', PRINTABLE_PROGRAM)):
+                           ('printable', PRINTABLE_PROGRAM),
+                           ('chr', CHR_PROGRAM)):
             if run_program(tmp, name, text):
                 return 1
         print('PASS  a str holding a NUL keeps its length, repr, bytes and write-sink bytes on the compiled path; '
-              'repr escapes exactly the non-printable code points')
+              'repr escapes exactly the non-printable code points; '
+              'chr(n) is the UTF-8 character of n for every code point')
         return 0
     finally:
         import shutil

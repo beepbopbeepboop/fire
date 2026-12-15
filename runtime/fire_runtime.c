@@ -8201,6 +8201,38 @@ static uint32_t mojo_utf8_next(const unsigned char *p, int64_t n, int64_t *i)
     return cp;
 }
 
+/* Encode one Unicode code point as UTF-8 into out (1-4 bytes; no NUL is
+ * written); return the byte count. The runtime's ONE code-point-to-UTF-8
+ * encoder, the twin of mojo_utf8_next above: mojo_bytes_decode's latin-1
+ * arm, mojo_chr and the %c conversion of mojo_fmt_int. A surrogate
+ * (U+D800..U+DFFF) comes out as the 3-byte ED A0-BF form (WTF-8): CPython's
+ * chr() keeps surrogates, and the decoders here (mojo_utf8_next,
+ * mojo_str_first_codepoint) read that form back as the same code point, so
+ * len/ord/equality stay self-consistent; the one operation that diverges
+ * from CPython is writing one to a UTF-8 stdout, which CPython itself
+ * refuses (UnicodeEncodeError). Callers that must not see an out-of-range
+ * value check the range first (mojo_chr does). */
+static int mojo_cp_to_utf8(uint32_t cp, char *out)
+{
+    if (cp < 0x80) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
 /* CPython's \xNN / \uNNNN / \UNNNNNNNN spelling of a code point in a message. */
 static void mojo_codepoint_escape(uint32_t cp, char *out, size_t cap)
 {
@@ -8669,9 +8701,11 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
         size_t k = 0;
         for (int64_t i = 0; i < n; i++) {
             unsigned c = b->data[i];
+            /* A 0x00 byte is the NUL CHARACTER, held as C0 80 like every
+             * other NUL in a str; the helper would write the raw byte that
+             * ends a C string. */
             if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-            else if (c < 0x80) s[k++] = (char)c;
-            else { s[k++] = (char)(0xC0 | (c >> 6)); s[k++] = (char)(0x80 | (c & 0x3F)); }
+            else k += mojo_cp_to_utf8(c, s + k);
         }
         s[k] = 0;
         return s;
@@ -10332,10 +10366,10 @@ char *mojo_char_at_str(char *s, int64_t i) {
 /* Python's ord()/chr() builtins had NO real implementation at all — just a
  * declared-but-never-defined variadic stub (`int64_t ord(...);`), an
  * undefined symbol at link time for any program that actually calls either.
- * Byte-range only (this codebase's strings are plain bytes, not full
- * Unicode codepoints), matching mojo_char_to_str's own scope. Found via
- * regex_compile.py's own ord(c) calls (the first code in this self-hosted
- * codebase to actually call ord()). */
+ * Found via regex_compile.py's own ord(c) calls (the first code in this
+ * self-hosted codebase to actually call ord()). Both speak full Unicode code
+ * points now: ord decodes a str's first UTF-8 code point (see its body),
+ * and chr encodes the code point's UTF-8 through mojo_cp_to_utf8. */
 int64_t mojo_ord(char *s) {
     uintptr_t v = (uintptr_t)s;
     if (v == 0) return 0;
@@ -10384,7 +10418,25 @@ char *mojo_chr(int64_t code) {
         return mojo_char_to_str(0);  /* unreached */
     }
     if (code == 0) return _mojo_nul_char;
-    return mojo_char_to_str((char)code);
+    if (code < 0x80) return mojo_char_to_str((char)code);
+    /* U+0080 and up: the code point's UTF-8 encoding. The old
+     * mojo_char_to_str((char)code) truncated it to the low byte: chr(0xe9)
+     * was a raw E9 where CPython has 'é' (C3 A9), chr(0x3000) an EMPTY
+     * string (its low byte is 0x00), chr(0x2028) a raw '(' and
+     * chr(0x10ffff) a raw FF. The heap string is registered so
+     * mojo_boxed_is_str recognises it, exactly as mojo_char_at_str_cp's
+     * multi-byte arm does, and is NOT the caller's to free: mojo_chr stays
+     * absent from the codegen's _FRESH_STRING_RETURNS because the NUL and
+     * ASCII arms return immortal storage, so a chr() of a non-ASCII code
+     * point costs its few bytes per call — the trade the multi-byte arm of
+     * string codepoint indexing already makes. */
+    char buf[5];
+    int n = mojo_cp_to_utf8((uint32_t)code, buf);
+    char *s = (char *)malloc((size_t)n + 1);
+    memcpy(s, buf, (size_t)n);
+    s[n] = '\0';
+    mojo_str_register(s);
+    return s;
 }
 
 
@@ -17855,10 +17907,7 @@ char *mojo_fmt_int(int64_t v, char *spec) {
     if (t == 'c') {
         char cbuf[5] = {0};
         uint32_t cp = (uint32_t)v;
-        if (cp < 0x80) cbuf[0] = (char)cp;
-        else if (cp < 0x800) { cbuf[0] = (char)(0xC0 | (cp >> 6)); cbuf[1] = (char)(0x80 | (cp & 0x3F)); }
-        else if (cp < 0x10000) { cbuf[0] = (char)(0xE0 | (cp >> 12)); cbuf[1] = (char)(0x80 | ((cp >> 6) & 0x3F)); cbuf[2] = (char)(0x80 | (cp & 0x3F)); }
-        else { cbuf[0] = (char)(0xF0 | (cp >> 18)); cbuf[1] = (char)(0x80 | ((cp >> 12) & 0x3F)); cbuf[2] = (char)(0x80 | ((cp >> 6) & 0x3F)); cbuf[3] = (char)(0x80 | (cp & 0x3F)); }
+        mojo_cp_to_utf8(cp, cbuf);
         return _fmt_finish("", cbuf, &f, '<');
     }
     int neg = v < 0;

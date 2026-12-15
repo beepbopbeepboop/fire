@@ -8390,8 +8390,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # ord()/chr() had NO real lowering at all — any call fell through to
     # a declared-but-never-defined variadic stub (`int64_t ord(...);`),
     # an undefined symbol at link time. Found via regex_compile.py's own
-    # ord(c) calls. mojo_ord/mojo_chr operate on the first byte only
-    # (this codebase's strings are plain bytes, not full Unicode).
+    # ord(c) calls. mojo_ord decodes a str's first UTF-8 code point;
+    # mojo_chr encodes the code point's UTF-8 (the ASCII range is the
+    # immortal one-char table, NUL is C0 80).
     if fname_raw == 'ord' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
         if gimple_ctypes.TypeLattice.is_char(at):
