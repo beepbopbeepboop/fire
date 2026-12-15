@@ -5182,6 +5182,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 if M.one_word_local_template_base(
                         cur, expr.name, self._structs, _kind_of):
                     return True
+                if M.one_word_local_template_store_base(
+                        cur, expr.name, expr, self._structs, _kind_of):
+                    # arm64's twin arm: the store-established door for a
+                    # rewritten bare one-field base.
+                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -5842,6 +5847,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if isinstance(expr, F.CallExpr) \
+                and isinstance(expr.func, F.IdentExpr) \
+                and expr.func.name in ("str", "repr", "String") \
+                and len(expr.args) == 1 and not expr.kwargs \
+                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
+            # arm64's twin arm: `String(t)` over a Template yields the repr
+            # helper's `char *`, so its flow kind is text; without it the
+            # operand's TEMPLATE_KIND reaches printf's `%s` scrutiny and
+            # the call is refused before the intercept can lower it.
+            return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
         # it classifies as a string (so `%s`, `print` and a string `==`
         # take it), and `_is_template_conversion_value` is what still
@@ -6973,6 +6988,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if self._template_field_kind(obj) is not None:
+            # arm64's twin arm: a Template field read is a `char *` value
+            # the emitter loads, so a method on it is a value method as on
+            # the name bound from the same read. Without it the direct
+            # spelling `t.interpolations[0].conversion.upper()` fell to the
+            # extern path and the bind audit refused a phantom
+            # `conversion.upper` symbol, while the via-name spelling
+            # built and ran on both architectures.
+            return True
         if isinstance(obj, F.MemberExpr):
             key = _member_slot_key(obj)
             if key is None:
@@ -8629,6 +8653,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # arm64's twin, in the same address computation both forms
             # (read/store/augmented) go through.
             raise CodegenError(M.template_subscript_refusal(e))
+        if self._is_template_conversion_value(e.obj):
+            # arm64's twin of the conversion-subscript guard: a subscript
+            # of the conversion text (direct or via a marked name) is a
+            # None-or-character question — CPython's `None` has no
+            # subscript and `'r'[0]` is a string, while the text here
+            # would answer the byte of `"None"`. Measured before the
+            # guard: `printf("%s", c[0])` built and segfaulted in
+            # `strlen` on both architectures, and `c[0] = 65` overwrote
+            # the helper's buffer. Read, store and augmented all pass
+            # here; a slice keeps the generic string-slice refusal.
+            raise CodegenError(M.template_conversion_refusal(
+                e.obj, "subscripted"))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -11205,6 +11241,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))   # l
         self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))    # r
         self._emit_extern_call(M.STRING_COMPARE_SYMBOL)
+        # The flags must come from the RESULT, not the callee's residue:
+        # `_emit_setcc_bool` reads whatever flags are live, and the extern
+        # call just made left its own. Measured (lldb, on a 104-char
+        # Template repr text): `strncmp` returned 0 in RAX with ZF CLEAR
+        # (its vectorized equal path), so `sete` answered 0 and
+        # `a == a` printed 0 on this backend — short strings survived by
+        # luck, the scalar loop ending with ZF set. `test rax,rax` here
+        # makes the setcc read the result on every path.
+        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
         self._emit_setcc_bool(Reg.RAX, "sete" if op == "==" else "setne")
         # Into R11, never RAX: `_pop_slot` WRITES its target, and popping into
         # RAX would throw away the 0/1 the setcc just produced. Same trap, same
@@ -14218,6 +14263,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             # treated the pointer as a number. `"  hi".lstrip() == "hi"`
             # compared a pointer against an integer and said False.
             self._string_vars.add(name)
+        elif isinstance(value, F.CallExpr) \
+                and isinstance(value.func, F.IdentExpr) \
+                and value.func.name in ("str", "repr", "String") \
+                and len(value.args) == 1 and not value.kwargs \
+                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
+            # arm64's twin arm: `s = str(t)` binds the repr helper's fresh
+            # `char *` as a string name, mirroring the `_emit_call`
+            # intercept that lowers the call.
+            self._string_vars.add(name)
         else:
             self._string_vars.discard(name)
             self._dict_vars.discard(name)
@@ -14839,6 +14893,18 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_struct_constructor(e, name, self._structs[name])
             return
         if not is_extern_call and name not in self._functions:
+            # arm64's twin: `str(t)` / `repr(t)` / `String(t)` over a
+            # TEMPLATE take the runtime repr helper (the `print(t)` arm's
+            # call) instead of the identity conversion arm, which refuses
+            # a Template word as non-text, or of `repr`'s extern fall-through,
+            # which the bind audit refused. Asked on the operand kind, so
+            # every other operand keeps its existing arm on both backends.
+            if name in ("str", "repr", "String") and len(e.args) == 1 \
+                    and not e.kwargs \
+                    and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
+                self._emit_template_print_operand(
+                    M.TemplatePrintOperand(e.args[0]))
+                return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(
                     name, self._structs, nargs):

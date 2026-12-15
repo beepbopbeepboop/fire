@@ -6113,6 +6113,19 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._dict_vars.discard(name)
             self._blob_vars.discard(name)
             self._blob_var_est.pop(name, None)
+        elif isinstance(value, F.CallExpr) \
+                and isinstance(value.func, F.IdentExpr) \
+                and value.func.name in ("str", "repr", "String") \
+                and len(value.args) == 1 and not value.kwargs \
+                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
+            # `s = str(t)`: the repr helper's fresh `char *` — text exactly
+            # as a string method's answer is, so the name binds as a string
+            # name and `%s`/`print`/string `==`/`len` take it as text. The
+            # twin of the `_emit_call` intercept that lowers the call.
+            self._string_vars.add(name)
+            self._dict_vars.discard(name)
+            self._blob_vars.discard(name)
+            self._blob_var_est.pop(name, None)
         else:
             self._string_vars.discard(name)
             self._dict_vars.discard(name)
@@ -6955,6 +6968,23 @@ ctor_field_value=self._ctor_field_value_for(name),
             # through; x86-64's twin asks the same kind question in its
             # own `_emit_subscript_addr`.
             raise CodegenError(M.template_subscript_refusal(e))
+        if self._is_template_conversion_value(e.obj):
+            # A subscript of the conversion TEXT (`c[0]`, direct or via a
+            # marked name) is a None-or-character question like `len()`:
+            # CPython's value is `None` or a one-character string, so
+            # `None[0]` raises and `'r'[0]` is the string `'r'`, while the
+            # text here would answer the byte `'N'` of `"None"`. Measured
+            # before this guard: `printf("%s", c[0])` BUILT and died of
+            # SIGSEGV on both architectures (`%s` dereferencing the byte
+            # the string-subscript load returned, the text evidence
+            # answering permissive `None` for a conversion base where the
+            # plain-string control refuses by name), and `c[0] = 65`
+            # overwrote the helper's text buffer and printed `[A]`. One
+            # guard here covers read, store and augmented alike; a slice
+            # never reaches here and keeps the generic string-slice
+            # refusal both spellings already get.
+            raise CodegenError(M.template_conversion_refusal(
+                e.obj, "subscripted"))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -7557,6 +7587,20 @@ ctor_field_value=self._ctor_field_value_for(name),
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if isinstance(expr, F.CallExpr) \
+                and isinstance(expr.func, F.IdentExpr) \
+                and expr.func.name in ("str", "repr", "String") \
+                and len(expr.args) == 1 and not expr.kwargs \
+                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
+            # `String(t)` over a Template: the repr helper's fresh `char *`
+            # (the `_emit_call` intercept's lowering), so the call's flow
+            # kind is text — without this arm `ValueKinds` answers the
+            # operand's TEMPLATE_KIND for the identity constructor and
+            # printf's `%s` scrutiny refuses the call by name before the
+            # intercept can lower it, while `str(t)`/`repr(t)` (whose
+            # kinds the model already fixes as text) build. Asked of the
+            # operand's kind, so every other operand is untouched.
+            return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
         # it classifies as a string (so `%s`, `print` and a string `==`
         # take it), and `_is_template_conversion_value` is what still
@@ -8650,6 +8694,19 @@ ctor_field_value=self._ctor_field_value_for(name),
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if self._template_field_kind(obj) is not None:
+            # A Template field read (`t.strings[0]`,
+            # `t.interpolations[0].conversion`) is a `char *` VALUE the
+            # emitter itself loads, so a method on it is a value method
+            # exactly as on the name bound from the same read: measured,
+            # `t.interpolations[0].conversion.upper()` answered False here
+            # (the MemberExpr has no frame-slot key), fell to the extern
+            # path, and the bind audit refused a phantom symbol
+            # `conversion.upper` that nothing provides — while the
+            # via-name spelling built and ran. Asked by the field kind
+            # rather than by node shape, so `strings[i]` (a SubscriptExpr
+            # receiver) takes the same arm.
+            return True
         if isinstance(obj, F.MemberExpr):
             key = _member_slot_key(obj)
             if key is None:
@@ -10260,6 +10317,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             if isinstance(expr, F.IdentExpr):
                 if M.one_word_local_template_base(
                         cur, expr.name, self._structs, _kind_of):
+                    return True
+                if M.one_word_local_template_store_base(
+                        cur, expr.name, expr, self._structs, _kind_of):
+                    # The store-established twin: a preceding literal
+                    # store to the sole field (`s.t = t"..."`) is the
+                    # evidence the construction door tombstones on.
                     return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
@@ -13656,6 +13719,25 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_struct_constructor(e, name, self._structs[name])
             return
         if not is_extern_call and name not in self._functions:
+            # `str(t)` / `repr(t)` / `String(t)` over a TEMPLATE: the one
+            # operand kind the identity conversion cannot pass through (a
+            # Template word is a struct pointer, not text, and
+            # `string_conversion_refusal` refuses it by name) and the one
+            # `repr` cannot reach at all (no type-constructor row, so it
+            # fell to the extern path and the bind audit refused it).
+            # CPython answers both spellings with the repr text
+            # (`str(t) == repr(t)`), and the interpreter's `String(t)` too,
+            # so all three take the `print(t)` arm's lowering: evaluate
+            # the Template and hand it to `mojo_template_repr`, whose fresh
+            # `char *` is the call's word. Asked on the operand KIND, so a
+            # `str`/`String` over any other value keeps the identity arm
+            # below exactly as before. x86-64's twin asks the same here.
+            if name in ("str", "repr", "String") and len(e.args) == 1 \
+                    and not e.kwargs \
+                    and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
+                self._emit_template_print_operand(
+                    M.TemplatePrintOperand(e.args[0]))
+                return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(
                     name, self._structs, nargs):

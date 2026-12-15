@@ -2591,6 +2591,19 @@ def printf_arg_text_evidence(expr, vk, is_text=None, one_word_text=None,
         inner = identity_conversion_operand(arg)
         if inner is None:
             break
+        if vk is not None and isinstance(arg, F.CallExpr) \
+                and isinstance(arg.func, F.IdentExpr) \
+                and arg.func.name == "String" \
+                and vk.kind_of(inner) == TEMPLATE_KIND:
+            # `String(t)` over a Template is NOT the identity this loop
+            # exists to unwrap: the emitters lower it through the runtime
+            # repr helper (the `print(t)` spelling), so the call's word is
+            # fresh text while its operand's is a struct pointer — and
+            # unwrapping here handed the TEMPLATE evidence arm below the
+            # operand and refused a call that builds. `String(x)` over any
+            # other kind keeps the identity reading exactly as before
+            # (`%s` of `String(42)` still refuses through the operand).
+            break
         arg = inner
     if isinstance(arg, F.StringLiteral):
         return True
@@ -4209,7 +4222,9 @@ def template_conversion_refusal(expr, question: str) -> str:
     But the text is not the value, and the contexts that ask the
     None-or-character question of it would answer from its characters:
     truthiness of the four-character string `"None"`, identity against
-    `None` (a pointer is never the None word), a length of 4. Those are
+    `None` (a pointer is never the None word), a length of 4, a
+    subscript of the text (`"None"[0]` is `'N'` where CPython's `None`
+    raises). Those are
     refused by name — `question` spells which one was asked — rather
     than answered from the spelling. The word flow carries no
     None-or-`str` kind to answer them with; that is the remainder this

@@ -3942,6 +3942,91 @@ def one_word_local_template_base(fn, name, decls, value_kind) -> bool:
         return False
 
 
+def one_word_local_template_store_base(fn, name, read_node, decls,
+                                       value_kind) -> bool:
+    """Store-site evidence for a REWRITTEN bare one-field Template base.
+
+    The store twin of `one_word_local_template_base`: that helper's
+    single-binding rule tombstones on ANY store through the one-field
+    identity (`struct_field_written_outside_init`), which is right for
+    construction evidence — but a store of a Template-kind LITERAL to
+    the sole field is itself evidence of exactly the same strength,
+    and without this door `s.t = t"..."; s.t.strings[0]` on a one-field
+    holder REFUSED at the emitter ("a field access through 's' …
+    nothing … establishes which") while the framed-holder spelling
+    built and ran (measured both backends; the plain Int/String
+    one-field stores beside it always built).
+
+    Encounter order, the `_template_store_established` discipline:
+    the nearest PRECEDING event for this base — a plain store to
+    `<name>.<sole>` or a plain rebinding of `<name>` itself — must
+    hold a Template-kind value; an augmented store to the field
+    answers False outright, and any other nearest event answers
+    False.  The sole field is read from the construction binding
+    that must precede the read (no construction, no provenance, no
+    door).  `read_node` is the exact emitted IdentExpr node, located
+    by identity in the walk, so a synthetic node answers False.
+    """
+    if fn is None or not name or read_node is None:
+        return False
+    nodes = _walk_body_nodes(getattr(fn, "body", None))
+    read_idx = next((i for i, n in enumerate(nodes) if n is read_node), None)
+    if read_idx is None:
+        return False
+
+    def _target_name(node):
+        tgt = getattr(node, "target", None)
+        if isinstance(tgt, str):
+            return tgt
+        if isinstance(tgt, F.IdentExpr):
+            return tgt.name
+        return getattr(tgt, "name", None)
+
+    sole = None
+    for node in nodes[:read_idx]:
+        if not isinstance(node, (F.AssignStmt, F.VarDecl)):
+            continue
+        if _target_name(node) != name:
+            continue
+        value = getattr(node, "value", None)
+        if not (isinstance(value, F.CallExpr)
+                and isinstance(value.func, F.IdentExpr)):
+            continue
+        st = (decls or {}).get(value.func.name) \
+            if isinstance(decls, dict) else None
+        if st is None or not struct_is_one_field(st):
+            continue
+        cand = struct_sole_field_name(st)
+        if cand and struct_field_declared_type(st, cand)[0] == "Template":
+            sole = cand
+            break
+    if not sole:
+        return False
+    last_kind = None
+    for node in nodes[:read_idx]:
+        tgt = getattr(node, "target", None)
+        if isinstance(node, F.AugAssignStmt) \
+                and isinstance(tgt, F.MemberExpr) \
+                and isinstance(tgt.obj, F.IdentExpr) \
+                and tgt.obj.name == name and tgt.member == sole:
+            return False
+        if isinstance(node, F.AssignStmt) \
+                and isinstance(tgt, F.MemberExpr) \
+                and isinstance(tgt.obj, F.IdentExpr) \
+                and tgt.obj.name == name and tgt.member == sole:
+            try:
+                last_kind = value_kind(fn, node.value)
+            except Exception:
+                return False
+        elif isinstance(node, (F.AssignStmt, F.VarDecl)) \
+                and _target_name(node) == name:
+            try:
+                last_kind = value_kind(fn, getattr(node, "value", None))
+            except Exception:
+                last_kind = None
+    return last_kind == TEMPLATE_KIND
+
+
 def struct_field_assigned_type(struct_def, name, decls: dict) -> tuple:
     """`(base_name, spelling, why)` for the type `__init__` ASSIGNS, or `(None, None, why)`.
 

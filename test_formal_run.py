@@ -3120,6 +3120,71 @@ CASES = [
      "    printf(\"%d\", 1 if t.interpolations[0].conversion == \"None\" else 0)\n"
      "    return 0\n",
      "refuse:Template", None),
+    # A subscript of the conversion is the same class of question and was
+    # NOT refused: `printf("%s", c[0])` built on both architectures and
+    # died of SIGSEGV walking the returned byte as a pointer (the `%s`
+    # text evidence answers permissive `None` for a conversion base,
+    # where the plain-string `s[0]` control refuses by name), `%d`
+    # printed the byte, and `c[0] = 65` overwrote the helper's text.
+    # CPython's value is `None` (no subscript) or a one-character string,
+    # so every subscript form — read, store, direct or via the marked
+    # name — refuses by name at the one choke point both emitters share.
+    ("tstring_conversion_subscript_via_name_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"[%s]\", c[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_subscript_direct_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].conversion[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_subscript_number_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"%d\", c[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_subscript_store_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    c[0] = 65\n"
+     "    printf(\"[%s]\", c)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    # A string method on a Template field read, DIRECT and via a marked
+    # name. The via-name spelling always lowered; the direct one fell to
+    # the extern path (the MemberExpr receiver has no frame-slot key, so
+    # `_is_value_receiver` answered False) and the bind audit refused a
+    # phantom `conversion.upper` symbol. A field read is a `char *` value
+    # the emitter loads, so both spellings are value methods now; the
+    # four rows ride `both_arch_names`.
+    ("tstring_conversion_method_via_name_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"[%s]\", c.upper())\n"
+     "    return 0\n", 0, "[R]"),
+    ("tstring_conversion_method_direct_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].conversion.upper())\n"
+     "    return 0\n", 0, "[R]"),
+    ("tstring_expression_method_direct_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].expression.upper())\n"
+     "    return 0\n", 0, "[N]"),
+    ("tstring_strings_method_direct_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.strings[0].upper())\n"
+     "    return 0\n", 0, "[N=]"),
     # `print(t)` renders through the runtime repr walk
     # (`mojo_template_repr`, the helper the compiled path prints a
     # Template with): the spelling below is this runtime's, trailing
@@ -3167,6 +3232,91 @@ CASES = [
      "    return 0\n", 0,
      "x|Template(strings=('n=', ''), interpolations=(Interpolation(10, "
      "'n', None, '', self_documenting=False),))|y!"),
+    # `str(t)` / `repr(t)` / `String(t)`: CPython answers all three with
+    # the repr text (`str(t) == repr(t)`), and the interpreter's `String`
+    # too, so all three lower through `mojo_template_repr` — the
+    # `print(t)` helper — when the operand is a Template kind. Before:
+    # `str` refused in the string-constructor guard, `repr` at the bind
+    # audit, `String` in printf's Template evidence. The bound row pins
+    # the name binding as text (`%s` and `len` take it); the equality row
+    # pins content comparison of two fresh helper buffers — which on
+    # x86-64 measured 0 (`a == a` included) until `_emit_strcmp` tested
+    # the result register instead of reading the callee's flags.
+    ("tstring_str_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", str(t))\n"
+     "    return 0\n", 0,
+     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))]"),
+    ("tstring_repr_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", repr(t))\n"
+     "    return 0\n", 0,
+     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))]"),
+    ("tstring_string_ctor_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", String(t))\n"
+     "    return 0\n", 0,
+     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))]"),
+    ("tstring_print_str_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(str(t))\n"
+     "    return 0\n", 0,
+     "Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))"),
+    ("tstring_str_bound_is_text_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    s = str(t)\n"
+     "    printf(\"%d\", len(s))\n"
+     "    return 0\n", 0, "104"),
+    ("tstring_str_equals_repr_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", 1 if str(t) == repr(t) else 0)\n"
+     "    return 0\n", 0, "1"),
+    # A one-field holder's field STORE then read: the store itself always
+    # built (the plain Int/String one-field stores beside it build too),
+    # but the read after it refused -- the construction door tombstones
+    # on any store through the one-field identity, and the bare
+    # rewritten base had no store door (the framed-holder spelling
+    # built). The nearest-preceding-store door now establishes the base
+    # from the literal store, on both backends; the stored template's
+    # chunk/value are what the read answers.
+    ("tstring_onefield_store_then_read_builds_and_evaluates",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    s.t = t\"m={n}\"\n"
+     "    printf(\"[%s]\", s.t.strings[0])\n"
+     "    return 0\n", 0, "[m=]"),
+    ("tstring_onefield_store_then_value_builds_and_evaluates",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    s.t = t\"m={n}\"\n"
+     "    printf(\"%d\", s.t.interpolations[0].value)\n"
+     "    return 0\n", 0, "10"),
+    # The door's other half: a non-Template nearest store establishes
+    # nothing, so the read refuses by name exactly as it did before the
+    # door existed -- the store does not become evidence by being near.
+    ("tstring_onefield_int_store_then_read_is_refused",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    s.t = 42\n"
+     "    printf(\"[%s]\", s.t.strings[0])\n"
+     "    return 0\n",
+     "refuse:field access through", None),
     # The `print` door is the only one: `%s` of the Template itself
     # still refuses by name (its word is a struct pointer, not text),
     # so the repr spelling cannot be reached by dressing the pointer
@@ -28205,6 +28355,14 @@ def main():
                          "evaluate",
                          "tstring_conversion_equals_its_char_builds_and_"
                          "evaluate",
+                         "tstring_conversion_method_via_name_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_method_direct_builds_and_"
+                         "evaluate",
+                         "tstring_expression_method_direct_builds_and_"
+                         "evaluate",
+                         "tstring_strings_method_direct_builds_and_"
+                         "evaluate",
                          "tstring_print_template_builds_and_evaluate",
                          "tstring_print_template_char_and_spec_builds_and_"
                          "evaluate",
@@ -28213,7 +28371,17 @@ def main():
                          "tstring_print_template_on_literal_builds_and_"
                          "evaluate",
                          "tstring_print_template_mixed_operands_build_and_"
-                         "evaluate"}) - {
+                         "evaluate",
+                         "tstring_str_builds_and_evaluates",
+                         "tstring_repr_builds_and_evaluates",
+                         "tstring_string_ctor_builds_and_evaluates",
+                         "tstring_print_str_builds_and_evaluates",
+                         "tstring_str_bound_is_text_builds_and_evaluates",
+                         "tstring_str_equals_repr_builds_and_evaluates",
+                         "tstring_onefield_store_then_read_builds_and_"
+                         "evaluates",
+                         "tstring_onefield_store_then_value_builds_and_"
+                         "evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
