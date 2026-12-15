@@ -43,7 +43,7 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part2-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part3.md` | see doc | workers |
-| `GIR_selfhost_worklist-part2-part4-part1.md` | see doc | workers |
+(part1 and part2 rows removed: both closed - part1 a20n439 ccde47e27, part2 a20n438 51467edc4)
 | `GIR_selfhost_worklist-part2-part4-part3.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part4.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2.md` | see doc | workers |
