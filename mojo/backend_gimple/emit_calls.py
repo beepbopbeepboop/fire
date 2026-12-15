@@ -16201,8 +16201,13 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # looking the parameter's name up IN that dict: `describe(**extra)` as a
     # bare statement read `extra["kwargs"]`, missed, and passed NULL, so the
     # callee saw an empty kwargs (funcs/26 line 15 compiled to `0`, CPython
-    # `2`). Only a root free-function definition carries the `**` spelling;
-    # a hint-named method callee keeps the by-name lookup it had.
+    # `2`). A root free-function definition carries the `**` spelling in its
+    # params; a hint-named METHOD callee carries it in `_slot_names` (the
+    # emit_methods aligned names keep the prefix), so scan those too —
+    # without this, `self._get_positional_kwargs(*args, **kwargs)` read
+    # `kwargs["**kwargs"]`, missed, passed NULL as the callee's kwargs dict,
+    # and `'required' in kwargs` segfaulted inside `mojo_dict_contains`
+    # (argparse's `add_argument`, reached from the client factory pin).
     _kw_slot_pos: int = -1
     _fd_kw = _root_function_def(gen, fname_raw)
     if _fd_kw is not None:
@@ -16212,6 +16217,10 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             if _pnk.startswith('**'):
                 _kw_slot_pos = _ci_kw
             _ci_kw += 1
+    if _kw_slot_pos < 0:
+        for _si_kw in range(len(_slot_names)):
+            if _as_str(_slot_names[_si_kw]).startswith('**'):
+                _kw_slot_pos = _si_kw
     # Surplus positionals against a DEFINED fixed-arity callee (the layout
     # names its slots and it has no `*args` slot for the surplus to pack
     # into): CPython's TypeError, and a runtime fact because the packed

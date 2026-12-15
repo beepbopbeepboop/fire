@@ -19076,6 +19076,8 @@ main()
                   'method_sig_registration_skips_prototype_only_methods')
     _run_isolated(test_imported_overload_suffix_is_order_independent,
                   'imported_overload_suffix_is_order_independent')
+    _run_isolated(test_method_double_star_forward_binds_kwargs_slot_whole,
+                  'method_double_star_forward_binds_kwargs_slot_whole')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19604,6 +19606,72 @@ def test_imported_overload_suffix_is_order_independent():
             problems.append(
                 f'{fn}: importer-after-definer references {s_imp2} but '
                 f'the definition is {s_def}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_method_double_star_forward_binds_kwargs_slot_whole():
+    """`self.m(*args, **kwargs)` against a method whose trailing parameter
+    is `**kwargs` binds the forwarded dict WHOLE into that slot.
+
+    `_expand_sole_spread_into_fixed_slots` derived the kwargs slot index
+    only from a root FREE function's params; a hint-named method callee
+    fell into the by-name fill, which looked the slot's own name
+    (`"**kwargs"`) up IN the forwarded dict, missed, and passed NULL as
+    the callee's kwargs dict — the callee's first `in kwargs` test then
+    segfaulted in `mojo_dict_contains` (argparse's
+    `_ActionsContainer.add_argument` forwarding into
+    `_get_positional_kwargs`, reached from the cross-unit factory pin:
+    backtrace signal=11 in `_dict_lookup_k`). Shape pin over the generated
+    C (no `"**kwargs"` key lookup; the slot is a `mojo_dict_copy` of the
+    forwarded dict): the linked-run half of this locus is the factory pin
+    itself, whose client now loads and enters `add_argument` (the
+    synthetic's own caller-side vararg packing is a different, already
+    recorded locus and must not mask this shape)."""
+    global _PASS, _FAIL
+    name = "method_double_star_forward_binds_kwargs_slot_whole"
+    src = (
+        'class C(object):\n'
+        '    def get_kw(self, dest, **kwargs):\n'
+        "        if 'required' in kwargs:\n"
+        "            return 'bad'\n"
+        "        kwargs['dest'] = dest\n"
+        '        return kwargs\n'
+        '\n'
+        '    def add(self, *args, **kwargs):\n'
+        '        return self.get_kw(*args, **kwargs)\n'
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    r = c.add("inp", nargs="?")\n'
+        '    print(r)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'fwd.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if '"**kwargs"' in c_src:
+            problems.append(
+                'generated C still looks the "**kwargs" key up in the '
+                'forwarded dict instead of binding it whole')
+        if 'mojo_dict_copy (kwargs)' not in c_src:
+            problems.append(
+                'generated C does not copy the forwarded kwargs dict '
+                'into the callee kwargs slot: ' + '; '.join(
+                    l.strip()[:160] for l in c_src.splitlines()
+                    if 'get_kw' in l)[:600])
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         _FAIL += 1
