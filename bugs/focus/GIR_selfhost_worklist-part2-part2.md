@@ -446,3 +446,59 @@ pid after `ps` identification and the light test run directly.
    delete this doc (from `bugs/hard/`) in the same commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW.
    funcs/28 as a whole also needs parts 1, 3 and 4 — separate docs.
+
+## Status (2026-12-14, a20n449 census + reference round): both child prerequisites already landed; reference half PASS on HEAD `1bb257593`; binary half (all three shapes, this tree) still owed
+
+Census (measured, `git merge-base --is-ancestor` against HEAD `1bb257593`):
+
+- `51a2237de` (child part1: `print(*[1, 2, 3])` spliced in `_gen_print` /
+  `_splice_known_arity_spreads`, `mojo/backend_gimple/emit_infra.py:13837,13863`)
+  — ancestor, YES. Its child doc was deleted with the fix; its pin
+  `test_gir_selfhost_worklist_part2_part2_part1.py` stays.
+- `5415aa2cf` (child part2-part2, lane a20n437: both `add3` list-literal
+  spread shapes probe-`identical` on a from-tree binary built at base
+  `bf0eb0c04`, fleet-green `3169f082c` also an ancestor of HEAD) —
+  ancestor, YES. Its child doc was deleted; its pin
+  `test_gir_selfhost_worklist_part2_part2_part2.py` stays.
+- No recorded binary-`identical` verdict exists anywhere for the third
+  shape, `print(*[1, 2, 3])` (s3): `51a2237de`'s message states its
+  self-host half "was not run". And HEAD has moved well past
+  `bf0eb0c04` since the s1/s2 verdict, so this doc's Done-when (all
+  three shapes `identical` on a binary built from THIS tree) is not yet
+  discharged by the ancestor commits alone. No production code is
+  expected to change: if s1/s2/s3 all probe `identical` on the fresh
+  build, this arm closes as "not the crash site" exactly as the
+  2026-12-10 Notes prescribe.
+
+Reference half re-verified on this HEAD (`memslot --gb 8` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no `SELFHOST_OUT`):
+  `PASS: reference path matches CPython on 3 shapes`, then the designed
+  `FAIL: SELFHOST_OUT is unset` (exit 1) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`: PASS
+  (`print(*[1, 2, 3])` lowers without a list repr), exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`: PASS
+  (reference dump calls `add3` with 3 arguments and `fire.py run`
+  matches CPython for 2 shapes), exit 0.
+
+Current loci (supersede the stale line refs above):
+`lower_call_arg_pairs` at `emit_calls.py:15648`;
+`_expand_sole_spread_into_fixed_slots` at `emit_calls.py:15966`
+(wrapper `gimple_codegen.py:5801`); print splice at
+`emit_infra.py:13837` consumed by `_gen_print` at `:13863`.
+
+Exact next step (this lane, in order): queue the single fleet build
+`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n449-p2p2-build -- python3 tools/selfhost_probe.py build <abs-dir>`
+(memslot was saturated at census: 90/96 GB reserved, gb30 ahead in
+FIFO — hence reference first). Then ladder sanity (`print(1)`,
+`x = 1; print(x)`, def-only `10 * b`) rc=0, probe s1/s2/s3, and
+`SELFHOST_OUT=<abs-dir> python3
+test_gir_selfhost_worklist_part2_part2.py` must pass BOTH halves. If
+all three `identical`: delete this doc in the same commit, repair the
+`bugs/focus/GIR_selfhost_worklist-part2.md` SPLIT line and sibling
+citations, and run `python3 tools/dangling_doc_refs.py --ratchet` to
+zero NEW. If a shape is DIFFERENT, fix only this part's named place
+(per-element expansion vs kinds-length decline vs positional binding
+vs print path, per the decision rules above), rebuild, re-probe.
