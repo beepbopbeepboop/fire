@@ -19102,6 +19102,8 @@ main()
                   'dict_pop_boxed_default_keeps_none_kind')
     _run_isolated(test_registry_none_key_roundtrips_through_typed_calls,
                   'registry_none_key_roundtrips_through_typed_calls')
+    _run_isolated(test_range_bound_boxed_word_unboxed,
+                  'range_bound_boxed_word_unboxed')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20608,6 +20610,84 @@ def test_registry_none_key_roundtrips_through_typed_calls():
             return
         c_file = os.path.join(td, 'reg.c')
         exe = os.path.join(td, 'reg.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_range_bound_boxed_word_unboxed():
+    """`range(bound)` with a boxed int bound iterates by its VALUE.
+
+    argparse's `_format_args` builds `['%s' for _ in
+    range(action.nargs)]` where nargs arrived as a kind-'i' box (the
+    `=None`-defaulted parameter's boxed slot): the comprehension and
+    for-range lowerings compared the counter against the raw box
+    ADDRESS, looping ~10^12 appends until OOM (the factory pin's
+    client died by memcap breach, not an exception). Bounds that may
+    be boxed now unbox by kind at loop entry (`_to_int64`; an 'I'
+    bignum box passes through for the big dispatch). Single-TU linked
+    run vs CPython, comprehension and for-loop forms."""
+    global _PASS, _FAIL
+    name = "range_bound_boxed_word_unboxed"
+    src = (
+        'class A(object):\n'
+        '    def __init__(self, nargs=None):\n'
+        '        self.nargs = nargs\n'
+        '\n'
+        'class B(A):\n'
+        '    def __init__(self):\n'
+        '        super(B, self).__init__(nargs=0)\n'
+        '\n'
+        'def main():\n'
+        '    b = B()\n'
+        '    print(b.nargs)\n'
+        "    print(len(['%s' for _ in range(b.nargs)]))\n"
+        '    total = 0\n'
+        '    for i in range(b.nargs):\n'
+        '        total += 1\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'range.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'range.c')
+        exe = os.path.join(td, 'range.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(

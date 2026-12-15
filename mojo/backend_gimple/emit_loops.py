@@ -157,6 +157,16 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     # affects the loop's own iteration count).
     ctr = gen._new_temp('int64_t')
     # Coerce start/stop/step to int64_t — GIMPLE requires same types in binary ops
+    # A boxed bound (a kind-'i' box from an int field read) is unboxed by
+    # kind first (`_to_int64` passes an 'I' bignum box through for the
+    # big dispatch below): compared raw it walks box addresses forever
+    # (the comprehension twin of this fix is in `_compr_range_loop`).
+    if gimple_ctypes.TypeLattice.is_word(start_t) and gen._word_may_be_box(start_v):
+        start_v = gen._to_int64(start_t, start_v)
+    if gimple_ctypes.TypeLattice.is_word(stop_t) and gen._word_may_be_box(stop_v):
+        stop_v = gen._to_int64(stop_t, stop_v)
+    if gimple_ctypes.TypeLattice.is_word(step_t) and gen._word_may_be_box(step_v):
+        step_v = gen._to_int64(step_t, step_v)
     gen._safe_coerce_emit(start_t, 'int64_t', start_v, ctr)
     if not gimple_ctypes.TypeLattice.is_word(stop_t):
         stop_tmp = gen._new_temp('int64_t')
