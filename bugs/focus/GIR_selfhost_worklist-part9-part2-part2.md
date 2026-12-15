@@ -29,8 +29,11 @@ itself is seconds once the binary exists.
 
 ## Notes
 
-- Depends on `GIR_selfhost_worklist-part9-part2-part1` (the ladder must pass first; a crash in the
-  ladder is a crash here).
+- Depends on the divmod / unknown-declaration ladder part (the ladder must pass first; a crash
+  in the ladder is a crash here). That ladder part closed 2026-12-14 (a20n409 lane, closing
+  commit `17c44e500`): both
+  ladder halves pass on a from-tree gb30 binary, the four-pair chain is identical, and the
+  funcs/32 probe reports `identical`.
 - If `probe` still reports `DIFFERENT` after part 1 passes, read the diff lines before changing
   anything. The chain is the first place to look, and the parameter steps are not the suspects.
 - The parent `test_gir_selfhost_worklist_part9.py` covers `params/21` too. It stays until
@@ -330,6 +333,13 @@ itself is seconds once the binary exists.
     NOT deleted this round.
   - Not run, by lane scope: gate / bootstrap / native / full check; and no
     gb30 build (gate above).
+- 2026-12-14 (a20n409, ladder-part closure): the divmod / unknown-declaration
+  ladder part this part depends on closed on a from-tree gb30/240 binary
+  built in that lane (both ladder halves PASS, four-pair `chain` identical,
+  funcs/32 `probe` observed `identical (0 diff lines)`, `suite.py stdlib`
+  exit 0). This part's own Done-when test run remains this lane's to do, so
+  this doc is NOT deleted by that round; only its Depends citation above is
+  rewritten (naming the ladder crash class, not the deleted ladder doc).
 - 2026-12-14 (landing round for branch `work/bug-gir-selfhost-worklist-part9-part2-pa-2`,
   tip `e64f08518`): LAND — the branch's code and tests are landed on master;
   this doc stays open only for the binary verdict below.
@@ -365,5 +375,62 @@ itself is seconds once the binary exists.
     `test_gir_selfhost_worklist_part9.py` until part3 lands. Stdlib compile
     is owed to the integrator's gate (compiled-path change in
     `mojo/backend_gimple/emit_methods.py` and `mojo/middle/infra_infer.py`).
+  - Not run, by lane scope: gb30 build, gate / bootstrap / native / full
+    check, stdlib compile.
+- 2026-12-14 (re-verification round for the landing branch
+  `work/bug-mid-land-gir-selfhost-worklist-part9`, landing tip `a07cd5027`,
+  assessed against master `67fc32cb8` — 35 commits past the landing's merge
+  base `84aabc315`): the LAND decision stands; nothing on master solved this
+  differently, and no further light-worker step remains.
+  - Region state: master's 35 new commits touch
+    `mojo/backend_gimple/emit_methods.py` only at the bound-method-value class
+    tag (~line 831) and the os.path dotted-receiver arm (~line 5614); the
+    `_ldm_get_lookup` char*-result block is byte-identical to the landing's
+    base, and `mojo/middle/infra_infer.py` is untouched, so both the defect
+    and the fix's context are unchanged. `tools/selfhost_probe.py`,
+    `tools/memslot.py`, `tools/dangling_doc_refs.py` and `tools/pydiff.py`
+    are untouched too. A read-only merge check (`git merge-tree --write-tree
+    master HEAD`) merges both code files and both test files cleanly; the only
+    conflicts are the two docs named under merge resolutions below.
+  - Fail-before re-measured on master's exact `emit_methods.py` +
+    `infra_infer.py` swapped into this tree (gb8 memslot):
+    `test_get_preserves_struct_pointer_value_with_string_default` and
+    `test_get_preserves_struct_pointer_through_dict_parameter_with_string_default`
+    FAIL printing the object pointer's decimal address (`4343938176`) and
+    `False`; the scalar-alias guard passes (it guards the fix's other side).
+  - Pass-after re-measured on the branch tree (gb8 memslot):
+    `python3 -m pytest test_dict_get_list_pop_free_fresh_receiver.py` 12/12
+    PASS — this is the named quick test for the fix (it fails before, passes
+    after; the LAND doc named no quick test of its own);
+    `python3 test_dict_mixed_join.py` 6/6 PASS (0 failures);
+    `test_reference_param_chain_rows_and_dump_determinism` OK — the funcs/32
+    reference PARAM-CHAIN rows are unchanged on master.
+  - Merge resolutions owed to the integrator (the branch cannot pre-resolve a
+    rename it never saw): (1) the LAND doc, stem
+    LAND-gir-selfhost-worklist-part9-part2-pa-2 (deleted) — the landing
+    deleted its top-level bugs/ path and master moved that same file under
+    bugs/mid/ after the base, so the merge reports a rename/delete CONFLICT;
+    resolve it by `git rm` of the moved bugs/mid/ path in the merge commit
+    (the merge's own conflict line names the exact path). The LAND decision is
+    recorded in landing commit `a07cd5027` and the entries above; no file on
+    master or on this branch cites the doc, so its deletion adds no dangling
+    citation. (2) This doc — the landing's
+    entry and master's a20n409 entry both append at EOF and master also
+    rewrote the Depends bullet; this round carried master's current version
+    into the branch file (a20n409's Notes rewrite and Status entry included,
+    the landing record re-appended after it), so the content conflict resolves
+    by taking the branch's side with nothing lost. Run
+    `python3 tools/dangling_doc_refs.py --ratchet` in the merge commit.
+  - Still owed, unchanged: the integrator's stdlib compile at the gate
+    (compiled-path change in `mojo/backend_gimple/emit_methods.py` and
+    `mojo/middle/infra_infer.py`), then a fresh gb30 self-host build from the
+    merged tree and this part's named binary test
+    `SELFHOST_OUT=<absolute dir> python3 -m unittest test_gir_selfhost_worklist_part9_funcs32`.
+    a20n409 observed the funcs/32 probe `identical` on its from-tree binary
+    (built WITHOUT this fix), but this part's own Done-when test has not been
+    run on a tree containing the fix. Only on that observed verdict are this
+    doc and the parent part doc (`bugs/focus/GIR_selfhost_worklist-part9-part2.md`)
+    deleted in one commit, keeping `test_gir_selfhost_worklist_part9.py`
+    until part3 lands.
   - Not run, by lane scope: gb30 build, gate / bootstrap / native / full
     check, stdlib compile.
