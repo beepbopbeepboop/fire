@@ -4785,6 +4785,7 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
+    'test_match_comptime_fastpath.py': _STANDALONE_TEST_REASON,
     'test_match_mapping_pattern.py': _STANDALONE_TEST_REASON,
     'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
@@ -5647,6 +5648,7 @@ UNREGISTERED = {
     'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
     'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
     'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
+    'test_dict_read_source_propagation.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_explicit_kw_beside_spread.py': _STANDALONE_TEST_REASON,
     'test_dict_spread_duplicate_binding.py': (
         'A compiled-path pin of the `**`-spread binder\'s collision rule: '
@@ -5776,6 +5778,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part7_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_part2_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part7_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_stmt_dstar.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part7_hasvararg.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part8.py': _GIR_WORKLIST_PART_REASON,

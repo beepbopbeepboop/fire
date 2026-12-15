@@ -12512,9 +12512,11 @@ def _repack_method_call_spread_args(gen, mangled: str, struct_name: str,
     if not has_spread:
         return arg_pairs
     # Through `_callee_has_vararg` (typed-local presence tests, bool read
-    # back by `== True` comparison): an untyped `.get()` chain here read a
-    # stored `False` back as a truthy box word, the same defect that file
-    # documents for `_pack_kwargs_slot_call`'s readers.
+    # back by `== True` comparison, same-module `str` view): an untyped
+    # `.get()` chain here read a stored `False` back as a truthy box word,
+    # the same defect that file documents for `_pack_kwargs_slot_call`'s
+    # readers. One implementation of this lookup, with the
+    # primary/secondary key order and the `True` default unchanged.
     has_vararg = ggc._callee_has_vararg(
         gen, mangled, f"{struct_name}_{method}", True)
     # kw_i counts `self` at index 0 and the vararg (`*args`, collapsed

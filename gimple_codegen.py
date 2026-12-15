@@ -2971,6 +2971,18 @@ class GimpleGen:
         # `x is None` read the raw word. Filled by the toplevel store in
         # `_gen_stmt_AssignStmt`.
         self._box_global_names: set[str] = set()
+        # (module, name) -> the dict-read gate records a toplevel
+        # `name = d[k]` bind would have left on the NAME
+        # (`_dict_read_src` / `_dict_slot_reads` payloads). Functions are
+        # lowered BEFORE `_toplevel`, so a function reading the global has
+        # no store-time record in its scope; this pre-scan seed
+        # (`_gmp_seed_global_dict_read_records`) lets `_lie_global_window`
+        # fall back to it when the per-scope lookup misses -- the
+        # function-read global dict-read truthiness bug (filed from the
+        # part7-part3 fourteenth round, fixed here, its doc deleted with the
+        # fix). Keyed by module so a cross-module homonym cannot consult
+        # another module's seed.
+        self._global_dict_read_seeds: dict = {}
         # Unpack-result C value -> per-slot element kind ('int'/'double'/
         # 'bytes'), for a `struct.unpack(...)` tuple. A MojoList carries a
         # single element ctype, but a struct format has one kind PER SLOT
