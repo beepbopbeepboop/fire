@@ -657,7 +657,22 @@ def unbound_param_is_inferable(template_src: str, name: str) -> bool:
 #: without it a mention spelling the erased origin deduced nothing and
 #: the whole bracket declined.
 _ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False',
-                     'MutAnyOrigin': 'True'}
+                     'MutAnyOrigin': 'True',
+                     # The remaining builtin aliases whose `mut` their
+                     # declaration pins (`std/origin/__init__.mojo`,
+                     # measured): the `Any`/`Unsafe`/`Untracked` pairs
+                     # through `AnyOrigin[mut=...]`-family templates and
+                     # `ImmStaticOrigin` through its MLIR attribute
+                     # (`!lit.origin<false>`, step-22 row 40). Without a
+                     # row here a bracket over one of these aliases
+                     # deduced no prefix at all (`Span[StaticString,
+                     # ImmStaticOrigin]` on the formal path, row 40).
+                     'ImmutAnyOrigin': 'False',
+                     'ImmUnsafeAnyOrigin': 'False',
+                     'MutUnsafeAnyOrigin': 'True',
+                     'ImmUntrackedOrigin': 'False',
+                     'MutUntrackedOrigin': 'True',
+                     'ImmStaticOrigin': 'False'}
 #: An origin EXPRESSION in an origin-annotated slot (`origin_of(self)` in
 #: `_LinkedListIter[..., origin_of(self), forward=False]`, `value.origin`
 #: in `_SpanIter[T, value.origin, forward=False]`): no alias names its

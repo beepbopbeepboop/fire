@@ -968,9 +968,42 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
             f"and there is no positional spelling for one of these. Name the "
             f"arguments the declaration takes and pass the collection as a "
             f"value, which is the same program with a representation")
+    # COMPLETION for a deduced (`//`) prefix and trailing defaults
+    # (step-22 row 40): a source bracket names only the parameters after
+    # `//` (`Span[StaticString, ImmStaticOrigin]` for
+    # `Span[mut, //, T, origin, *, address_space=...]`), and trailing
+    # parameters with defaults may be omitted -- measured: EVERY
+    # `Span[...]` construction demand failed instantiate's exact-arity
+    # check below, `MutOrigin` included, so no Span instantiation was
+    # ever published and every construction site took the multi-index
+    # refusal. The completion is elaborate's own reader
+    # (`_deduce_prefix_from_rest` for the prefix -- origin aliases pin
+    # `mut` through `_ORIGIN_ALIAS_MUT` -- then `bind_type_args` for
+    # provable trailing defaults, asked with `full_prefix` because the
+    # deduced list IS a full prefix). Only a completed binding is
+    # accepted: a short bracket whose prefix cannot be read (and has
+    # no default) keeps today's arity refusal below, never the
+    # as-written positional guess `bind_type_args` falls back to for
+    # its internal callers -- a source bracket's short spelling means
+    # post-`//` parameters, and guessing otherwise binds the wrong
+    # instantiation under the caller's name.
+    completed_targs = None
+    supplied_offset = 0
+    if variadic is None and len(args) < len(params):
+        _k = elaborate.deduced_param_count(template_src)
+        _ded = (elaborate._deduce_prefix_from_rest(
+            template_src, params, list(args), _k) if _k else None)
+        if _ded is not None:
+            completed_targs = elaborate.bind_type_args(
+                template_src, list(_ded), full_prefix=True)
+            if completed_targs is not None:
+                supplied_offset = _k
+        elif not _k:
+            completed_targs = elaborate.bind_type_args(
+                template_src, list(args), full_prefix=True)
     too_few = len(args) < len(fixed)
     too_many = variadic is None and len(args) > len(fixed)
-    if too_few or too_many:
+    if completed_targs is None and (too_few or too_many):
         raise MonomorphError(
             f"{name}[{', '.join(args)}] supplies {len(args)} type "
             f"argument{'s' if len(args) != 1 else ''} but `{name}` declares "
@@ -992,8 +1025,15 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
     # tuple display, so a literal in the variadic TAIL is the existing
     # behaviour (`Pair[T: AnyType, *values: T]` at `Pair[Int, 1, 2, 3]`) and
     # not this check's business.
-    bare = [i for i, a in enumerate(args) if i < len(fixed)
-            and _arg_is_bare_value(a)]
+    if completed_targs is not None:
+        # Caller-supplied positions sit after the deduced prefix (the
+        # deduced values themselves are alias-derived, not caller
+        # literals, and are not this check's business).
+        bare = [(supplied_offset + j, a) for j, a in enumerate(args)
+                if _arg_is_bare_value(a)]
+    else:
+        bare = [(i, a) for i, a in enumerate(args) if i < len(fixed)
+                and _arg_is_bare_value(a)]
     if bare:
         if kind == KIND_FN and not bare_inferred:
             # NO per-name exception here -- decided 2026-12-14 (step-22
@@ -1037,23 +1077,26 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
                 f"local machinery answers them")
         kinds = elaborate.type_param_kinds(template_src)
         ann_bases = _bracket_annotation_bases(template_src)
-        for i in bare:
+        for i, _bare_text in bare:
             if (i < len(kinds) and kinds[i] != "value"
                     and not (i < len(ann_bases)
                              and ann_bases[i]
                              in _FORMAL_VALUE_BRACKET_ANNOTATIONS)):
                 raise MonomorphError(
-                    f"{name}[{', '.join(args)}] binds the literal `{args[i]}` "
+                    f"{name}[{', '.join(args)}] binds the literal `{_bare_text}` "
                     f"to `{params[i] if i < len(params) else '?'}`, which its "
                     f"declaration annotates as a TYPE parameter.  A value in a "
                     f"type's position is not an instantiation of this template: "
-                    f"substituting `{args[i]}` for a type would produce a "
+                    f"substituting `{_bare_text}` for a type would produce a "
                     f"definition built from an argument the source cannot mean, "
                     f"and a boundary symbol for it would let a later call bind "
                     f"that body.  Use a type here, or declare the parameter "
-                    f"with a value type (`{args[i]}`'s own kind) if a comptime "
+                    f"with a value type (`{_bare_text}`'s own kind) if a comptime "
                     f"value is what it names")
-    targs = dict(zip(fixed, args[:len(fixed)]))
+    if completed_targs is not None:
+        targs = dict(completed_targs)
+    else:
+        targs = dict(zip(fixed, args[:len(fixed)]))
     if variadic is not None:
         targs[variadic[1]] = _variadic_binding(variadic[1],
                                               args[len(fixed):])

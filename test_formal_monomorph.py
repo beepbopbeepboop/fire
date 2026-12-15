@@ -882,6 +882,112 @@ def test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters(tmpdir
               f"expected '7\\n'")
 
 
+def test_instantiate_completes_a_deduced_prefix_and_trailing_defaults(_tmpdir):
+    """Step-22 row 40, locus (ii): a source bracket names only the
+    parameters after `//` (`Span[StaticString, ImmStaticOrigin]` for
+    `Span[mut: Bool, //, T, origin: Origin[mut=mut], *,
+    address_space: AddressSpace = .GENERIC]`), and trailing defaulted
+    parameters may be omitted. Measured: EVERY `Span[...]` construction
+    demand failed instantiate's exact-arity check (2 supplied, 4
+    declared), `MutOrigin` included, so no Span instantiation ever
+    published. `instantiate` now completes through elaborate's own
+    readers -- deduced prefix pinned by the origin alias's fixed `mut`
+    (the builtin alias table now carrying `ImmStaticOrigin` -> False,
+    measured from `std/origin/__init__.mojo`), trailing defaults from
+    provable defaults -- and a short bracket whose prefix cannot be
+    read keeps the arity refusal rather than a positional guess."""
+    import formal.monomorph as MM
+    box = ("struct Box[mut: Bool, //, T: AnyType, "
+           "origin: Origin[mut=mut], *, n: Int = 3]:\n"
+           "    var v: T\n"
+           "    def __init__(out self, value: T):\n"
+           "        self.v = value\n")
+    mangled, concrete = MM.instantiate(box, "Box", ("Int", "MutOrigin"))
+    check("mut_4_True" in mangled and "_n_1_3" in mangled,
+          f"MutOrigin neither deduced mut=True nor filled n=3: {mangled!r}")
+    mangled, concrete = MM.instantiate(box, "Box", ("Int", "ImmStaticOrigin"))
+    check("mut_5_False" in mangled and "_n_1_3" in mangled,
+          f"ImmStaticOrigin neither deduced mut=False nor filled n=3: "
+          f"{mangled!r}")
+    mangled, _c = MM.instantiate(box, "Box", ("Int", "ImmOrigin"))
+    check("mut_5_False" in mangled, f"ImmOrigin deduced wrong: {mangled!r}")
+    # A fully-spelled bracket (the deduced prefix written) binds as
+    # written, exactly as before.
+    mangled, _c = MM.instantiate(
+        box, "Box", ("True", "Int", "MutOrigin", "3"))
+    check("mut_4_True" in mangled, f"full spelling changed: {mangled!r}")
+    # An origin argument that pins nothing (the caller's own generic
+    # parameter name) cannot complete a deduced prefix with no
+    # default: the arity refusal stands, no positional guess.
+    try:
+        MM.instantiate(box, "Box", ("Int", "origin"))
+    except MM.MonomorphError as e:
+        check("supplies 2 type arguments" in str(e),
+              f"an unreadable deduced prefix refused for the wrong "
+              f"reason: {e}")
+    else:
+        raise TestFailure("an unpinned deduced prefix was guessed at")
+    # Trailing defaults alone (no `//`): a short bracket fills them.
+    plain = ("struct Duo[T: AnyType, n: Int = 3]:\n"
+             "    var v: T\n")
+    mangled, _c = MM.instantiate(plain, "Duo", ("Int",))
+    check("_n_1_3" in mangled, f"trailing default not filled: {mangled!r}")
+
+
+def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
+    """Step-22 row 40, locus (ii) second arm: `Span.__init__`'s
+    `self._data = Self._PointerType.unsafe_dangling()` -- the wall
+    `std/sys/arg.mojo`'s `Span[StaticString, ImmStaticOrigin]()`
+    reached once Span instantiation published (`is a call to a
+    user-defined __init__ whose body this path does not inline: a
+    read of 'Self'`). The construction inline now expands a DECLARED
+    `Self.<comptime alias>` to the alias's own expression
+    (`_expand_self_comptime_aliases`): the expression needs no scope
+    the construction site lacks, and a type-rooted member callee is
+    type position for the free-name walk. Measured live on
+    `arg.mojo` (both architectures): construction inlines and the
+    build advances to the entry-frame return convention. The
+    same-module shape still refuses at the class-constant read walk
+    in the __init__'s own compile -- a different locus, recorded in
+    the chunk-d doc, not this pin."""
+    import fire_compiler as F
+    from fire_compiler import Parser, py_tokenize
+    import formal.model as M
+    import formal.model.init as MI
+    src = ("struct Holder:\n"
+           "    var p: Pointer[Int]\n"
+           "    comptime _Ptr = Pointer[Int]\n"
+           "    def __init__(out self):\n"
+           "        self.p = Self._Ptr.unsafe_dangling()\n")
+    stmts = Parser(py_tokenize(src)).parse_module()
+    holder = next(s for s in stmts if isinstance(s, F.StructDef))
+    init = next(m for m in holder.methods if m.name == "__init__")
+    assign = init.body[0]
+    rhs = assign.value
+    check(MI._init_free_names(holder, rhs) is not None,
+          "control: the unexpanded Self._Ptr read is a free name")
+    expanded = MI._expand_self_comptime_aliases(holder, rhs)
+    spelled = M.expr_spelling(expanded)
+    check("Self._Ptr" not in spelled and "unsafe_dangling" in spelled
+          and isinstance(expanded, F.CallExpr)
+          and isinstance(expanded.func, F.MemberExpr)
+          and isinstance(expanded.func.obj, F.SubscriptExpr)
+          and isinstance(expanded.func.obj.obj, F.IdentExpr)
+          and expanded.func.obj.obj.name == "Pointer",
+          f"the alias did not expand to Pointer[Int]: {spelled!r}")
+    check(MI._init_free_names(holder, expanded) is None,
+          f"the expanded type-rooted callee still reads free names: "
+          f"{MI._init_free_names(holder, expanded)!r}")
+    # A Self.<name> that is no declared alias is left untouched.
+    other = Parser(py_tokenize(
+        "def f():\n    return Self.nope()\n")).parse_module()
+    call = other[0].body[0].value
+    check(MI._expand_self_comptime_aliases(holder, call) is call
+          or "Self.nope" in M.expr_spelling(
+              MI._expand_self_comptime_aliases(holder, call)),
+          "an undeclared Self.<name> was rewritten")
+
+
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -6181,6 +6287,10 @@ TESTS = [
      test_a_bare_inferred_value_function_instantiation_builds_and_runs),
     ("a bare call in a struct method infers from its parameters (step-22-d locus i-b)",
      test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters),
+    ("instantiate completes a deduced prefix and defaults (step-22-d locus ii)",
+     test_instantiate_completes_a_deduced_prefix_and_trailing_defaults),
+    ("a Self comptime alias expands in an init RHS (step-22-d locus ii)",
+     test_self_comptime_alias_expands_in_an_init_right_hand_side),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",

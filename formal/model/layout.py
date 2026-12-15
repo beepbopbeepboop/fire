@@ -2452,6 +2452,31 @@ def target_query_refusal(e, tgt: Target = None):
     return None
 
 
+#: The builtin CONCRETE MLIR comptime bindings admitted as OPAQUE
+#: compile-time tokens (step-22 rows 34/37/40, round 10): name to the
+#: template kind its initializer carries (`type` for a `__mlir_type`
+#: template -- the node's own kind word, measured at the refusal below --
+#: `attribute` for one nested under `__mlir_attr[...]`). The closed
+#: table is every concrete MLIR binding the two builtin modules carry,
+#: measured: `Never`/`EllipsisType` (`std/builtin/type_aliases.mojo:18,22`,
+#: the file's whole content) and `ImmStaticOrigin`/`OriginSet`
+#: (`std/origin/__init__.mojo:123,132`, the concrete bindings behind the
+#: parametric templates round 7 exempted). An opaque token binds NO word:
+#: `collect_module_symbols` records it as a `comptime` site with no
+#: literal, so a bare read still refuses for not folding and a value
+#: read gets no fabricated register -- admitting the DECLARATION cannot
+#: fabricate a value, exactly the parametric exemption's argument, and
+#: the token is usable where the source uses it as a token: a type
+#: spelling, a bracket's comptime argument. Any other concrete MLIR
+#: binding, builtin name or not, still refuses at the binding.
+OPAQUE_MLIR_TOKEN_BINDINGS = {
+    "Never": "type",
+    "EllipsisType": "type",
+    "OriginSet": "type",
+    "ImmStaticOrigin": "attribute",
+}
+
+
 def refuse_module_level_mlir_templates(stmts) -> None:
     """Raise `CodegenError` if a module-level `comptime` binding's initializer
     contains an MLIR template. Called first by BOTH backends' `compile()`.
@@ -2503,7 +2528,12 @@ def refuse_module_level_mlir_templates(stmts) -> None:
     the brackets cannot be bound — both measured, both architectures, for
     the shape above). Exempting the declaration therefore cannot fabricate
     a value; it stops naming a template as the binding that has no word.
-    Concrete bindings are refused exactly as before.
+    Concrete bindings are refused exactly as before, EXCEPT the closed
+    `OPAQUE_MLIR_TOKEN_BINDINGS` table (step-22 rows 34/37/40): the four
+    builtin concrete bindings are admitted as opaque compile-time
+    tokens under the same no-word argument — recorded as `comptime`
+    sites with no literal, refused at every read that needs a word,
+    usable in the type/bracket positions the source spells them in.
 
     It refuses only what is still unanswerable. `mlir_template_refusal` is the
     one reader both the backends and this function ask, and it now returns None
@@ -2541,6 +2571,12 @@ def refuse_module_level_mlir_templates(stmts) -> None:
                 # calling it an attribute in a message about that file is a
                 # claim about the file that is false.
                 kind = "type" if is_mlir_type_template(node) else "attribute"
+                if (OPAQUE_MLIR_TOKEN_BINDINGS.get(
+                        getattr(st, 'target', None)) == kind):
+                    # An opaque builtin token (the table above): exempt
+                    # the declaration; its reads refuse below for want
+                    # of a folded word, never a fabricated one.
+                    continue
                 raise CodegenError(
                     f"the module-level comptime binding "
                     f"{getattr(st, 'target', '?')!r} is initialized from an MLIR "
@@ -2834,12 +2870,12 @@ def _function_valued_comptime_params(fn) -> frozenset:
 #: A name outside the table is not claimed to be anything. The MLIR-backed
 #: entries (`AnyOrigin`, `UnsafeAnyOrigin`, `UntrackedOrigin`,
 #: `ImmStaticOrigin`, and the aliases defined through them) are the ones
-#: whose module cannot build here at all -- its concrete module-level
-#: `ImmStaticOrigin`/`OriginSet` bindings are MLIR templates refused at
-#: those bindings (step-22 row 37; the parametric `AnyOrigin[*, mut]`
-#: template is exempt at the binding walk, it is not the blocker) --
-#: which is the builtin-origin gap row 40's refusal now names
-#: instead of calling the name an undecidable bare name.
+#: whose concrete module-level `ImmStaticOrigin`/`OriginSet` bindings
+#: are admitted as opaque tokens since round 10 (step-22 row 37;
+#: `OPAQUE_MLIR_TOKEN_BINDINGS` above) -- which is the
+#: builtin-origin gap row 40's refusal now names, narrowed to the
+#: bracketed parameter list itself, instead of calling the name an
+#: undecidable bare name.
 BUILTIN_ORIGIN_ALIASES = {
     "ImmOrigin": "Origin[mut=False]",
     "MutOrigin": "Origin[mut=True]",
@@ -3018,9 +3054,9 @@ def _comptime_param_element_sentence(e, structs_by_name=None,
                        else None))
             cls.append(f"element {i} `{_spell(x)}` is a builtin origin alias "
                        f"(`std/origin/__init__.mojo` binds `{_bn}` to "
-                       f"`{BUILTIN_ORIGIN_ALIASES.get(_bn, '')}`), a "
-                       f"compile-time origin token this image has no binding "
-                       f"for")
+                       f"`{BUILTIN_ORIGIN_ALIASES.get(_bn, '')}`), an opaque "
+                       f"compile-time origin token (admitted as a token; it "
+                       f"binds no word)")
     named = [f"element {i} `{_spell(x)}`" for i, (x, k)
              in enumerate(zip(els, kinds), 1) if k == "name"]
     head = f" Of its {len(kinds)} element(s): {'; '.join(cls)}"
@@ -3061,26 +3097,26 @@ _UNRESOLVABLE_NAME_SHAPES = (
 )
 
 #: Why a builtin origin alias has no word here, appended when an
-#: `'origin-alias'` element remains (step-22 row 40). The gap is in ANOTHER
-#: module, not in the importing file: `std/origin/__init__.mojo` does not
-#: build on this path because its module-level `comptime` binding
-#: `AnyOrigin` is initialized from an MLIR attribute template and is refused
-#: at that binding (row 37), so no alias defined there -- `ImmStaticOrigin`
-#: included -- has a binding this image can use. Closing it is the row-37
-#: decision (builtin origin bindings: opaque origin tokens for these
-#: aliases, or the MLIR-attribute lowering), not a declaration to add where
-#: the name is spelled.
+#: `'origin-alias'` element remains (step-22 row 40). NARROWED in round 10
+#: (step-22 rows 37/40): the concrete MLIR bindings are now admitted as
+#: opaque tokens (`OPAQUE_MLIR_TOKEN_BINDINGS` above) and
+#: `std/origin/__init__.mojo` BUILDS on both architectures, so the alias
+#: itself folds as a token in type and bracket positions. What still has
+#: no word in the refusals this clause rides on is the BRACKETED
+#: PARAMETER LIST itself -- a comptime-parameter list is not a runtime
+#: value on this path either way -- which is the instantiation
+#: machinery's business, not a declaration to add where the name is
+#: spelled.
 _BUILTIN_ORIGIN_GAP = (
-    " That is the builtin-origin gap (step-22 rows 37/40): "
-    "`std/origin/__init__.mojo` does not build on this path -- its concrete "
-    "module-level `comptime` bindings (`ImmStaticOrigin`, `OriginSet`) are "
-    "initialized from MLIR templates (`__mlir_attr[...]`, `__mlir_type[...]`) "
-    "and are refused at those bindings (the parametric `AnyOrigin[*, mut]` "
-    "template is not the blocker) "
-    "-- so no origin alias defined there has a binding this image can use. "
-    "Making such a file build needs builtin origin bindings (opaque origin "
-    "tokens for these aliases) or that MLIR-attribute lowering, not a "
-    "declaration in the importing file."
+    " That is the builtin-origin gap (step-22 rows 37/40), narrowed in "
+    "round 10: `std/origin/__init__.mojo`'s concrete MLIR bindings "
+    "(`ImmStaticOrigin`, `OriginSet`) are admitted as opaque tokens and "
+    "that module builds on this path, so the alias itself folds as a "
+    "token in type and bracket positions -- what has no word here is "
+    "this bracketed parameter list, which is not a runtime value on "
+    "this path either way. Making such a file build needs the parameter "
+    "list bound by the instantiation machinery, not a declaration in "
+    "the importing file."
 )
 
 
