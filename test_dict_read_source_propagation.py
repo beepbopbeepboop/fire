@@ -86,8 +86,25 @@ the clear-path marks) from the global's name onto the read temp at the
 global-read site (`_lie_global_window`), the same hop every other per-name
 table already makes there. A FUNCTION reading the toplevel global is a
 distinct ordering mechanism (functions are lowered before `_toplevel`, so
-no store-time record exists in their scope yet) and is filed separately,
-not pinned here.
+no store-time record exists in their scope yet) -- test 22 pins it.
+
+Test 22 (2026-12-14) is the FUNCTION-read half: a function reading a
+toplevel global bound from a dict read answered truthiness / `not` / `== 0`
+/ `is None` / the `-> bool` return off the box's ADDRESS, because at
+function-lowering time the toplevel store that propagates the record to the
+NAME has not run in emission order (and `FuncState` swaps the records to an
+empty per-function table). This is the function-read global dict-read
+truthiness bug (filed from the part7-part3 fourteenth round, fixed here, its
+doc deleted with the fix). The fix seeds the
+dict-read gate records the toplevel `name = d[k]` bind would leave on the
+NAME before any function is lowered
+(`_gmp_seed_global_dict_read_records`, keyed by module), and
+`_lie_global_window` falls back to that seed when the per-scope lookup
+misses. The doc's design also cleared the seed on an assignment-store inside
+any function body; that clear was MEASURED and DROPPED -- the gate's
+consumers answer off the WORD through a TOTAL runtime kind function, so the
+gate is correct for whatever word the field holds at call time, and the
+call-order-blind clear only LOST fixes (the getter-before-setter shape).
 
 The rebind guards in test 21 exposed a second, independent mechanism on
 the same shapes: the toplevel `_comptime_vals` seeding in `gen_module`
@@ -1374,6 +1391,147 @@ EXPECT_GLOBAL_READ = (
     "direct-none: yes\n"
 )
 
+# Test 22 (2026-12-14) is the FUNCTION-read half of the module-level global
+# shape test 21 pins: a FUNCTION reading a toplevel global bound from a dict
+# read answered truthiness / `not` / `== 0` / `is None` / the `-> bool` return
+# off the box's ADDRESS, because functions are lowered BEFORE `_toplevel`, so
+# at function-lowering time the toplevel store that propagates the record to
+# the NAME has not run in emission order (and `FuncState` swaps the records to
+# an empty per-function table). This is the function-read global dict-read
+# truthiness bug (filed from the part7-part3 fourteenth round, fixed here,
+# its doc deleted with the fix). The fix seeds the
+# dict-read gate records the toplevel `name = d[k]` bind would leave on the
+# NAME before any function is lowered (`_gmp_seed_global_dict_read_records`),
+# and `_lie_global_window` falls back to that seed when the per-scope lookup
+# misses. Measured pre-fix wrong answers (with the seed scan temporarily
+# disabled, reference-compiled vs
+# CPython): `fn-xA: truthy`, `fn-not-xA: false`, `fn-xA-eq0: false`,
+# `fn-nA-is: no`, `ret: True`, `setter-before: no` (CPython: falsy / true /
+# true / yes / False / yes). The reprs (`fn-xA-repr: False`), the True read
+# (`fn-tA: truthy`), the untyped-arg escape (`arg: falsy`), the toplevel-rebind
+# guard (`rebound: truthy`), the setter-after guard (`setter-after: no`) and
+# the direct shapes were correct before and must keep passing.
+#
+# The doc's design also cleared the seed on an assignment-store inside any
+# function body; that clear was MEASURED and DROPPED -- the gate's consumers
+# answer off the WORD through a TOTAL runtime kind function, so the gate is
+# correct for whatever word the field holds at call time, and the
+# call-order-blind clear only LOST fixes (the getter-before-setter shape
+# `setter-before` answered `no` pre-fix and with the clear, `yes` without it).
+# Guard (b) pins both orders: the reader before the setter sees the None box
+# (yes), the reader after sees the setter's value (no).
+SRC_FN_GLOBAL_READ = '''
+d = {}
+d["f"] = False
+d["t"] = True
+d["n"] = None
+xA = d["f"]
+tA = d["t"]
+nA = d["n"]
+
+def probes():
+    if xA:
+        print("fn-xA: truthy")
+    else:
+        print("fn-xA: falsy")
+    if not xA:
+        print("fn-not-xA: true")
+    else:
+        print("fn-not-xA: false")
+    if xA == 0:
+        print("fn-xA-eq0: true")
+    else:
+        print("fn-xA-eq0: false")
+    if nA is None:
+        print("fn-nA-is: yes")
+    else:
+        print("fn-nA-is: no")
+    print("fn-xA-repr:", xA)
+    print("fn-nA-repr:", nA)
+    if tA:
+        print("fn-tA: truthy")
+    else:
+        print("fn-tA: falsy")
+
+probes()
+
+def ret_bool() -> bool:
+    return xA
+
+print("ret:", ret_bool())
+
+def takes(v):
+    if v:
+        print("arg: truthy")
+    else:
+        print("arg: falsy")
+
+takes(xA)
+
+# guard (a): a toplevel rebind after the read -- last-bind-wins: the name's
+# settled value is the rebind, not a read's word, so it is not seeded and the
+# function read answers off the field (the rebind's value at call time)
+rB = d["f"]
+rB = 7
+def read_rB():
+    if rB:
+        print("rebound: truthy")
+    else:
+        print("rebound: falsy")
+    print("rebound-repr:", rB)
+read_rB()
+
+# guard (b): a function that ASSIGNS the global. The seed survives (the
+# function-store clear was measured unnecessary), and the gate answers off
+# the word the field holds at call time: the reader before the setter sees
+# the None box (yes), the reader after sees the setter's value (no).
+nB = d["n"]
+def setter():
+    global nB
+    nB = d["t"]
+def read_nB():
+    if nB is None:
+        print("setter-before: yes")
+    else:
+        print("setter-before: no")
+def read_nB2():
+    if nB is None:
+        print("setter-after: yes")
+    else:
+        print("setter-after: no")
+read_nB()
+setter()
+read_nB2()
+
+# guard (c): direct shapes at module level (already correct pre-fix)
+if d["f"]:
+    print("direct: truthy")
+else:
+    print("direct: falsy")
+if d["n"] is None:
+    print("direct-none: yes")
+else:
+    print("direct-none: no")
+'''
+
+EXPECT_FN_GLOBAL_READ = (
+    "fn-xA: falsy\n"
+    "fn-not-xA: true\n"
+    "fn-xA-eq0: true\n"
+    "fn-nA-is: yes\n"
+    "fn-xA-repr: False\n"
+    "fn-nA-repr: None\n"
+    "fn-tA: truthy\n"
+    "ret: False\n"
+    "arg: falsy\n"
+    "rebound: truthy\n"
+    "rebound-repr: 7\n"
+    "setter-before: yes\n"
+    "setter-after: no\n"
+    "direct: falsy\n"
+    "direct-none: yes\n"
+)
+
 
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
@@ -1465,6 +1623,11 @@ def main() -> int:
                   "(truthiness, `not`, `== 0`, `is None`, chain, mutation, "
                   "shadow-local and rebind guards)",
                   SRC_GLOBAL_READ, EXPECT_GLOBAL_READ) and ok
+    ok = run_case("Test 22: a FUNCTION reading a toplevel global bound from "
+                  "a dict read (truthiness, `not`, `== 0`, `is None`, the "
+                  "`-> bool` return, the untyped-arg escape, the toplevel-"
+                  "rebind and function-assign guards)",
+                  SRC_FN_GLOBAL_READ, EXPECT_FN_GLOBAL_READ) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

@@ -1253,12 +1253,13 @@ is unchanged: still blocked on the integrator's self-hosted probe (no
 
 ### Filed (not fixed here — measured this round, distinct ordering mechanism)
 
-- `bugs/CODEGEN_global_dict_read_in_function_truthiness_none.md` — a
+- The function-read global dict-read truthiness bug — a
   FUNCTION reading the toplevel global still answers off the box's address
   (`fn-xA: truthy` for the stored False, `fn-nA: no` for the stored None;
   the in-function repr is correct). Functions are lowered before
   `_toplevel`, so no store-time record exists in their scope; the fix
-  shape is a `_box_global_names`-style pre-scan seed, laid out in the doc.
+  shape is a `_box_global_names`-style pre-scan seed. (FIXED in the
+  fifteenth round below; its doc deleted with the fix.)
 
 ### Still open
 
@@ -1268,4 +1269,110 @@ is unchanged: still blocked on the integrator's self-hosted probe (no
    eleventh round's dict-read-None-arg identity, and the tenth round's two
    (global bool evidence; capture declaration join). None is part of
    part 7's closure.
+4. The one-commit closure once all three verdicts are `identical`.
+
+## Status (2026-12-14, fifteenth round): the FUNCTION-read module-level global dict-read gap is fixed — a pre-scan seed carries the records to the read temp, and the doc's clear-on-function-store rule was MEASURED and dropped
+
+Round output: a real partial fix — the fourteenth round's filed
+function-read global dict-read truthiness bug
+(`CODEGEN_global_dict_read_in_function_truthiness_none`, deleted with this
+fix) fixed at its root, plus the measurement the doc's "measure before
+landing" instruction required for the clear-on-function-store rule. The
+part7-part3 closure itself is unchanged: still blocked on the integrator's
+self-hosted probe (no `identical` verdict exists), so the three chain docs
+stay.
+
+### What landed
+
+1. **Pre-scan seeding** (`mojo/backend_gimple/module_gen.py`,
+   `_gmp_seed_global_dict_read_records`, called from `gen_module_impl`
+   next to `_gmp_seed_box_global_names`). Functions are lowered before
+   `_toplevel`, so at function-lowering time the toplevel store
+   `xA = d["f"]` (which propagates `_dict_read_src` / `_dict_slot_reads` to
+   the NAME via `_note_dict_read_src`) has not run in emission order, and
+   `FuncState` swaps the records to an empty per-function table -- so a
+   FUNCTION reading the global got nothing and answered truthiness / `not` /
+   `== 0` / `is None` / the `-> bool` return off the box's ADDRESS (the
+   in-function repr was correct, hiding the gap behind the print path's own
+   `mojo_cstr_or_int_str` kind dispatch). The scan walks the module's own
+   toplevel statements (generic descent -- the exhaustiveness lesson of
+   `_fwg_walk`), LAST-BIND-WINS in source order: a name whose last toplevel
+   bind is a dict-shaped subscript read (`name = d[k]`) seeds a persistent
+   gate record keyed by `(module, name)`. `_lie_global_window`
+   (emit_exprs.py) consults that seed ONLY when the per-scope lookup misses,
+   copying the gate onto the read temp -- exactly the facts the module-level
+   read temp carries (test 21's fix). Keyed by module so a cross-module
+   homonym cannot consult another module's seed; the marks are NOT seeded
+   (the module-level temp for this shape carries none either --
+   `_note_dict_read_src` propagates the records but not the value word's
+   marks on a PROPAGATING bind, and the clear-path marks belong to rebind
+   shapes the seed excludes -- and every mark-only consumer arm fires the
+   record gate first with the identical runtime call, so the gate is the
+   whole seed).
+
+2. **The clear-on-function-store rule was MEASURED and DROPPED.** The filed
+   doc's design also cleared the seed on an assignment-store to the name
+   inside any function body ("the value at call time is then not the
+   toplevel read's word"). The doc's own instruction -- "Measure before
+   landing: whether the seed needs the clear-on-function-store rule in
+   practice ... the scan must not guess on that shape" -- decided it: the
+   rule is NOT needed, and is harmful. Every consumer the gate routes
+   answers off the WORD through a TOTAL runtime kind function
+   (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
+   `mojo_word_eq` / `mojo_repr_word` / `mojo_repr_boxed` -- the last handles
+   registered list/set/dict, boxes, heap strings, bytes, struct pointers via
+   `_mojo_try_struct_repr`, and plain words), so the gate is correct for
+   whatever word the field holds at call time: the toplevel read's box, a
+   toplevel rebind, or a function rebind. Measured across 16 shapes
+   (reader-before-writer, int-rebind-then-is-None, container/string/bool/
+   None/function-value/struct/bigint/dict/float rebinds, the `==`-double and
+   `==`-int arms over a rebound word): WITH the clear, the
+   getter-before-setter shape (`r()` before `w()` where `w` rebinds the
+   global) and the rebind-to-0-is-None shape answered the PRE-FIX wrong word
+   -- the clear is call-order-blind, so a reader running before any setter
+   still lost the seed; WITHOUT it all 16 match CPython. The print path
+   routes through `mojo_cstr_or_int_str` and never consults the record, so a
+   seed cannot affect `print` either way. The toplevel last-bind-wins clear
+   STAYS (the doc's mandated seeding rule): it decides which names are
+   seeded, and a toplevel rebind to a non-read is the name's settled value,
+   not a read's word. (A bare in-function assignment to a toplevel global
+   name was measured to WRITE the field -- `def w(): xA = 99` printed 99
+   where CPython's local stayed 5, the BUG-2026-018 routing -- while
+   for/with/comprehension TARGETS bind a function-local; neither drives a
+   clear any more, because the gate is total.)
+
+### Evidence
+
+- New pin test 22 in `test_dict_read_source_propagation.py` (the
+  function-read shapes: truthiness, `not`, `== 0`, `is None`, the `-> bool`
+  return, the untyped-arg escape; guards: the toplevel-rebind, the
+  function-assign getter-before-setter and setter-after, the direct shapes).
+  Pre-fix measured wrong answers (seed scan disabled, reference-compiled vs
+  CPython): `fn-xA: truthy`, `fn-not-xA: false`, `fn-xA-eq0: false`,
+  `fn-nA-is: no`, `ret: True`, `setter-before: no` (CPython: falsy / true /
+  true / yes / False / yes). Post-fix: 22/22 PASS (peak 0.3 GB under
+  `tools/memslot.py --gb 8`).
+- The filed function-read global dict-read doc is deleted with this commit
+  (fully fixed, its named pin passing); its citation in the fourteenth
+  round's entry above is rewritten to name the bug.
+- Reference identity (`cmp`): generated C BYTE-IDENTICAL before vs after for
+  funcs/26 and containers/18 (no toplevel dict-read global read in a
+  function -- the seed table is empty, the fallback is a no-op); the shaped
+  pin program DIFFERS (the fix adds the gate). The blast radius is exactly
+  the shaped program.
+- `tools/pydiff.py`: funcs/26, funcs/41, funcs/42 -> `3 programs: OK 3`;
+  `tools/pydiff_corpus/containers` -> `42 programs: OK 42`.
+- Neighbours: `test_dict_slot_read_regression.py` all pass (incl. the
+  compiler's own fire_compiler.py lowering);
+  `test_gir_selfhost_worklist_part7_part3.py` all 6 PASS.
+
+### Still open
+
+1. The compiled-path proof -- the probe (integrator, after the fleet
+   blocker). This round's fix rides along in the same binary.
+2. The deferred name-key sites (round 13's census) -- the probe decides.
+3. The filed docs still open: the eleventh round's dict-read-None-arg
+   identity, and the tenth round's two (global bool evidence; capture
+   declaration join). None is part of part 7's closure. (The fourteenth
+   round's function-read global dict-read doc is FIXED and DELETED here.)
 4. The one-commit closure once all three verdicts are `identical`.

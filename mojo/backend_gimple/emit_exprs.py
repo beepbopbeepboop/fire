@@ -1623,17 +1623,50 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # store-time record exists in their scope yet -- filed separately.)
     _dr_keys = _dict_record_keys(gen, name)
     _drsrc = getattr(gen, '_dict_read_src', None)
+    _dr_hit = False
     if _drsrc is not None:
         for _k in _dr_keys:
             if _k in _drsrc:
                 _drsrc[t] = _drsrc[_k]
+                _dr_hit = True
                 break
     _dsr = getattr(gen, '_dict_slot_reads', None)
+    _dsr_hit = False
     if _dsr is not None:
         for _k in _dr_keys:
             if _k in _dsr:
                 _dsr[t] = _dsr[_k]
+                _dsr_hit = True
                 break
+    # Seed fallback -- a FUNCTION reading a toplevel global bound from a dict
+    # read answered truthiness / `is None` / `==` off the box's ADDRESS (the
+    # function-read global dict-read truthiness bug, filed from the
+    # part7-part3 fourteenth round and fixed here, its doc deleted with the
+    # fix). Functions
+    # are lowered before `_toplevel`, so at this read the per-scope record for
+    # the name is empty: the toplevel store that would have propagated it has
+    # not run in emission order, and `FuncState` swaps the records to an
+    # empty per-function table. The pre-scan seed
+    # (`_gmp_seed_global_dict_read_records`) holds the gate records the bind
+    # would have left, keyed by (the module this read loads from, the name).
+    # Consult it ONLY for a table the per-scope lookup missed -- a live
+    # store-time record, when one exists, is the truth and wins. The seed
+    # carries the gate records and NOT the marks: the module-level read temp
+    # for this shape carries none either (`_note_dict_read_src` propagates the
+    # records but not the value word's marks on a PROPAGATING bind; the
+    # clear-path marks belong to rebind shapes the seed excludes), and every
+    # mark-only consumer arm fires the record gate first with the identical
+    # runtime call -- so the gate is the whole seed, and this fallback gives
+    # the function-read temp exactly the facts the module-level read temp has.
+    _gdrs = getattr(gen, '_global_dict_read_seeds', None)
+    if _gdrs and (not _dr_hit or not _dsr_hit):
+        _seed = _gdrs.get((_as_str(_read_mod), _as_str(name)))
+        if _seed is not None:
+            _s_dr, _s_dsr = _seed
+            if not _dr_hit and _drsrc is not None and _s_dr is not None:
+                _drsrc[t] = _s_dr
+            if not _dsr_hit and _dsr is not None and _s_dsr is not None:
+                _dsr[t] = _s_dsr
     for _k in _dr_keys:
         if _k in gen._dyn_word_locals:
             gen._dyn_word_locals.add(t)
