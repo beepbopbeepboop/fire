@@ -14758,6 +14758,25 @@ def _source_selections_for_pc(code: bytes, base: int, func_entry: int,
     return None
 
 
+def _unique_pre_bl_trap_pc(code: bytes, base: int, func_entry: int):
+    """The ONE bounded-stop block start reachable before any `BL`, or
+    None when there are zero or several (round 26: the trap-stop
+    terminal structure's candidate, read by both two-path shapes —
+    single-arm and two-arm — so the weakened stop is named beside
+    either disjunction by the same one computation)."""
+    words = {base + j: int.from_bytes(code[j:j + 4], "little")
+             for j in range(0, len(code) - len(code) % 4, 4)}
+    fend = _walk_range(words, func_entry)
+    if not fend:
+        return None
+    blocks = _cfg_blocks(words, func_entry, fend)
+    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
+    pre = _cfg_pre_bl_reachable_indices(blocks, func_entry, trap, dead)
+    cands = sorted({blocks[i]["start"] for i in pre
+                    if blocks[i]["start"] in trap})
+    return cands[0] if len(cands) == 1 else None
+
+
 def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                              info: dict, calls: list, func_name: str):
     """The two terminals of the two-path call disjunction, or None.
@@ -14894,15 +14913,8 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                 # by construction); the walk emits its reachability
                 # theorem beside the terminals only when that walk
                 # closes sorry-free, else the weakening stands alone.
-                _trap_pc = None
-                if _trap_any:
-                    _pre = _cfg_pre_bl_reachable_indices(
-                        _blocks, func_entry, _trap, _dead)
-                    _cands = sorted(
-                        {_blocks[i]["start"] for i in _pre
-                         if _blocks[i]["start"] in _trap})
-                    if len(_cands) == 1:
-                        _trap_pc = _cands[0]
+                _trap_pc = (_unique_pre_bl_trap_pc(code, base, func_entry)
+                            if _trap_any else None)
                 if all(
                         _block_of(c["pc"]) not in _wo for c in calls[1:]):
                         c0 = calls[0]
@@ -14936,6 +14948,10 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
         return None
     return {
         "pc": pa,
+        # Round 26: the two-arm shape records its unique pre-BL
+        # bounded stop exactly as the single-arm shape does, so the
+        # walk's trap-stop NOTE names it beside either disjunction.
+        "trap_pc": _unique_pre_bl_trap_pc(code, base, func_entry),
         "thm": f"{func_name}_reaches_some_call",
         "terminals": [
             {"exit": ca["pc"], "taken": ta,
@@ -15985,8 +16001,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         if _trap_pc is not None:
             _tp_texts.append(
                 f"/- NOTE (trap-stop terminal): the bounded stop at "
-                f"{_trap_pc:#x} on the call arm is WEAKENED against "
-                f"above (`none => True` disjuncts), not stated as "
+                f"{_trap_pc:#x} reachable before the first call is "
+                f"WEAKENED against above (`none => True` disjuncts), "
+                f"not stated as "
                 f"reached: a reachability walk halting there falls "
                 f"into the recursion arm at the arm's printf call "
                 f"past the guard, and the guard's own premise is a "

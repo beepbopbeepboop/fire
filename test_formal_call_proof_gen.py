@@ -2244,6 +2244,35 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+        # ── 21. Trap-stop structure on both disjunction shapes (round 26, locus 3) ──
+        # The two-arm div shape generates beside its unique pre-BL
+        # bounded stop NAMED (round 26 extends Slice G's recording
+        # from the single-arm shape to this one, via the one
+        # `_unique_pre_bl_trap_pc` computation), with no
+        # reachability-of-trap theorem claimed; the straight-line
+        # div keeps its CFG-decomposition refusal verbatim (no
+        # forced branch exists to relax the halt_only guard for —
+        # the guard-premise forced walk remains the programme, and
+        # this pin fails loudly if that walk ever lands).
+        _src_ta = ('def main(n) -> Int:\n    if n > 0:\n'
+                   '        printf("%d", 10 // n)\n    else:\n'
+                   '        printf("x")\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_ta, "tstring_trap_twoarm")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_reaches_some_call", text)
+            self.assertIn("trap-stop terminal", text)
+            self.assertIn("bounded stop at 0x", text)
+            self.assertNotIn("reaches_trap_at", text)
+        _src_sd = ('def main(n) -> Int:\n'
+                   '    printf("%d", 10 // n)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, _src_sd, "tstring_trap_straight")
+            self.assertIsNotNone(err)
+            self.assertIn("CFG decomposition unsupported", err)
+            self.assertIn("OUTSIDE this export", err)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

@@ -2126,6 +2126,20 @@ Loci (1)+(2) landed (a20n491 r26):
   Tests: readback layers 1–20 PASS (gb8, peak 4.1 GB; new
   layers 19–20 incl. full-file Lean checks at 0 sorries).
 
+Locus (3) trap structure extended (a20n491 r26): the unique
+pre-BL bounded stop is now recorded for BOTH disjunction shapes
+(one `_unique_pre_bl_trap_pc` computation; Slice G recorded the
+single-arm shape only), so the two-arm div shape's artifact names
+its weakened stop beside `main_reaches_some_call` exactly as the
+single-arm shape does beside `main_call_or_return` — still no
+reachability-of-trap theorem claimed.  The terminal proper still
+needs the guard-premise forced walk: a halt_only walk exiting at
+the trap falls into the recursion arm at the printf BL past the
+codegen guard (Slice G measured), and the straight-line div shape
+keeps its verbatim CFG-decomposition refusal (pinned in layer 21
+with the OUTSIDE-this-export wording, so the walk landing fails
+it loudly).  Recorded as the remaining programme, not faked.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
