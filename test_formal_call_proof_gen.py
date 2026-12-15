@@ -2515,6 +2515,29 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIsNotNone(err)
             self.assertIn("list subscript has no value", err)
 
+        # ── 25. f"{t}" boundary measured, not expanded (round 26, locus 7) ──
+        # A fielded f-string over a Template refuses at the emitter
+        # with the SAME word as a fielded f-string over an Int or a
+        # plain string: the refusal is the general f-string
+        # programme's (no buffer to compose interpolated text on
+        # this path), not a Template door.  Pinned so the boundary
+        # is measured in the test, and so a future f-string landing
+        # fails here loudly instead of silently changing it.
+        _src_ft = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    printf("%s", f"{t}")\n    return 0\n')
+        _src_fi = ('def main(n) -> Int:\n'
+                   '    printf("%s", f"n={n}")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            for _tag, _src_f in (("tmpl", _src_ft), ("int", _src_fi)):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    _p, err = _generate(tmp, _src_f,
+                                        f"tstring_fstr_{_tag}_{arch}",
+                                        arch=arch)
+                    self.assertIsNotNone(err)
+                    self.assertIn("an f-string literal on line", err)
+                    self.assertIn("INTERPOLATED text", err)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

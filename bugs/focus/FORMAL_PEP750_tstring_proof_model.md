@@ -2200,6 +2200,19 @@ read has no registered term and keeps its refusal (recorded,
 the locus-4 bound-direct remainder's container twin).  Tests:
 layer 24 + two both-arch run rows.
 
+Locus (7) `f"{t}"` measured, scope not expanded (a20n491 r26):
+every fielded f-string refuses at the emitter on both archs with
+the identical word — `f"{n}"` (Int field), `f"{s}"` (plain
+string), `f"{t}"` (Template), `f"{str(t)}"` and `f"{t:>5}"` all
+answer "an f-string literal on line N is refused on this path:
+its value is its INTERPOLATED text, and this path has no buffer
+to compose one in", while a field-less `f"hi"` folds and runs.
+The boundary is the general f-string programme's, not a Template
+door; `print(f"{t}")` refuses at print's %d-of-Template door
+instead.  Pinned in layer 25 (both archs, Int control beside the
+Template shape) so a future f-string landing fails it loudly.
+No f-string code changed this round.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
