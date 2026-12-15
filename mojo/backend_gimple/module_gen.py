@@ -18249,6 +18249,273 @@ def _gmp_seed_box_global_names(self, _stmts) -> None:
         self._box_global_names.add(_n)
 
 
+def _gdr_dict_read_payload(_node, _gvt, _gdecl):
+    """The gate payload a toplevel `name = <node>` bind records when `node`
+    is a DICT-shaped subscript read -- the shape the store path's
+    `_record_dict_read_src` / `_mark_unknown_dict_value` fire for -- else
+    None.
+
+    Dict-shaped, mirroring the subscript lowering's own test (emit_calls'
+    `is_dict(actual_type) or (idx_is_str and not set/list)`): a STRING-literal
+    index is a dict read by construction (a str index is only valid on a
+    dict), and an index of any kind over a dict-typed object or a dict literal
+    is one. An index over a list/set-typed object, or over an object whose
+    kind is unknown with a non-str index, is the LIST path -- the store path
+    records nothing there, so the name is not seeded (an under-seed is the
+    safe direction: it leaves the function read at its pre-fix behavior).
+
+    The payload is the SOURCE spelling of (dict, key, key type). The records'
+    payloads are read nowhere since the mutation-consumer fix -- every
+    consumer tests MEMBERSHIP and answers off the WORD the read produced
+    (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
+    `mojo_repr_word` / `mojo_repr_boxed`) -- so the spelling is for
+    debuggability, not behaviour, and a best-effort '?' is as sound as the
+    exact word."""
+    if not isinstance(_node, SubscriptExpr):
+        return None
+    _idx = _node.index
+    _obj = _node.obj
+    _str_idx = isinstance(_idx, StringLiteral)
+    _dict_obj = isinstance(_obj, DictExpr)
+    if not _dict_obj and isinstance(_obj, IdentExpr):
+        _on = _as_str(_obj.name)
+        _ot = _as_str(_gvt.get(_on) or '')
+        _dict_obj = (gimple_ctypes.TypeLattice.is_dict(_ot)
+                     or 'Dict' in _as_str(_gdecl.get(_on) or ''))
+    if not (_str_idx or _dict_obj):
+        return None
+    if isinstance(_obj, IdentExpr):
+        _d = _as_str(_obj.name)
+    elif isinstance(_obj, DictExpr):
+        _d = ''
+    else:
+        _d = ''
+    if isinstance(_idx, StringLiteral):
+        _k, _kt = _as_str(_idx.value), 'char *'
+    elif isinstance(_idx, IntLiteral):
+        _k, _kt = str(_idx.value), 'int64_t'
+    elif isinstance(_idx, BoolLiteral):
+        _k, _kt = ('True' if _idx.value else 'False'), 'int64_t'
+    elif isinstance(_idx, NoneLiteral):
+        _k, _kt = 'None', ''
+    else:
+        _k, _kt = '', ''
+    return (_d, _k, _kt)
+
+
+def _gdr_bound_names(_node) -> list:
+    """Every name `node` BINDS (a write site), or [] when it is not one.
+    Mirrors `_fwg_walk`'s write-site enumeration (the exhaustiveness lesson
+    of `_write_dest`: a hand-listed traversal silently misses the
+    try/if/with nestings), with target names through `_fwg_target_names`
+    (tuple / starred targets included).
+
+    The FULL set (assignment stores AND loop/with/except/match/import/del
+    targets) is what the toplevel last-bind-wins walk needs: a toplevel
+    for-target or with-alias DOES rebind the module name (toplevel "local"
+    is the global), so every bind shape must update `last[name]` -- a
+    dict-shaped subscript RHS is the only payload, every other bind shape is
+    a clear. (Inside a function body the target shapes bind a function-local
+    -- measured: a for-target, a with-alias and a comprehension target left
+    the global at its value, the CPython answer -- but the function-store
+    clear they would have driven was MEASURED unnecessary and dropped; see
+    `_gmp_seed_global_dict_read_records`.)"""
+    from mojo.backend_gimple import emit_exprs as _gex_gdr
+    from fire_compiler import MatchCase
+    _out: list = []
+    if isinstance(_node, AssignStmt):
+        _gex_gdr._fwg_target_names(_node.target, _out)
+        return _out
+    if isinstance(_node, AugAssignStmt):
+        _gex_gdr._fwg_target_names(_node.target, _out)
+        return _out
+    if isinstance(_node, MultiAssignStmt):
+        for _t in (_node.targets or []):
+            _gex_gdr._fwg_target_names(_t, _out)
+        return _out
+    if isinstance(_node, VarDecl):
+        _n = _as_str(getattr(_node, 'name', '') or '')
+        return [_n] if _n else []
+    if isinstance(_node, WalrusExpr):
+        _n = _as_str(getattr(_node, 'name', '') or '')
+        return [_n] if _n else []
+    if isinstance(_node, ForStmt):
+        _gex_gdr._fwg_target_names(getattr(_node, 'target', None), _out)
+        return _out
+    if isinstance(_node, ComptimeForStmt):
+        _n = _as_str(getattr(_node, 'target', '') or '')
+        return [_n] if _n else []
+    if isinstance(_node, ComptimeVarStmt):
+        _n = _as_str(getattr(_node, 'target', '') or '')
+        return [_n] if _n else []
+    if isinstance(_node, WithItem):
+        _gex_gdr._fwg_target_names(getattr(_node, 'alias', None), _out)
+        return _out
+    if isinstance(_node, ExceptHandler):
+        _n = _as_str(getattr(_node, 'name', '') or '')
+        return [_n] if _n else []
+    if isinstance(_node, MatchCase):
+        for _p in (getattr(_node, 'patterns', None) or []):
+            _gex_gdr._fwg_pattern_names(_p, _out)
+        return _out
+    if isinstance(_node, DelStmt):
+        for _t in (getattr(_node, 'targets', None) or []):
+            _gex_gdr._fwg_target_names(_t, _out)
+        return _out
+    if isinstance(_node, ImportStmt):
+        _n = _as_str(getattr(_node, 'alias', '') or '')
+        return [_n] if _n else []
+    if isinstance(_node, FromImportStmt):
+        for _na in (getattr(_node, 'names', None) or []):
+            if isinstance(_na, (tuple, list)):
+                _nm = _as_str(_na[0]) or ''
+                _al = (_as_str(_na[1]) or '') if len(_na) > 1 else ''
+            else:
+                _nm = _as_str(_na) or ''
+                _al = ''
+            _out.append(_al if _al else _nm)
+        return _out
+    return []
+
+
+def _gmp_seed_global_dict_read_records(self, _stmts, _mod) -> None:
+    """Seed the dict-read gate records a toplevel `name = d[k]` bind would
+    leave on the NAME, BEFORE any function is lowered -- the function-read
+    global dict-read truthiness bug (filed from the part7-part3 fourteenth
+    round, fixed here, its doc deleted with the fix).
+
+    Functions are lowered before `_toplevel` is emitted, so at
+    function-lowering time the toplevel store `xA = d["f"]` (which
+    propagates `_dict_read_src` / `_dict_slot_reads` to the NAME via
+    `_note_dict_read_src`) has not run in emission order, and the
+    per-function state save/restore (`FuncState`) swaps the records to an
+    empty table per function -- so the global-read temp copy in
+    `_lie_global_window` finds nothing under the name and a function
+    reading the global answered truthiness / `is None` / `==` off the box's
+    ADDRESS. This is the same ordering problem `_gmp_seed_box_global_names`
+    solves for box globals, and it is seeded the same way: a whole-module
+    fact decided here, consulted at the read site.
+
+    The seed is keyed by (module, name) so a cross-module homonym cannot
+    consult another module's seed; `_lie_global_window` consults it under
+    the `_read_mod` the read actually loads from. The payload is the gate
+    record pair (the `_dict_read_src` / `_dict_slot_reads` payloads the bind
+    would have left); the marks are NOT seeded -- the module-level read temp
+    for this shape carries none either (`_note_dict_read_src` propagates the
+    records but not the value word's marks on a PROPAGATING bind; the
+    clear-path marks belong to rebind shapes, which the seed excludes by
+    construction), and every mark-only consumer arm fires the record gate
+    first with the identical runtime call, so the gate is the whole seed.
+
+    Clear rule (the ONE that stays): a later toplevel bind of the name
+    (const, call, augassign, unpack, loop/with/except/match target, import,
+    del) drops the seed -- LAST-BIND-WINS in source order, exactly as
+    `_note_dict_read_src` clears a name record on a non-read rebind. A
+    toplevel rebind is the name's SETTLED value, not a read's word, so the
+    name is not a dict-read global any more.
+
+    The doc's second clear -- an assignment-store to the name inside any
+    function body -- was MEASURED and DROPPED (see the note at the end of
+    this function). The gate's soundness does not need the proof "the field
+    holds the toplevel read's word": every consumer the gate routes answers
+    off the WORD through a TOTAL runtime kind function, so the gate is
+    correct for whatever word the field holds at call time, and a
+    call-order-blind function-store clear only LOSES fixes (a getter running
+    before any setter still lost the seed). One pass of `gen_module_impl`,
+    which calls this once."""
+    _seeds = getattr(self, '_global_dict_read_seeds', None)
+    if _seeds is None:
+        self._global_dict_read_seeds = _seeds = {}
+    if _stmts is None:
+        return
+    _gvt = getattr(self, '_global_var_types', None) or {}
+    _gdecl = getattr(self, '_global_c_decl_types', None) or {}
+    _mod_s = _as_str(_mod)
+    from mojo.backend_gimple import emit_exprs as _gex_gdr
+    _gex_gdr_children = _gex_gdr._fwg_children
+
+    # --- Pass A: toplevel last-bind-wins ---------------------------------
+    # Generic descent (the exhaustiveness lesson of `_fwg_walk`), source
+    # order, with the function / lambda / class / comprehension bodies
+    # SKIPPED: their binds are not toplevel binds (a function body's binds
+    # are the function's locals or its own global stores -- lowered
+    # separately, and the gate is total so they need no clear here; the
+    # class body's are class attributes; the comprehension's are
+    # comprehension-local). A write site records
+    # `last[name] = payload`; a dict-shaped subscript RHS is the only
+    # payload, every other bind shape is None (a clear).
+    _last: dict = {}
+
+    def _walk_a(_node, _depth):
+        if _depth > 200 or _node is None:
+            return
+        if isinstance(_node, (list, tuple)):
+            for _item in _node:
+                _walk_a(_item, _depth + 1)
+            return
+        if isinstance(_node, (FunctionDef, LambdaExpr, StructDef, TraitDef,
+                              Comprehension)):
+            return
+        _names = _gdr_bound_names(_node)
+        if _names:
+            if isinstance(_node, (AssignStmt, VarDecl, WalrusExpr,
+                                  MultiAssignStmt)):
+                _val = getattr(_node, 'value', None)
+                _pl = _gdr_dict_read_payload(_val, _gvt, _gdecl)
+            else:
+                _pl = None
+            # A chained `a = b = d[k]` (every target an IdentExpr) gives
+            # every target the SAME read's word, so every target seeds; a
+            # tuple target or any non-read RHS clears every name.
+            _multi_read = (_pl is not None
+                           and isinstance(_node, MultiAssignStmt)
+                           and len(_node.targets or []) > 0
+                           and all(isinstance(_t, IdentExpr)
+                                   for _t in (_node.targets or [])))
+            for _n in _names:
+                _nn = _as_str(_n)
+                if not _nn or ',' in _nn:
+                    continue
+                if _pl is not None or _multi_read:
+                    _last[_nn] = _pl
+                else:
+                    _last[_nn] = None
+        for _child in _gex_gdr_children(_node):
+            _walk_a(_child, _depth + 1)
+
+    _walk_a(_stmts, 0)
+
+    for _n, _pl in _last.items():
+        if _pl is not None:
+            _seeds[(_mod_s, _n)] = (_pl, _pl)
+
+    # NO function-store clear (the doc's "measure before landing" question,
+    # measured 2026-12-14). The doc's design also cleared the seed on an
+    # assignment-store to the name inside any function body, on the proof
+    # "the value at call time is then not the toplevel read's word". That
+    # proof is STRONGER than the gate needs: every consumer the gate routes
+    # answers off the WORD through a TOTAL runtime kind function
+    # (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
+    # `mojo_word_eq` / `mojo_repr_word` / `mojo_repr_boxed`), so the gate is
+    # correct for whatever word the field holds at call time -- the toplevel
+    # read's box, a toplevel rebind's value, or a function rebind's value --
+    # and the clear only LOSES fixes. Measured across 16 shapes (reader-
+    # before-writer, int-rebind-then-is-None, container/string/bool/None/
+    # function-value/struct/bigint/dict/float rebinds, the ==-double and
+    # ==-int arms over a rebound word): with the clear the getter-before-
+    # setter and rebind-to-0-is-None shapes answered the PRE-FIX wrong word
+    # (the clear is call-order-blind, so a reader running before any setter
+    # still lost the seed); without it all 16 match CPython, and the only
+    # failure (a double dict VALUE's `==`, which the `mojo_dict_subscript_
+    # double` path stores unboxed) is pre-existing and identical at module
+    # level, where this seed is never consulted. The print path routes
+    # through `mojo_cstr_or_int_str` and never consults the record, so a
+    # seed cannot affect `print` either way. The toplevel last-bind-wins
+    # clear above STAYS (the doc's mandated seeding rule): it decides which
+    # names are seeded, and a toplevel rebind to a non-read is the name's
+    # settled value, not a read's word.
+
+
 def _gmp_infer_return_types_late(self, all_functions: list) -> None:
     """Infer undeclared return types again, now that parameters and closures are typed.
 
@@ -23086,11 +23353,58 @@ def gen_module_impl(self, stmts: list):
             _try_replaced.append(_s)
     stmts = _try_replaced
 
+    # Seed `_comptime_vals` from this module's own toplevel assigns, so a
+    # toplevel `if NAME:` (and the conditional-def promotion below, and
+    # `_flatten_resolved_conditionals` at emission) can resolve NAME without
+    # a runtime branch. The table is read POSITION-INSENSITIVELY -- the
+    # flatten folds a condition by name alone, wherever in the module it
+    # sits -- so an entry is only sound while the name's toplevel value is
+    # that constant EVERYWHERE: bound exactly once, by a constant, and never
+    # rebound. The old loop `setdefault`ed the first constant assign it met
+    # and ignored the rest, so `xA = getf()` (no constant) followed later by
+    # `xA = 7` seeded xA=7 module-wide and the flatten folded an earlier
+    # `if xA:` to its TRUE arm -- measured 2026-12-14 (reference-compiled):
+    # the falsy branch's string was not even emitted, while the same program
+    # without the trailing `xA = 7` kept both arms. Same shape bit the
+    # module-level global dict-read case (`xA = d["f"]; if xA: ...; xA = 7`),
+    # where the seeded 7 folded the stored-False read's truthiness true.
+    # Track what this loop seeded and drop any name a later toplevel bind
+    # rebinding (a second constant assign, a non-constant assign, an
+    # augmented / multi / unpack assign) makes stale; seeding stays inline
+    # and in source order, so an alias chain (`B = A` after `A = <const>`)
+    # still folds B from A's seeded value. A name whose entry predates this
+    # loop (an imported comptime, seeded above) keeps the old setdefault
+    # behaviour -- this loop never owned it.
+    _seeded_here: dict = {}
+    _seed_bad: set = set()
     for _tls in stmts:
         if (isinstance(_tls, AssignStmt) and isinstance(_tls.target, IdentExpr)):
+            _tl_name = _as_str(_tls.target.name)
             _tlv = self._eval_const(_tls.value)
-            if _tlv is not None:
-                self._comptime_vals.setdefault(_tls.target.name, _tlv)
+            if _tlv is None:
+                _seed_bad.add(_tl_name)
+            elif _tl_name in _seeded_here:
+                _seed_bad.add(_tl_name)
+            elif _tl_name not in self._comptime_vals:
+                self._comptime_vals[_tl_name] = _tlv
+                _seeded_here[_tl_name] = _tlv
+        elif isinstance(_tls, AugAssignStmt) and isinstance(_tls.target, IdentExpr):
+            _seed_bad.add(_as_str(_tls.target.name))
+        elif isinstance(_tls, MultiAssignStmt):
+            for _mt in (_tls.targets or []):
+                if isinstance(_mt, IdentExpr):
+                    _seed_bad.add(_as_str(_mt.name))
+        elif isinstance(_tls, AssignStmt):
+            _tstack = [_tls.target]
+            while _tstack:
+                _tg = _tstack.pop()
+                if isinstance(_tg, IdentExpr):
+                    _seed_bad.add(_as_str(_tg.name))
+                elif type(_tg).__name__ in ('TupleExpr', 'ListExpr'):
+                    _tstack.extend(getattr(_tg, 'elements', None) or [])
+    for _sb_name in _seed_bad:
+        if _sb_name in _seeded_here:
+            self._comptime_vals.pop(_sb_name, None)
     _cond_fn_counts: dict = {}
     _cond_worklist = [s for s in stmts if isinstance(s, IfStmt)]
     while _cond_worklist:
@@ -29629,6 +29943,15 @@ def gen_module_impl(self, stmts: list):
     # conditionals) only: an imported sibling's None global is its own
     # modules seeding business.
     _gmp_seed_box_global_names(self, _phase17_own_stmts)
+
+    # The function-read global dict-read truthiness bug (filed from the
+    # part7-part3 fourteenth round, fixed here, its doc deleted with the
+    # fix): the dict-read gate records a toplevel `name = d[k]` bind would
+    # leave on the NAME, seeded HERE (keyed by module) before the first body
+    # below is lowered, because function bodies emit before `_toplevel` and
+    # the store-time record cannot reach an earlier-lowered function.
+    # `_lie_global_window` falls back to it when the per-scope lookup misses.
+    _gmp_seed_global_dict_read_records(self, _phase17_own_stmts, _phase17_mod)
 
     # CODEGEN_fw_provenance_module_globals: qualify this modules
     # annotated fixed-width globals (every write in the module

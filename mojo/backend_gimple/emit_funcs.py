@@ -69,6 +69,7 @@ from mojo.middle.funcs_shared import (
     _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
+from mojo.middle.stmts_shared import _note_dict_rebind
 
 def _gen_stmt_FunctionDef(gen, node: FunctionDef):
     # The body that OWNS this nested `def`'s environment — read ONCE, here,
@@ -1126,6 +1127,22 @@ def _comptime_for_unroll_ctype(values):
 
 
 def _gen_stmt_ComptimeForStmt(gen, node):
+    # The unroll binds every target name directly (`_safe_coerce_emit`
+    # per iteration, below), bypassing the assignment chokepoints where
+    # `_note_dict_read_src` runs -- so a record the target carried from an
+    # earlier `x = d[k]` read survived the loop and every consumer plus
+    # the repr re-read the OLD entry (measured 2026-12-12,
+    # reference-compiled vs CPython: `x = d["f"]; comptime for x in
+    # range(2): pass; if x:` printed falsy and `print(x)` printed False
+    # where CPython prints truthy / 1; the same on the list, tuple-unpack
+    # and `reversed(range(...))` arms). This is the one point before any
+    # arm binds -- the twin of `_gen_stmt_ForStmt`'s dispatcher clear --
+    # so every arm (range / reversed / product / literal / resolved) is
+    # covered, an arm that runs zero iterations keeps the marks the empty
+    # case needs, and any record the body itself makes stands. A starred
+    # leaf binds its name without the star.
+    for _drt in for_target_names(node.target):
+        _note_dict_rebind(gen, _drt[1:].strip() if _drt.startswith('*') else _drt)
     unrolled = False
     if (isinstance(node.iterable, gimple_ctypes.CallExpr) and
             isinstance(node.iterable.func, gimple_ctypes.IdentExpr) and

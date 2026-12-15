@@ -3971,29 +3971,24 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # decimal address while `str(x)`, `print(x)` and `'%s' % x` were right.
     # The container arms below are the same ones `_stringify_value` uses.
     rat, rav = ginf.retype_boxed_container(gen, rat, rav)
-    # A `d[k]` read whose value type was unknown at compile time: the slot's
-    # runtime kind (None/True/1.5/...) is recoverable from (dict,key).
+    # A `d[k]` read whose value type was unknown at compile time: the read's
+    # word IS the value, so its repr is the word's own kind (`mojo_repr_word`
+    # dispatches by kind: a box by its kind byte, a str slot QUOTED, any other
+    # word its decimal). This used to RE-READ the slot through (dict, key):
+    # the re-read answers the slot's CURRENT value, so a mutation between the
+    # read and the repr changed the answer — measured 2026-12-14
+    # (reference-compiled vs CPython): `i = d["i"]; d["i"] = 99; repr(i)`
+    # printed 99 for the stored 3 (an int-domain read is not dyn-marked, so
+    # the kind arm above did not fire and this fallback re-read). The word
+    # carries the kind itself, so the re-read is gone (the same principle as
+    # `_box_escaping_dict_slot_read`'s fix); the record is still the gate that
+    # says this word came from a `d[k]` read.
     _dsr = getattr(gen, '_dict_slot_reads', {})
     _dsr_hit = _dsr.get(rav)
     if _dsr_hit is None and enode is not None and isinstance(enode, gimple_ctypes.IdentExpr):
         _dsr_hit = _dsr.get(_as_str(enode.name))
     if gimple_ctypes.TypeLattice.is_int_word(rat) and _dsr_hit is not None:
-        _dv, _kv, _kk = _dsr_hit
-        if _kk == 'str':
-            return gen._call_expr('char *', 'mojo_dict_repr_slot',
-                                  [('MojoDict *', _dv), ('char *', _kv)])
-        if _kk == 'word':
-            # The recorded key is the raw word, not a char* (BUG-2026-032):
-            # the `_kw` twin renders the same slot, where the char* spelling
-            # cast the word to a C string pointer and dereferenced it.
-            return gen._call_expr('char *', 'mojo_dict_repr_slot_kw',
-                                  [('MojoDict *', _dv), ('int64_t', _kv)])
-        if _kk == 'bytes':
-            return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
-                                  [('MojoDict *', _dv), ('MojoBytes *', _kv)])
-        if _kk == 'none':
-            return gen._call_expr('char *', 'mojo_dict_repr_slot_none',
-                                  [('MojoDict *', _dv)])
+        return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
     # A call result may be a boxed dict-slot value carrying its runtime kind.
     if gimple_ctypes.TypeLattice.is_int_word(rat) and isinstance(enode, gimple_ctypes.CallExpr):
         return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])

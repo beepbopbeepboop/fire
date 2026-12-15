@@ -43,6 +43,7 @@ from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict,
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
+from mojo.middle.stmts_shared import _note_dict_read_src, _dict_record_keys
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1594,6 +1595,85 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # doc puts in `mojo/middle/`'s court, not a miss here.)
     if gen._word_is_int_word(name):
         gen._word_mark_int_word(t)
+    # …and the dict-read records (`_dict_read_src` / `_dict_slot_reads`), the
+    # same hop and for the same reason as the three above: reading a global
+    # mints a FRESH temp, and every consumer of a `d[k]` read keys its lookup
+    # on the WORD it was handed (`_ensure_bool_cond`'s truthiness arm,
+    # `_lbt_boxed_none_compare`'s None arm, the `==`-double and word-`==`
+    # arms, `_stringify_value`). A toplevel store (`xA = d["f"]`,
+    # `_note_dict_read_src`) propagates the record to the NAME `xA`, but the
+    # read presents `_tN`, so without this copy the consumers miss and answer
+    # off the box's address (`if xA:` truthy for a stored False, `xA == 0`
+    # false, `nA is None` no for the stored None -- measured 2026-12-14,
+    # reference-compiled vs CPython) while the repr -- which has a name
+    # second-stage lookup -- answered correctly and hid the gap. The record
+    # is a GATE (its payload is read nowhere since the consumers answer off
+    # the word itself), and the name's record is accurate for the global's
+    # current value because a rebind clears it, so copying it onto the temp
+    # is sound; the copy is looked up under every key a read of the name
+    # presents (`_dict_record_keys`, the helper the stores use). The
+    # clear-path marks travel the same hop: a global rebound to 0 carries
+    # MAYBE_NONE + dyn on its NAME (`_mark_dict_word_unknown`), and without
+    # the copy the read temp's `is None` fell to the plain word compare
+    # against 0 -- `nA = 0` after a None read answered yes. A same-named
+    # LOCAL never reaches this arm (`bare_global_read_plan`'s gate requires
+    # the name not in `var_types`), so a local's record cannot leak in here.
+    # (A FUNCTION reading the toplevel global is a distinct ordering
+    # mechanism -- functions are lowered before `_toplevel`, so no
+    # store-time record exists in their scope yet -- filed separately.)
+    _dr_keys = _dict_record_keys(gen, name)
+    _drsrc = getattr(gen, '_dict_read_src', None)
+    _dr_hit = False
+    if _drsrc is not None:
+        for _k in _dr_keys:
+            if _k in _drsrc:
+                _drsrc[t] = _drsrc[_k]
+                _dr_hit = True
+                break
+    _dsr = getattr(gen, '_dict_slot_reads', None)
+    _dsr_hit = False
+    if _dsr is not None:
+        for _k in _dr_keys:
+            if _k in _dsr:
+                _dsr[t] = _dsr[_k]
+                _dsr_hit = True
+                break
+    # Seed fallback -- a FUNCTION reading a toplevel global bound from a dict
+    # read answered truthiness / `is None` / `==` off the box's ADDRESS (the
+    # function-read global dict-read truthiness bug, filed from the
+    # part7-part3 fourteenth round and fixed here, its doc deleted with the
+    # fix). Functions
+    # are lowered before `_toplevel`, so at this read the per-scope record for
+    # the name is empty: the toplevel store that would have propagated it has
+    # not run in emission order, and `FuncState` swaps the records to an
+    # empty per-function table. The pre-scan seed
+    # (`_gmp_seed_global_dict_read_records`) holds the gate records the bind
+    # would have left, keyed by (the module this read loads from, the name).
+    # Consult it ONLY for a table the per-scope lookup missed -- a live
+    # store-time record, when one exists, is the truth and wins. The seed
+    # carries the gate records and NOT the marks: the module-level read temp
+    # for this shape carries none either (`_note_dict_read_src` propagates the
+    # records but not the value word's marks on a PROPAGATING bind; the
+    # clear-path marks belong to rebind shapes the seed excludes), and every
+    # mark-only consumer arm fires the record gate first with the identical
+    # runtime call -- so the gate is the whole seed, and this fallback gives
+    # the function-read temp exactly the facts the module-level read temp has.
+    _gdrs = getattr(gen, '_global_dict_read_seeds', None)
+    if _gdrs and (not _dr_hit or not _dsr_hit):
+        _seed = _gdrs.get((_as_str(_read_mod), _as_str(name)))
+        if _seed is not None:
+            _s_dr, _s_dsr = _seed
+            if not _dr_hit and _drsrc is not None and _s_dr is not None:
+                _drsrc[t] = _s_dr
+            if not _dsr_hit and _dsr is not None and _s_dsr is not None:
+                _dsr[t] = _s_dsr
+    for _k in _dr_keys:
+        if _k in gen._dyn_word_locals:
+            gen._dyn_word_locals.add(t)
+        if gen._word_is_maybe_none(_k):
+            gen._word_mark_maybe_none(t)
+        if gen._word_is_dyn(_k):
+            gen._word_mark_dyn(t)
     # Resolve the C decl type through the same own-overlay helper the
     # module-globals struct field freeze (gen_module_impl's
     # `_declared_globals` loop) and the assignment-site coercion
@@ -2176,6 +2256,12 @@ def _lower_WalrusExpr(gen, node) -> tuple[str, str]:
     else:
         dst = _elem_name(gen.var_types[node.name])
     gen._safe_coerce_emit(vtype, dst, vv, gen._write_dest(node.name))
+    # A walrus is a name binding like `x = <expr>`: both per-name dict
+    # records propagate-or-clear here too (see `_note_dict_read_src`).
+    # Without it `(y := 1)` left a recorded name's OLD read in place, so
+    # `if (y := 1):` answered falsy and `(n := 0) is None` answered yes
+    # (measured 2026-12-13, reference-compiled vs CPython).
+    _note_dict_read_src(gen, node.name, vv)
     return dst, gen._write_dest(node.name)
 
 
@@ -9021,14 +9107,23 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _other_t = rt if _is_none_literal(left_node) else lt
     _other_node = right_node if _is_none_literal(left_node) else left_node
     _ident = op in ('is', 'is not')
-    # `d[k] is None` / `d[k] == None` where the read is a recorded dict entry: re-read
-    # it with every kind boxed, so the None test is the box's kind and an int 0 is
-    # not None (the untagged read answers an int as its bare word). The None literal
-    # has no side effects, so the entry is the same one the read saw.
+    # `d[k] is None` / `d[k] == None` where the read is a recorded dict entry:
+    # the read's word IS the value — a kind-4 (None) slot answers with the
+    # shared None box, every other kind with its own word — so the None test
+    # asks the word's kind (`mojo_word_is_none`) instead of comparing the word
+    # with 0 (an int 0 is not None; the None box's address is non-zero). This
+    # used to RE-READ the entry through the tagged twin first: the re-read
+    # answers the entry's CURRENT value, so a mutation between the read and
+    # the test changed the answer — measured 2026-12-14 (reference-compiled
+    # vs CPython): `n = d["n"]; d["n"] = 5; if n is None:` printed no for the
+    # stored None. The boxed word and the tagged twin answer `mojo_word_is_none`
+    # identically for every dict slot kind (a str slot is a bare char* vs a
+    # kind-'p' box, and neither is None; a dict's None slot is kind 4, never a
+    # NULL str), so the kind read is unchanged and only the re-read is gone
+    # (the same principle as `_box_escaping_dict_slot_read`'s fix).
     _dict_src = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(_other))
     if _dict_src is not None and gimple_ctypes.TypeLattice.is_int_word(_other_t):
-        _dtw = ggc._tagged_dict_reread(gen, _dict_src)
-        _dis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _dtw)])
+        _dis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _dres = gen._new_temp('_Bool')
         build.assign(gen, f'{_dres}', f'{_dis_none} {"!= 0" if op in ("==", "is") else "== 0"}')
         return '_Bool', _dres
@@ -9409,23 +9504,29 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # int 0 or 1 is not a bool (`0 is False` is False in CPython).
     # `d[k] == 1.5` / `d[k] != 1.5` on a dict entry: the entry is compared as a box with the
     # double (its kinds decide, so an int 0 and a 1.5 double are not the same bits). The
-    # untagged read answers a double box as an address, which is why the twin is used.
+    # read's word IS the entry — a kind-1 (double) slot answers with its double box, so the
+    # comparison is exact — and it is compared WITHOUT re-reading the entry: the re-read
+    # answers the entry's CURRENT value, so a mutation between the read and the comparison
+    # changed the answer — measured 2026-12-14 (reference-compiled vs CPython):
+    # `x = d["f"]; d["f"] = 9.0; if x == 1.5:` answered false for the stored 1.5. The
+    # tagged twin the re-read went through answers a double slot identically (its own double
+    # box); a str slot differs (bare char* vs a kind-'p' box), and `mojo_box_eq` answers a
+    # char* beside a double box False by numeric cast — the CPython answer (`"ab" == 1.5`
+    # is False) — so the word is safe for every recorded slot kind.
     if op in ('==', '!=') and (getattr(gen, '_dict_read_src', None) or {}):
         _dsrc_l = (gen._dict_read_src or {}).get(_as_str(lv))
         _dsrc_r = (gen._dict_read_src or {}).get(_as_str(rv))
         if (_dsrc_l is not None and gimple_ctypes.TypeLattice.is_int_word(lt)
                 and gimple_ctypes.TypeLattice.is_double(rt)):
-            _tw = ggc._tagged_dict_reread(gen, _dsrc_l)
             _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
-            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _tw), ('int64_t', _bx)])
+            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', lv), ('int64_t', _bx)])
             _eqr = gen._new_temp('_Bool')
             build.assign(gen, f'{_eqr}', f'{_eqn} {"!= 0" if op == "==" else "== 0"}')
             return '_Bool', _eqr
         if (_dsrc_r is not None and gimple_ctypes.TypeLattice.is_int_word(rt)
                 and gimple_ctypes.TypeLattice.is_double(lt)):
-            _tw = ggc._tagged_dict_reread(gen, _dsrc_r)
             _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
-            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _bx), ('int64_t', _tw)])
+            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _bx), ('int64_t', rv)])
             _eqr = gen._new_temp('_Bool')
             build.assign(gen, f'{_eqr}', f'{_eqn} {"!= 0" if op == "==" else "== 0"}')
             return '_Bool', _eqr

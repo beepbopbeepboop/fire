@@ -9878,32 +9878,27 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
             and isinstance(enode, gimple_ctypes.IdentExpr) \
             and _as_str(enode.name) in mixed_value_locals(gen):
         return _repr_boxed_container(gen, ev)
-    # A `d[k]` read whose value type was unknown at compile time: stringify
-    # by the slot's runtime kind rather than the raw int64_t word.
+    # A `d[k]` read whose value type was unknown at compile time: the read's
+    # word IS the value (a kind-1/3/4 slot answers with its own box, an
+    # int/str slot with its bare word), so stringify THE WORD by its runtime
+    # kind (`mojo_repr_boxed` is str() semantics for every kind: a bool box
+    # spells True/False, None box None, a double box its float, a str slot its
+    # own UNquoted text, a bytes slot the b'...' repr, a container its repr,
+    # any other word its decimal). This used to RE-READ the slot through
+    # (dict, key): the re-read answers the slot's CURRENT value, so a mutation
+    # between the read and the stringification changed the answer — measured
+    # 2026-12-14 (reference-compiled vs CPython): `x = d["f"]; d["f"] = True;
+    # str(x)` printed True for the stored False, `f"{s}"` printed the post-
+    # mutation text, `str(i)`/`repr(i)` printed the post-mutation int. The
+    # word carries the kind itself, so the re-read is gone (the same principle
+    # as `_box_escaping_dict_slot_read`'s fix); the record is still the gate
+    # that says this word came from a `d[k]` read.
     _dsr = getattr(gen, '_dict_slot_reads', {})
     _dsr_hit = _dsr.get(ev)
     if _dsr_hit is None and enode is not None and isinstance(enode, gimple_ctypes.IdentExpr):
         _dsr_hit = _dsr.get(_as_str(enode.name))
     if gimple_ctypes.TypeLattice.is_int_word(et) and _dsr_hit is not None:
-        _dv, _kv, _kk = _dsr_hit
-        if _kk == 'str':
-            # `str()` of the slot, not its repr: a str value is its own text (`f"{d['k']}"`
-            # printed `'text'` with the quotes).
-            return gen._call_expr('char *', 'mojo_dict_str_slot',
-                                  [('MojoDict *', _dv), ('char *', _kv)])
-        if _kk == 'word':
-            # The recorded key is the raw word, not a char* (BUG-2026-032):
-            # the `_kw` twin answers the same slot's text, where the char*
-            # spelling cast the word to a C string pointer and dereferenced
-            # it (`print(g_map[k])` of a module-global int-keyed dict).
-            return gen._call_expr('char *', 'mojo_dict_str_slot_kw',
-                                  [('MojoDict *', _dv), ('int64_t', _kv)])
-        if _kk == 'bytes':
-            return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
-                                  [('MojoDict *', _dv), ('MojoBytes *', _kv)])
-        if _kk == 'none':
-            return gen._call_expr('char *', 'mojo_dict_repr_slot_none',
-                                  [('MojoDict *', _dv)])
+        return gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', _as_str(ev))])
     # A boxed char* (a string pointer stored in an int64_t var, e.g. a
     # tuple-loop var read via get_str and boxed) — stringify as the string
     # it points to, not its decimal address. Without this, f-strings /
