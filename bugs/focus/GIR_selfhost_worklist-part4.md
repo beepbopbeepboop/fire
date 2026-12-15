@@ -151,8 +151,9 @@ pinned (`ipnb`/`n`/`bb`/`ii`) by `test_gir_selfhost_worklist_part4_part3_part2.p
 `emit_stmts.py::_record_bool_valued` (~523) were fixed by `7477c2c07`
 (name-text keying through `_as_str`/`_as_set`) and are pinned under the
 compiled-path model by `test_gir_slot_kind_compiled_model.py`. The five-shape
-readings on a from-tree binary remain the integrator's proof, tracked in
-`bugs/focus/GIR_selfhost_worklist-part4-part3-part3-part3.md`; do not re-fix
+readings on a from-tree binary are closed in closing commit `eeb3582ba`
+(lane `a20n442-gir-selfhost-worklist-part4-pa`; None/bool slots losing their
+`'n'`/`'b'` kind bytes on the self-hosted compiled path); do not re-fix
 it from this doc.
 
 Still not proven: the self-hosted probe over strings/17, 19, 20
@@ -435,3 +436,45 @@ owed. The SPLIT line above is repaired (part5 removed) and the hard-index
 row is removed in the closing commit; `--ratchet` exit 0 zero-NEW. This
 umbrella doc itself stays — deleting it is the owner's once every part is
 closed.
+
+## Status (2026-12-14, a20n442: five-shape self-host binary readings closed — corpus identical)
+
+The five-shape binary half (None/bool slots losing their `'n'`/`'b'` kind
+bytes on the self-hosted compiled path) is deleted in closing commit
+`eeb3582ba` (lane `a20n442-gir-selfhost-worklist-part4-pa`), together with its parent
+part doc. Evidence on this tree (base `71962515a`; fleet green `3169f082c`
+and the scan fix `b4c7e0669`, the paren fix `be0babcb7`, the green-build
+measurement `879acb224` and the earlier gcc fix `0df15425b` verified
+ancestors with `git merge-base --is-ancestor`): fresh reference half —
+`test_gir_selfhost_worklist_part4_part3_part1.py`, `..._part2.py` (4/4),
+`..._part3.py`, `..._part3_part1.py`, `..._part3_part2.py` (7/7 + corpus),
+`..._part3_shapes.py`, `test_gir_slot_kind_compiled_model.py`,
+`test_rowless_list_repr.py`, `test_ptr_registry.py --group kinds_table`
+(4/4), `test_gimple_list_repr_precedence.py` PASS, and `tools/pydiff.py`
+over strings/19 `1 programs: OK 1` against CPython; with `SELFHOST_OUT`
+unset the Done-when test fails (exit 1) by design;
+`test_mixed_kind_name_representation.py` not run (machine not quiet:
+90/96 GB memslot reserved, load ~10-15; the acceptance makes that guard
+conditional on quiet). Sole from-tree fleet-form build (`tools/memslot.py
+--gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`,
+no nested memcap, no sibling/CAS binary) exit 0, peak 17.5 GB, producing
+`mojo_selfhost`; `SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4_part3.py` PASS (exit 0): direct probe
+`19_repr_containers identical (0 diff lines)`, corpus kinds rows
+`['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']` (includes `ipnb` and
+`n`, no `'i'` in a None/bool slot). Five-shape binary readings from the
+self-hosted `.ci` (expected `n`/`b`/`b`/`ipnb`/`n`): `[None]` rows `['n']`,
+`[True]` rows `['b']`, `[b]` (name-bound bool) rows `['b']`,
+`[1, "two", None, True]` rows `['ipnb']`, dict-nested inner `[None]` rows
+`['n']` — no shape reads `'i'`, so no detection arm is blamed and no code
+was changed (the detection fixes landed earlier in `d6c9a9042` and
+`7477c2c07`). Shape verdicts printed alongside: shapes 2-5 `identical`;
+shape1 `[None]` full-.ci `DIFFERENT` (397 diff lines in the repr-cluster
+dispatch helpers, not the kinds row) — the Done-when test, by design,
+row-checks shapes and verdict-checks only the corpus file, and the ADAPT
+status on the deleted doc recorded this same shape1 caveat. No production
+code was touched this round, so no stdlib/test_gimple baseline run is
+owed. The parent doc (with its SPLIT line) and the owned doc are removed
+in the closing commit, the hard-index row is removed, and citations are
+rewritten to name the bug and the closing commit; `--ratchet` exit 0
+zero-NEW. This umbrella doc itself stays.
