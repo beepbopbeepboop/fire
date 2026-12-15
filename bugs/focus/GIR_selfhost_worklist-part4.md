@@ -802,3 +802,93 @@ landed; binary clause blocked first by the int-conversion red,
 then by the unlanded a20n470 ctor fix). This doc must not be
 deleted on reference-path results or on the predecessor's
 lane-tree greens. No production code touched this round.
+
+## Status (2026-12-15, a20n484: ancestry first — `126e6bd29` NOT on master; census + fresh gb8 reference half, no gb30 taken, doc stays)
+
+Lane `a20n484-gir-selfhost-worklist-part4`, branch
+`work/a20n484-gir-selfhost-worklist-part4`, base HEAD `c8e5156cd`
+(== master at round start and at the concluding re-check).
+Verdict: **partial** (reference-only round; binary clause not
+taken, for the reason named first below).
+
+Ancestry FIRST (and re-checked before concluding, before any
+build could be queued): `126e6bd29` (a20n470 `_is_instance` fix:
+annotate `Interpreter._is_instance` `class_name: str`, plus its
+pin) is **NOT** an ancestor of HEAD or of master
+(`git merge-base --is-ancestor` NO/NO); `git branch --contains
+126e6bd29` names only `work/a20n470-gir-selfhost-compiled-output-d`.
+The ctor locus `ac0b60267` IS already on master (ancestor YES),
+so that locus is not duplicated here. At this HEAD the wall
+source is still present unannotated: `myinterpreter.py:8110`
+`def _is_instance(self, obj, class_name):`, with the external
+`<MojoClass>.interpreter._is_instance(f, '<literal>')` call sites
+at `:4706`, `:4752`, `:4775`, `:6061` (grep this round). Per the
+lane instruction the wait-free path was taken: **no gb30 build
+was queued this round**, so no new build wall is recorded here
+and no binary/probe verdict is claimed; the last recorded probe
+verdict remains a20n460's (17/19/20 DIFFERENT 31/57/51,
+registration-only, kinds counts 1/2/4).
+
+Census refreshed at `c8e5156cd`: still ZERO unpaired
+`_RuntimeKinded(` writers. Four constructor sites by AST walk
+over `mojo/backend_gimple/*.py`: the helper body
+`emit_infra.py:9866` (`mark_runtime_kinded_container` def
+`:9854`, `class _RuntimeKinded` `:9845`) and the three paired
+triples in `emit_exprs.py::_lower_tuple_literal` (`:14461`,
+`:14472`, `:14489`, each immediately followed by
+`_word_mark_slot_kinds(t)` + `_word_mark_runtime_kinded(t)` on
+the same `t`, read in tree this round), plus 17
+`mark_runtime_kinded_container(gen, ...)` calls elsewhere.
+Anchors at this HEAD: `_list_repr_fn` `emit_infra.py:9662`,
+`_STRUCT_KIND_BYTE` `:9808` (has `'none': 'n'`, still no
+`bool`), `_LITERAL_SLOT_KIND_LONG` `emit_exprs.py:13948`
+(still no `b`/`n`), `_list_literal_slot_kind` `:13626`,
+`is_none_literal_expr` `mojo/middle/exprtypes.py:1013`.
+Descendants: zero `GIR_selfhost_worklist-part4-part*.md` and
+zero part5 docs under `bugs/` (`find` this round); every
+closing commit in the 2026-12-14 census table above, plus code
+`2924d6b45`/`7477c2c07` and ctor `ac0b60267`, is an ancestor of
+HEAD (each `--is-ancestor` verified); `126e6bd29` is the sole
+named commit that is NOT. This umbrella is the only part-4 doc
+left; the parent `GIR_selfhost_worklist.md` SPLIT line still
+names part4 and `bugs/hard/README.md:18` still carries its row
+— both correctly stay until the closing sequence below lands.
+
+Fresh reference half this round (each `tools/memslot.py --gb 8`,
+exit 0 unless noted): `tools/pydiff.py` over strings/17, 19, 20
+`3 programs: OK 3` against CPython (peak 0.8 GB);
+`test_gimple_list_repr_precedence.py` PASS;
+`test_rowless_list_repr.py` PASS;
+`test_gir_selfhost_worklist_part4_part1.py --pins` 3/3 PASS;
+`test_gir_selfhost_worklist_part4_part4.py` all PASS (writer
+audit + sentinel-reader contract);
+`test_gir_selfhost_worklist_part4_part3_part1.py` PASS;
+`test_gir_selfhost_worklist_part4_part3_part2.py` PASS
+(`ipnb`/`n`/`bb`/`ii`); `test_gir_slot_kind_compiled_model.py`
+PASS; `test_ptr_registry.py --group kinds_table` 4/4 PASS
+(peak 0.6 GB); `test_mixed_kind_name_representation.py` PASS
+all 20 cases; and `test_gir_selfhost_worklist_part4.py` with
+`SELFHOST_OUT` unset FAILS (exit 1) by design. No production
+code touched; no stdlib/test_gimple delta owed.
+
+Exact closing sequence (unchanged bar, updated ownership):
+(1) a20n470 lands `126e6bd29` (or its successor) on master —
+re-verify ancestry against the then-master FIRST, before
+queueing any build; do not duplicate the `class_name: str`
+annotation here. `ac0b60267` (ctor locus) is already landed.
+(2) Sole gb30 fleet-form build from that tree, absolute out
+dir, no nested memcap / sibling / CAS binary, no `--no-cache`:
+`python3 tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`. (3) Probes
+strings/17, 19, 20 all `identical` (required, not merely
+build-green) with `mojo_repr_list_kinds (` counts 1/2/4, plus
+`SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4.py` PASS; if the probes still
+read DIFFERENT registration-only, the fix is at the compiled
+construction/packing site on its owning lane, not here. (4)
+Only then delete this doc in the same commit, drop its
+`bugs/hard/README.md` row and its token in the parent
+`GIR_selfhost_worklist.md` SPLIT line, rewrite inbound
+citations to name the bug and the closing commit, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+This doc must not be deleted on reference-path results alone.
