@@ -1106,6 +1106,109 @@ def test_argparse_argumentparser_cross_unit_runs():
     assert out.stdout == 'hello\n', out.stdout + out.stderr
 
 
+# `**kwargs` through a bound VALUE (the argparse `_ArgumentGroup` hop):
+# `super_init(description=description, **kwargs)` parses the `**kwargs`
+# as a UnaryOp('**') in `args`, and `_lower_bound_method_call_value`
+# widened it into one POSITIONAL word -- measured in the real argparse
+# TU as `mojo_bound_method_call_kw_1 (super_init, _t47, _t46)` with
+# `_t46 = (int64_t)kwargs` and a packed dict holding only `description`,
+# so every other registered slot (`conflict_handler` included) missed
+# its by-name lookup and padded 0 (`ValueError: invalid
+# conflict_resolution value: 0`). The fix partitions `**` operands out
+# of the positional list and merges them into the packed kw dict
+# (copy + update, literals last). Single-TU linked run (p21's shape,
+# no dylib) + CPython differential; the string default `handler=
+# "error"` rides the explicit-kwargs superinit hop beside it.
+BOUND_SUPERINIT_DSTAR_SRC = (
+    'class Container(object):\n'
+    '    def __init__(self, description, prefix, handler="error"):\n'
+    '        self.description = description\n'
+    '        self.prefix = prefix\n'
+    '        self.handler = handler\n'
+    '        self._get_handler()\n'
+    '\n'
+    '    def _get_handler(self):\n'
+    "        if self.handler not in ('error', 'resolve'):\n"
+    "            raise ValueError('invalid handler value')\n"
+    '        return self.handler\n'
+    '\n'
+    'class Group(Container):\n'
+    '    def __init__(self, container, title=None, description=None, **kwargs):\n'
+    '        update = kwargs.setdefault\n'
+    "        update('handler', container.handler)\n"
+    "        update('prefix', container.prefix)\n"
+    '        super_init = super(Group, self).__init__\n'
+    '        super_init(description=description, **kwargs)\n'
+    '        self.title = title\n'
+    '\n'
+    'class Parser(Container):\n'
+    '    def __init__(self, description=None, handler="error"):\n'
+    '        superinit = super(Parser, self).__init__\n'
+    "        superinit(description=description, prefix='-', handler=handler)\n"
+    '\n'
+    '    def add_group(self, title):\n'
+    '        return Group(self, title)\n'
+    '\n'
+    'def main():\n'
+    "    p = Parser(description='d')\n"
+    "    g = p.add_group('t')\n"
+    '    print(g.title)\n'
+    '    print(g.description)\n'
+    '    print(g.prefix)\n'
+    '    print(g.handler)\n'
+    "    print(g._get_handler())\n"
+    "    f = g._get_handler\n"
+    '    print(f())\n'
+    '\n'
+    'main()\n')
+
+
+def test_bound_superinit_double_star_kwargs_bind_by_name_runs():
+    from build_config import find_gcc
+    ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(
+        BOUND_SUPERINIT_DSTAR_SRC, do_imports=False)
+    assert not cpp.strip(), 'pin src unexpectedly grew a C++ companion'
+    assert 'mojo_bound_method_call_kw_1 (super_init' not in ci, (
+        'the **kwargs spread still rides as a positional word:\n'
+        + '\n'.join(l for l in ci.splitlines()
+                    if 'super_init' in l)[:2000])
+    assert 'mojo_bound_method_call_kw_0 (super_init' in ci, (
+        'super_init kw call does not emit the kw_0 helper:\n'
+        + '\n'.join(l for l in ci.splitlines()
+                    if 'bound_method_call' in l)[:2000])
+    assert 'mojo_dict_copy (kwargs)' in ci and 'mojo_dict_update (' in ci, (
+        'the spread dict is not merged into the packed kwargs dict:\n'
+        + '\n'.join(l for l in ci.splitlines()
+                    if 'mojo_dict_copy' in l or 'mojo_dict_update' in l)[:2000])
+    with tempfile.TemporaryDirectory(prefix='bound_dstar_') as d:
+        ci_path = os.path.join(d, 'ci.c')
+        rt_obj = os.path.join(d, 'fire_runtime.o')
+        exe_path = os.path.join(d, 'program')
+        with open(ci_path, 'w') as f:
+            f.write(ci)
+        for cmd in ([find_gcc(), '-fgimple', '-fPIC',
+                     f'-I{_RUNTIME_INC}', '-O0', '-w', '-c', ci_path,
+                     '-o', os.path.join(d, 'ci.o')],
+                    [find_gcc(), '-O0', '-w', f'-I{_RUNTIME_INC}', '-c',
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+                     '-o', rt_obj]):
+            r = subprocess.run(cmd, cwd=_HERE, capture_output=True,
+                               text=True, timeout=600)
+            assert r.returncode == 0, r.stderr[-3000:]
+        r = subprocess.run([find_gcc(), '-O0', '-w', '-o', exe_path,
+                            os.path.join(d, 'ci.o'), rt_obj, '-lm'],
+                           cwd=_HERE, capture_output=True, text=True,
+                           timeout=300)
+        assert r.returncode == 0, r.stderr[-3000:]
+        out = subprocess.run([exe_path], cwd=_HERE, capture_output=True,
+                             text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    cp = subprocess.run([sys.executable, '-c', BOUND_SUPERINIT_DSTAR_SRC],
+                        capture_output=True, text=True, timeout=60)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
+
+
 # Inherited handler methods through the SUBCLASS's getattr (the argparse
 # locus: `_ActionsContainer._get_handler` does
 # `getattr(self, '_handle_conflict_' + self.conflict_handler)` on an

@@ -6,6 +6,98 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n422 round 6 — PARTIAL: `**kwargs`-through-bound-value locus (1) fixed + pinned; factory pin this round blocked at load by the warnings locus (2))
+
+Branch `work/a20n422-compile-fail-tools-scripts-sum`, commit
+`4ac6e391b` on base `c98a6e732` (which carries `7fcc52487`).
+
+- **Root cause measured:** the parser puts a `**d` spelling in
+  `CallExpr.args` as `UnaryOp(op='**')` (never in `node.kwargs`), and
+  lowering that node is the operand identity, so
+  `_lower_bound_method_call_value` widened the kwargs dict pointer
+  into positional slot 0 of `mojo_bound_method_call_kw_N`. Verbatim
+  in the real argparse TU (`_ArgumentGroup.__init__`, source line
+  1909): `_t46 = (int64_t)kwargs;` then
+  `mojo_dict_set_int(_t47, "description", description);`
+  `_t49 = mojo_bound_method_call_kw_1 (super_init, _t47, _t46);` —
+  the dict pointer occupied the `description` slot and the packed
+  dict held only `description`, so `prefix_chars` /
+  `argument_default` / `conflict_handler` all missed their by-name
+  lookup in the runtime registry core and padded their (absent)
+  defaults as `0` — the round-5 `invalid conflict_resolution
+  value: 0`. The registration row itself is innocent (measured:
+  four names in C-slot order, `_has[] = { 0, 0, 0, 0 }`), and the
+  `setdefault` insertions into `kwargs` were already correct.
+- **Fix** (`mojo/backend_gimple/emit_methods.py`):
+  `_bound_call_args_partition` lowers each argument once in written
+  order, returning positional values and the `**` operands apart;
+  `_bound_call_kw_dict` merges the spreads into the packed kwargs
+  dict (`mojo_dict_copy` the first so the caller's dict is never
+  mutated, `mojo_dict_update` each later spread and finally the
+  literal pack — the direct-call convention). Both bound-value arms
+  share the helpers (`_lower_bound_method_call_value` and its
+  maybe-bound twin); the no-spread path is the same
+  `_pack_kwargs_dict` call as before. A `*` spread still rides as
+  one positional word (recorded residual, unchanged); the
+  double-returning decline is unchanged.
+- **Pin:** `test_bound_superinit_double_star_kwargs_bind_by_name_runs`
+  (explicit-`(object)` hierarchy shaped on argparse: `setdefault`-
+  populated `**kwargs`, `super_init(description=..., **kwargs)`,
+  the string default `handler="error"` riding the explicit-kwargs
+  superinit hop; shape asserts on the generated C plus a single-TU
+  linked run vs CPython). Red pre-fix: `kw_1 (super_init, …)`
+  shape measured on the base (temp worktree, removed) and in the
+  real TU above. Green post-fix.
+- **Generated C measured post-fix** (real argparse TU, same hop):
+  `_t46 = mojo_dict_copy (kwargs);` …
+  `mojo_dict_update (_t46, _t47);`
+  `_t49 = mojo_bound_method_call_kw_0 (super_init, _t46);`
+- **Factory pin:** NOT observable this round — it now dies at load
+  before construction, verbatim `dyld: symbol not found in flat
+  namespace '__py_warnings__deprecated_736984'` (the dylib defines
+  `__py_warnings__deprecated_ab3516` and undefined-references
+  `…_736984`, `nm`-measured). Identical on the pre-fix base this
+  round (clean-tree dylib + pin, before the fix above): locus (2)
+  manifested in both builds, unlike rounds 2–5. Locus (1)'s runtime
+  proof is therefore the synthetic pin + the real-TU C above, not
+  the factory pin's next failure.
+- **Observed, not chased** (separate direct-ctor arm, candidate
+  next locus): `Group(container, title, **kw)` — a `**`-only spread
+  into a direct struct constructor whose callee declares
+  `**kwargs` — raises `TypeError: Group() missing 1 required
+  positional argument: '**kwargs'` in the synthetic, and the
+  `*args`+`**kw` forwarding shape binds the forwarded kwargs wrong
+  (`handler` falls back to the container default, `description`
+  reads as a raw pointer word). Argparse's own forwarding call
+  always passes an empty kwargs dict there, so the factory pin
+  does not need it today.
+
+Verification (memslot gb8 named jobs; cached builds only, no
+`--no-cache`): new pin PASS; probes p21 PASS;
+`tools/suite.py stdlib-syntax` exit 0 (peak 4.4 GB); dylib driver
+rc 0, 253 modules, 0 `skip` lines, export table 1350/1351 (sole
+undefined is the pre-existing
+`HelpFormatter._iter_indented_subactions` generator);
+`test_gimple.py` direct **505 passed, 1 failed** — the failure is
+`flagged_re_compile_is_not_lowered_as_the_bare_pattern` (empty
+stdout), proven to be the locus-(2) dyld abort above (standalone
+client build aborts at load with the same symbol; identical
+pre-fix this round), not this change. The three round-3/4/5
+`_run_via_fire` neighbour pins likewise abort at load on the same
+symbol this build — environmental, recorded not chased. No
+headers changed, so no census, `rt_sigs` regeneration or header
+scan. No gate/bootstrap/native/full-check run (owner's call).
+
+Remaining, in order: (1) the warnings signature-hash determinism
+locus (2) — now the blocker for observing the factory pin, since
+it manifested in both of this round's dylib builds; (2) factory
+pin prints `hello`, recording following loci (`add_argument`
+dispatch, `parse_args`, Namespace reads) verbatim — expect the
+`conflict_handler` locus gone once a loadable dylib exists;
+(3) the direct-ctor `**kwargs` forwarding locus observed above;
+(4) this doc's Done-when (real `summarize_stats.py` output ==
+CPython on the fixture, incl. Counter).
+
 ## Status (2026-12-14, lane a20n419 round 5 — PARTIAL: inherited-method value-read locus (1) fixed + pinned; factory pin advances to the `conflict_handler` locus)
 
 Branch `work/a20n419-compile-fail-tools-scripts-sum`, commit
