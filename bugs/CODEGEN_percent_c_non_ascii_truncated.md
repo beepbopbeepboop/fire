@@ -68,10 +68,9 @@ own types and messages.
    one; decide the arm's error contract explicitly.
 2. Width/prefixed path: C `sprintf` `%c` cannot emit multi-byte UTF-8 or
    code-point-aware width, so it needs a runtime render+pad (the f-string
-   engine's `_fmt_finish` already pads by code point — but note its 'c'
-   branch defaults to LEFT align where CPython right-aligns; that divergence
-   is filed separately, see
-   `bugs/CODEGEN_fstring_c_width_align.md`).
+   engine's `_fmt_finish` already pads by code point — its 'c' branch now
+   defaults to RIGHT align matching CPython; that separate alignment defect
+   was fixed and pinned by `test_gimple_fstring_c_width_align.py`).
 3. Quick test: the six shapes above (plus `"%c" % -1` / `"%c" % 233.5` error
    shapes) in a compiled program compared with CPython bytes — a new
    `test_percent_c*.py` sibling or an addition to
@@ -80,6 +79,6 @@ own types and messages.
 
 ## Not in scope
 
-The f-string `{x:Nc}` ALIGNMENT divergence (left vs CPython's right) is a
+The f-string `{x:Nc}` ALIGNMENT divergence (left vs CPython's right) was a
 separate defect on a separate path (runtime `mojo_fmt_int`, not the codegen
-`%` fast paths): `bugs/CODEGEN_fstring_c_width_align.md`.
+`%` fast paths), now fixed and pinned by `test_gimple_fstring_c_width_align.py`.
