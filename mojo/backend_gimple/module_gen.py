@@ -2962,7 +2962,7 @@ def _emit_reflection_dispatch(self, parts):
     (eaec095e1) left `used but never defined` dispatch/virt symbols and
     an ld fixup error against `_mojo_repr_dict` in the argparse dylib TU.
     """
-    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     reflect_structs = _reflect_struct_names(self)
     refl_parts = []
     reflect_emitted = _reflect_emitted_names(self)
@@ -9299,19 +9299,10 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                     # The default-value evidence (`default='summary'` is a
                     # `char *`) is applied by the shared helper, because the
                     # raw inferred entry here is the generic word.
-                    # S4 (FIRE_TSOLVE_PARAMS=1): this arm bypasses
-                    # `_param_ctype`, so it must ask the same solver decision
-                    # the definition makes — otherwise the prototype below
-                    # stays `int64_t` while the definition adopts the
-                    # solver's pointer, and gcc rejects the pair
-                    # ("conflicting types for 'find_...'"). Measured on
-                    # `min/none_print.py` + `params/14` with the flag on.
                     param_ctypes.append(
-                        funcs_shared._solver_param_adoption(
-                            self, pn, fdef,
-                            _as_str(funcs_shared._default_literal_param_ctype(
-                                inferred_params[pn], pn, pt,
-                                getattr(fdef, 'param_defaults', None) or {}))))
+                        funcs_shared._default_literal_param_ctype(
+                            inferred_params[pn], pn, pt,
+                            getattr(fdef, 'param_defaults', None) or {}))
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             # This is a C translation unit: a callable-valued parameter is the
@@ -14736,12 +14727,8 @@ def _gmh_reconcile_param_container_kinds(self):
     """
     # Process functions with usage-derived parameter types
     for _rn in list(getattr(self, '_inferred_var_types', None) or {}):
-        # Membership, then indexing -- never `.get(_rn)` + truthiness, the
-        # miss-spelling hazard `_gmh_resolve_param_containers` spells out
-        # for the contract's other readers.
-        if _rn in self._inferred_param_types and self._inferred_param_types[_rn]:
-            _rp = self._inferred_param_types[_rn]
-        else:
+        _rp = self._inferred_param_types.get(_rn)
+        if not _rp:
             _rp = {}
             self._inferred_param_types[_rn] = _rp
         # Same deliberate-word exemption as the unanimous-container arm
@@ -15840,29 +15827,17 @@ def _gmh_refuse_mixed_container_params(self):
     list header: SIGSEGV)."""
     for _mc_callee, _mc_pm in list(self._param_container_obs.items()):
         _mc_ck = _as_str(_mc_callee)
-        # Membership, then indexing -- never `.get(...) or set()/{}`, the
-        # miss-spelling hazard `_gmh_resolve_param_containers` spells out
-        # for the contract's other readers.
-        _mc_nc: set = set()
-        if _mc_ck in self._param_noncontainer_obs:
-            _mc_nc = self._param_noncontainer_obs[_mc_ck]
-        _mc_str: set = set()
-        if _mc_ck in self._param_str_obs:
-            _mc_str = self._param_str_obs[_mc_ck]
-        _mc_num: set = set()
-        if _mc_ck in self._param_numeric_obs:
-            _mc_num = self._param_numeric_obs[_mc_ck]
-        _mc_inf: dict = {}
-        if _mc_ck in self._inferred_param_types:
-            _mc_inf = _as_dict(self._inferred_param_types[_mc_ck])
+        _mc_nc = self._param_noncontainer_obs.get(_mc_ck) or set()
+        _mc_str = self._param_str_obs.get(_mc_ck) or set()
+        _mc_num = self._param_numeric_obs.get(_mc_ck) or set()
+        _mc_inf = self._inferred_param_types.get(_mc_ck) or {}
         for _mc_pname, _mc_types in list(self._param_container_obs[_mc_ck].items()):
             _mc_pk = _as_str(_mc_pname)
             if not _mc_types or (_mc_pk not in _mc_nc and _mc_pk not in _mc_str):
                 continue
-            _mc_inf_ct = _as_str(_mc_inf[_mc_pk]) if _mc_pk in _mc_inf else ''
-            if not (gimple_ctypes.TypeLattice.is_list(_mc_inf_ct)
-                    or gimple_ctypes.TypeLattice.is_dict(_mc_inf_ct)
-                    or gimple_ctypes.TypeLattice.is_set(_mc_inf_ct)):
+            if not (gimple_ctypes.TypeLattice.is_list(_as_str(_mc_inf.get(_mc_pk)))
+                    or gimple_ctypes.TypeLattice.is_dict(_as_str(_mc_inf.get(_mc_pk)))
+                    or gimple_ctypes.TypeLattice.is_set(_as_str(_mc_inf.get(_mc_pk)))):
                 continue
             if _mc_pk in _mc_num:
                 raise RuntimeError(
@@ -15874,12 +15849,11 @@ def _gmh_refuse_mixed_container_params(self):
                     "arguments)")
             # Only strings beside the container(s): the word dispatch answers both.
             self._inferred_param_types[_mc_ck][_mc_pk] = 'int64_t'
-            if _mc_ck in self._container_param_kinds:
-                _mc_kinds = self._container_param_kinds[_mc_ck]
-                if _mc_pk in _mc_kinds:
-                    _mc_kinds.pop(_mc_pk, None)
-            if _mc_ck in self._param_container_types:
-                _mc_ct = self._param_container_types[_mc_ck]
+            _mc_kinds = self._container_param_kinds.get(_mc_ck)
+            if _mc_kinds is not None and _mc_pk in _mc_kinds:
+                _mc_kinds.pop(_mc_pk, None)
+            _mc_ct = self._param_container_types.get(_mc_ck)
+            if _mc_ct is not None:
                 _mc_ct[_mc_pk] = ''
 
 
@@ -16368,33 +16342,6 @@ def _gmh_phase17_value_type(self, _value):
             return 'double'
         else:
             return 'int64_t'
-
-
-def _phase17_dict_read_pending(gen, _value, _deferred_names: set) -> bool:
-    """Does `_value`'s C type depend on a dict VALUE type Phase 1.7 has not
-    learned yet?
-
-    `_global_dict_val_types` for an empty dict global (`d = {}`) filled by
-    subscript stores is joined from `_gmi_phase17_collect_appends`' store
-    hits AFTER the top-level global scan. A global bound to a read of that
-    dict (`xA = d["x"]`) scanned before then saw no value type and fell to
-    the int64_t default, freezing the field as a box slot: a double value
-    was truncated on store and printed `1` / compared false. Such a bind is
-    deferred until the dict table is filled. A bind to another deferred name
-    (`yA = xA`) waits too, so resolving in source order propagates the type.
-    """
-    if isinstance(_value, IdentExpr):
-        return _as_str(_value.name) in _deferred_names
-    if not (isinstance(_value, SubscriptExpr)
-            and isinstance(_value.obj, IdentExpr)):
-        return False
-    _dn = _as_str(_value.obj.name)
-    if _dn in (getattr(gen, 'var_types', None) or {}):
-        return False
-    _gtype = (getattr(gen, '_global_var_types', None) or {}).get(_dn)
-    if not gimple_ctypes.TypeLattice.is_dict(_gtype):
-        return False
-    return _dn not in (getattr(gen, '_global_dict_val_types', None) or {})
 
 
 def _gmh_phase17_set_gtype(self, _gname: str, _ctype: str, _own: bool = True):
@@ -18366,358 +18313,6 @@ def _gmp_seed_box_global_names(self, _stmts) -> None:
         self._box_global_names.add(_n)
 
 
-def _gdr_dict_read_payload(_node, _gvt, _gdecl):
-    """The gate payload a toplevel `name = <node>` bind records when `node`
-    is a DICT-shaped subscript read -- the shape the store path's
-    `_record_dict_read_src` / `_mark_unknown_dict_value` fire for -- else
-    None.
-
-    Dict-shaped, mirroring the subscript lowering's own test (emit_calls'
-    `is_dict(actual_type) or (idx_is_str and not set/list)`): a STRING-literal
-    index is a dict read by construction (a str index is only valid on a
-    dict), and an index of any kind over a dict-typed object or a dict literal
-    is one. An index over a list/set-typed object, or over an object whose
-    kind is unknown with a non-str index, is the LIST path -- the store path
-    records nothing there, so the name is not seeded (an under-seed is the
-    safe direction: it leaves the function read at its pre-fix behavior).
-
-    The payload is the SOURCE spelling of (dict, key, key type). The records'
-    payloads are read nowhere since the mutation-consumer fix -- every
-    consumer tests MEMBERSHIP and answers off the WORD the read produced
-    (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
-    `mojo_repr_word` / `mojo_repr_boxed`) -- so the spelling is for
-    debuggability, not behaviour, and a best-effort '?' is as sound as the
-    exact word."""
-    if not isinstance(_node, SubscriptExpr):
-        return None
-    _idx = _node.index
-    _obj = _node.obj
-    _str_idx = isinstance(_idx, StringLiteral)
-    _dict_obj = isinstance(_obj, DictExpr)
-    if not _dict_obj and isinstance(_obj, IdentExpr):
-        _on = _as_str(_obj.name)
-        _ot = _as_str(_gvt.get(_on) or '')
-        _dict_obj = (gimple_ctypes.TypeLattice.is_dict(_ot)
-                     or 'Dict' in _as_str(_gdecl.get(_on) or ''))
-    if not (_str_idx or _dict_obj):
-        return None
-    if isinstance(_obj, IdentExpr):
-        _d = _as_str(_obj.name)
-    elif isinstance(_obj, DictExpr):
-        _d = ''
-    else:
-        _d = ''
-    if isinstance(_idx, StringLiteral):
-        _k, _kt = _as_str(_idx.value), 'char *'
-    elif isinstance(_idx, IntLiteral):
-        _k, _kt = str(_idx.value), 'int64_t'
-    elif isinstance(_idx, BoolLiteral):
-        _k, _kt = ('True' if _idx.value else 'False'), 'int64_t'
-    elif isinstance(_idx, NoneLiteral):
-        _k, _kt = 'None', ''
-    else:
-        _k, _kt = '', ''
-    return (_d, _k, _kt)
-
-
-def _gdr_bound_names(_node) -> list:
-    """Every name `node` BINDS (a write site), or [] when it is not one.
-    Mirrors `_fwg_walk`'s write-site enumeration (the exhaustiveness lesson
-    of `_write_dest`: a hand-listed traversal silently misses the
-    try/if/with nestings), with target names through `_fwg_target_names`
-    (tuple / starred targets included).
-
-    The FULL set (assignment stores AND loop/with/except/match/import/del
-    targets) is what the toplevel last-bind-wins walk needs: a toplevel
-    for-target or with-alias DOES rebind the module name (toplevel "local"
-    is the global), so every bind shape must update `last[name]` -- a
-    dict-shaped subscript RHS is the only payload, every other bind shape is
-    a clear. (Inside a function body the target shapes bind a function-local
-    -- measured: a for-target, a with-alias and a comprehension target left
-    the global at its value, the CPython answer -- but the function-store
-    clear they would have driven was MEASURED unnecessary and dropped; see
-    `_gmp_seed_global_dict_read_records`.)"""
-    from mojo.backend_gimple import emit_exprs as _gex_gdr
-    from fire_compiler import MatchCase
-    _out: list = []
-    if isinstance(_node, AssignStmt):
-        _gex_gdr._fwg_target_names(_node.target, _out)
-        return _out
-    if isinstance(_node, AugAssignStmt):
-        _gex_gdr._fwg_target_names(_node.target, _out)
-        return _out
-    if isinstance(_node, MultiAssignStmt):
-        for _t in (_node.targets or []):
-            _gex_gdr._fwg_target_names(_t, _out)
-        return _out
-    if isinstance(_node, VarDecl):
-        _n = _as_str(getattr(_node, 'name', '') or '')
-        return [_n] if _n else []
-    if isinstance(_node, WalrusExpr):
-        _n = _as_str(getattr(_node, 'name', '') or '')
-        return [_n] if _n else []
-    if isinstance(_node, ForStmt):
-        _gex_gdr._fwg_target_names(getattr(_node, 'target', None), _out)
-        return _out
-    if isinstance(_node, ComptimeForStmt):
-        _n = _as_str(getattr(_node, 'target', '') or '')
-        return [_n] if _n else []
-    if isinstance(_node, ComptimeVarStmt):
-        _n = _as_str(getattr(_node, 'target', '') or '')
-        return [_n] if _n else []
-    if isinstance(_node, WithItem):
-        _gex_gdr._fwg_target_names(getattr(_node, 'alias', None), _out)
-        return _out
-    if isinstance(_node, ExceptHandler):
-        _n = _as_str(getattr(_node, 'name', '') or '')
-        return [_n] if _n else []
-    if isinstance(_node, MatchCase):
-        for _p in (getattr(_node, 'patterns', None) or []):
-            _gex_gdr._fwg_pattern_names(_p, _out)
-        return _out
-    if isinstance(_node, DelStmt):
-        for _t in (getattr(_node, 'targets', None) or []):
-            _gex_gdr._fwg_target_names(_t, _out)
-        return _out
-    if isinstance(_node, ImportStmt):
-        _n = _as_str(getattr(_node, 'alias', '') or '')
-        return [_n] if _n else []
-    if isinstance(_node, FromImportStmt):
-        for _na in (getattr(_node, 'names', None) or []):
-            if isinstance(_na, (tuple, list)):
-                _nm = _as_str(_na[0]) or ''
-                _al = (_as_str(_na[1]) or '') if len(_na) > 1 else ''
-            else:
-                _nm = _as_str(_na) or ''
-                _al = ''
-            _out.append(_al if _al else _nm)
-        return _out
-    return []
-
-
-def _gmp_seed_global_dict_read_records(self, _stmts, _mod) -> None:
-    """Seed the dict-read gate records a toplevel `name = d[k]` bind would
-    leave on the NAME, BEFORE any function is lowered -- the function-read
-    global dict-read truthiness bug (filed from the part7-part3 fourteenth
-    round, fixed here, its doc deleted with the fix).
-
-    Functions are lowered before `_toplevel` is emitted, so at
-    function-lowering time the toplevel store `xA = d["f"]` (which
-    propagates `_dict_read_src` / `_dict_slot_reads` to the NAME via
-    `_note_dict_read_src`) has not run in emission order, and the
-    per-function state save/restore (`FuncState`) swaps the records to an
-    empty table per function -- so the global-read temp copy in
-    `_lie_global_window` finds nothing under the name and a function
-    reading the global answered truthiness / `is None` / `==` off the box's
-    ADDRESS. This is the same ordering problem `_gmp_seed_box_global_names`
-    solves for box globals, and it is seeded the same way: a whole-module
-    fact decided here, consulted at the read site.
-
-    The seed is keyed by (module, name) so a cross-module homonym cannot
-    consult another module's seed; `_lie_global_window` consults it under
-    the `_read_mod` the read actually loads from. The payload is the gate
-    record pair (the `_dict_read_src` / `_dict_slot_reads` payloads the bind
-    would have left); the marks are NOT seeded -- the module-level read temp
-    for this shape carries none either (`_note_dict_read_src` propagates the
-    records but not the value word's marks on a PROPAGATING bind; the
-    clear-path marks belong to rebind shapes, which the seed excludes by
-    construction), and every mark-only consumer arm fires the record gate
-    first with the identical runtime call, so the gate is the whole seed.
-
-    Clear rule (the ONE that stays): a later toplevel bind of the name
-    (const, call, augassign, unpack, loop/with/except/match target, import,
-    del) drops the seed -- LAST-BIND-WINS in source order, exactly as
-    `_note_dict_read_src` clears a name record on a non-read rebind. A
-    toplevel rebind is the name's SETTLED value, not a read's word, so the
-    name is not a dict-read global any more.
-
-    The doc's second clear -- an assignment-store to the name inside any
-    function body -- was MEASURED and DROPPED (see the note at the end of
-    this function). The gate's soundness does not need the proof "the field
-    holds the toplevel read's word": every consumer the gate routes answers
-    off the WORD through a TOTAL runtime kind function, so the gate is
-    correct for whatever word the field holds at call time, and a
-    call-order-blind function-store clear only LOSES fixes (a getter running
-    before any setter still lost the seed). One pass of `gen_module_impl`,
-    which calls this once."""
-    _seeds = getattr(self, '_global_dict_read_seeds', None)
-    if _seeds is None:
-        self._global_dict_read_seeds = _seeds = {}
-    if _stmts is None:
-        return
-    _gvt = getattr(self, '_global_var_types', None) or {}
-    _gdecl = getattr(self, '_global_c_decl_types', None) or {}
-    _mod_s = _as_str(_mod)
-    from mojo.backend_gimple import emit_exprs as _gex_gdr
-    _gex_gdr_children = _gex_gdr._fwg_children
-
-    # --- Pass A: toplevel last-bind-wins ---------------------------------
-    # Generic descent (the exhaustiveness lesson of `_fwg_walk`), source
-    # order, with the function / lambda / class / comprehension bodies
-    # SKIPPED: their binds are not toplevel binds (a function body's binds
-    # are the function's locals or its own global stores -- lowered
-    # separately, and the gate is total so they need no clear here; the
-    # class body's are class attributes; the comprehension's are
-    # comprehension-local). A write site records
-    # `last[name] = payload`; a dict-shaped subscript RHS is the only
-    # payload, every other bind shape is None (a clear).
-    _last: dict = {}
-
-    def _walk_a(_node, _depth):
-        if _depth > 200 or _node is None:
-            return
-        if isinstance(_node, (list, tuple)):
-            for _item in _node:
-                _walk_a(_item, _depth + 1)
-            return
-        if isinstance(_node, (FunctionDef, LambdaExpr, StructDef, TraitDef,
-                              Comprehension)):
-            return
-        _names = _gdr_bound_names(_node)
-        if _names:
-            if isinstance(_node, (AssignStmt, VarDecl, WalrusExpr,
-                                  MultiAssignStmt)):
-                _val = getattr(_node, 'value', None)
-                _pl = _gdr_dict_read_payload(_val, _gvt, _gdecl)
-            else:
-                _pl = None
-            # A chained `a = b = d[k]` (every target an IdentExpr) gives
-            # every target the SAME read's word, so every target seeds; a
-            # tuple target or any non-read RHS clears every name.
-            _multi_read = (_pl is not None
-                           and isinstance(_node, MultiAssignStmt)
-                           and len(_node.targets or []) > 0
-                           and all(isinstance(_t, IdentExpr)
-                                   for _t in (_node.targets or [])))
-            for _n in _names:
-                _nn = _as_str(_n)
-                if not _nn or ',' in _nn:
-                    continue
-                if _pl is not None or _multi_read:
-                    _last[_nn] = _pl
-                else:
-                    _last[_nn] = None
-        for _child in _gex_gdr_children(_node):
-            _walk_a(_child, _depth + 1)
-
-    _walk_a(_stmts, 0)
-
-    for _n, _pl in _last.items():
-        if _pl is not None:
-            _seeds[(_mod_s, _n)] = (_pl, _pl)
-
-    # NO function-store clear (the doc's "measure before landing" question,
-    # measured 2026-12-14). The doc's design also cleared the seed on an
-    # assignment-store to the name inside any function body, on the proof
-    # "the value at call time is then not the toplevel read's word". That
-    # proof is STRONGER than the gate needs: every consumer the gate routes
-    # answers off the WORD through a TOTAL runtime kind function
-    # (`mojo_truthy_word` / `mojo_word_is_none` / `mojo_box_eq` /
-    # `mojo_word_eq` / `mojo_repr_word` / `mojo_repr_boxed`), so the gate is
-    # correct for whatever word the field holds at call time -- the toplevel
-    # read's box, a toplevel rebind's value, or a function rebind's value --
-    # and the clear only LOSES fixes. Measured across 16 shapes (reader-
-    # before-writer, int-rebind-then-is-None, container/string/bool/None/
-    # function-value/struct/bigint/dict/float rebinds, the ==-double and
-    # ==-int arms over a rebound word): with the clear the getter-before-
-    # setter and rebind-to-0-is-None shapes answered the PRE-FIX wrong word
-    # (the clear is call-order-blind, so a reader running before any setter
-    # still lost the seed); without it all 16 match CPython, and the only
-    # failure (a double dict VALUE's `==`, which the `mojo_dict_subscript_
-    # double` path stores unboxed) is pre-existing and identical at module
-    # level, where this seed is never consulted. The print path routes
-    # through `mojo_cstr_or_int_str` and never consults the record, so a
-    # seed cannot affect `print` either way. The toplevel last-bind-wins
-    # clear above STAYS (the doc's mandated seeding rule): it decides which
-    # names are seeded, and a toplevel rebind to a non-read is the name's
-    # settled value, not a read's word.
-
-
-def _gmp_seed_own_global_bools(self, _stmts) -> None:
-    """Seed `_own_global_bool` -- the names of THIS module's own globals
-    whose module-level binding value is a Python bool -- BEFORE any function
-    is lowered.
-
-    Function bodies are lowered before `_toplevel` is emitted, so at
-    function-lowering time the toplevel store `g = False` has not run in
-    emission order and its `_record_bool_valued` (which puts `g` in
-    `_bool_valued`, the record `exprtypes.is_python_bool_expr` consults for
-    a bare name) has not fired: a function reading the global answered
-    `print(g)` off the C `int` field as `0`/`1` while the SAME value's
-    toplevel print said `False` (an own-module global bool read inside a
-    function; the imported-global twin of this evidence already rode in
-    `_imported_global_bool`, registered by the import scan). This is the
-    same ordering problem `_gmp_seed_box_global_names` and
-    `_gmp_seed_global_dict_read_records` solve for box globals and
-    dict-read globals, and it is seeded the same way: a whole-module fact
-    decided here, consulted at the read site.
-
-    The verdict is the definer-side model the importer's export scan already
-    uses (module_loader's `py_bool` bit: the RHS is the literal `True`/
-    `False`; an augmented name is no longer a bool): a binding whose value
-    is a `BoolLiteral` records the name, every other binding shape clears
-    it -- LAST-BIND-WINS in source order, exactly as `_record_bool_valued`
-    propagate-or-clears a local, and for the same reason: a later toplevel
-    `g = 5` rebind makes the settled value an int, and a function reading
-    `g` must see `5`, not `False`. Other value shapes (a call returning a
-    bool, `x or y`, an alias copy `h = g`) are deliberately NOT guessed at:
-    an under-seed is the safe direction -- it leaves the function read at
-    its pre-fix behavior, exactly as `_gdr_dict_read_payload` puts it.
-
-    Function / lambda / class / comprehension bodies are SKIPPED: their
-    binds are not toplevel binds. A `global g` rebind inside a function is
-    mirrored into this record by `_record_bool_valued` itself at lowering
-    time, in emission order -- which is what keeps a print that FOLLOWS a
-    rebind in the same body honest, and a toplevel print that follows a
-    toplevel rebind honest too. One pass of `gen_module_impl`, which calls
-    this once."""
-    _rec = getattr(self, '_own_global_bool', None)
-    if _rec is None or _stmts is None:
-        return
-    from mojo.backend_gimple import emit_exprs as _gex_ogb
-    # Last verdict per name, in source order; only the final one seeds.
-    _last: dict = {}
-
-    def _walk_b(_node, _depth):
-        if _depth > 200 or _node is None:
-            return
-        if isinstance(_node, (list, tuple)):
-            for _item in _node:
-                _walk_b(_item, _depth + 1)
-            return
-        if isinstance(_node, (FunctionDef, LambdaExpr, StructDef, TraitDef,
-                              Comprehension)):
-            return
-        _names = _gdr_bound_names(_node)
-        if _names:
-            # The value decides only for the binding shapes that carry one
-            # (an assignment store, a `var` declaration, a walrus, a chained
-            # assignment -- every target of the last receives the SAME
-            # value); every other bind shape (for/with/except/match/import/
-            # del targets, augmented assignment) is a clear.
-            _is_bool = False
-            if isinstance(_node, (AssignStmt, VarDecl, WalrusExpr,
-                                  MultiAssignStmt)):
-                _is_bool = isinstance(getattr(_node, 'value', None),
-                                      BoolLiteral)
-            for _n in _names:
-                _nn = _as_str(_n)
-                if not _nn or ',' in _nn:
-                    continue
-                _last[_nn] = _is_bool
-        for _child in _gex_ogb._fwg_children(_node):
-            _walk_b(_child, _depth + 1)
-
-    _walk_b(_stmts, 0)
-
-    _rec_view = _as_set(_rec)
-    for _n, _is_bool in _last.items():
-        if _is_bool:
-            _rec_view.add(_n)
-        else:
-            _rec_view.discard(_n)
-
-
 def _gmp_infer_return_types_late(self, all_functions: list) -> None:
     """Infer undeclared return types again, now that parameters and closures are typed.
 
@@ -20347,7 +19942,7 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
         # every module registers its own pool at process start.
         # Don't emit str_pool registration for generic instances (which have no_mangle set)
         # The template module already emits it
-        if len(self._ctor_no_mangle) == 0:
+        if not self._ctor_no_mangle:
             parts.append(
                 '/* Register the string-literal pool with the runtime '
                 '(mojo_boxed_is_str); runs at startup, before main. */')
@@ -20728,7 +20323,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
             # Don't emit registration function calls for generic instances (which have no_mangle set)
-            _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
+            _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
             if _emit_reg:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
@@ -20737,7 +20332,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool
-                    and len(self._ctor_no_mangle) == 0):
+                    and not self._ctor_no_mangle):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
             if _emit_reg:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
@@ -20821,17 +20416,7 @@ def _gmp_fix_funcparam_ptr_types(self, func_defs: list) -> None:
             param_ctypes = []
             for pn, pt in (fdef.params or []):
                 if pn in inferred_params:
-                    # S4 (FIRE_TSOLVE_PARAMS=1): the same bypass as
-                    # `_gmp_emit_func_prototypes`' inferred arm — this table
-                    # is what call sites and prototypes read, so it must ask
-                    # the solver decision `_param_ctype` makes at the
-                    # definition, or the two disagree by construction.
-                    if _ann_absent(pt):
-                        param_ctypes.append(
-                            funcs_shared._solver_param_adoption(
-                                self, pn, fdef, _as_str(inferred_params[pn])))
-                    else:
-                        param_ctypes.append(inferred_params[pn])
+                    param_ctypes.append(inferred_params[pn])
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             self.func_param_types[fdef.name] = param_ctypes
@@ -21838,7 +21423,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool
-            and len(self._ctor_no_mangle) == 0):
+            and not self._ctor_no_mangle):
         parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
@@ -21912,7 +21497,7 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     define is referenced there.
     """
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     if _emit_reg:
             _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
             # The reader the run-time class table asks for an attribute a class BODY declares:
@@ -21976,7 +21561,7 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
     can call it by name before the module own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     if _emit_reg:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
@@ -23075,36 +22660,6 @@ def _gmp_declare_module_globals(self, _declared_global_inits: dict, _declared_gl
                         self._global_to_module[local_name] = current_mod_name
 
 
-def _gmi_module_qualified_callee(owner, call, free_params):
-    """The free-function name a `module.func(...)` call targets, or None.
-
-    The caller has already established that `call.func` is a `MemberExpr`
-    whose `obj` is an `IdentExpr`. The base resolves to a known module
-    (`_global_to_module`, or a `_compiled_modules` entry) and the member is
-    a free function in the closure (`free_params`) -- that is what lets the
-    contract rounds collect container evidence for the member instead of
-    skipping the call site.
-
-    Membership, then indexing -- never a one-arg `.get()` on the
-    `getattr(...) or {}` local `_g2m`: that local's value type is not
-    recorded, so a miss has no single spelling across the reference and
-    self-hosted paths (an inferred domain misses to its absent value, an
-    unknown one to the shared None box), and the `is not None` test below
-    would answer True for the box and treat a non-module base as a module.
-    The rule `_gmh_resolve_param_containers` and
-    `funcs_shared._callsite_container_ctype` already follow.
-    """
-    base_name = _as_str(call.func.obj.name)
-    _g2m: dict = getattr(owner, '_global_to_module', None) or {}
-    _mod_of_base = _g2m[base_name] if base_name in _g2m else None
-    if (_mod_of_base is not None
-            or base_name in getattr(owner, '_compiled_modules', ())):
-        member_name = _as_str(call.func.member)
-        if member_name in free_params:
-            return member_name
-    return None
-
-
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -23595,58 +23150,11 @@ def gen_module_impl(self, stmts: list):
             _try_replaced.append(_s)
     stmts = _try_replaced
 
-    # Seed `_comptime_vals` from this module's own toplevel assigns, so a
-    # toplevel `if NAME:` (and the conditional-def promotion below, and
-    # `_flatten_resolved_conditionals` at emission) can resolve NAME without
-    # a runtime branch. The table is read POSITION-INSENSITIVELY -- the
-    # flatten folds a condition by name alone, wherever in the module it
-    # sits -- so an entry is only sound while the name's toplevel value is
-    # that constant EVERYWHERE: bound exactly once, by a constant, and never
-    # rebound. The old loop `setdefault`ed the first constant assign it met
-    # and ignored the rest, so `xA = getf()` (no constant) followed later by
-    # `xA = 7` seeded xA=7 module-wide and the flatten folded an earlier
-    # `if xA:` to its TRUE arm -- measured 2026-12-14 (reference-compiled):
-    # the falsy branch's string was not even emitted, while the same program
-    # without the trailing `xA = 7` kept both arms. Same shape bit the
-    # module-level global dict-read case (`xA = d["f"]; if xA: ...; xA = 7`),
-    # where the seeded 7 folded the stored-False read's truthiness true.
-    # Track what this loop seeded and drop any name a later toplevel bind
-    # rebinding (a second constant assign, a non-constant assign, an
-    # augmented / multi / unpack assign) makes stale; seeding stays inline
-    # and in source order, so an alias chain (`B = A` after `A = <const>`)
-    # still folds B from A's seeded value. A name whose entry predates this
-    # loop (an imported comptime, seeded above) keeps the old setdefault
-    # behaviour -- this loop never owned it.
-    _seeded_here: dict = {}
-    _seed_bad: set = set()
     for _tls in stmts:
         if (isinstance(_tls, AssignStmt) and isinstance(_tls.target, IdentExpr)):
-            _tl_name = _as_str(_tls.target.name)
             _tlv = self._eval_const(_tls.value)
-            if _tlv is None:
-                _seed_bad.add(_tl_name)
-            elif _tl_name in _seeded_here:
-                _seed_bad.add(_tl_name)
-            elif _tl_name not in self._comptime_vals:
-                self._comptime_vals[_tl_name] = _tlv
-                _seeded_here[_tl_name] = _tlv
-        elif isinstance(_tls, AugAssignStmt) and isinstance(_tls.target, IdentExpr):
-            _seed_bad.add(_as_str(_tls.target.name))
-        elif isinstance(_tls, MultiAssignStmt):
-            for _mt in (_tls.targets or []):
-                if isinstance(_mt, IdentExpr):
-                    _seed_bad.add(_as_str(_mt.name))
-        elif isinstance(_tls, AssignStmt):
-            _tstack = [_tls.target]
-            while _tstack:
-                _tg = _tstack.pop()
-                if isinstance(_tg, IdentExpr):
-                    _seed_bad.add(_as_str(_tg.name))
-                elif type(_tg).__name__ in ('TupleExpr', 'ListExpr'):
-                    _tstack.extend(getattr(_tg, 'elements', None) or [])
-    for _sb_name in _seed_bad:
-        if _sb_name in _seeded_here:
-            self._comptime_vals.pop(_sb_name, None)
+            if _tlv is not None:
+                self._comptime_vals.setdefault(_tls.target.name, _tlv)
     _cond_fn_counts: dict = {}
     _cond_worklist = [s for s in stmts if isinstance(s, IfStmt)]
     while _cond_worklist:
@@ -24579,6 +24087,62 @@ def gen_module_impl(self, stmts: list):
     # payload).
     self._bytes_subclass_payload_argidx: dict = {}
     _gmp_register_bytes_subclass_payloads(self, _bytes_subclass, all_struct_defs)
+
+    # --- builtin `int` subclassing: `class Count(int)` (a20n467:
+    # Tools/scripts/summarize_stats.py) ---
+    # The int twin of the dict/bytes blocks above: a user struct whose
+    # transitive base list bottoms out at the builtin `int` has no
+    # storage for the int VALUE its constructor takes — the compiled
+    # struct was just the `__mojo_type_id` header, `_alloc_` memset it,
+    # and `Count(1234567)` silently DROPPED the argument (the struct
+    # had no field to land in), so `format(self, ",d")` in its own
+    # `markdown` dispatched on a pointer and printed garbage.
+    # Synthesize a hidden `_int_value: int64_t` FIRST field (the
+    # `_data` position in the dict block): the no-`__init__`
+    # constructor's by-position field assignment then lands the first
+    # positional argument in it exactly as CPython's `int.__new__`
+    # stores the value (`_alloc_`'s memset gives the no-arg `C()`
+    # default 0), and consumers (`format(x, spec)`, later `str`/`repr`)
+    # read it back. A user `__init__` still runs afterwards and may
+    # overwrite it, matching the bytes block's ordering.
+    _BUILTIN_INT_BASES = ('int',)
+    _int_subclass: set = set()
+    _isc_changed = True
+    while _isc_changed:
+        _isc_changed = False
+        for _isc_k in _struct_bases_map:
+            _isc_name = _as_str(_isc_k)
+            if _isc_name in _int_subclass:
+                continue
+            _isc_hit = False
+            for _isc_bk in _struct_bases_map.get(_isc_name) or ():
+                _isc_b = _as_str(_isc_bk)
+                if _isc_b in _BUILTIN_INT_BASES or _isc_b in _int_subclass:
+                    _isc_hit = True
+                    break
+            if _isc_hit:
+                _int_subclass.add(_isc_name)
+                _isc_changed = True
+    self._int_subclass_structs = _int_subclass
+    for _s in all_struct_defs:
+        if not isinstance(_s, StructDef):
+            continue
+        _isc_name = _as_str(_s.name)
+        if _isc_name not in _int_subclass:
+            continue
+        _isc_fm = self.struct_field_types.get(_isc_name)
+        if _isc_fm is None:
+            _isc_fm = {}
+            self.struct_field_types[_isc_name] = _isc_fm
+        _isc_fm['_int_value'] = 'int64_t'
+        _isc_has = False
+        for _f in _s.fields:
+            if _as_str(getattr(_f, 'name', '')) == '_int_value':
+                _isc_has = True
+                break
+        if not _isc_has:
+            _s.fields.insert(0, VarDecl(name='_int_value', type_ann=None, value=None))
+            _walk_ast_invalidate(_s)
 
     self._ctor_lit_param_types: dict[str, dict[str, str]] = {}
     # Polymorphic constructor slots: "<struct>::<param>" -> sorted list of the
@@ -26936,12 +26500,17 @@ def gen_module_impl(self, stmts: list):
                 callee = _as_str(call.func.name)
             elif isinstance(call.func, gimple_ctypes.MemberExpr) \
                     and isinstance(call.func.obj, IdentExpr):
+                base_name = _as_str(call.func.obj.name)
                 # Module-qualified free function: base resolves to an imported
                 # module (see _global_to_module) and member is a known free
-                # function in the closure. The lookup lives in
-                # `_gmi_module_qualified_callee` so the membership rule for
-                # the `_global_to_module` table is stated once and testable.
-                callee = _gmi_module_qualified_callee(self, call, _free_params)
+                # function in the closure.
+                _g2m = getattr(self, '_global_to_module', None) or {}
+                _mod_of_base = _g2m.get(base_name)
+                if (_mod_of_base is not None or
+                        base_name in getattr(self, '_compiled_modules', ())):
+                    member_name = _as_str(call.func.member)
+                    if member_name in _free_params:
+                        callee = member_name
             if callee is None:
                 continue
             # Membership, not `.get()`: see the note at the contract loop below.
@@ -29566,11 +29135,6 @@ def gen_module_impl(self, stmts: list):
                        + (_flatten_resolved_conditionals(imported_stmts)
                           if (self.do_imports or self.link_imports) else []))
     _phase17_own_ids = set(id(s) for s in _phase17_own_stmts)
-    # Binds whose RHS is a dict-subscript read whose dict value type the
-    # store-hit join below fills only after this scan (see
-    # `_phase17_dict_read_pending`); resolved right after that join.
-    _phase17_deferred_globals: list = []
-    _phase17_deferred_names: set = set()
 
 
 
@@ -29592,10 +29156,6 @@ def gen_module_impl(self, stmts: list):
         gap; this is the GLOBAL/module-scope sibling)."""
         if _own and self._is_none_literal(_value):
             _none_init_globals.add(_as_str(_gname))
-        if _phase17_dict_read_pending(self, _value, _phase17_deferred_names):
-            _phase17_deferred_globals.append((_as_str(_gname), _value, _own))
-            _phase17_deferred_names.add(_as_str(_gname))
-            return
         _gmh_phase17_set_gtype(self, _gname, _gmh_phase17_value_type(self, _value), _own)
         if isinstance(_value, (ListExpr, TupleExpr)) and _value.elements:
             _elt = self._quick_type(_value.elements[0])
@@ -30091,13 +29651,6 @@ def gen_module_impl(self, stmts: list):
         if _dvt not in (None, 'none'):
             self._global_dict_val_types[_gname] = 'int64_t' if gimple_ctypes.TypeLattice.is_bool(_dvt) else _dvt
 
-    # Now that every dict global's value type is known, settle the global
-    # binds that were waiting on one (`xA = d["x"]`); source order lets an
-    # alias (`yA = xA`) see the earlier resolved type.
-    for _di in range(len(_phase17_deferred_globals)):
-        _dg = _phase17_deferred_globals[_di]
-        _phase17_infer_global_type(_dg[0], _dg[1], _dg[2])
-
     _gmi_scan_try_imports(
         self, _phase17_mod,
         stmts + (imported_stmts if (self.do_imports or self.link_imports) else []))
@@ -30196,26 +29749,6 @@ def gen_module_impl(self, stmts: list):
     # conditionals) only: an imported sibling's None global is its own
     # modules seeding business.
     _gmp_seed_box_global_names(self, _phase17_own_stmts)
-
-    # The function-read global dict-read truthiness bug (filed from the
-    # part7-part3 fourteenth round, fixed here, its doc deleted with the
-    # fix): the dict-read gate records a toplevel `name = d[k]` bind would
-    # leave on the NAME, seeded HERE (keyed by module) before the first body
-    # below is lowered, because function bodies emit before `_toplevel` and
-    # the store-time record cannot reach an earlier-lowered function.
-    # `_lie_global_window` falls back to it when the per-scope lookup misses.
-    _gmp_seed_global_dict_read_records(self, _phase17_own_stmts, _phase17_mod)
-
-    # The own-module global bool record (an own-module global whose
-    # module-level binding value is a Python bool -- `g = False` read inside
-    # a function printed 0/1 where the toplevel print said False): seeded
-    # HERE, before the first body below is lowered, for the same ordering
-    # reason as the two seeds above -- function bodies emit before
-    # `_toplevel`, and the toplevel store's own `_record_bool_valued`
-    # reaches `_bool_valued` too late for an earlier-lowered function.
-    # `_record_bool_valued` mirrors later global rebinds into the record at
-    # lowering time.
-    _gmp_seed_own_global_bools(self, _phase17_own_stmts)
 
     # CODEGEN_fw_provenance_module_globals: qualify this modules
     # annotated fixed-width globals (every write in the module
@@ -31687,19 +31220,22 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-
-    # For sys.modules accessors: the module's actual name (not C-safe)
-    # These must be defined even if the module has no globals/overflow
-    # because generic struct elaboration can trigger even for empty modules.
     globals_list = []
-    current_mod_str = str(current_mod_name) if current_mod_name else "root"
-    safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
-    _mo_obj_name = current_mod_str
-    _mo_obj_safe = safe_name
     _mo_acc_emitted = False
-
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals). Bound BEFORE the globals block below: the
+    # no-globals arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/
+    # `_mo_obj_safe` unconditionally, and this initialization was deleted
+    # by eaec095e1's module_gen rewrite (213 stdlib modules skipped with
+    # "cannot access local variable '_mo_obj_name'").
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
+        current_mod_str = str(current_mod_name) if current_mod_name else "root"
+        safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
         typedef_name = f"_{safe_name}_toplev"
 
         globals_struct_lines = []
@@ -32312,7 +31848,7 @@ def gen_module_impl(self, stmts: list):
     _gmp_emit_class_registration(self, all_struct_defs, parts)
 
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     _method_entries: list = []
     if _emit_reg:
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)

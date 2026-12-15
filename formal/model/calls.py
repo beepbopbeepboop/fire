@@ -2415,22 +2415,6 @@ class ValueKinds:
                 if ctor in BYTE_BLOB_CTORS:
                     return byte_blob_kind()
                 return LIST_PREFIX
-            # A FILE read: `f.read()` yields TEXT (a `char *` the backends
-            # build by looping `read(2)`), gated on the receiver being a
-            # descriptor the way the emitter's guard gates it — an `open(...)`
-            # call result, or a name classified integer. The emitter refuses
-            # every non-descriptor receiver by name
-            # (`VALUE_METHOD_RECEIVERS`), so this classification only ever
-            # describes a value a built program actually holds. Asked BEFORE
-            # the `callee is None` return below: for the chained spelling
-            # `open(p, "r").read()` the callee has no flat name (its receiver
-            # is itself a call), and that return would answer None — binding
-            # the result to the integer default, so `len(s)` refused a
-            # string it plainly holds. Measured on both architectures.
-            if isinstance(e.func, F.MemberExpr) and e.func.member == "read" \
-                    and (is_open_call(e.func.obj)
-                         or self.kind_of(e.func.obj) == INT_KIND):
-                return STR_KIND
             if callee is None:
                 return None
             # A call that hands one of its arguments straight back keeps that
@@ -2857,84 +2841,6 @@ class ValueKinds:
             return False
         return all(self._key_node_writes_a_blob(k)
                    for k in keys.get(name, ()))
-
-    def _key_element_node_is_string(self, node) -> bool:
-        """True when `node`'s established kind is a non-pointer string.
-
-        The element half of the key-content question: a call element
-        (`k("a")`) answers through the func-kind hook (the callee's
-        return statements, with its parameters classified by the
-        call-site table), a name through its binding, a literal through
-        itself. Anything else — an int, an unclassified word — is not a
-        string the scan may dereference. """
-        try:
-            kind = self.kind_of(node)
-        except Exception:
-            return False
-        return kind is not None and is_non_pointer_string(kind)
-
-    def dict_literal_key_element_is_string(self, init, pos) -> bool:
-        """True when every pair key of a dict LITERAL that HAS a position
-        `pos` holds a string there.
-
-        A pair whose key is shorter than `pos` never compares at `pos`
-        (the count check rejects it first), so it neither grants nor
-        denies the position. A non-container-literal key, or a `**`
-        splat, states no elements at all and declines — the same gates
-        `dict_literal_keys_are_all_containers` puts on pair keys.
-        """
-        for pair in (getattr(init, "pairs", None) or []):
-            if len(pair) < 2 or pair[0] is None or (
-                    isinstance(pair[0], F.UnaryOp)
-                    and pair[0].op in ("**", "*")):
-                return False
-            key = pair[0]
-            if not isinstance(key, (F.TupleExpr, F.ListExpr)):
-                return False
-            elems = list(getattr(key, "elements", None) or [])
-            if len(elems) <= pos:
-                continue
-            if not self._key_element_node_is_string(elems[pos]):
-                return False
-        return True
-
-    def dict_key_element_kind_is_string(self, name, pos) -> bool:
-        """True when every key this function writes into `name`'s dict
-        holds a STRING at element position `pos` (among keys that have
-        one) — the condition for comparing that position by content.
-
-        The element-wise scan compares element WORDS, which is content
-        equality only for interned literals: a computed string element
-        (a concatenation's fresh `strdup` buffer, a call's result) is a
-        different address from an equal one built at another site, and
-        the word compare misses a key that is there. Comparing by
-        content (`strcmp`-equivalent byte walk) is sound only while
-        every candidate's element at `pos` is a `char *` — a scalar
-        candidate there would be dereferenced as text and fault, the
-        element-level twin of locus 1's mixed-key fault. So: the
-        all-containers census must hold (every candidate is a blob),
-        and every writer — literal pairs and `d[k] = v` stores — must
-        state a string at `pos` or state no element there. A writer
-        whose elements are not stated (a name-bound tuple key, a call
-        result) declines the position outright.
-        """
-        if not self.dict_keys_are_all_containers(name):
-            return False
-        init = self._dict_inits.get(name)
-        if init is None:
-            return False
-        if not self.dict_literal_key_element_is_string(init, pos):
-            return False
-        keys, _retracted = self._dict_key_evidence()
-        for w in keys.get(name, ()):
-            if not isinstance(w, (F.TupleExpr, F.ListExpr)):
-                return False
-            elems = list(getattr(w, "elements", None) or [])
-            if len(elems) <= pos:
-                continue
-            if not self._key_element_node_is_string(elems[pos]):
-                return False
-        return True
 
     def _store_value_kind(self, value):
         """The evidence kind of one stored VALUE, or None.
@@ -5269,17 +5175,6 @@ def dylib_aliased_export(by_name: dict, by_module: dict, callee: str,
         entry = dylib_export_module(forwarded, module).get(defined)
         if entry is not None:
             return entry
-    # A package's manifest can omit the re-export under `reexports` (a
-    # namespace library has an empty export trie), so `forwarded` may be
-    # missing an entry the DEFINING module plainly publishes. Fall back to
-    # the one submodule of `module` that exports `defined` -- the same
-    # definition the forwarding would name, so the gate and the emitter
-    # cannot disagree about where the name lives.
-    _subs = [m for m in (by_module or {})
-             if m != module and m.startswith(module + ".")
-             and defined in (by_module[m] or {})]
-    if len(_subs) == 1:
-        return by_module[_subs[0]][defined]
     if "." in defined:
         return dylib_export_lookup(by_name, by_module, defined)
     return by_name.get(defined)

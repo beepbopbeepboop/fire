@@ -175,17 +175,6 @@ class Solution:
             return None
         return t
 
-    def param_kind(self, path: str, name: str, i: int) -> str:
-        """The STy KIND of parameter `i` (`''` when `param_sty` has no answer). The S4
-        adoption reads it to leave tuple-kind parameters at the measured word: a
-        runtime tuple lowers to `MojoList *`, but declaring the parameter that
-        pointer changes its subscript readers to the plain element accessors
-        and loses the per-slot boxed reads (`params/35`)."""
-        t = self.param_sty(path, name, i)
-        if t is None:
-            return ''
-        return _sty._kind_of(t)
-
     def param_ctype(self, gen, path: str, name: str, i: int) -> str:
         """The C type of parameter `i` (the half of an overload suffix `overload_suffix_for`
         hashes), or '' when the solver claims nothing (`param_sty` has no answer, or the

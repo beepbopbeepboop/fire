@@ -516,9 +516,9 @@ above; (2) factory pin prints `hello`, recording following loci
 (`add_argument` dispatch, `parse_args`, Namespace reads) verbatim;
 (3) this doc's Done-when (real `summarize_stats.py` output == CPython
 on the fixture, incl. Counter) — ArgumentParser construction alone
-does not close it. LAND step 7 belonged to its holder's lane
-(the LAND typing-literal docs, since closed with the factory pin
-printing `hello`) and followed the factory pin independent of (3).
+does not close it. LAND step 7 belongs to its holder's lane
+(`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`, not edited here)
+and follows the factory pin independent of (3).
 
 ## Status (2026-12-14, lane a20n398-land-codegen-stdlib-dylib-typi, round 12 — PLANNING: locus claimed here; two-hop root cause measured; closing sequence recorded)
 
@@ -526,7 +526,7 @@ This stem is now ALSO claimed by lane `a20n398-land-codegen-stdlib-dylib-typi`
 (branch `work/a20n398-land-codegen-stdlib-dylib-typi`, 24 h), the lane that
 holds the LAND typing-literal docs whose step 7 this construction gates.
 No code landed this round; the full closing sequence is recorded in the
-that lane's round-12 Status (since closed)
+LAND doc's round-12 Status (`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`)
 and is summarized here so this doc stands alone.
 
 Fresh measurement (memslot gb8, linked binary, existing pin
@@ -610,7 +610,7 @@ and `py_tokenize`.
 Landed this round (each measured at its locus):
 
 - **`__dataclass_fields__` registration** (the `_typing_Literal`
-  successor defect, fixed by `fbd90085e`/`1c1b478ff`):
+  successor defect in `bugs/focus/CODEGEN_stdlib_dylib_typing_literal_funcptr_undefined.md`):
   per-dataclass builder `_mojo_dataclass_fields_<S>` (cached dict,
   name→name-string values per the existing `dataclasses.fields()`
   fake-Field precedent), seeded into the minted slot by `_init_<S>`,

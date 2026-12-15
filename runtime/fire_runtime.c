@@ -2139,13 +2139,6 @@ int64_t mojo_tag_construct_words(int64_t tag, int64_t n,
     return _tag_construct_impl(tag, n, words, kw);
 }
 
-/* NOTE (a20n458/n427 merge): a second instance-__call__ mechanism
- * (class-table predicate + call_words, a20n458 locus 3) landed in the
- * same helpers in parallel with the cross-TU dispatcher form below
- * (a20n427, `mojo_instance_callable(word, out_bound)` at the
- * _getattr_any_lookup site); the duplicate was removed here so one
- * mechanism serves every helper + dyn_call. */
-
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
  * each word-sized global cell in its `_<mod>_globals` struct at load
  * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
@@ -6174,18 +6167,6 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
             return _tag_construct_impl(fn, _np, _pos, kw);
         }
     }
-    /* A struct instance word (above the tag range): CPython calls its
-     * class's `__call__`. The fnptr_call_N helpers carry the same arm for
-     * scalar-word call sites; this is its list/dict-args twin. */
-    { int64_t _bmw;
-      if (mojo_instance_callable(fn, &_bmw)) {
-        int64_t _n = args ? mojo_list_len(args) : 0;
-        int64_t _pos[24];
-        int64_t _np = _n < 24 ? _n : 24;
-        for (int64_t i = 0; i < _np; i++)
-            _pos[i] = mojo_list_get_int(args, i);
-        return mojo_bound_method_call_kw((MojoBoundMethod *)(intptr_t)_bmw, kw, _np, _pos);
-    } }
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
     { MojoGenSig *_sg = _gen_sig_lookup(fp); if (_sg) return _gen_sig_call(_sg, args, kw); }
@@ -13032,29 +13013,6 @@ static char *_fmt_dict_val_str(int64_t v, int64_t kind, char *dblbuf, size_t dbl
     return mojo_str_from_int(v);
 }
 
-static char *_percent_c_type_error(const char *key, const char *tn);
-static char *_percent_c_from_word(const char *spec, int64_t dyn1, int64_t dyn2,
-                                  int64_t word, const char *key);
-static char *_percent_c_from_str(const char *spec, int64_t dyn1, int64_t dyn2,
-                                 char *s, const char *key);
-
-/* `%(key)[flags][width][.prec]c`: build the plain `%...c` spec for the shared
- * renderer and route the dict slot's value by its kind tag (0 int, 1 double,
- * 2 str, 3 bool, 4 None; 5/6 struct values are not chars). */
-static char *_percent_c_dict_val(const char *fwp, const char *key,
-                                 int64_t v, int64_t kind)
-{
-    char spec[48];
-    snprintf(spec, sizeof spec, "%%%sc", fwp);
-    if (kind == 2)
-        return _percent_c_from_str(spec, 0, 0, (char *)(intptr_t)v, key);
-    if (kind == 0 || kind == 3)
-        return _percent_c_from_word(spec, 0, 0, v, key);
-    if (kind == 1) return _percent_c_type_error(key, "float");
-    if (kind == 4) return _percent_c_type_error(key, "NoneType");
-    return _percent_c_type_error(key, "object");
-}
-
 char *mojo_str_format_dict(char *fmt, MojoDict *vals,
                            char *(*dict_str)(MojoDict *))
 {
@@ -13208,11 +13166,13 @@ char *mojo_str_format_dict(char *fmt, MojoDict *vals,
             snprintf(piece, sizeof piece, pspec, dv);
             _fmtbuf_puts(&out, piece);
         } else if (conv == 'c') {
-            char *piece = _percent_c_dict_val(fwp, key, v, kind);
-            if (piece) {
-                _fmtbuf_puts(&out, piece);
-                free(piece);
-            }
+            if (kind == 2) goto lenient;
+            long long cv;
+            if (kind == 1) { double tmp; memcpy(&tmp, &v, sizeof tmp); cv = (long long)tmp; }
+            else cv = (long long)v;
+            char piece[8];
+            snprintf(piece, sizeof piece, "%c", (int)cv);
+            _fmtbuf_puts(&out, piece);
         } else {
             goto lenient;
         }
@@ -14398,20 +14358,8 @@ MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v)
 }
 
 MojoSet *mojo_set_copy(MojoSet *s) {
-    if (!s) return mojo_set_new();
-    /* The C type is the caller's CLAIM, not the runtime kind: `set(x)`
-     * lowers to this copy whenever x's declared type is a set, but the
-     * value handed over can be the tuple/list a caller actually passed
-     * (a `set[str] = ()` default travels as a tuple-list cell and reaches
-     * `set(no_mangle)` cast to MojoSet *). Reading list-as-set slots
-     * invented a phantom element (len 1 for the empty tuple), which in
-     * the self-hosted compiler suppressed every registration constructor
-     * gated on `len(self._ctor_no_mangle) == 0` (a20n470). Dispatch on
-     * the registered kind and convert any other iterable exactly as
-     * `set(x)` does; a genuine set keeps the slot copy below verbatim. */
-    if (!mojo_is_registered_set((int64_t)(intptr_t)s))
-        return mojo_set_from_iterable((int64_t)(intptr_t)s);
     MojoSet *out = mojo_set_new();
+    if (!s) return out;
     for (int64_t i = 0; i < s->cap; i++)
         _set_add_entry(out, &s->slots[i]);
     return out;
@@ -18004,7 +17952,7 @@ char *mojo_fmt_int(int64_t v, char *spec) {
         char cbuf[5] = {0};
         uint32_t cp = (uint32_t)v;
         mojo_cp_to_utf8(cp, cbuf);
-        return _fmt_finish("", cbuf, &f, '>');
+        return _fmt_finish("", cbuf, &f, '<');
     }
     int neg = v < 0;
     uint64_t m = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
@@ -18109,186 +18057,6 @@ static char *_bi_digits_base(const MojoBigInt *a, unsigned base, int upper)
  * minimum digit count, '#' prefixes are `0x`/`0o`, `0` pads after the
  * sign once precision is absent). `dyn1`/`dyn2` are the `*` width /
  * `.*` precision operands in order (0 when the spec has none). */
-/* ── `%c` formatting (str % args) ─────────────────────────────────────────
- * CPython's `%c` accepts an int code point in [0, 0x110000) or a one-character
- * string, renders it as the code point's UTF-8 text, and pads by CODE POINT.
- * The codegen used to emit `mojo_char_to_str((char)n)` for the bare form and
- * C `sprintf("%c")` for every width/prefixed form, so a non-ASCII code point
- * was truncated to its low byte (233 -> raw E9 instead of C3 A9; 0x1f600 ->
- * the empty string). Both str `%` lowering paths now call these two helpers;
- * `%c` on bytes keeps its own single-byte semantics in the codegen.
- *
- * The result is always a fresh heap string the caller owns (and the codegen
- * registers it fresh so the format cat releases it), never the operand.
- * `mojo_percent_c_str` is for a statically-typed char * operand; the _word
- * entry point reads a tagged word's runtime kind (int, bool, bignum, float,
- * string box, container, ...). */
-static char *_percent_c_render(const char *spec, int64_t dyn1, int64_t dyn2,
-                               const char *body, size_t bl)
-{
-    const char *p = spec ? spec : "";
-    if (*p == '%') p++;
-    int left = 0;
-    while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') {
-        if (*p == '-') left = 1;
-        p++;
-    }
-    int width_given = 0;
-    int64_t width = 0;
-    int dyn_i = 0;
-    if (*p == '*') {
-        int64_t w = dyn_i == 0 ? dyn1 : dyn2;
-        dyn_i++;
-        width = w;
-        width_given = 1;
-        p++;
-    } else if (*p >= '0' && *p <= '9') {
-        width_given = 1;
-        while (*p >= '0' && *p <= '9') {
-            width = width * 10 + (*p - '0');
-            p++;
-        }
-    }
-    /* `%c` ignores precision, but a `.*` still consumes its `*` operand. */
-    if (*p == '.') {
-        p++;
-        if (*p == '*') { dyn_i++; p++; }
-        else while (*p >= '0' && *p <= '9') p++;
-    }
-    if (width_given && width < 0) { width = -width; left = 1; }
-    int64_t pad = (width_given && width > 1) ? width - 1 : 0;
-    size_t total = bl + (size_t)pad;
-    char *out = (char *)malloc(total + 1);
-    if (!out) return strdup("");
-    if (left) {
-        memcpy(out, body, bl);
-        memset(out + bl, ' ', (size_t)pad);
-    } else {
-        memset(out, ' ', (size_t)pad);
-        memcpy(out + pad, body, bl);
-    }
-    out[total] = '\0';
-    return out;
-}
-
-static char *_percent_c_type_error(const char *key, const char *tn)
-{
-    char msg[256];
-    if (key)
-        snprintf(msg, sizeof msg,
-                 "format argument '%s': %%c requires an integer or a unicode character, not %s",
-                 key, tn);
-    else
-        snprintf(msg, sizeof msg,
-                 "format argument: %%c requires an integer or a unicode character, not %s",
-                 tn);
-    mojo_raise_type_error(msg);
-    return NULL;  /* unreached */
-}
-
-static char *_percent_c_string_error(const char *key, int64_t n)
-{
-    char msg[288];
-    if (key)
-        snprintf(msg, sizeof msg,
-                 "format argument '%s': %%c requires an integer or a unicode character, not a string of length %lld",
-                 key, (long long)n);
-    else
-        snprintf(msg, sizeof msg,
-                 "format argument: %%c requires an integer or a unicode character, not a string of length %lld",
-                 (long long)n);
-    mojo_raise_type_error(msg);
-    return NULL;  /* unreached */
-}
-
-static char *_percent_c_overflow(const char *key)
-{
-    char msg[160];
-    if (key)
-        snprintf(msg, sizeof msg,
-                 "format argument '%s': %%c argument not in range(0x110000)", key);
-    else
-        snprintf(msg, sizeof msg,
-                 "format argument: %%c argument not in range(0x110000)");
-    mojo_raise_overflow_error(msg);
-    return NULL;  /* unreached */
-}
-
-static char *_percent_c_from_str(const char *spec, int64_t dyn1, int64_t dyn2,
-                                 char *s, const char *key)
-{
-    if (!s) return _percent_c_type_error(key, "NoneType");
-    int64_t ncp = mojo_str_codepoint_len(s);
-    if (ncp != 1) return _percent_c_string_error(key, ncp);
-    return _percent_c_render(spec, dyn1, dyn2, s, strlen(s));
-}
-
-static char *_percent_c_from_word(const char *spec, int64_t dyn1, int64_t dyn2,
-                                  int64_t word, const char *key)
-{
-    const char *body = NULL;
-    char cbuf[5];
-    size_t bl = 0;
-    int64_t code = 0;
-
-    if (mojo_is_boxed(word)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)word;
-        char k = bx->kind;
-        if (k == 'd' || (k >= 'A' && k <= 'G'))
-            return _percent_c_type_error(key, "float");
-        if (k == 'I') return _percent_c_overflow(key);
-        if (k == 'n') return _percent_c_type_error(key, "NoneType");
-        if (k == 'p') return _percent_c_from_str(spec, dyn1, dyn2,
-                                                 (char *)(intptr_t)bx->bits, key);
-        if (k == 's') return _percent_c_type_error(key, "bytes");
-        if (k == 'l') {
-            MojoList *l = (MojoList *)(intptr_t)bx->bits;
-            return _percent_c_type_error(key,
-                                         (l && mojo_is_tuple(l)) ? "tuple" : "list");
-        }
-        if (k == 'o') return _percent_c_type_error(key, "object");
-        if (k == 'b' || k == 'v') code = bx->bits;
-        else if (k == 'i') code = word;
-        else return _percent_c_type_error(key, "object");
-    } else if (mojo_is_registered_bytes(word)) {
-        return _percent_c_type_error(key, "bytes");
-    } else if (mojo_is_registered_list(word)) {
-        MojoList *l = (MojoList *)(intptr_t)word;
-        return _percent_c_type_error(key, mojo_is_tuple(l) ? "tuple" : "list");
-    } else if (mojo_is_registered_dict(word)) {
-        return _percent_c_type_error(key, "dict");
-    } else if (mojo_is_registered_set(word)) {
-        return _percent_c_type_error(key, "set");
-    } else if (mojo_boxed_is_str(word)) {
-        return _percent_c_from_str(spec, dyn1, dyn2, (char *)(intptr_t)word, key);
-    } else {
-        code = word;
-    }
-
-    if (code < 0 || code > 0x10FFFF) return _percent_c_overflow(key);
-    if (code == 0) {
-        body = _mojo_nul_char;
-        bl = strlen(body);
-    } else {
-        int n = mojo_cp_to_utf8((uint32_t)code, cbuf);
-        cbuf[n] = '\0';
-        body = cbuf;
-        bl = (size_t)n;
-    }
-    return _percent_c_render(spec, dyn1, dyn2, body, bl);
-}
-
-char *mojo_percent_c_str(const char *spec, int64_t dyn1, int64_t dyn2, char *s)
-{
-    return _percent_c_from_str(spec, dyn1, dyn2, s, NULL);
-}
-
-char *mojo_percent_c_word(const char *spec, int64_t dyn1, int64_t dyn2,
-                          int64_t word)
-{
-    return _percent_c_from_word(spec, dyn1, dyn2, word, NULL);
-}
-
 char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2,
                             int64_t word)
 {

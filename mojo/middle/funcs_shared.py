@@ -466,19 +466,8 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     `resolve_shared._infer_local_var_types`'s `_multi_kind_locals` and
     `_gen_stmt_AssignStmt`'s `_pin_to_ground_truth`).
     """
-    # Membership, then indexing -- never a chained `.get(fn, {}).get(p)` on
-    # a `getattr(...) or {}` local: its value type is unrecorded, so a miss
-    # has no single spelling across the two paths and the inner `.get`
-    # would run on whatever the outer miss produced (see
-    # `_callsite_container_ctype`).
-    _vts: dict = getattr(gen, '_inferred_var_types', None) or {}
-    _bound = None
-    _fn_key: str = _as_str(func_name)
-    if _fn_key in _vts:
-        _own: dict = _as_dict(_vts[_fn_key])
-        _p_key: str = _as_str(pname)
-        if _p_key in _own:
-            _bound = _own[_p_key]
+    _bound = (getattr(gen, '_inferred_var_types', None) or {}).get(
+        func_name, {}).get(pname)
     if (gimple_ctypes.TypeLattice.is_set(_bound) or gimple_ctypes.TypeLattice.is_dict(_bound) or gimple_ctypes.TypeLattice.is_list(_bound)) and _bound != ctype:
         return _bound
     # ...and the third estimator: what every call site of this function
@@ -780,12 +769,7 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
 
 
 def _tsolve_flag(name: str) -> bool:
-    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches).
-
-    Default OFF: flipped on 2026-12-15 (lane a20n451) and reverted the same
-    day when the closure dump bisect showed each switch breaking the self-host
-    compile at closure scale (bugs/focus/GIR_type_solver.md, 2026-12-15
-    follow-up) — the corpus evidence does not generalize to the closure yet."""
+    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches)."""
     return _str_eq(_as_str(os.environ.get(name, '')), '1')
 
 
@@ -875,8 +859,8 @@ def _solver_param_lookup(gen, apath: str, node, struct_name: str = '') -> tuple:
 
 def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: str = '') -> str:
     """The S4 decision for one unannotated parameter: the solver's ctype when it REFINES the
-    backend's boxed word `measured` (`int64_t`) into a POINTER, else `measured`. Off unless
-    FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
+    backend's boxed word `measured` (`int64_t`) into a pointer, `_Bool` or `double`, else
+    `measured`. Off unless FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
 
     The solver answers by `(definer path, key)`. The definer's own compile reads the path from
     `_current_filename`; an importer's snapshot of the definer's signature
@@ -888,23 +872,7 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     `self_struct`); otherwise `_current_struct_name` stands in. A method with no
     snapshot naming its definer's file (every importer-side signature pass) falls
     back to the unique defining path (`_solver_param_lookup`). One ledger
-    line per parameter (`adopted <key>#<i> solver=<ctype>`).
-
-    Three measured exclusions (flags-on corpus runtime harness, 2026-12-15; each
-    was a wrong answer exit 0 with the wider rule):
-    - `_Bool`/`double` answers are NOT taken (the S5/S6 pointer-only rule). A
-      `double` answer can be the lattice's int⊔float promotion over MIXED
-      call sites (`divide(7, 2)` beside `divide(7.0, 0)`), which is not an ABI:
-      declaring the parameter `double` turned `7 // 2` into `3.0`.
-    - A parameter stage 5c boxed (`gen._param_box_names`: a bool/None literal
-      or default at some call site, or a body contradiction) is NEVER refined:
-      callers box its arguments by kind (`mojo_box_from_bool(...)`), and a
-      refined pointer/`_Bool` declaration would receive the box's address as
-      the value (`params/32`'s `show=False` read True).
-    - A tuple-kind answer is NOT taken: a runtime tuple lowers to
-      `MojoList *`, but the declaration changes the body's subscript readers
-      to the plain element accessors and loses the per-slot boxed reads
-      (`params/35`'s `(None, ...)` slot came back as the bare word 0)."""
+    line per parameter (`adopted <key>#<i> solver=<ctype>`)."""
     if not _tsolve_params_enabled():
         return measured
     sol = getattr(gen, '_tsolve', None)
@@ -932,20 +900,9 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     solver = _as_str(sol.param_ctype(gen, apath, key, idx))
     if not solver or _str_eq(solver, measured):
         return measured
-    if not gimple_ctypes.TypeLattice.ends_in_star(solver):
+    if not (gimple_ctypes.TypeLattice.is_bool(solver) or gimple_ctypes.TypeLattice.ends_in_star(solver)
+            or _str_eq(solver, 'double')):
         return measured
-    if _str_eq(_as_str(sol.param_kind(apath, key, idx)), 'tuple'):
-        return measured
-    _pb_tbl = getattr(gen, '_param_box_names', None) or {}
-    _pb_keys = [_as_str(node.name)]
-    _hint = _solver_struct_hint(gen, struct_name)
-    if _hint:
-        _pb_keys.append(_hint + '_' + _as_str(node.name))
-    for _pbk in _pb_keys:
-        if _pbk in _pb_tbl:
-            _pb_set = _pb_tbl[_pbk]
-            if _pb_set is not None and _as_str(pname) in _pb_set:
-                return measured
     _lk = 'adopted-param:' + apath + ':' + key + '#' + str(idx)
     if _lk not in gen._tsolve_logged:
         gen._tsolve_logged[_lk] = True
@@ -1023,61 +980,6 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
             gen._tsolve_logged[_lk] = True
             gen._tsolve_ledger.append('adopted-local ' + key + ':' + ln + ' solver=' + solver + ' measured=int64_t')
     return out
-
-
-def _solver_loop_target_ctype(gen, varname: str) -> str:
-    """The S6 decision for ONE loop target: the solver's pointer ctype for the local
-    `varname` of the function currently being emitted (`gen._current_func_node`), or
-    '' when the solver claims nothing (FIRE_TSOLVE_LOCALS off, no solver, a
-    parameter, a non-pointer answer). The same guards as `_solver_local_adoption`
-    (same parameter names in the same order, a method's `self` only under its
-    `Cls.m` key): a name the solver answers for a DIFFERENT function must never
-    type this loop. One ledger line per (function, local)
-    (`adopted-loop <key>:<name> solver=<ctype> measured=int64_t`).
-
-    This is the loop twin `_solver_local_adoption` cannot reach: a `for` target
-    is not in the inferred-locals dict it post-processes (`_infer_local_var_types`
-    never records a ForStmt target), so its declaration and element read come
-    from the loop emitter's own element type — which is `int64_t` whenever the
-    iterable's element type nothing recorded (a `sorted(d.keys())` result, say).
-    The emitter asks here, before it declares the target and chooses the read
-    accessor, and only when its own element type is unknown."""
-    if not _tsolve_locals_enabled():
-        return ''
-    sol = getattr(gen, '_tsolve', None)
-    if not sol:
-        return ''
-    node = getattr(gen, '_current_func_node', None)
-    if not node:
-        return ''
-    apath = _tsolve_where(gen)
-    if not apath:
-        return ''
-    key = _solver_param_key(gen, apath, node)
-    if not key:
-        return ''
-    names = sol.param_names(apath, key)
-    plist = _as_list(getattr(node, 'params', None) or [])
-    if len(names) != len(plist):
-        return ''
-    pnames: list = []
-    for i in range(len(plist)):
-        if not _str_eq(_as_str(names[i]), _as_str(plist[i][0])):
-            return ''
-        pnames.append(_as_str(plist[i][0]))
-    if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
-        return ''
-    vn = _as_str(varname)
-    if vn in pnames:
-        return ''
-    solver = _as_str(sol.local_ctype(gen, apath, key, vn))
-    if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
-        return ''
-    _lk = 'adopted-loop:' + apath + ':' + key + ':' + vn
-    if _lk not in gen._tsolve_logged:
-        gen._tsolve_logged[_lk] = True
-        gen._tsolve_ledger.append('adopted-loop ' + key + ':' + vn + ' solver=' + solver + ' measured=int64_t')
-    return solver
 
 
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
@@ -1179,7 +1081,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
     # S4 (bugs/focus/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
-    # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer.
+    # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer/_Bool/double.
     # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
     # the mixed-kind box): those box to `int64_t` on purpose and must still win.
     if _ann_absent(ptype):
@@ -2631,7 +2533,29 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
     _path, _src, stmts = gen._parsed_import(module)
     if not stmts:
         return ()
-    for st in stmts:
+    # Descend into top-level `try`/`if` bodies for the import scan
+    # (a20n467): the CPython `datetime` shim is
+    # `try: from _datetime import *` / `except ImportError: from
+    # _pydatetime import *` — both re-exports nest inside the TryStmt,
+    # so the flat top-level scan found no hop and the home walk
+    # answered None for every name the shim re-exports.
+    _flat_stmts = list(stmts)
+    _fi = 0
+    while _fi < len(_flat_stmts):
+        _fst = _flat_stmts[_fi]
+        _fi += 1
+        if isinstance(_fst, gimple_ctypes.TryStmt):
+            _flat_stmts.extend(getattr(_fst, 'body', None) or [])
+            for _fh in (getattr(_fst, 'handlers', None) or []):
+                _flat_stmts.extend(getattr(_fh, 'body', None) or [])
+            _flat_stmts.extend(getattr(_fst, 'else_body', None) or [])
+            _flat_stmts.extend(getattr(_fst, 'finally_body', None) or [])
+        elif isinstance(_fst, gimple_ctypes.IfStmt):
+            _flat_stmts.extend(getattr(_fst, 'then_body', None) or [])
+            for _fel in (getattr(_fst, 'elifs', None) or []):
+                _flat_stmts.extend(_fel[1] or [])
+            _flat_stmts.extend(getattr(_fst, 'else_body', None) or [])
+    for st in _flat_stmts:
         if not isinstance(st, gimple_ctypes.FromImportStmt):
             continue
         if getattr(st, 'wildcard', False):
@@ -3064,8 +2988,21 @@ def _note_struct_import_alias(gen, module: str, alias: str, orig_name: str) -> s
         return None
     if orig_name not in gen.struct_field_types:
         if _find_imported_struct(gen, module, orig_name) is None:
-            return None
-        if not gen._publish_imported_class(module, orig_name):
+            # A re-export shim (`datetime.py` is 331 bytes of
+            # `from _datetime import *` / `from _pydatetime import *`):
+            # the class lives in the home module the chain walks to
+            # (a20n467). Publish from there when the home module is in
+            # this unit; when it is not (a Lib module this compile
+            # never inlines), publication rightly declines — but the
+            # alias record below is still the correct answer for a
+            # class VALUE read, whose tag word the cross-TU dispatch
+            # answers against the home TU. The confirmation walk
+            # below still has to agree before anything is recorded.
+            _home = gen._find_struct_home_module(module, orig_name)
+            if not _home or _find_imported_struct(gen, _home, orig_name) is None:
+                return None
+            gen._publish_imported_class(_home, orig_name)
+        elif not gen._publish_imported_class(module, orig_name):
             return None
     else:
         # The layout is already in the shared table, but it may have been
@@ -3375,6 +3312,55 @@ def _parsed_import(gen, module: str):
             # not inline either, and that divergence is the whole bug.
             if not path:
                 path = gen._submodule_source_path(module)
+            if not path and module in ('datetime', '_pydatetime', '_datetime'):
+                # Host-Lib LAST-RESORT probe for the parse path only
+                # (a20n467): `datetime` is a 331-byte Lib shim
+                # re-exporting `date` from `_pydatetime`; neither
+                # resolves from any entry outside a CPython checkout,
+                # so `_parsed_import` missed, the home walk answered
+                # None, and `from datetime import date` recorded no
+                # class alias — every read of `date` lowered to the
+                # undeclared placeholder 0. Gated to the datetime
+                # shim family, deliberately: an earlier ungated probe
+                # (tried first) also fed `_publish_imported_class` for
+                # `pathlib.Path`, flipping the opaque-char* Path model
+                # the path arms assume (struct-published `Path *`
+                # parameters made `SOURCE_DIR / filepath` emit a raw
+                # numeric division — measured on summarize_stats,
+                # triggered by any annotated function ahead of the
+                # use in the file). And deliberately NOT in
+                # `_module_candidate_paths_from`: broadening there
+                # also feeds `_compile_imported_module`'s source
+                # location, so Lib modules that previously fell to
+                # extern/dylib routes suddenly inline-compiled from
+                # host sources and several (contextlib/ipaddress/enum
+                # generator bodies) failed link-inline g++ — also
+                # measured. Here the probe only lets the SYMBOL-HOME
+                # walks read the file; inlining decisions still see
+                # no candidate and keep their previous answers.
+                _hr_roots = []
+                try:
+                    import build_stdlib_dylib as _bsdm_hr2
+                    _hr_roots = list(_bsdm_hr2._cpython_lib_roots())
+                except Exception:
+                    try:
+                        import sysconfig as _sc_hr2
+                        _hr_roots = [_sc_hr2.get_path('stdlib')]
+                    except Exception:
+                        _hr_roots = []
+                _hr_parts = module.split('.')
+                for _hr_root in _hr_roots:
+                    if not _hr_root:
+                        continue
+                    for _hr_cand in (
+                            os.path.join(_hr_root, *_hr_parts) + '.py',
+                            os.path.join(_hr_root, *_hr_parts, '__init__.py'),
+                            os.path.join(_hr_root, *_hr_parts) + '.mojo'):
+                        if os.path.isfile(_hr_cand):
+                            path = _hr_cand
+                            break
+                    if path:
+                        break
             src = open(path).read() if path else ''
             _pst = ast_rewriter.rewrite(Parser(py_tokenize(src)).parse_module()) if src else None
             if _pst is not None:

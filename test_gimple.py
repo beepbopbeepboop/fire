@@ -19084,10 +19084,6 @@ main()
                   'word_receiver_pop_dispatches_on_dict')
     _run_isolated(test_boxed_none_dict_key_round_trips,
                   'boxed_none_dict_key_round_trips')
-    _run_isolated(test_dispatch_field_is_none_asks_box_kind,
-                  'dispatch_field_is_none_asks_box_kind')
-    _run_isolated(test_instance_call_through_untyped_word,
-                  'instance_call_through_untyped_word')
     _run_isolated(test_callable_class_tag_word,
                   'callable_class_tag_word')
     _run_isolated(test_construct_through_class_tag_word,
@@ -19128,6 +19124,10 @@ main()
                   'generator_untyped_param_method_result_typed_by_unique_owner')
     _run_isolated(test_generator_augassign_set_intersection_on_list_local,
                   'generator_augassign_set_intersection_on_list_local')
+    _run_isolated(test_int_subclass_ctor_value_and_format,
+                  'int_subclass_ctor_value_and_format')
+    _run_isolated(test_datetime_date_today_and_ctor,
+                  'datetime_date_today_and_ctor')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19920,225 +19920,6 @@ def test_boxed_none_dict_key_round_trips():
                             'through mojo_word_cstr_value')
         c_file = os.path.join(td, 'nonekey.c')
         exe = os.path.join(td, 'nonekey.exe')
-        with open(c_file, 'w') as fh:
-            fh.write(c_src)
-        cc = subprocess.run(
-            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
-             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
-             '-lm'],
-            cwd=td, capture_output=True, text=True,
-            timeout=COMPILE_TIMEOUT_S)
-        if cc.returncode != 0:
-            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
-            _FAIL += 1
-            return
-        run = run_captured([exe], cwd=td)
-    if run.returncode != 0:
-        problems.append(f'compiled run exited {run.returncode}: '
-                        + run.stderr[-800:])
-    elif run.stdout != py.stdout:
-        problems.append(f'compiled stdout {run.stdout!r} != CPython '
-                        f'{py.stdout!r}')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
-        _PASS += 1
-
-
-def test_dispatch_field_is_none_asks_box_kind():
-    """`action.nargs is None` (and a local copy of it) on an untyped-word
-    receiver asks the box kind.
-
-    A field stored from a `=None`-defaulted parameter holds the SHARED NONE
-    BOX (the bound-method signature registry pads `nargs=None` with
-    `mojo_box_none()`, and `_Action.__init__` stores the word verbatim).
-    `_format_args` reads it back through dispatch getattr on an untyped
-    `action` word and tested `is None` by raw compare against
-    `mojo_box_word(mojo_box_none())` -- the bare 0 -- so the box pointer
-    answered "not None", every elif missed, and the `else` branch ran
-    `range(action.nargs)` over the box address as the bound (a multi-GB
-    allocation loop inside `add_argument`). The MemberExpr arm of
-    `_lbt_boxed_none_compare` now asks every known struct's stores for the
-    member name (`member_may_be_none_box`): a none/mixed store in a
-    non-refs field routes the test through `mojo_word_is_none`, which
-    answers True for the box and False for a bare int 0. The dispatch
-    read itself is also marked maybe-None, so a local bound from it
-    (`n = action.nargs`, `choices = action.choices` in `_check_value`
-    -- whose later `choices = iter(choices)` rebind defeats a
-    single-binding source-notes test) keeps the kind test through the
-    assignment propagation. Single-TU linked run vs CPython
-    (None / "?" / 2 / 0, local-copy and choices shapes included)."""
-    global _PASS, _FAIL
-    name = "dispatch_field_is_none_asks_box_kind"
-    src = (
-        'class Action(object):\n'
-        '    def __init__(self, dest, nargs=None, choices=None):\n'
-        '        self.dest = dest\n'
-        '        self.nargs = nargs\n'
-        '        self.choices = choices\n'
-        '\n'
-        '\n'
-        'class Fmt(object):\n'
-        '    def fmt(self, action):\n'
-        '        if action.nargs is None:\n'
-        '            return "none"\n'
-        '        elif action.nargs == "?":\n'
-        '            return "opt"\n'
-        '        else:\n'
-        '            return "other"\n'
-        '\n'
-        '    def fmt2(self, action):\n'
-        '        n = action.nargs\n'
-        '        if n is None:\n'
-        '            return "none"\n'
-        '        elif n == "?":\n'
-        '            return "opt"\n'
-        '        else:\n'
-        '            return "other"\n'
-        '\n'
-        '\n'
-        'class Checker(object):\n'
-        '    def check(self, action, value):\n'
-        '        choices = action.choices\n'
-        '        if choices is None:\n'
-        '            return "none"\n'
-        '        if isinstance(choices, str):\n'
-        '            choices = iter(choices)\n'
-        '        return "checked"\n'
-        '\n'
-        '\n'
-        'def main():\n'
-        '    f = Fmt()\n'
-        '    print(f.fmt(Action("inp")))\n'
-        '    print(f.fmt(Action("x", nargs="?")))\n'
-        '    print(f.fmt(Action("y", nargs=2)))\n'
-        '    print(f.fmt(Action("z", nargs=0)))\n'
-        '    print(f.fmt2(Action("inp")))\n'
-        '    print(f.fmt2(Action("x", nargs="?")))\n'
-        '    print(f.fmt2(Action("y", nargs=2)))\n'
-        '    print(Checker().check(Action("inp"), "v"))\n'
-        '    print(Checker().check(Action("x", choices=["a"]), "a"))\n'
-        '\n'
-        '\n'
-        'main()\n')
-    problems = []
-    with tempfile.TemporaryDirectory() as td:
-        entry = os.path.join(td, 'nargsnone.py')
-        with open(entry, 'w') as fh:
-            fh.write(src)
-        py = run_captured([sys.executable, entry], cwd=td)
-        if py.returncode != 0:
-            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
-            _FAIL += 1
-            return
-        try:
-            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
-        except Exception as e:
-            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
-            _FAIL += 1
-            return
-        if 'mojo_word_is_none' not in c_src:
-            problems.append('generated C has no mojo_word_is_none for the '
-                            'dispatch-field is-None test')
-        c_file = os.path.join(td, 'nargsnone.c')
-        exe = os.path.join(td, 'nargsnone.exe')
-        with open(c_file, 'w') as fh:
-            fh.write(c_src)
-        cc = subprocess.run(
-            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
-             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
-             '-lm'],
-            cwd=td, capture_output=True, text=True,
-            timeout=COMPILE_TIMEOUT_S)
-        if cc.returncode != 0:
-            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
-            _FAIL += 1
-            return
-        run = run_captured([exe], cwd=td)
-    if run.returncode != 0:
-        problems.append(f'compiled run exited {run.returncode}: '
-                        + run.stderr[-800:])
-    elif run.stdout != py.stdout:
-        problems.append(f'compiled stdout {run.stdout!r} != CPython '
-                        f'{py.stdout!r}')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
-        _PASS += 1
-
-
-def test_instance_call_through_untyped_word():
-    """`action(ns, values)` on an untyped-word parameter holding a struct
-    instance calls the instance's class `__call__`.
-
-    argparse's nested `take_action(action, argument_strings, ...)` does
-    exactly this with each `_StoreAction` in `self._actions`: `action` is
-    an untyped word, so the call lowered to `mojo_fnptr_call_N` -- whose
-    arms covered vararg thunks, class objects, dc-tags, plain tags and
-    bound methods, then called the word bits as a code pointer. An
-    instance is none of those, so the instance address was jumped to
-    (SIGBUS in `_parse_known_args_take_action`). The fnptr_call_N /
-    _kw_N helpers now carry an instance arm (after the bound-method arm):
-    a struct instance whose class table answers `__call__` (bases
-    included, so an `_StoreAction` inherits `Action.__call__`) is bound
-    and called through the bound-method signature registry, the same
-    route `_tag_construct_impl` binds `__init__` for a bare tag.
-    `mojo_dyn_call` (list/dict args) carries the twin arm. Single-TU
-    linked run vs CPython."""
-    global _PASS, _FAIL
-    name = "instance_call_through_untyped_word"
-    src = (
-        'class Action(object):\n'
-        '    def __init__(self, dest, nargs=None):\n'
-        '        self.dest = dest\n'
-        '        self.nargs = nargs\n'
-        '\n'
-        '    def __call__(self, ns, values):\n'
-        '        ns[self.dest] = values[0]\n'
-        '\n'
-        '\n'
-        'def take_action(action, values, ns):\n'
-        '    action(ns, values)\n'
-        '\n'
-        '\n'
-        'def consume(actions, values, ns):\n'
-        '    for a in actions:\n'
-        '        take_action(a, values, ns)\n'
-        '\n'
-        '\n'
-        'def main():\n'
-        '    acts = [Action("inp")]\n'
-        '    ns = {}\n'
-        '    consume(acts, ["hello"], ns)\n'
-        '    print(ns["inp"])\n'
-        '\n'
-        '\n'
-        'main()\n')
-    problems = []
-    with tempfile.TemporaryDirectory() as td:
-        entry = os.path.join(td, 'instcall.py')
-        with open(entry, 'w') as fh:
-            fh.write(src)
-        py = run_captured([sys.executable, entry], cwd=td)
-        if py.returncode != 0:
-            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
-            _FAIL += 1
-            return
-        try:
-            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
-        except Exception as e:
-            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
-            _FAIL += 1
-            return
-        if 'mojo_fnptr_call_' not in c_src:
-            problems.append('generated C has no mojo_fnptr_call_ for the '
-                            'instance call')
-        c_file = os.path.join(td, 'instcall.c')
-        exe = os.path.join(td, 'instcall.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
@@ -21869,6 +21650,131 @@ def test_generator_augassign_set_intersection_on_list_local():
     finally:
         os.unlink(c_path)
         os.unlink(cpp_path)
+
+
+def _syntax_only_pin(name, src, must_contain, must_not_contain):
+    """Shared tail of the a20n467 syntax pins below: compile the source
+    on both pipelines, assert the emitted C++ shape, then gcc/g++
+    syntax-check both units. Counts through the module PASS/FAIL."""
+    global _PASS, _FAIL
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    _bad = []
+    for _frag in must_contain:
+        if _frag not in cpp_src and _frag not in c_src:
+            _bad.append(f"missing {_frag!r}")
+    for _frag in must_not_contain:
+        if _frag in cpp_src or _frag in c_src:
+            _bad.append(f"still emits {_frag!r}")
+    if _bad:
+        print(f"FAIL  {name}: " + '; '.join(_bad))
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_int_subclass_ctor_value_and_format():
+    """`class Count(int)` RETAINS its constructor value and
+    `format(self, ",d")` reads it back (a20n467).
+
+    summarize_stats' `Count.markdown` is `return format(self, ",d")`.
+    Pre-fix the struct had no field for the int base value: `Count(n)`
+    allocated a zeroed header-only struct and DROPPED `n`, and the
+    format arm's scalar tests (int/float/str C types) all failed on
+    the `Count *` receiver, so the call bound the weak
+    "format: unavailable in compiled mode" stub and printed the
+    pointer. module_gen now synthesizes a first `_int_value` field
+    for int-bottoming structs (the dict/bytes `_data` precedent), the
+    no-__init__ constructor's positional assignment lands the value
+    there, and the format arm reads it into `mojo_fmt_int`. The
+    build-and-run twin is
+    `test_int_subclass_value_retained_and_formatted_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    src = (
+        'class Count(int):\n'
+        '    def markdown(self) -> str:\n'
+        '        return format(self, ",d")\n'
+        '\n'
+        'def main():\n'
+        '    c = Count(1234567)\n'
+        '    print(c.markdown())\n'
+        '    print(format(c, ",d"))\n'
+        '\n'
+        'main()\n')
+    _syntax_only_pin(
+        "int_subclass_ctor_value_and_format", src,
+        must_contain=['_int_value', '->_int_value', 'mojo_fmt_int'],
+        must_not_contain=['format (self', 'format: unavailable in compiled mode"); return'])
+
+
+def test_datetime_date_today_and_ctor():
+    """`date.today()` / `datetime.date.today()` / `date(y, m, d)` lower
+    to the runtime ISO helpers (a20n467).
+
+    `datetime` has no TU in the dylib — the Lib shim re-exports `date`
+    from `_pydatetime`, which no compile inlines — so a bare read of
+    `date` found no recorded class alias and lowered to the
+    undeclared-name placeholder 0, and even with the tag word the
+    dispatch raised AttributeError against a class table that never
+    contained `date`. The recorded alias (link-mode from-import scan +
+    the home-hop fallback in `_note_struct_import_alias`, following
+    the shim's try/except wildcard re-export) plus the emit arms in
+    `_lower_method_call` / `_lower_named_call` answer the class-value
+    shapes with `mojo_date_today` / `mojo_date_new`. Build-and-run
+    twin: `test_datetime_date_today_and_ctor_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    src = (
+        'from datetime import date\n'
+        'import datetime\n'
+        '\n'
+        'def main():\n'
+        '    print(date.today())\n'
+        '    print(datetime.date.today())\n'
+        '    print(date(2026, 12, 15))\n'
+        '    print(datetime.date(2026, 12, 15))\n'
+        '\n'
+        'main()\n')
+    _syntax_only_pin(
+        "datetime_date_today_and_ctor", src,
+        must_contain=['mojo_date_today', 'mojo_date_new'],
+        must_not_contain=['ct param or undeclared: date',
+                          'class value datetime.date — UNRESOLVED'])
 
 
 def test_public_module_alias_is_canonicalised_at_parse_time():

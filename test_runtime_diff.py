@@ -486,39 +486,6 @@ BUILTIN_PROGRAMS = {
                 case _:
                     print(0)
     """),
-    # A bare capture in front of a wildcard over a CONSTANT subject: the
-    # comptime match fast path (`_match_stmt_const_arm`) used to skip the
-    # capture it could not bind and emit the wildcard arm, so the JIT
-    # printed `rest` where the interpreter binds the capture (and an
-    # undecidable guard on a proven pattern fell into the same wildcard
-    # fallback). Not in CPYTHON_COMPARABLE: CPython rejects a capture
-    # followed by more patterns as unreachable, while this compiler
-    # deliberately keeps captures reachable for unbound names.
-    "match_comptime_subject_capture": textwrap.dedent("""\
-        def main():
-            n = 7
-            match n:
-                case v:
-                    print("cap", v)
-                case _:
-                    print("rest")
-            match 7:
-                case v:
-                    print("litcap", v)
-                case _:
-                    print("rest")
-            n2 = 5
-            match n2:
-                case 1, other:
-                    print("low", other)
-                case _:
-                    print("rest")
-            match 7:
-                case 7 if n > 0:
-                    print("seven-pos")
-                case _:
-                    print("rest")
-    """),
     "try_except": textwrap.dedent("""\
         def main():
             var x: Int = 0

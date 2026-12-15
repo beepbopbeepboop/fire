@@ -311,15 +311,7 @@ def _collect_var_names(f: F.FunctionDef) -> list:
     # for does not consume a depth. Returns (saw_for_in, max_depth).
     def walk_for_temps(stmts, depth: int, acc: list) -> None:
         for s in stmts or []:
-            # A ComptimeForStmt whose iterable does not fold is emitted as
-            # the ordinary runtime ForStmt (`_emit_stmt`'s comptime-for arm
-            # converts it), so it consumes the same temps at the same depth
-            # — reserving only ForStmt left the fallback's `_fb0` homeless:
-            # "the register allocator collected no home for it" in a body
-            # whose comptime-for over a List parameter could not fold
-            # (step-22-c round 6, locus 4). When it DOES fold the reserved
-            # temps are simply unused, as a range loop's are.
-            if isinstance(s, (F.ForStmt, F.ComptimeForStmt)):
+            if isinstance(s, F.ForStmt):
                 if _range_args(s.iterable) is None:
                     acc[0] = True
                     acc[1] = max(acc[1], depth)
@@ -327,7 +319,7 @@ def _collect_var_names(f: F.FunctionDef) -> list:
                 else:
                     body_d = depth
                 walk_for_temps(s.body, body_d, acc)
-                walk_for_temps(getattr(s, "else_body", None), body_d, acc)
+                walk_for_temps(s.else_body, body_d, acc)
             elif isinstance(s, F.IfStmt):
                 walk_for_temps(s.then_body, depth, acc)
                 for _c, body in (s.elifs or []):
@@ -6501,8 +6493,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_cset_xd_cond(13, "eq"))
             self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
 
-    def _emit_key_blob_eq(self, n_elems: int, cand: int, ok: int,
-                          str_positions=()) -> None:
+    def _emit_key_blob_eq(self, n_elems: int, cand: int, ok: int) -> None:
         """X{ok} = 1 iff the blob in X{cand} equals the MATERIALISED needle.
 
         The needle blob pointer is at `[SP+0]` — both callers (the dict scan
@@ -6518,20 +6509,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         literal inserted. Elements are words by the admission rule
         (`model.container_key_is_admissible`), the same model scalar keys
         use; a nested container element is refused there, not compared here.
-
-        `str_positions` is the CONTENT half: positions whose needle
-        element is an established string and whose every candidate is
-        established to hold a string there (`model.
-        dict_key_element_string_compare_safe`, asked by the caller).
-        Those positions compare by byte walk instead of by word — a
-        computed string (a concatenation's `strdup` buffer, a call's
-        result) is not interned, so its word differs from an equal
-        literal's while its bytes do not. The byte walk widens the
-        touched set by X14 (the second byte temp) and needs the count
-        guard below: on a count mismatch the element words past the
-        candidate's end are not elements at all, and a byte walk must
-        never be pointed at one. With no string positions the helper
-        is byte-for-byte the word compare it always was.
         """
         self.asm.emit(encode_movz_wd_imm(ok, 1))
         self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 0))   # X10 = needle blob
@@ -6540,12 +6517,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_cmp_xn_xm(11, 12))
         self.asm.emit(encode_cset_xd_cond(13, "eq"))
         self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
-        done_all = None
-        if str_positions:
-            self._while_counter += 1
-            done_all = f"{self.func_name}_kbe{self._while_counter}_done"
-            self.asm.emit(encode_cmp_xn_xm(11, 12))
-            self._emit_b_cond_to("ne", done_all)
         for j in range(n_elems):
             off = M.element_offset(j)
             if off <= 0xfff:
@@ -6557,35 +6528,9 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self.asm.emit(encode_add_xd_xn_xm(12, 10, 13))
             self.asm.emit(encode_ldr_xt_xn_imm(11, 11, 0))
             self.asm.emit(encode_ldr_xt_xn_imm(12, 12, 0))
-            if j in str_positions:
-                # Content compare: X11/X12 now hold the two char *
-                # cursors. Walk bytes until they differ (ok = 0) or
-                # both reach the NUL (equal). No call — a BL to libc
-                # would clobber caller state this scan keeps in
-                # X0-X9, which is why the walk is inline.
-                self._while_counter += 1
-                tag = f"{self.func_name}_kbs{self._while_counter}"
-                loop_j, miss_j, done_j = (f"{tag}_loop", f"{tag}_miss",
-                                          f"{tag}_done")
-                self.asm.label(loop_j)
-                self.asm.emit(encode_ldrb_wd_wn(13, 11, 0))
-                self.asm.emit(encode_ldrb_wd_wn(14, 12, 0))
-                self.asm.emit(encode_cmp_xn_xm(13, 14))
-                self._emit_b_cond_to("ne", miss_j)
-                self.asm.emit(encode_cbz_xn(0, 13))
-                self.asm.emit_label_rel(done_j, here_offset=-4)
-                self.asm.emit(encode_add_xd_xn_imm(11, 11, 1))
-                self.asm.emit(encode_add_xd_xn_imm(12, 12, 1))
-                self._emit_b_to(loop_j)
-                self.asm.label(miss_j)
-                self.asm.emit(encode_movz_wd_imm(ok, 0))
-                self.asm.label(done_j)
-                continue
             self.asm.emit(encode_cmp_xn_xm(11, 12))
             self.asm.emit(encode_cset_xd_cond(13, "eq"))
             self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
-        if done_all is not None:
-            self.asm.label(done_all)
 
     def _emit_key_blob_eq_dyn(self, cand: int, ok: int) -> None:
         """X{ok} = 1 iff the blob in X{cand} equals the MATERIALISED needle
@@ -6726,16 +6671,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                       and M.dict_scan_keys_are_containers(self._vkinds, e.obj)
                       and M.container_name_needle_is_blob(self._vkinds,
                                                           e.index))
-        # STRING positions compare by content (see `_emit_key_blob_eq`):
-        # the needle element's own kind is a string AND every candidate
-        # is established to hold one there.
-        str_positions = ()
-        if key_elems is not None:
-            str_positions = frozenset(
-                j for j, el in enumerate(key_elems)
-                if M.is_non_pointer_string(self._expr_str_kind(el))
-                and M.dict_key_element_string_compare_safe(
-                    self._vkinds, e.obj, j))
         if store:
             base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
             cap = self._dict_caps_by_name.get(base_name)
@@ -6767,7 +6702,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if key_elems is not None:
             # Element-wise at run time against the materialised needle at
             # [SP+0]: the candidate blob's count, then each element word.
-            self._emit_key_blob_eq(len(key_elems), 6, 8, str_positions)
+            self._emit_key_blob_eq(len(key_elems), 6, 8)
         elif dyn_needle:
             # A name-bound blob needle: the same compare at run-time
             # count (`_emit_key_blob_eq_dyn`), so the literal spelling
@@ -8002,8 +7937,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             return
         reason = M.call_argument_kind_refusal(
             name, list(e.args or ()), [p[1] for p in params],
-            self._printf_arg_conversion_class, TYPE_NAMES,
-            float_names=FLOAT_TYPE_NAMES)
+            self._printf_arg_conversion_class, TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -8061,8 +7995,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not ann:
             return
         reason = M.return_annotation_kind_refusal(
-            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES,
-            float_names=FLOAT_TYPE_NAMES)
+            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -8916,8 +8849,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),
-            receiver_shape=M.receiver_shape(obj),
-            receiver_trait=M.receiver_trait_bound(self._cur_fn, obj))
+            receiver_shape=M.receiver_shape(obj))
         if reason is not None:
             raise CodegenError(reason)
         if e.kwargs:
@@ -8940,8 +8872,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_file_write(e)
         elif how == "file_close":
             self._emit_file_close(e)
-        elif how == "file_read":
-            self._emit_file_read(e)
         elif how == "str_lstrip":
             self._emit_str_lstrip(e, accept=accept)
         elif how == "str_strip":
@@ -9491,33 +9421,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.label(done)
         self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 32))
         _emit_add_imm(self.asm, 31, 31, 48)
-
-    def _emit_str_concat(self, e: F.BinaryOp) -> None:
-        """`a + b` on two strings via strdup + strcat — the runtime buffer.
-
-        `_emit_binop` asks the lowered shape's admission
-        (`is_non_pointer_string` on both operands; `model.
-        string_concat_refusal` answers None for exactly it) before this
-        is reached, so a `char *` here is a string's bytes and never a C
-        pointer. The buffer is a `strdup` of the LEFT operand — a literal
-        is interned read+execute and cannot be appended to in place —
-        extended by `strcat`, and lives for the program
-        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
-        live under. Byte-wise by construction, so it is correct on
-        non-ASCII text in a way a cased method is not: UTF-8 concatenation
-        is byte concatenation. Stack: `[SP+0]` = the buffer while the
-        right operand evaluates (nested emits work below SP and restore
-        it), X0 = the result on exit, `strcat`'s return being its dest.
-        """
-        _emit_sub_imm(self.asm, 31, 31, 32)
-        self._emit_expr(e.left)
-        self._emit_extern_call("strdup")
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))   # [SP+0] = buffer
-        self._emit_expr(e.right)
-        self.asm.emit(encode_mov_zr_xn(1, 0))           # X1 = right
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))   # X0 = buffer
-        self._emit_extern_call("strcat")
-        _emit_add_imm(self.asm, 31, 31, 32)
 
     def _emit_str_case(self, e: F.CallExpr, libc_fn: str) -> None:
         """`s.upper()` / `s.lower()` via strdup + toupper/tolower."""
@@ -10102,110 +10005,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_expr(e.func.obj)
         self._emit_extern_call("close")
 
-    def _emit_file_read(self, e: F.CallExpr) -> None:
-        """`f.read()` — the whole remaining contents, as text.
-
-        `read(2)` in a loop into a doubling buffer (`malloc`/`realloc`), the
-        buffer NUL-terminated and handed back as the `char *` a string is on
-        this path. A short read is not end-of-file (a pipe may deliver less
-        than asked), so the loop runs until `read` answers 0 or a negative —
-        an unreadable descriptor or a failing `read` therefore answers the
-        empty string rather than raising: this path has no way to raise from
-        inside a call, and `open`'s own failure already answers -1 the same
-        way (`_emit_open`). A `malloc` failure answers the interned empty
-        string likewise. The receiver's descriptor-ness is the guard's job
-        (`VALUE_METHOD_RECEIVERS`), asked before this arm is reached.
-
-        Four words survive every call in a 48-byte window below SP (still
-        16-byte aligned at each `BL`): [sp+0] fd, [sp+8] buffer, [sp+16]
-        total read, [sp+24] capacity.
-        """
-        if e.args or e.kwargs:
-            raise CodegenError(
-                f"file.read() takes no arguments on this path — the whole "
-                f"remaining contents or nothing (got {len(e.args)} "
-                f"argument(s)); ask for a byte count by reading the "
-                f"descriptor with the C library's read(2) through an "
-                f"external call instead")
-        self._if_counter += 1
-        rid = self._if_counter
-        loop_label = f"{self.func_name}_fileread{rid}_loop"
-        grow_label = f"{self.func_name}_fileread{rid}_grow"
-        done_label = f"{self.func_name}_fileread{rid}_done"
-        empty_label = f"{self.func_name}_fileread{rid}_empty"
-        _emit_sub_imm(self.asm, 31, 31, 48)
-        self._emit_expr(e.func.obj)               # X0 = fd
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
-        self._emit_mov_imm("X0", 256)
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 24))     # cap = 256
-        self._emit_mov_imm("X0", 257)
-        self._emit_extern_call("malloc")
-        self.asm.emit(encode_cbz_xn(0, 16))
-        self.asm.emit_label_rel(empty_label, here_offset=-4)
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # buf
-        self._emit_mov_imm("X0", 0)
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 16))     # total = 0
-        self.asm.label(loop_label)
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 16))     # total
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 24))     # cap
-        self.asm.emit(encode_cmp_xn_xm(0, 1))
-        self._emit_b_cond_to("eq", grow_label)
-        self._emit_file_read_chunk(done_label)
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))     # total (preserved)
-        self.asm.emit(encode_add_xd_xn_xm(1, 1, 0))
-        self.asm.emit(encode_str_xt_xn_imm(1, 31, 16))
-        self._emit_b_to(loop_label)
-        self.asm.label(grow_label)
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))      # buf
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 24))     # cap
-        self.asm.emit(encode_add_xd_xn_xm(1, 1, 1))        # 2*cap
-        self.asm.emit(encode_add_xd_xn_imm(1, 1, 1))       # +1 for the NUL
-        self._emit_extern_call("realloc")
-        self.asm.emit(encode_cbz_xn(0, 16))
-        self.asm.emit_label_rel(done_label, here_offset=-4)
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # grown buf
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 24))
-        self.asm.emit(encode_add_xd_xn_xm(0, 0, 0))        # cap *= 2
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 24))
-        self._emit_file_read_chunk(done_label)
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))
-        self.asm.emit(encode_add_xd_xn_xm(1, 1, 0))
-        self.asm.emit(encode_str_xt_xn_imm(1, 31, 16))
-        self._emit_b_to(loop_label)
-        self.asm.label(empty_label)
-        self._emit_expr(F.StringLiteral(value=""))
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
-        self._emit_mov_imm("X0", 0)
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 16))     # total = 0
-        self.asm.label(done_label)
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))      # buf
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))     # total
-        self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))        # &buf[total]
-        self._emit_mov_imm("X2", 0)
-        self.asm.emit(encode_strb_wd_wn(2, 0, 0))          # buf[total] = 0
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))      # result = buf
-        _emit_add_imm(self.asm, 31, 31, 48)
-
-    def _emit_file_read_chunk(self, done_label: str) -> None:
-        """One `read(fd, buf+total, cap-total)`; X0 = the answer (> 0 on the
-        fall-through), or the done branch taken when it is not positive —
-        0 is end-of-file and a negative is a failed read, both of which hand
-        back what has been accumulated so far.
-
-        Factored because the grow arm and the steady arm issue the identical
-        call.
-        """
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))      # fd
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 8))      # buf
-        self.asm.emit(encode_ldr_xt_xn_imm(2, 31, 16))     # total
-        self.asm.emit(encode_add_xd_xn_xm(1, 1, 2))        # buf + total
-        self.asm.emit(encode_ldr_xt_xn_imm(2, 31, 24))     # cap
-        self.asm.emit(encode_ldr_xt_xn_imm(3, 31, 16))     # total
-        self.asm.emit(encode_sub_xd_xn_xm(2, 2, 3))        # cap - total
-        self._emit_extern_call("read")
-        self.asm.emit(encode_cmp_xn_imm(0, 0))
-        self._emit_b_cond_to("le", done_label)
-
     def _emit_open(self, e: F.CallExpr) -> None:
         """`open(path, mode)` — the C library's `open(2)`.
 
@@ -10573,12 +10372,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _template_base_by_construction(self, expr) -> bool:
         """Construction-evidence Template bases the kind map cannot see.
 
-        Three shapes, the first two answered ONLY from
-        construction/store-site evidence (the model helpers say so
-        in their docstrings; an annotation alone classifies nothing
-        here either), the third from a call binding whose callee
-        unanimously returns a Template (`call_bound_template_base` /
-        `call_expr_template_base`, round 25):
+        Two shapes, both answered ONLY from construction/store-site
+        evidence (the model helpers say so in their docstrings; an
+        annotation alone classifies nothing here either):
 
           * a bare name rewritten from a one-field holder's field
             (`s.t` reaches emission as `s`): exactly one binding, by
@@ -10610,14 +10406,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                     # store to the sole field (`s.t = t"..."`) is the
                     # evidence the construction door tombstones on.
                     return True
-                if M.call_bound_template_base(
-                        cur, expr.name, self._structs,
-                        self._functions, _kind_of):
-                    # Bound once from a call whose callee unanimously
-                    # returns a Template (a field load, a forwarded
-                    # parameter, a literal) — no construction binds
-                    # this name, so no construction door can see it.
-                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -10629,18 +10417,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                             list((self._functions or {}).values()),
                             owner.name, sole, _kind_of)
                 return False
-            if isinstance(expr, F.CallExpr):
-                # A direct call base (`mk(s).strings[0]`): the same
-                # unanimous-return evidence, asked of the call itself.
-                return M.call_expr_template_base(
-                    expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # A call-arrived list element base
-                # (`xs = [mk(n)]; xs[0].strings[0]`, round 26): the
-                # single-binding ListExpr whose element at the
-                # literal index is itself a unanimous Template call.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
@@ -11040,18 +10816,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
-        # `+` on two strings is LOWERED onto the runtime string buffer —
-        # the gate above answers None for exactly this shape
-        # (`model.string_concat_refusal`), and asking it here, after the
-        # gate, keeps one admission rule in the model rather than two in
-        # the backends. A pointer operand never reaches this arm (the
-        # gate still refuses it); the augmented form keeps its own
-        # refusal in its own emitter.
-        if op == "+" and M.is_non_pointer_string(
-                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
-                self._expr_str_kind(e.right)):
-            self._emit_str_concat(e)
-            return
         # `|` on a container is a SET UNION only between two SETS, and it must
         # be asked HERE rather than at the concat branch below, because that
         # branch recognises a dict blob by `_is_container_expr`, which does not
@@ -12568,16 +12332,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         # refusal` holds the three-row measurement.  Asked before the RHS
         # dispatch below because a string haystack is already answered above
         # and `"ab" in s` has a blob-shaped needle only if `ab` is a name, in
-        # which case its kind is `str` and this does not fire. ONE shape is
-        # admitted around the refusal: a dict haystack whose every key is
-        # established a container (`model.
-        # container_dict_membership_admitted` — the same census the dict
-        # lookup scan asks), compared element-wise by the dyn helper
-        # below. Every other haystack keeps the refusal.
-        is_dict = self._is_dict_subscript(right)
-        dict_needle = (is_dict and M.container_dict_membership_admitted(
-            self._vkinds, left, right))
-        reason = None if dict_needle else M.container_membership_refusal(
+        # which case its kind is `str` and this does not fire.
+        reason = M.container_membership_refusal(
             M.spelled(left), M.spelled(right), self._expr_str_kind(left))
         if reason is not None:
             raise CodegenError(reason)
@@ -12589,11 +12345,8 @@ ctor_field_value=self._ctor_field_value_for(name),
                 "`in`/`not in` RHS must be a list/tuple name or literal on "
                 f"the formal arm64 path (got {type(right).__name__})")
 
-        # `is_dict` was asked above, beside the needle admission.
-        # A dict-needle admission materialises the needle like a lookup
-        # key (the dyn compare reads it from [SP+0]) even when its
-        # spelling is a static literal the canonical compare could read.
-        key_pushed = dict_needle or self._static_key_needle(left) is None
+        is_dict = self._is_dict_subscript(right)
+        key_pushed = self._static_key_needle(left) is None
         self._if_counter += 1
         mid = self._if_counter
         fn = self.func_name
@@ -12644,12 +12397,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_ldrb_wd_wn(5, 5, 0))   # the byte
         else:
             self.asm.emit(encode_ldr_xt_xn_imm(5, 5, 0))  # elem / key
-        if dict_needle:
-            # Element-wise at run time against the materialised needle
-            # at [SP+0] — the dict lookup scan's dyn compare, X5 the
-            # candidate key, X7 the result word the branch below reads.
-            self._emit_key_blob_eq_dyn(5, 7)
-        elif key_pushed:
+        if key_pushed:
             self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))  # needle from [SP]
             self.asm.emit(encode_cmp_xn_xm(5, 6))
             self.asm.emit(encode_cset_xd_cond(7, "eq"))
@@ -18015,12 +17763,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             # X5 is the result word; the helper touches X10-X13 only (the
             # dyn form widens that to X14/X15 for its element temps).
             if _del_elems is not None:
-                _del_str = frozenset(
-                    j for j, el in enumerate(_del_elems)
-                    if M.is_non_pointer_string(self._expr_str_kind(el))
-                    and M.dict_key_element_string_compare_safe(
-                        self._vkinds, target.obj, j))
-                self._emit_key_blob_eq(len(_del_elems), 4, 5, _del_str)
+                self._emit_key_blob_eq(len(_del_elems), 4, 5)
             else:
                 self._emit_key_blob_eq_dyn(4, 5)
             self.asm.emit(encode_cbnz_xn(0, 5))

@@ -450,18 +450,8 @@ def _rewrite_closures_in_stmt(stmt, visible_keys, closures):
 
 
 def _rewrite_closures_in_exprs_on_stmt(stmt, visible_keys, closures):
-    # Assign-like: value, target. The target DOES have calls when it is a
-    # subscript store — `d[k(1)] = v` calls the nested `k` from inside the
-    # target's bracket, and AugAssign's target is the same shape — so the
-    # target was walked here after measuring the alternative: a store
-    # through a nested-def call in index position kept the UNLIFTED callee
-    # name, the emitter bound it as an extern symbol nothing provides, and
-    # the image refused at link ("would bind 1 symbol(s): k") where the
-    # same call in a value position (`print(k(1))`, a read subscript)
-    # rewrote to the lifted `main_k__def1` and answered. A bare-name
-    # target is a no-op in the walker, so walking it changes nothing else.
-    for attr in ("value", "iterable", "condition", "subject", "test",
-                 "target"):
+    # Assign-like: value, target (target won't have calls usually)
+    for attr in ("value", "iterable", "condition", "subject", "test"):
         e = getattr(stmt, attr, None)
         if e is not None and not isinstance(e, list):
             _rewrite_closures_in_expr(e, visible_keys, closures)
@@ -2131,16 +2121,10 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
     symbol does not exist.
     """
     from formal.imports import (build_module_dylib, dylib_chain,
-                                imported_modules, imported_modules_with_reexports,
-                                own_module_identity,
+                                imported_modules, own_module_identity,
                                 resolve_module_path,
                                 unresolvable_import_errors)
-    # A name imported through a re-export is published by the defining
-    # submodule, not by the module the file spelled (`from pkg import helper`
-    # where `pkg/__init__.mojo` re-exports `.impl`). Without that submodule on
-    # the link line the bare call has no symbol to bind -- see
-    # `imported_modules_with_reexports`.
-    mods = imported_modules_with_reexports(stmts, relative_to=source_path)
+    mods = imported_modules(stmts)
     if not mods:
         return []
     if fmt_wants_macho(arch):
@@ -2209,74 +2193,21 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # binds.  Read from `stmts`, so it must be asked BEFORE any rewrite
         # turns `Pair[Int]()` into the concrete `Pair_Int()` — afterwards the
         # brackets are gone and the answer would be empty.
-        from formal.imports import (check_library_free_calls,
-                                    _instantiation_demands_with_provenance,
+        from formal.imports import (check_library_free_calls, instantiation_demands,
                                     library_free_edges, module_source_text,
                                     template_closure)
         # ONE closure walk for all direct imports — the product that §4a measures.
         closure = template_closure(
             [path for _, path in resolved], project_root=source_path)
         demands = {}
-        # The bare-inferred provenance half of the same merge (step-22-c
-        # round 5), carried beside `demands` into `build_module_dylib` so the
-        # defining library publishes a bare-inferred value-function
-        # instantiation the importer's demap binds.  `library_free_edges`
-        # below reads `demands` alone, as it always has.
-        demands_bare = {}
         for mod, path in resolved:
-            dep_demands, dep_bare = _instantiation_demands_with_provenance(
+            for other, wanted in instantiation_demands(
                     path, module_source_text(source_path),
-                    project_root=source_path, closure=closure)
-            for other, wanted in dep_demands.items():
+                    project_root=source_path, closure=closure).items():
                 merged = dict(demands.get(other) or {})
                 for tmpl, args in wanted.items():
                     merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
                 demands[other] = merged
-            for other, wanted in dep_bare.items():
-                merged = dict(demands_bare.get(other) or {})
-                for tmpl, args in wanted.items():
-                    merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
-                demands_bare[other] = merged
-        # The demands this program's OWN concretely-instantiated template
-        # bodies state (step-22-c round 7, locus 3 executable half): a bare
-        # inner call inside a generic own template infers nothing at its
-        # generic source (`Scalar[dtype]`), correctly — but the instantiated
-        # body this program compiles (`Scalar[DType.float32]`) binds it, and
-        # only that body knows.  Walk those bodies HERE, before the dep
-        # libraries are built, exactly as `build_module_dylib` walks its
-        # nested texts on the library path; the demap half
-        # (`formal/imports.py::imported_instantiations`) walks the same
-        # bodies for the rewrite, so the two readers cannot disagree.
-        from formal.imports import (_existential_demands_attributed,
-                                    _merge_demand_tables,
-                                    _own_nested_instantiated_texts)
-        _nested_texts = _own_nested_instantiated_texts(source_path)
-        for _mod, path in resolved:
-            for _text in _nested_texts:
-                dep_demands, dep_bare = _instantiation_demands_with_provenance(
-                        path, _text, project_root=source_path,
-                        closure=closure)
-                _merge_demand_tables(demands, dep_demands)
-                _merge_demand_tables(demands_bare, dep_bare)
-        # The existential-witness demands this program states on its imports
-        # (step-22-c round 7, locus 5): a concrete-witness call to a
-        # `Some[Trait]`-taking definition clones that definition into THIS
-        # program's image (`formal/imports.py::imported_instantiations`,
-        # asked later on the same text), and the defining library drops its
-        # original under the same demand — so the demand has to reach the
-        # dep builds below, before any of them is built.  Read from the
-        # program's source text, as `demands` above is, for the same reason,
-        # and from its instantiated bodies for the same locus-3 reason.
-        demands_exist = _existential_demands_attributed(
-                module_source_text(source_path),
-                [path for _mod, path in resolved], closure=closure,
-                project_root=source_path)
-        for _text in _nested_texts:
-            _merge_demand_tables(
-                demands_exist,
-                _existential_demands_attributed(
-                    _text, [path for _mod, path in resolved],
-                    closure=closure, project_root=source_path))
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2286,10 +2217,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # concrete name or refuse one that binds nothing.
         library_free = library_free_edges(source_path, stmts,
                                           project_root=source_path,
-                                          demands=demands,
-                                          demands_existential=demands_exist)
-        check_library_free_calls(source_path, stmts, library_free,
-                                 demands_existential=demands_exist)
+                                          demands=demands)
+        check_library_free_calls(source_path, stmts, library_free)
         # For library-free edges that are constants-only modules, parse them and
         # publish their constants to our symbol table so they can be inlined.
         from formal.imports import module_source_text
@@ -2317,9 +2246,7 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
                                            project_root=source_path,
                                            _parent=parent, demands=demands,
-                                           closure=closure,
-                                           demands_bare_inferred=demands_bare,
-                                           demands_existential=demands_exist)
+                                           closure=closure)
             except ImportBuildError as e:
                 # A host module whose source exports nothing (constants only) is
                 # refused by the host-module wording and its advice, not by the
@@ -7870,34 +7797,11 @@ def _erase_isinstance_literal_answers(node, fn, module_shadow):
     is replaced whole — sound because the predicate only accepts PURE
     literal receivers, whose evaluation has no effects to drop.
     """
-    return _erase_call_rewrites(node, fn, module_shadow,
-                                _isinstance_literal_replacement)
-
-
-def _isinstance_literal_replacement(call, fn, module_shadow):
-    answer = M.isinstance_literal_answer(call, fn, module_shadow)
-    if answer is None:
-        return None
-    return F.BoolLiteral(value=answer,
-                         line=getattr(call, "line", 0),
-                         col=getattr(call, "col", 0))
-
-
-def _erase_call_rewrites(node, fn, module_shadow, replace):
-    """`node` with every call `replace` answers replaced by its answer.
-
-    The one traversal behind both erasures above and below (`isinstance`
-    literals and GPU introspection answers): functional over lists, in
-    place over dataclass fields, children first. `replace(call, fn,
-    module_shadow)` returns the replacement node or None; a replaced call
-    is substituted whole, which is sound for both predicates — a pure
-    literal receiver has no effects to drop, and an introspection call
-    takes no arguments at all.
-    """
     if isinstance(node, (list, tuple)):
         moved = None
         for i, x in enumerate(node):
-            replacement = _erase_call_rewrites(x, fn, module_shadow, replace)
+            replacement = _erase_isinstance_literal_answers(x, fn,
+                                                            module_shadow)
             if replacement is x:
                 continue
             if moved is None:
@@ -7912,51 +7816,17 @@ def _erase_call_rewrites(node, fn, module_shadow, replace):
         value = getattr(node, fname, None)
         if value is None or isinstance(value, (int, float, str, bool)):
             continue
-        replacement = _erase_call_rewrites(value, fn, module_shadow, replace)
+        replacement = _erase_isinstance_literal_answers(value, fn,
+                                                        module_shadow)
         if replacement is not value:
             setattr(node, fname, replacement)
     if isinstance(node, F.CallExpr):
-        replacement = replace(node, fn, module_shadow)
-        if replacement is not None:
-            return replacement
+        answer = M.isinstance_literal_answer(node, fn, module_shadow)
+        if answer is not None:
+            return F.BoolLiteral(value=answer,
+                                 line=getattr(node, "line", 0),
+                                 col=getattr(node, "col", 0))
     return node
-
-
-def _rewrite_gpu_introspection_answers(functions, stmts) -> None:
-    """`_mojo_gpu_kernel_count()` and its three siblings → 0.
-
-    Beside the `isinstance` rewrite, in the same place, for the companion
-    measured reason: these four calls name the gimple path's device
-    runtime, which the formal path does not compile at all — there are no
-    registered kernels, no device and no dispatches in a formal image, so
-    the honest answer to "did anything go to the GPU?" is 0, which is
-    exactly what the gimple empty sidecar says
-    (`device_glue_common.empty_sidecar`). Left in the tree, the calls
-    reached the link audit as symbols nothing provides
-    (`test_llm/dumb_gemm.mojo`, measured: three undefined `_mojo_gpu_*`
-    symbols after the Float32 conversion slice). Gated per name by
-    `model.gpu_introspection_answer`: a module definition/import or a
-    function-local binding of the name keeps the call untouched.
-    """
-    from formal.imports import imported_bound_names
-    module_shadow = {getattr(st, "name", None)
-                     for st in (stmts or [])
-                     if isinstance(st, (F.FunctionDef, F.StructDef))}
-    module_shadow.discard(None)
-    module_shadow |= set(imported_bound_names(stmts))
-    for fn in functions:
-        _erase_call_rewrites(getattr(fn, "body", None),
-                             fn, module_shadow,
-                             _gpu_introspection_replacement)
-
-
-def _gpu_introspection_replacement(call, fn, module_shadow):
-    answer = M.gpu_introspection_answer(call, fn, module_shadow)
-    if answer is None:
-        return None
-    return F.IntLiteral(value=int(answer), raw="0",
-                        line=getattr(call, "line", 0),
-                        col=getattr(call, "col", 0))
 
 
 def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
@@ -20303,11 +20173,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # module not defining or importing `isinstance`, and on the type name
     # not being bound by the enclosing function or module.
     _rewrite_isinstance_literal_answers(functions, stmts)
-    # …and the GPU introspection entry points → 0, beside it: this path
-    # compiles no device code, so "did anything go to the GPU?" is answered
-    # 0 in the text (the gimple empty sidecar's semantics) rather than at
-    # the link audit as symbols nothing provides.
-    _rewrite_gpu_introspection_answers(functions, stmts)
     # …and a target query IN a body, which the constant substitution cannot
     # reach: `__mlir_attr[...]` is an expression, not a name, and a function
     # that asks the build what it is compiling for has to get the answer
@@ -22913,7 +22778,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1242 entry points, 610 of them word-shaped,
+    §3.1 for the word-shaped surface (1240 entry points, 608 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

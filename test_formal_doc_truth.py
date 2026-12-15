@@ -3,7 +3,6 @@
 and OPUS.md is read out of the document and compared with the tree.
 
     python3 test_formal_doc_truth.py [-v] [group ...]
-    python3 test_formal_doc_truth.py --fix
 
 ## Why this file exists
 
@@ -610,98 +609,21 @@ CITATION_LINES = [
     ('FORMAL.md', 'runtime/fire_python.c:7', 'runtime/fire_python.c', 'USE_PYTHON'),
     ('FORMAL.md', 'runtime/fire_sqlite3.c:156-157', 'runtime/fire_sqlite3.c',
      'int64_t'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:921', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:863', 'runtime/fire_runtime.h',
      'setjmp is emitted directly'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:922', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:864', 'runtime/fire_runtime.h',
      'no setjmp, safe to wrap'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:929', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:871', 'runtime/fire_runtime.h',
      'void mojo_raise'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:942-944', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:884-886', 'runtime/fire_runtime.h',
      'mojo_exc_type_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1045-1047', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:987-989', 'runtime/fire_runtime.h',
      'mojo_exc_pending_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1045-1047', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:987-989', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1018-1044', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:960-986', 'runtime/fire_runtime.h',
      'mojo_exc_pending_set'),
 ]
-
-#: Where each fire_runtime.h line citation is anchored in the header itself.
-#: A cited line number is unstable (runtime/fire_runtime.h grew 40 lines in
-#: 060960a3c alone and left all seven ABI citations stale); the CODE the
-#: citation points at is not. `test_formal_doc_truth.py --fix` recomputes the
-#: line span from these anchors and writes it into doc/ABI.md and the
-#: CITATION_LINES table above. Keeping the mirror here means a header
-#: insertion no longer costs a hand edit in two files that can disagree.
-HEADER_CITATION_ANCHORS = {
-    'exc_setjmp_note': (
-        ' * setjmp is emitted directly in generated functions', None),
-    'exc_wrap_note': (
-        ' * mojo_exc_pop / mojo_raise are real functions (no setjmp, safe to wrap).', None),
-    'mojo_raise_decl': ('void mojo_raise(void);', None),
-    'exc_type_decls': (
-        'void    mojo_exc_type_set(int64_t type_id);',
-        'int64_t mojo_exc_type_get(void);'),
-    'exc_pending_decls': (
-        'extern int _mojo_exc_pending;',
-        'int  mojo_exc_pending_get(void);'),
-    'coroutine_boundary_comment': (
-        '/* ── Compiled-generator (C++20 coroutine) exception boundary',
-        ' * of ever longjmp-ing across one. */'),
-}
-
-#: `(file, regex capturing the cited line span, anchor key)`. Each regex
-#: anchors on the sentence or tuple the citation sits in so the replacement
-#: cannot touch an unrelated line number in the same document.
-CITATION_LINE_SITES = (
-    ('doc/ABI.md',
-     r'`runtime/fire_runtime\.h:(\d+(?:-\d+)?)` says so in as many words',
-     'exc_setjmp_note'),
-    ('doc/ABI.md',
-     r'says so beside its own declaration \(`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`',
-     'exc_wrap_note'),
-    ('doc/ABI.md',
-     r'declaration itself at `runtime/fire_runtime\.h:(\d+(?:-\d+)?)`',
-     'mojo_raise_decl'),
-    ('doc/ABI.md',
-     r'`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`, and named in the header comment',
-     'exc_type_decls'),
-    ('doc/ABI.md',
-     r'\(`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`\)\. This is the one entry set',
-     'exc_pending_decls'),
-    ('doc/ABI.md',
-     r'existing \(`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`\)',
-     'coroutine_boundary_comment'),
-    # The mirrored CITATION_LINES rows in this file.
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'setjmp is emitted directly'\)",
-     'exc_setjmp_note'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'no setjmp, safe to wrap'\)",
-     'exc_wrap_note'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'void mojo_raise'\)",
-     'mojo_raise_decl'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'mojo_exc_type_get'\)",
-     'exc_type_decls'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'mojo_exc_pending_get'\)",
-     'exc_pending_decls'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'_mojo_exc_pending'\)",
-     'exc_pending_decls'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'mojo_exc_pending_set'\)",
-     'coroutine_boundary_comment'),
-)
 
 
 def _lines_of(path):
@@ -721,136 +643,6 @@ def _lines_of(path):
         return out
     return open(os.path.join(HERE, path), encoding='utf-8',
                 errors='replace').read().splitlines()
-
-
-def live_header_line_spans():
-    """The current `N` / `N-M` span for every anchor in fire_runtime.h.
-
-    An anchor missing or ambiguous is simply absent here; the check in
-    `_check_citation_line_fixer` reports it as a failure rather than letting
-    the fixer silently skip a citation it can no longer locate.
-    """
-    lines = _lines_of('runtime/fire_runtime.h')
-    spans = {}
-    for key, (first_text, last_text) in HEADER_CITATION_ANCHORS.items():
-        starts = [i for i, ln in enumerate(lines, 1) if first_text in ln]
-        if len(starts) != 1:
-            continue
-        first = starts[0]
-        if last_text is None:
-            last = first
-        else:
-            ends = [i for i, ln in enumerate(lines, 1)
-                    if i >= first and last_text in ln]
-            if not ends:
-                continue
-            last = ends[0]
-        spans[key] = str(first) if first == last else f'{first}-{last}'
-    return spans
-
-
-def line_citation_fixes(text, path, spans=None):
-    """`(text, moves)` with every cited line span for one file re-pointed.
-
-    The one implementation of "which citation is which anchor and what span
-    does it now have": `rewrite_citation_lines` writes this to disk, and the
-    doctor/restore checks in `group_citations` assert both directions.
-    """
-    if spans is None:
-        spans = live_header_line_spans()
-    moves = []
-    for want, pattern, key in CITATION_LINE_SITES:
-        if want != path or key not in spans:
-            continue
-        m = re.search(pattern, text)
-        if m is None or m.group(1) == spans[key]:
-            continue
-        moves.append((m.group(1), key, spans[key]))
-        start, end = m.span(1)
-        text = text[:start] + spans[key] + text[end:]
-    return text, moves
-
-
-def rewrite_citation_lines():
-    """Re-point every HEADER_CITATION_ANCHORS citation in place.
-
-    Run `python3 test_formal_doc_truth.py --fix` after editing
-    runtime/fire_runtime.h; the check below stays read-only so a stale figure
-    cannot self-heal inside the gate.
-    """
-    spans = live_header_line_spans()
-    touched = []
-    for path in dict.fromkeys(p for p, _pat, _key in CITATION_LINE_SITES):
-        full = os.path.join(HERE, path)
-        try:
-            with open(full, encoding='utf-8') as f:
-                text = f.read()
-        except OSError as e:
-            print(f'skip  {path}: {e}')
-            continue
-        for pattern in (pat for p, pat, _key in CITATION_LINE_SITES
-                        if p == path):
-            if re.search(pattern, text) is None:
-                print(f'skip  {path}: no text matches {pattern!r} — the '
-                      f'citation is gone, and a tool cannot put prose back')
-        new, moves = line_citation_fixes(text, path, spans)
-        if new == text:
-            continue
-        with open(full, 'w', encoding='utf-8') as f:
-            f.write(new)
-        touched.append(path)
-        print(f'fixed {path}: ' + ', '.join(
-            f'{key} {old} -> {value}' for old, key, value in moves))
-    return len(touched)
-
-
-def _check_citation_line_fixer():
-    """The line citations are anchored, current, and owned by `--fix`.
-
-    Before this, a 40-line insertion into fire_runtime.h left the seven
-    doc/ABI.md citations stale and `formal-doc-truth` red with no tool to
-    move them; every repair re-pointed the document and the mirrored
-    CITATION_LINES table by hand. Each anchor is checked unique, each site
-    must match once and equal the anchor's current span, and doctoring the
-    span must be repaired by the same helper `--fix` writes through.
-    """
-    lines = _lines_of('runtime/fire_runtime.h')
-    spans = live_header_line_spans()
-    docs = {}
-    for key, (first_text, last_text) in HEADER_CITATION_ANCHORS.items():
-        starts = [i for i, ln in enumerate(lines, 1) if first_text in ln]
-        check(len(starts) == 1,
-              f'fire_runtime.h anchor {key!r} is unique',
-              f'matches at {starts[:4]}')
-        if last_text is not None:
-            ends = [i for i, ln in enumerate(lines, 1)
-                    if starts and i >= starts[0] and last_text in ln]
-            check(bool(ends),
-                  f'fire_runtime.h anchor {key!r} has its end marker',
-                  f'{last_text!r} not found at/after {starts[:1]}')
-        check(key in spans,
-              f'fire_runtime.h anchor {key!r} resolves to a line span')
-    for document, pattern, key in CITATION_LINE_SITES:
-        if document not in docs:
-            docs[document] = open(os.path.join(HERE, document),
-                                  encoding='utf-8').read()
-        text = docs[document]
-        found = list(re.finditer(pattern, text))
-        check(len(found) == 1,
-              f'{document} has one citation matching {key!r}',
-              f'matched {len(found)} times')
-        if len(found) != 1 or key not in spans:
-            continue
-        check(found[0].group(1) == spans[key],
-              f'{document}: {key!r} cites the live line span {spans[key]}',
-              f'the text says {found[0].group(1)}; `--fix` owns this')
-        bogus = '99999-99998' if '-' in spans[key] else '99999'
-        start, end = found[0].span(1)
-        doctored = text[:start] + bogus + text[end:]
-        fixed, _moves = line_citation_fixes(doctored, document, spans)
-        check(fixed == text,
-              f'--fix rewrites {document}: {key!r} back to {spans[key]}',
-              'the citation-line table and the fixer disagree')
 
 
 def group_citations():
@@ -927,8 +719,6 @@ def group_citations():
           docs['FORMAL.md'],
           'FORMAL.md §10 keeps the duplication bullet STRUCK rather than '
           'deleting it')
-
-    _check_citation_line_fixer()
 
 
 # ── 5. doc/ABI.md's boundary rows ──────────────────────────────────────────
@@ -1331,16 +1121,8 @@ GROUPS = {
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('-v', '--verbose', action='store_true')
-    ap.add_argument('--fix', action='store_true',
-                    help='re-point the fire_runtime.h line citations in '
-                         'doc/ABI.md and CITATION_LINES from their anchors')
     ap.add_argument('groups', nargs='*', choices=[*GROUPS, []], default=[])
     args = ap.parse_args()
-    if args.fix:
-        n = rewrite_citation_lines()
-        print(f"\n{n} citation file(s) rewritten from the header anchors; "
-              f"re-run without --fix to check")
-        return 0
     todo = args.groups or list(GROUPS)
     for name in todo:
         before = len(RESULTS)

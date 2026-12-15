@@ -3826,32 +3826,6 @@ def _boxed_local_binding_kinds(gen, body: list) -> dict:
         elif isinstance(n, gimple_ctypes.VarDecl):
             nm = _as_str(getattr(n, 'name', ''))
             val = getattr(n, 'value', None)
-        elif isinstance(n, gimple_ctypes.MatchStmt):
-            # A bare capture binds like `name = subject`: record the
-            # subject's kind for the capture name, so a capture rebound to
-            # another kind inside the arm reads as the mixed binding it
-            # is. A bool-typed subject (a bool local) is 'bool' here even
-            # though `_param_value_binding_kind` only trusts literals.
-            for _mc in (getattr(n, 'cases', None) or []):
-                for _pat in (getattr(_mc, 'patterns', None) or []):
-                    if (isinstance(_pat, gimple_ctypes.IdentExpr)
-                            and _as_str(_pat.name) != '_'):
-                        _cnm = _as_str(_pat.name)
-                        _ck = _param_value_binding_kind(gen, n.subject)
-                        if _ck is None:
-                            try:
-                                _cqt = _as_str(gen._quick_type(n.subject))
-                            except Exception:
-                                _cqt = ''
-                            if gimple_ctypes.TypeLattice.is_bool(_cqt):
-                                _ck = 'bool'
-                            elif gimple_ctypes.TypeLattice.is_float(_cqt):
-                                _ck = 'float'
-                            elif gimple_ctypes.TypeLattice.is_cstr(_cqt):
-                                _ck = 'str'
-                        if _ck is not None:
-                            out.setdefault(_cnm, set()).add(_ck)
-            continue
         if not nm:
             continue
         k = _param_value_binding_kind(gen, val)
@@ -4267,12 +4241,6 @@ def _each_binding(body: list, include_defs: bool = False) -> list:
                     walk(getattr(h, 'body', None))
                 walk(getattr(s, 'else_body', None))
                 walk(getattr(s, 'finally_body', None))
-            elif isinstance(s, gimple_ctypes.MatchStmt):
-                # Case bodies bind this function's locals like any branch:
-                # without this the binding-kind overlays below could not
-                # see a capture rebound inside an arm.
-                for _mc in (getattr(s, 'cases', None) or []):
-                    walk(getattr(_mc, 'body', None))
     walk(body)
     return out
 
@@ -4876,32 +4844,6 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     # and this runs once per function per nesting level.
     _saved_dv = getattr(gen, '_dict_val_types', None)
     _merged_dv: dict = gen._scratch_dict_copy(_saved_dv if _saved_dv else {})
-    # The function's own dict-parameter value contract (`_param_dict_val_types`:
-    # the call sites' unanimous evidence for what `d[k]` reads). The definers
-    # seed it into `_dict_val_types` before they infer (`gen_func`'s `_pdv`
-    # block, `_gen_struct_method`'s `_mpdv` twin), so at the DEFINITION a
-    # `return d[k]` arm types as the recorded value; an inference PASS, which
-    # never seeded it, typed the same arm the `int64_t` word and could answer
-    # a different return type for the same body -- module_gen's
-    # `_subst_ident_tree` inferred `MojoList *` in the passes (the
-    # `mapping[...]` arm a word, no struct arm, no widening) and `int64_t` at
-    # its definition (`IdentExpr *` arm, struct-union widening), and the
-    # caller emitted before the definition took the pass's answer
-    # (gimple-lint `copy-int-ptr`). Same window, same order the definers use
-    # (overwrite, then the body's own locals additive below); '' (disagreeing
-    # call sites) seeds nothing, exactly as they do — see `gen_func`'s `_pdv`.
-    if func_def is not None:
-        _pdv_all = _as_dict(getattr(gen, '_param_dict_val_types', None) or {})
-        _fd_name = _as_str(getattr(func_def, 'name', ''))
-        _pdv_keys = [_fd_name]
-        _csn = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if _csn and _fd_name:
-            _pdv_keys.append(_csn + '_' + _fd_name)
-        for _pdvk in _pdv_keys:
-            for _pn, _pt in _as_dict(_pdv_all.get(_pdvk) or {}).items():
-                _pt_s = _as_str(_pt)
-                if _pt_s:
-                    _merged_dv[_as_str(_pn)] = _pt_s
     for _n, _t in _dict_vals.items():
         if _n not in _merged_dv:
             _merged_dv[_n] = _t

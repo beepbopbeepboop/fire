@@ -597,14 +597,11 @@ def check_classifier(verbose):
 # answer the audit must not mistake for an oracle.
 AUDIT_CASES = [
     # A quoted operator: the construct IS the operator and the message says so.
-    # The binary `+` spelling is a lowering now (strdup+strcat, step-22a
-    # locus 2), so this row's measured pair is the `+=` spelling, which the
-    # augmented emitters still refuse with the same first clause.
     ("a_quoted_operator",
-     'def main():\n    s = "ab"\n    s += "cd"\n    print(s)\n    return 0\n',
-     "build: '+=' on two strings is refused on this path. A string here is a "
-     "bare `char *`, so `+=` is integer arithmetic on two addresses.",
-     (F.OracleAnswer(0, "abcd\n"), ""), "true", "+="),
+     'def main():\n    s = "ab"\n    print(s + "cd")\n    return 0\n',
+     "build: '+' on two strings is refused on this path. A string here is a "
+     "bare `char *`, so `+` is integer arithmetic on two addresses.",
+     (F.OracleAnswer(0, "abcd\n"), ""), "true", "+"),
     # The method-call head, unquoted — the shape half of these messages use and
     # the one a quoted-token-only rule would call unnamed.
     ("a_dotted_method_head",

@@ -3273,13 +3273,7 @@ class MojoFunction:
             while _ri < len(args):
                 _rest.append(args[_ri])
                 _ri += 1
-            # CPython binds `*args` to a tuple, so repr has parentheses (and
-            # the one-element trailing comma), indexing/iteration follow the
-            # sequence protocol, and mutation (`extra.append(...)`) is the
-            # tuple immutability error rather than silently working. The old
-            # plain list here printed `0 []` / `1 [9]` where CPython prints
-            # `0 ()` / `1 (9,)` (interp-oracle: varargs_pack_is_a_tuple).
-            func_scope.define(_var_pos_name, tuple(_rest))
+            func_scope.define(_var_pos_name, _rest)
         if _var_kw_name:
             _rest_kw = {}
             for _kk in kwargs:
@@ -8107,16 +8101,7 @@ class Interpreter:
             obj = nxt
         setattr(obj, parts[-1], mod)
 
-    # `class_name: str` is load-bearing, not decoration (a20n470): left
-    # unannotated, the temp-gen registration for an imported module
-    # recorded this slot as the `int64_t` placeholder (the getattr-name
-    # body evidence only resolves once fire_compiler is inlined), and
-    # every `<MojoClass>.interpreter._is_instance(f, '<literal>')` call
-    # lowered before this definition coerced the literal to int64_t --
-    # 7 gcc "makes pointer from integer" errors in the self-host build
-    # TU, while `self._is_instance` calls after the definition passed
-    # `char *` clean. The annotation pins every registration to `char *`.
-    def _is_instance(self, obj, class_name: str):
+    def _is_instance(self, obj, class_name):
         """Check if obj is an instance of class_name from fire_compiler."""
         cls = getattr(N, class_name, None)
         return cls is not None and isinstance(obj, cls)
