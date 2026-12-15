@@ -2918,6 +2918,79 @@ class TestGeneratorSource(unittest.TestCase):
                     self.assertIsNone(err, err)
                     self.assertIn(_want, open(p).read(), _tag)
 
+    def test_a_tstring_freshens_companion_states_heap_frame_discharge(self):
+        """Round 29, locus 1: every `_pins_*` gains a `_freshens_*`
+        companion whose pointwise-agreement hypothesis is replaced by
+        the heap-vs-frame discharge path: `TemplateHeapFresh` (pinned
+        heap bytes outside the frame interval), the segment `ws`
+        folded over the chain's memory (`hEntry`), and the stores in
+        the frame interval (`hFrame`) — discharged by
+        `templatePinned_mem_write_u64_list_of_heapFresh`
+        (lib/Extern.lean, proved there by pinned-set congruence per
+        hop) into the `_carries_*` companion.  The premises are
+        hypotheses (no constructor contract states a heap range yet);
+        the companion itself is proved, no `sorry`."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("def TemplateHeapFresh",
+                       "theorem interpolationPinnedAddr_congr",
+                       "theorem templatePinnedAddr_congr",
+                       "def mem_write_u64_list",
+                       "theorem templatePinned_mem_write_u64_list_of_disjoint",
+                       "theorem templatePinned_mem_write_u64_list_of_heapFresh",
+                       "theorem templateAt_mem_write_u64_list_of_heapFresh"):
+            self.assertIn(_lemma, _extern_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_freshens_f_t_0"),
+                ("ret", _src_ret, "theorem main_freshens_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_freshens_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_freshens_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_freshens_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateHeapFresh mem w.toNat", _seg)
+                    self.assertIn("mem_write_u64_list mem ws", _seg)
+                    self.assertIn(
+                        "templatePinned_mem_write_u64_list_of_heapFresh",
+                        _seg)
+                    _carry = _thm.replace("_freshens_", "_carries_")
+                    self.assertIn(f"exact {_carry}", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_freshens_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the freshens text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

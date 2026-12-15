@@ -3332,6 +3332,87 @@ def _template_pins_text(inst_name, caller_params, sig_callee_params,
         f"  exact {carry_name} {' '.join(apply_args)}")
 
 
+def _template_freshens_text(inst_name, caller_params, sig_callee_params,
+                            read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_freshens_*` companion to a `_pins_*` theorem
+    (round 29, locus 1): the carry with its pointwise-agreement
+    hypothesis replaced by the heap-vs-frame DISCHARGE PATH
+    (`lib/Extern.lean`): `TemplateHeapFresh mem w.toNat <term> lo hi`
+    (every pinned heap byte outside the frame interval `[lo, hi)`),
+    `hFrame` (every store of the segment `ws` lies in that interval),
+    and `hEntry` (the callee ENTRY memory IS the segment folded over
+    the chain's returned memory, `mem_write_u64_list mem ws`).  The
+    fold lemma `templatePinned_mem_write_u64_list_of_heapFresh`
+    composes the per-store preservation over the segment (pinned-set
+    congruence at each hop), giving the `TemplatePinned` the carry
+    consumes — no `sorry`.  The three premises are stated, not
+    smuggled: freshness itself is the fact no constructor contract
+    states yet (their `res` names an address, never a range), and
+    supplying `hFresh`/`hFrame`/`hEntry` for a concrete walked
+    segment is the call-step composition's remaining half (see the
+    doc Status)."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_freshens_", 1)
+    carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
+    lo = _fresh_binder("lo", taken + [w, mem, mem_entry])
+    hi = _fresh_binder("hi", taken + [w, mem, mem_entry, lo])
+    ws = _fresh_binder("ws", taken + [w, mem, mem_entry, lo, hi])
+    h_fresh = _fresh_binder("hFresh", taken + [w, mem, mem_entry, lo, hi, ws])
+    h_entry = _fresh_binder("hEntry",
+                            taken + [w, mem, mem_entry, lo, hi, ws, h_fresh])
+    h_frame = _fresh_binder("hFrame",
+                            taken + [w, mem, mem_entry, lo, hi, ws,
+                                     h_fresh, h_entry])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
+                                         mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [w, mem, mem_entry, "hT", "hPin"]
+    return (
+        f"/-- Heap-vs-frame freshness for {subject}: GIVEN "
+        f"`TemplateAt` for the concrete term at the constructor "
+        f"chain's returned memory, `TemplateHeapFresh` (every pinned "
+        f"heap byte outside the frame interval `[{lo}, {hi})`), "
+        f"`{h_entry}` (the callee ENTRY memory is the argument-setup "
+        f"segment `ws` folded over that memory) and `{h_frame}` "
+        f"(every store of `ws` lies in the frame interval), THEN the "
+        f"readback's conclusion at the ENTRY memory — proved by "
+        f"`templatePinned_mem_write_u64_list_of_heapFresh` (the "
+        f"per-store preservation composed over the segment) feeding "
+        f"the `_carries_*` companion, no `sorry`.  The freshness and "
+        f"segment premises are the hypotheses: supplying them for a "
+        f"concrete walked segment is the call-step composition's "
+        f"remaining half (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
+        f"({mem_entry} : Nat → UInt8) ({lo} {hi} : Nat)\n"
+        f"    ({ws} : List (Nat × UInt64))\n"
+        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
+        f"    ({h_fresh} : TemplateHeapFresh {mem} {w}.toNat "
+        f"{tmpl_app} {lo} {hi})\n"
+        f"    ({h_entry} : {mem_entry} = mem_write_u64_list {mem} {ws})\n"
+        f"    ({h_frame} : ∀ p ∈ {ws}, {lo} ≤ p.1 ∧ p.1 + 8 ≤ {hi}) :\n"
+        f"    {concl} := by\n"
+        f"  have hPin : TemplatePinned {mem} {mem_entry} "
+        f"{w}.toNat {tmpl_app} := by\n"
+        f"    rw [{h_entry}]\n"
+        f"    exact templatePinned_mem_write_u64_list_of_heapFresh "
+        f"{h_fresh} {h_frame}\n"
+        f"  exact {carry_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -3452,6 +3533,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_pins_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_freshens_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3540,6 +3624,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_pins_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_freshens_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3573,6 +3660,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
             out.append(_template_pins_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_freshens_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3610,6 +3700,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
             out.append(_template_pins_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_freshens_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out

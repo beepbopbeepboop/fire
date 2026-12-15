@@ -2929,6 +2929,39 @@ round, to be re-run on the finished tree): readback layers
 `tstring` set in `test_formal_run.py` (parent re-verifies
 the merged run).
 
+Locus (1) heap-vs-frame freshness structure landed (a20n501
+r29): `lib/Extern.lean` gains `TemplateHeapFresh` (every
+`TemplatePinnedAddr` byte of a Template at `mem` lies outside a
+frame interval `[lo, hi)`), the pinned-set congruence pair
+(`interpolationPinnedAddr_congr` / `templatePinnedAddr_congr`:
+under `TemplatePinned` the two memories name the same pinned
+addresses, through the struct/slot/record pointer words), the
+segment fold `mem_write_u64_list`, and the discharge lemmas
+`templatePinned_mem_write_u64_list_of_disjoint` (induction over
+the segment, disjointness rewritten along the congruence at each
+hop) + `templatePinned_mem_write_u64_list_of_heapFresh` /
+`templateAt_mem_write_u64_list_of_heapFresh` (freshness +
+stores-in-frame ⇒ agreement / transported `TemplateAt`) — all
+proved, libraries rebuilt, `#print axioms` shows no `sorryAx`
+(propext/Quot.sound only).  Every `_pins_*` gains a `_freshens_*`
+companion (all four supply shapes, both archs): the pointwise
+agreement hypothesis replaced by `TemplateHeapFresh` +
+`hEntry` (entry memory = the segment folded) + `hFrame` (stores
+in `[lo, hi)`), discharged through the fold lemma into the
+carry — no `sorry`.  NOT claimed, precisely: supplying
+`TemplateHeapFresh` for a concrete constructor return (no
+contract states a heap range: `TemplateNewReturns.res` names an
+address, `CtorReturn` carries no range field) nor `hEntry`/
+`hFrame` from a concrete walked segment — those three premises
+are now the named remainder, isolated to interval freshness +
+segment identity, where `_pins_*` carried per-byte agreement.
+Tests: new freshens test (source pins, all four shapes both
+archs, param full file Lean-checked 0 sorries) PASS (gb8,
+peak 4.1 GB).  No Scaffold hole was needed: the freshness
+statement and its discharge path are proved; the unproved
+premise stays a hypothesis in the companions' signatures, the
+same discipline `_pins_*` already used.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
