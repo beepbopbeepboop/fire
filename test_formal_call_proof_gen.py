@@ -1278,9 +1278,14 @@ class TestGeneratorSource(unittest.TestCase):
         src_param = ('def f(t: Template) -> Int:\n'
                      '    printf("[%s]", t.strings[0])\n    return 0\n'
                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        # Round 25 (Slice F): the whole-programme caller case now
+        # generates on arm64 too (the single-site non-leaf follow);
+        # layer 13 pins its text and Lean verdict.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_param, "tstring_param_tmpl")
-            self.assertIsNotNone(err)
+            p, err = _generate(tmp, src_param, "tstring_param_tmpl")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem f_template_param_read_t_0",
+                          open(p).read())
         src_field = ('struct S:\n    var t: Template\n'
                      'def main(n) -> Int:\n    s = S(t"n={n}")\n'
                      '    printf("[%s]", s.t.strings[0])\n    return 0\n')
@@ -1381,12 +1386,9 @@ class TestGeneratorSource(unittest.TestCase):
             'def f(t) -> Int:\n    printf("[%s]", t.strings[0])\n'
             '    return 0\n') if isinstance(f, F.FunctionDef)]
         self.assertEqual(G._tstring_param_arrivals(fns_pu[0]), [])
-        # Whole-program caller supply landed in round 13 (layer 13):
-        # the literal-argument intercept renders the call, x86_64
-        # carries the real arrival readback, and arm64 stops at the
-        # walk's pre-existing straight-line-leaf boundary.  The
-        # VALUE-position refusal this pin asserted in round 12 is
-        # layer 13's arm64 outcome to restate, not this layer's.
+        # Whole-programme caller supply: the literal-argument
+        # intercept renders the call and both backends carry the
+        # real arrival readback (arm64 via Slice F's follow).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_param, "tstring_param_caller_x86",
                                arch="x86_64")
@@ -1397,18 +1399,26 @@ class TestGeneratorSource(unittest.TestCase):
         # A t-string LITERAL passed to a Template parameter whose reads
         # are all gated renders the call (the callee model is constant
         # in that binder, so the argument term cannot affect the
-        # composed value).  x86_64 carries the real readback; arm64
-        # stops at the SAME refusal a plain intra-image call into a
-        # callee that calls out hits (control pinned below) — the
-        # walk's straight-line-leaf boundary, not the t-string's.
+        # composed value).  Both backends carry the real readback;
+        # arm64's single-site non-leaf follow (Slice F) generates
+        # the full file at 0 sorries, as does the plain control.
         src_caller = ('def f(t: Template) -> Int:\n'
                       '    printf("[%s]", t.strings[0])\n    return 0\n'
                       'def main(n) -> Int:\n    return f(t"n={n}")\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_caller, "tstring_caller_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("straight-line leaf", err)
-            self.assertNotIn("VALUE position", err)
+            p, err = _generate(tmp, src_caller, "tstring_caller_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem f_template_param_read_t_0", text)
+            self.assertIn("theorem main_instantiates_f_t_0", text)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the caller text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_caller, "tstring_caller_x86",
                                arch="x86_64")
@@ -1431,10 +1441,13 @@ class TestGeneratorSource(unittest.TestCase):
                            '    return 0\n'
                            'def main(n) -> Int:\n    return f(n)\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_plain_intra,
-                                "plain_intra_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("straight-line leaf", err)
+            p, err = _generate(tmp, src_plain_intra,
+                               "plain_intra_arm64")
+            # Round 25 (Slice F): the plain non-leaf control proves
+            # (the walk follows the single call into f and halts at
+            # f's printf call), Lean-checked at 0 sorries.
+            self.assertIsNone(err, err)
+            self.assertIn("reaches_call_at_", open(p).read())
         # Via-name supply landed in round 14 (layer 14): the binding
         # is readback-tagged with the call argument as a gated site.
         # An ungated callee read keeps the refusal (scan None; the
@@ -1515,9 +1528,9 @@ class TestGeneratorSource(unittest.TestCase):
         # ── 14. Via-name caller supply; field-slot evidence ──
         # A readback-tagged binding passed as a bare call argument is
         # a gated supply site; the intercept renders it under the
-        # same constant-binder condition as a literal.  x86_64
-        # generates with BOTH readbacks (caller's callarg projection
-        # and callee's arrival); arm64 stops at the leaf boundary.
+        # same constant-binder condition as a literal.  Both
+        # backends generate with BOTH readbacks (caller's callarg
+        # projection and callee's arrival; Slice F flipped arm64).
         src_via = ('def f(t: Template) -> Int:\n'
                    '    printf("[%s]", t.strings[0])\n    return 0\n'
                    'def main(n) -> Int:\n    t = t"n={n}"\n'
@@ -1529,10 +1542,11 @@ class TestGeneratorSource(unittest.TestCase):
                       G._tstring_readback_bindings(_main_via)]
         self.assertTrue(any(("callarg", None) in s for s in _sites_via))
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_via, "tstring_via_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("straight-line leaf", err)
-            self.assertNotIn("VALUE position", err)
+            p, err = _generate(tmp, src_via, "tstring_via_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem f_template_param_read_t_0", text)
+            self.assertIn("theorem main_instantiates_f_t_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_via, "tstring_via_x86",
                                arch="x86_64")
@@ -1629,9 +1643,9 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("theorem main_template_field_read_s_t_0",
                               open(p).read())
         # Method receiver (multi-field): image-wide construction
-        # unanimity classifies self.t; x86 proves with the receiver
-        # field readback, arm64 stops at the leaf boundary (the
-        # method call is intra-image into a printf-calling callee).
+        # unanimity classifies self.t; both backends prove with the
+        # receiver field readback (Slice F followed the single
+        # intra-image method call on arm64).
         src_meth = ('struct S:\n    var t: Template\n    var n: Int\n'
                     '    def get(self) -> Int:\n'
                     '        printf("[%s]", self.t.strings[0])\n'
@@ -1639,9 +1653,10 @@ class TestGeneratorSource(unittest.TestCase):
                     'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
                     '    return s.get()\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_meth, "tstring_meth_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("straight-line leaf", err)
+            p, err = _generate(tmp, src_meth, "tstring_meth_arm64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem S_get_template_field_read_self_t_0",
+                          open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_meth, "tstring_meth_x86",
                                arch="x86_64")
@@ -1667,14 +1682,16 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("field of a field", err)
         # Helper-returned literal: callee registers its return
         # template; caller (via-name) gets the generic return
-        # readback on x86; arm64 at the leaf boundary.
+        # readback on both backends (Slice F on arm64).
         src_help = ('def mk(n):\n    return t"n={n}"\n'
                     'def main(n) -> Int:\n    u = mk(n)\n'
                     '    printf("[%s]", u.strings[0])\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_help, "tstring_help_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("straight-line leaf", err)
+            p, err = _generate(tmp, src_help, "tstring_help_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_return_read_u_0", text)
+            self.assertIn("theorem main_instantiates_mk_return_u_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_help, "tstring_help_x86",
                                arch="x86_64")
@@ -1880,9 +1897,9 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
         # The same store arm rides the framed method-receiver scan:
-        # `self.t = t"n={1}"` then a gated read ties on x86_64 with
-        # the receiver field readback; arm64 stops at the same
-        # straight-line-leaf boundary as the construction form.
+        # `self.t = t"n={1}"` then a gated read ties on BOTH
+        # backends with the receiver field readback (Slice F
+        # followed the single intra-image call on arm64).
         src_meth_store = ('struct S:\n    var t: Template\n'
                           '    var n: Int\n'
                           '    def put(self) -> Int:\n'
@@ -1892,9 +1909,10 @@ class TestGeneratorSource(unittest.TestCase):
                           'def main(n) -> Int:\n    s = S(t"x", 1)\n'
                           '    return s.put()\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_meth_store, "tstring_meth_store_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("straight-line leaf", err)
+            p, err = _generate(tmp, src_meth_store, "tstring_meth_store_arm64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem S_put_template_field_read_self_t_0",
+                          open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_meth_store, "tstring_meth_store_x86",
                                arch="x86_64")
@@ -7194,8 +7212,12 @@ class TestCallProofs(unittest.TestCase):
         version of the refusal called that RECURSION — a word about a program
         that has none, sent to a reader who then goes looking for recursion. The
         two halves are different questions: a `BL` back into this image is
-        recursion, and a `BL` out of it is the halt-address family, whose
-        terminal and the callee's return address are two different answers.
+        recursion, and a `BL` out of it is the halt-address family.
+
+        Round 25 (Slice F): a SINGLE call site to such a callee is
+        followed to its out-call as the halt (the map is accepted);
+        the refusal survives only for the multi-site shape, and it
+        must still say OUT, never RECURSION.
         """
         import tempfile
         import formal.arm64_proof_gen as G
@@ -7218,13 +7240,38 @@ class TestCallProofs(unittest.TestCase):
                                         r["info"]["base_addr"])
         got, why = G._same_image_call_plan(r["code"], r["info"]["base_addr"],
                                           entry)
-        self.assertIsNone(got, "a callee that calls out of the image is not a "
-                               "return address")
-        self.assertIn("OUT of the image", why)
+        self.assertEqual(len(got or {}), 1,
+                         f"a single-site callee that calls out is "
+                         f"followed to its halt: {why}")
+        self.assertEqual(why, "")
         self.assertNotIn("RECURSION", why,
                          f"a `printf` in the callee is not recursion, and a "
                          f"reader sent looking for recursion will not find "
                          f"any: {why}")
+        # The multi-site shape keeps the refusal — and it must say
+        # OUT, never RECURSION.
+        tmp2 = tempfile.mkdtemp(prefix="a2-leaf2-")
+        try:
+            path2 = os.path.join(tmp2, "p2.mojo")
+            with open(path2, "w") as f:
+                f.write("def f(n) -> Int:\n"
+                        "    printf(\"%d\", n)\n    return 0\n"
+                        "def g(n) -> Int:\n"
+                        "    printf(\"%d\", n)\n    return 0\n"
+                        "def main(n) -> Int:\n"
+                        "    x = f(n)\n    return g(n)\n")
+            r2 = fb.compile_formal(path2, arch="arm64",
+                                   output=os.path.join(tmp2, "p2.aout"),
+                                   prove=False, check=False)
+        finally:
+            shutil.rmtree(tmp2, ignore_errors=True)
+        entry2 = r2["info"]["labels"].get(r2["info"]["func_name"],
+                                         r2["info"]["base_addr"])
+        got, why = G._same_image_call_plan(r2["code"], r2["info"]["base_addr"],
+                                           entry2)
+        self.assertIsNone(got, "two non-leaf call sites stay refused")
+        self.assertIn("OUT of the image", why)
+        self.assertNotIn("RECURSION", why)
 
     def test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion(
             self):
@@ -7244,11 +7291,19 @@ class TestCallProofs(unittest.TestCase):
         import formal.arm64_proof_gen as G
         nop, ret = 0xd503201f, 0xd65f03c0
         base = 0x1000
-        words = [0x94000004,      # BL -> 0x1010: the callee
-                 nop, nop, nop,   # filler
-                 nop,             # 0x1010: the callee's entry
-                 0x94000000,      # 0x1014: UNLINKED BL (an external call)
-                 ret]             # 0x1018: the callee's RET
+        # Two call sites to two callees (round 25: a single site to
+        # an out-calling callee is now followed, so the split pin
+        # uses the multi-site refusal shape).
+        words = [0x94000005,      # BL -> 0x1014: callee 1
+                 0x94000007,      # BL -> 0x1020: callee 2
+                 ret,             # caller RET
+                 nop, nop,
+                 nop,             # 0x1014: callee 1 entry
+                 0x94000000,      # UNLINKED BL (an external call)
+                 ret,             # callee 1 RET
+                 nop,             # 0x1020: callee 2 entry
+                 0x94000000,      # UNLINKED BL
+                 ret]             # callee 2 RET
         code = b"".join(_struct.pack("<I", w) for w in words)
         got, why = G._same_image_call_plan(code, base, base)
         self.assertIsNone(got, "a callee with an out-of-image call is not a "

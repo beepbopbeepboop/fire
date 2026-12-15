@@ -1912,6 +1912,31 @@ readback).  No instantiation for field shapes (no concrete
 term — recorded, by the shape predicate's design).  Tests:
 readback layer 18 + t-string run set PASS=175 FAIL=0 (gb8).
 
+Slice F landed (arm64 walk non-leaf intra-image follow, single
+call site): `_same_image_call_plan` accepts ONE intra-image call
+site whose callee calls out of the image (multi-site and
+duplicate-target shapes keep their named refusals; recursion
+unchanged).  `generate_arm64_proof` computes the plan before its
+call filter and widens the filter through that callee's extent,
+selects the halt in EXECUTION order (caller's out-calls before
+the call site, then the callee's, then the caller's after), and
+composes the halt post-dominance as entry→call-site ∧
+callee-entry→halt (the whole-range question reads the call's
+fallthrough as a bypass the followed call never takes).  The
+Slice A instantiations' `hw` hypotheses remain — discharging
+them needs the call-step composition, not just the follow — but
+every arm64 caller shape that stopped at this boundary now
+generates full files Lean-checked at 0 sorries: the plain
+non-leaf control, literal/via-name Template-param supply,
+literal/bound helper returns, and single-site method calls
+(field readbacks included).  A halt behind a source conditional
+inside the callee still refuses by name (composed check), as do
+two-site and same-callee-twice shapes.  Tests: readback layers
+11/13/14/15/16 pins flip to generated+Lean-checked; the two
+plan-unit pins restate the boundary (single accepts, multi-site
+refuses OUT-not-RECURSION, unlinked-BL synthetic rebuilt
+two-callee) — PASS (gb8, peak 4.1 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

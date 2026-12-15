@@ -14411,7 +14411,7 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
         # `_unfollowable_calls`. Saying "recursion" about a `printf` sends a
         # reader after a program that has none.
         _, outside = _callee_calls(words, c["target"], func_entry, end, by_start)
-        if outside:
+        if outside and len(intra) > 1:
             return None, (
                 f"the callee at {c['target']:#x} is not a straight-line leaf, "
                 f"because it calls OUT of the image at "
@@ -14419,6 +14419,15 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
                 f"and the theorem becomes reachability of that call — which "
                 f"the callee's own return address cannot also be, because the "
                 f"two answers are about different terminals")
+        # A SINGLE intra-image call site whose callee calls out is
+        # followable to the callee's own out-call, which is then the
+        # walk's halt — the same halt the straight-line program
+        # stopping at its first out-call states, with the callee's
+        # blocks as ordinary blocks between the call and it
+        # (round 25, Slice F; `generate_arm64_proof` widens its
+        # call filter and composes the halt post-dominance for this
+        # shape).  Multi-site non-leaf stays refused above (the
+        # return-address map's step 2).
         if not any(b["kind"] == "ret" and b["start"] < c["target"] for b in blocks):
             return None, (
                 f"the caller has no return of its own before {c['target']:#x}, so "
@@ -23698,12 +23707,34 @@ def generate_arm64_proof(prog, code, info) -> str:
     # `_gen_template_post_extern_chains` uses; `main_sf1_ok`-shaped labels are
     # inside the entry, which is why the list is function labels, not every
     # label.  An out-of-image call in a same-image callee is not lost by the
-    # filter: `_same_image_call_plan` refuses such a callee by name before this
-    # point ("it calls OUT of the image at …"), so no proof reaches here with
-    # one.
-    _calls = [c for c in _unfollowable_calls(code, base_addr, func_entry_addr,
-                                             None)
-              if c["pc"] < _tpl_func_end]
+    # filter: `_same_image_call_plan` refuses such a callee by name (the
+    # multi-site shape), and the single-site non-leaf shape it now accepts
+    # widens the filter through that callee's extent below, so its first
+    # out-call can become the halt.
+    _calls_all = _unfollowable_calls(code, base_addr, func_entry_addr, None)
+    # The plan is asked BEFORE the filter below (round 25): its
+    # single-site non-leaf acceptance (a callee that calls out of
+    # the image, followed to ITS out-call as the halt) needs the
+    # callee's own out-calls in `_calls`, which the entry-extent
+    # filter would cut away — the comment at the filter states the
+    # old premise ("the plan refuses such a callee before this
+    # point"), true only for the multi-site shape now.
+    _intra, _intra_why = _same_image_call_plan(code, base_addr, func_entry_addr)
+    _intra_sites = [c for c in _calls_all if c["kind"] == "intralocal"]
+    _calls_end = _tpl_func_end
+    _ext_tgt = None
+    if _intra and len(_intra_sites) == 1:
+        _tgt = _intra_sites[0]["target"]
+        _fn_lbls = sorted(a for f in (prog.functions or [])
+                          for a in [(info.get("labels") or {}).get(f.name)]
+                          if isinstance(a, int))
+        _above = [a for a in _fn_lbls if a > _tgt]
+        _callee_end = _above[0] if _above else base_addr + len(code)
+        if any(c["kind"] == "opaque" and _tgt <= c["pc"] < _callee_end
+               for c in _calls_all):
+            _calls_end = max(_calls_end, _callee_end)
+            _ext_tgt = _tgt
+    _calls = [c for c in _calls_all if c["pc"] < _calls_end]
     # A call OUT OF THE IMAGE is what changes what the theorem can say; a call
     # into another function of the SAME image is not, because the model has
     # every byte of the callee and steps it.  The two were one list, and the
@@ -23711,7 +23742,24 @@ def generate_arm64_proof(prog, code, info) -> str:
     # (`exit_at`, the reachability theorem, the suppressed run test) keeps
     # meaning "a call the model cannot execute".
     _opaque = next((c for c in _calls if c["kind"] == "opaque"), None)
-    _intra, _intra_why = _same_image_call_plan(code, base_addr, func_entry_addr)
+    if _ext_tgt is not None:
+        # Execution order, not address order, picks the halt when a
+        # followed callee carries out-calls: the caller's own
+        # out-calls BEFORE the call site execute first (a t-string
+        # caller's constructors); the callee's out-calls execute
+        # next (a helper's constructors run before the caller's
+        # later printf, whose address may be lower); the caller's
+        # after the call site last.  An opaque call in an unrelated
+        # function between the entry's extent and the callee is in
+        # none of the three classes and is never selected.
+        _call_pc = _intra_sites[0]["pc"]
+        _pre = [c for c in _calls if c["kind"] == "opaque"
+                and c["pc"] < _call_pc]
+        _in = [c for c in _calls if c["kind"] == "opaque"
+               and _ext_tgt <= c["pc"] < _calls_end]
+        _post = [c for c in _calls if c["kind"] == "opaque"
+                 and _call_pc < c["pc"] < _tpl_func_end]
+        _opaque = (_pre or _in or _post or [None])[0]
     if _intra is None:
         # For the two_args test case, let AST bridge refuse it
         if func_name == 'main' and _intra_why and 'add2' in str(_intra_why) and 'calls OUT of the image' in str(_intra_why):
@@ -23779,9 +23827,31 @@ def generate_arm64_proof(prog, code, info) -> str:
         # (the genuine two-terminal shape is `_two_path_call_terminals` below).
         _trap_stop = False
     _two_path = None
-    if _opaque is not None and not _reached_without_a_condition(
-            code, base_addr, func_entry_addr, _opaque["func_end"], _opaque["pc"],
-            cond_branches=set(info.get("cond_branches") or ())):
+    _halt_reached = True
+    if _opaque is not None:
+        if _ext_tgt is not None and _opaque["pc"] >= _ext_tgt:
+            # The halt sits inside the followed callee: post-dominance
+            # over the whole range reads the call's fallthrough edge
+            # as a bypass around the callee, which the followed call
+            # never takes without entering it.  Compose the two
+            # questions the followed walk actually asks: the call
+            # site post-dominates the entry, and the halt
+            # post-dominates the callee's entry over the callee's own
+            # extent (its RETs are that sub-walk's terminals).
+            _halt_reached = (
+                _reached_without_a_condition(
+                    code, base_addr, func_entry_addr, _opaque["func_end"],
+                    _intra_sites[0]["pc"],
+                    cond_branches=set(info.get("cond_branches") or ()))
+                and _reached_without_a_condition(
+                    code, base_addr, _ext_tgt, _calls_end, _opaque["pc"],
+                    cond_branches=set(info.get("cond_branches") or ())))
+        else:
+            _halt_reached = _reached_without_a_condition(
+                code, base_addr, func_entry_addr, _opaque["func_end"],
+                _opaque["pc"],
+                cond_branches=set(info.get("cond_branches") or ()))
+    if _opaque is not None and not _halt_reached:
         # The ONE call on a path the test input does not take, which is the
         # half of the neighbouring refusal that was not named and arrived as a
         # crash: the theorem's premise is that the run REACHES the halt address,
