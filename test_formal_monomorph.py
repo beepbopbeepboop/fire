@@ -2304,6 +2304,57 @@ def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
               f"[{arch}] tile2d printed {got!r}")
 
 
+def test_a_variadic_clone_renders_comptime_statements(tmpdir):
+    """Step-22-c round 9, row 27 overload 3 (locus W2-a): a variadic
+    clone whose body carries COMPTIME statements renders them instead
+    of publishing `pass` bodies.
+
+    Measured before this locus, unit level: the variadic clone of a
+    body with `comptime n = len(...)` and a `comptime for i` over
+    `primary[i]` rendered both comptime statements as `pass` — the
+    renderer had no `ComptimeVarStmt` arm, and its `ComptimeForStmt`
+    arm raised AttributeError on the missing `else_body` attribute
+    into the blanket except — and a non-literal variadic subscript
+    (`primary[i]`, `i` the loop target) kept the bare variadic name,
+    which has no home in the clone.  The clone now carries the
+    comptime binding, the unrolled-by-fold loop, and a tuple
+    subscript over the extras (`(primary_0, primary_1)[i]`), which
+    folds per iteration on both architectures (census probe).  Build
+    half: the imported bare shape prints 38 both architectures
+    (CPython differential); before this locus it published `pass`
+    bodies and printed the offset alone."""
+    import formal.monomorph as MM
+    lib = ("def f(offset: Int, *primary: Int, cleanup: Int) -> Int:\n"
+           "    var acc: Int = offset\n"
+           "    comptime n = len([4, 2])\n"
+           "    comptime for i in range(n):\n"
+           "        acc += primary[i] + [4, 2][i] + cleanup\n"
+           "    return acc\n")
+    _mangled, _text = MM.instantiate(lib, "f", ("__variadic_2_1__",))
+    check("comptime n = len([4, 2])" in _text
+          and "comptime for i in range(n):" in _text
+          and "(primary_0, primary_1)[i]" in _text
+          and "pass" not in _text,
+          f"variadic clone dropped its comptime statements: {_text!r}")
+    prog = ("from vlib import f\n"
+            "\n"
+            "def main():\n"
+            "    print(f(10, 3, 5, cleanup=7))\n")
+    py = ("def f(offset, *primary, cleanup):\n"
+          "    acc = offset\n"
+          "    for i in range(2):\n"
+          "        acc += primary[i] + [4, 2][i] + cleanup\n"
+          "    return acc\n"
+          "\n"
+          "def main():\n"
+          "    print(f(10, 3, 5, cleanup=7))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_var_comptime_imp", lib,
+                            prog, py, libname="vlib.mojo")
+        check(got == "38\n", f"[{arch}] comptime variadic printed {got!r}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6776,6 +6827,8 @@ TESTS = [
      test_a_nested_comptime_binding_reads_the_loop_target),
     ("twin list-bracket tile2d shape builds and runs (step-22-c row 27 o4)",
      test_a_twin_list_bracket_tile2d_shape_builds_and_runs),
+    ("variadic clone renders comptime statements (step-22-c row 27 o3)",
+     test_a_variadic_clone_renders_comptime_statements),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

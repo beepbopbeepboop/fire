@@ -3956,6 +3956,28 @@ def _rewrite_variadic_node(node, var_name, arity):
                         return F.IdentExpr(name=f'{var_name}_{i}', line=getattr(node, 'line', 0), col=getattr(node, 'col', 0))
                     elif arity == 0:  # original function stub case
                         return F.IntLiteral(value=0, line=getattr(node, 'line', 0), col=getattr(node, 'col', 0))
+                elif arity > 0 and idx is not None:
+                    # A NON-literal index (`primary[i]` under a `comptime
+                    # for i`, tile overload 3's shape — step-22-c round 9,
+                    # locus W2-a): the bare name has no home in the clone
+                    # (its parameters are `primary_0 … primary_{n-1}`), so
+                    # the subscript becomes a tuple subscript over the
+                    # extras.  A comptime-folded index then folds through
+                    # the tuple (measured both architectures, round 9
+                    # census probe: `(p0, p1)[i]` sums 26).  Arity 0 keeps
+                    # today's reading (no extras to subscript).
+                    return F.SubscriptExpr(
+                        obj=F.TupleExpr(
+                            elements=[F.IdentExpr(
+                                name=f'{var_name}_{j}',
+                                line=getattr(node, 'line', 0),
+                                col=getattr(node, 'col', 0))
+                                for j in range(arity)],
+                            line=getattr(node, 'line', 0),
+                            col=getattr(node, 'col', 0)),
+                        index=_rewrite_variadic_node(idx, var_name, arity),
+                        line=getattr(node, 'line', 0),
+                        col=getattr(node, 'col', 0))
             new_node = copy.copy(node)
             if getattr(node, 'obj') is not None:
                 new_node.obj = _rewrite_variadic_node(node.obj, var_name, arity)
@@ -4194,6 +4216,22 @@ def _render_stmt(stmt, indent=0):
         # `for`/`while`/`var` rendered as `pass` published a clone whose
         # locals had no home — the refusal named the local, not the loop.
         # Shapes still unhandled fall through to `pass` as before.
+        if isinstance(stmt, F.ComptimeVarStmt):
+            # `comptime n = len(sec)` (tile overload 3's shape): the node
+            # carries `target`/`value`/`type_ann` and no renderer arm —
+            # every such statement in a variadic clone rendered as
+            # `pass`, silently dropping the binding the loop below it
+            # reads (step-22-c round 9, locus W2-a; measured).
+            _tgt = stmt.target if isinstance(
+                getattr(stmt, 'target', None), str) \
+                else _render_expr(getattr(stmt, 'target', None))
+            _ann = getattr(stmt, 'type_ann', None)
+            _head = f"comptime {_tgt}"
+            if isinstance(_ann, str) and _ann.strip():
+                _head += f": {_ann}"
+            if getattr(stmt, 'value', None) is None:
+                return sp + _head
+            return sp + f"{_head} = {_render_expr(stmt.value)}"
         if isinstance(stmt, F.VarDecl):
             ann = getattr(stmt, 'type_ann', None)
             head = f"var {stmt.name}"
@@ -4211,7 +4249,10 @@ def _render_stmt(stmt, indent=0):
                      f"{_render_expr(stmt.iterable)}:"]
             for s in getattr(stmt, 'body') or []:
                 lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'else_body'):
+            # `ComptimeForStmt` carries no `else_body` attribute (measured:
+            # the bare getattr raised AttributeError, the blanket except
+            # rendered the whole loop as `pass` — step-22-c round 9).
+            if getattr(stmt, 'else_body', None):
                 lines.append(sp + 'else:')
                 for s in stmt.else_body:
                     lines.append(_render_stmt(s, indent+1))
@@ -4220,7 +4261,7 @@ def _render_stmt(stmt, indent=0):
             lines = [sp + f"while {_render_expr(stmt.condition)}:"]
             for s in getattr(stmt, 'body') or []:
                 lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'else_body'):
+            if getattr(stmt, 'else_body', None):
                 lines.append(sp + 'else:')
                 for s in stmt.else_body:
                     lines.append(_render_stmt(s, indent+1))
