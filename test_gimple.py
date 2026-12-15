@@ -19112,6 +19112,8 @@ main()
                   'bound_method_stored_in_list_keeps_callable_word')
     _run_isolated(test_local_copy_of_dispatch_read_keeps_none_evidence,
                   'local_copy_of_dispatch_read_keeps_none_evidence')
+    _run_isolated(test_generator_yield_free_function_struct_result_tags_obj,
+                  'generator_yield_free_function_struct_result_tags_obj')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21090,6 +21092,93 @@ def test_local_copy_of_dispatch_read_keeps_none_evidence():
     else:
         print(f"PASS  {name}")
         _PASS += 1
+
+
+def test_generator_yield_free_function_struct_result_tags_obj():
+    """A generator yielding two struct types tags a free-function
+    struct result by its registered return type.
+
+    summarize_stats' `iter_optimization_tables` yields `Table(...)`,
+    `Section(...)` and `pair_count_section(...)` (a free function
+    annotated `-> Section`). The yield-site typer is never handed
+    `fn_return_types`, so that site stayed `/*Y:other*/`, the
+    struct-tagged boxing declined, and the whole module was refused
+    ("yields instances of two different structs"). The site now
+    resolves `_ystruct` from `func_return_types` when the call's
+    registered return is a known struct pointer. The `Section`
+    constructor's omitted `comparative=True` default also pins the
+    `_Bool`->`bool` cast spelling in the .cpp companion (C++ has no
+    `_Bool` type name). Compile+syntax-only (gcc .c, g++ .cpp) via
+    the cpp-coroutine path; pre-fix this raises RuntimeError."""
+    global _PASS, _FAIL
+    name = "generator_yield_free_function_struct_result_tags_obj"
+    src = (
+        'class Table(object):\n'
+        '    def __init__(self, x):\n'
+        '        self.x = x\n'
+        '\n'
+        'class Section(object):\n'
+        '    def __init__(self, x, comparative=True):\n'
+        '        self.x = x\n'
+        '        self.comparative = comparative\n'
+        '\n'
+        'def make_section() -> Section:\n'
+        '    return Section(1)\n'
+        '\n'
+        'def gen():\n'
+        '    yield Table(1)\n'
+        '    yield make_section()\n'
+        '    yield Section(2)\n'
+        '\n'
+        'def main():\n'
+        '    for p in gen():\n'
+        '        print(p.x)\n'
+        '\n'
+        'main()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    if 'mojo_box_from_ptr' not in cpp_src or '_Bool' in cpp_src:
+        print(f"FAIL  {name}: generated .cpp missing struct-tag boxing "
+              f"or still spells _Bool")
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
 
 
 def test_public_module_alias_is_canonicalised_at_parse_time():
