@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-15 12:36:16: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 118 behind it; task started 2026-12-15 08:38:37)
   Branch: work/bug-gate-pydiff-ratchet
   Conflicting files: mojo/backend_gimple/emit_exprs.py
+- 2026-12-15 14:50:33: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 85 behind it; task started 2026-12-15 13:00:26)
+  Branch: work/bug-land-gate-pydiff-ratchet
+  Conflicting files: bugs/LAND-globcompiled-2.md, mojo/backend_gimple/emit_exprs.py, test_gimple.py
