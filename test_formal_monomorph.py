@@ -1065,8 +1065,12 @@ def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
     `var x = func(); keep(x)` with a CONCRETE function-typed parameter
     (`func: def() thin -> Int`): the return-type read gives `x` its `Int`.
     The generic twin (`-> T_out`, the enclosing template's own parameter)
-    still refuses, as does forwarding an enclosing `ref[origin]` parameter
-    — both measured in the unit pin below."""
+    still infers NOTHING (unit pin below), as does forwarding an
+    enclosing `ref[origin]` parameter.  Its build half flipped in
+    step-22-c round 10 for the dead-body reason, not an inference one:
+    that program never calls `run`, so the executable drops the dead
+    generic original unanalysed (`_dead_fn_template_names`) and builds
+    (prints 1) instead of refusing inside a body no call reached."""
     lib = ("def keep[T: AnyType, origin: Origin, //]"
            "(ref[origin] value: T) -> Int:\n    return 7\n")
     prog = ("from keeplib import keep\n"
@@ -1122,12 +1126,10 @@ def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
         check(got == "7\n", f"[{arch}] nested printed {got!r}, "
               f"expected '7\\n'")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
-                             generic, cpython, expect_ok=False,
-                             libname="keeplib.mojo")
-        check("does not export it" in text and "keep" in text,
-              f"[{arch}] the generic T_out caller no longer refuses at "
-              f"the imported template: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
+                            generic, "def main():\n    print(1)\n",
+                            libname="keeplib.mojo")
+        check(got == "1\n", f"[{arch}] generic-neighbour printed {got!r}")
 
 
 def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
