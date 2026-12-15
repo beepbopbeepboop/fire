@@ -408,3 +408,205 @@ Exact integrator steps, in order:
    byte-identical stage1 == stage2. Delete this doc only in the
    commit where that chain goes green (the pin passing does not
    close it, per Done-when above).
+
+## Status 2026-12-15 (a20n457 census): every named prerequisite is landed except the a20n446 ec65 fix; the pin is red at HEAD on ec65-owned shapes, the `KeyError: 0` chain is clean on the reference half and unmeasurable on the binary half
+
+Resume lane `a20n457-codegen-selfhost-stage2-attrib`, branch
+`work/a20n457-codegen-selfhost-stage2-attrib`, base HEAD `27a0351e1`.
+This round is census + reference-half measurement only: no production
+code is changed, because the two defects measured below are owned by
+lane a20n446 and duplicating its fix here is prohibited. Census
+committed first, before any code was touched (none was).
+
+### Ancestry census (every prerequisite the doc names, vs this base)
+
+Verified with `git merge-base --is-ancestor <h> HEAD` this round.
+ANCIENT/already-landed (all present at HEAD): `010f47e2b` (comptime
+alias fold, the introducer), `e8a7135b8` (`_as_comptimevar_node`
+helper origin), `5128d44f3` (master direct import),
+`111cf3afa` (module-qualified CALL `h.f(...)`), `ffe8f6b5d`
+(function values carry attributes), `2688d7764` (parser separate
+locals at the four implicit-tuple sites; verified present, e.g.
+`fire_compiler.py` `_parse_yield_expr` builds a separate
+`tuple_expr` local), `db3d2c040` (hoist `_mro`/`_find_method`),
+`d50a89fe1` (typed `_generator_tuple_unify`/`_generator_tuple_slots`:
+verified at `mojo/middle/coro.py:1372-1446`, `''` unknown sentinel,
+typed `_ks` reads), `f2b6d3ad3` (drop the duplicate bare-name
+qualified-ctor branch in `emit_methods._lower_method_call`; the
+guarded `module_member_is_struct(gen, func.obj.name, func.member)`
+branch stands at `emit_methods.py:6949-6996`), `e3c638ebe` (origin of
+the branch `f2b6d3ad3` deleted — ancestor, branch gone), `27809e6ef`
+(`float8_dtype` annotation), `80ffa91ce` (unpark rename). The SPLIT
+part1/part3/part4 docs named in line 1 are deleted (fixed
+2026-11-23); only this doc matches the stem in `bugs/focus/`.
+Code loci re-verified at HEAD lines: `mojo/middle/comptime.py:88`
+`from fire_compiler import _as_comptimevar_node` (the only remaining
+`_fc._as_comptimevar_node` strings are two comments,
+`mojo/middle/funcs_shared.py:1613` and
+`mojo/backend_gimple/emit_exprs.py:3780`); definition
+`fire_compiler.py:5272`; `emit_funcs.py:33` by-name import;
+`mojo/middle/funcs_shared.py:1599`
+`register_module_member_function` and `:2704` `module_receiver_ref`.
+
+NOT landed (exists, not an ancestor, verified both ways):
+`b563ef100` (a20n446 locus C) and `b1931a1a9` (a20n446 locus E + C
+correction) — present only on branch
+`work/a20n446-codegen-python-stdlib-closure`. Their stack at the
+snapshot used below is merge-base `9c89e4d3f` plus `5fe576079`
+(A+B), `b563ef100` (C), `a39b3261e` (D), `b1931a1a9` (E).
+
+### External block, pre-registered verbatim (this doc's binary loci touch it)
+
+gb30 self-host builds are currently LINK-RED on undefined `__mojo_dispatch_*`/`__mojo_repr_*`/`__mojo_elem_repr_*` prelude symbols (referenced from fire.o) — ec65f01d9c merge-resolution regression; mechanism pinned by a20n449/a20n452/a20n453: eaec095e1 added `and not self._extra_no_mangle` to the reflection-dispatch gate at six module_gen.py sites (~31263). Fix commits exist on lane a20n446's branch (b563ef100 + b1931a1a9, not yet landed). Do NOT duplicate that fix; a stage2-AttributeError locus measured through a fresh binary will hit this wall — discriminate reference-half vs binary-half precisely (reference dump DOES emit the definitions; self-hosted build loses them) and land census + all closable loci as committed partial progress with the exact closing sequence (a20n446 lands → sole gb30 build → probe → Done-when → delete doc + ratchet).
+
+At HEAD the six statement sites are `mojo/backend_gimple/module_gen.py`
+`:3805, :20098, :21272, :21336, :31263, :31548` (continuation
+occurrences at `:20107` and `:21198`), per the a20n452 census in
+`GIR_selfhost_worklist-part4.md`. `ec65f01d9c` and `eaec095e1` are
+both ancestors of HEAD (verified); `b563ef100`/`b1931a1a9` are not.
+
+### Locus 1 — Done-when criterion 1 (the pin): OPEN at HEAD, ec65-owned
+
+Exact command from Done-when, `python3 tools/memslot.py --gb 8
+--label a20n457-pin -- python3
+test_codegen_module_alias_function_value.py`: **FAIL, 2 of 18
+shapes** (peak 0.2 GB, exit 1) — a regression since the 2026-12-13
+a20n87 PASS (18/18). The two failures are
+`call_unannotated_param_definer_types_from_body` and
+`from_import_unannotated_param_definer_types_from_body`
+(fixture: `def f(p): for c in p: pass; return 42`, called with
+`"abc"`); both die in the built program with
+`TypeError: object is not iterable` at `mojo_iter_boxed_list`
+called from `helper_f`. The other 16 shapes are not listed failed.
+
+Reference-half cause at HEAD, measured in-process (memslot gb8):
+`build_stdlib_dylib.compile_module_to_c` on both fixture modules
+emits an EMPTY string-pool constructor — 0
+`mojo_str_register(_slit_N)` calls, ctor body `'\n'` only — because
+HEAD `_gmp_emit_str_pool_registration` (`module_gen.py`, def at
+`:19711`) appends the `__mojo_register_str_pool_<mod>` ctor opener
+and immediately `}` with no register loop. That is `b1931a1a9`'s
+locus-E defect verbatim at HEAD (the loop it restores from parent2
+`b051cb759`).
+
+Discrimination, not a landing proof: the same pin on an archived
+`git archive b1931a1a9` snapshot (scratch dir outside the worktree)
+PASSES 18/18, peak 0.3 GB, exit 0. Caveat: that snapshot's base is
+`9c89e4d3f`, 62 commits behind HEAD, plus the four a20n446 commits —
+it proves the pin is green with the a20n446 fixes in tree at that
+base, not that a verbatim cherry-pick onto HEAD suffices. Closing
+sequence step 2 re-runs the pin at the post-landing base.
+
+Registration: the pin is registered as
+`reg-module-alias-function-value` (`tools/suite.py:5860`,
+`regressions` bucket), so PARKED item 4 is closed upstream. The pin
+passing alone still does not close this doc (Done-when rule).
+
+### Locus 2 — reference vs binary discrimination for the ec65 definitions
+
+Measured this round in-process (memslot gb8, peak 0.1 GB,
+`gimple_codegen.compile_to_gimple(do_imports=False)`):
+
+- PLAIN program (no generator): `_mojo_dispatch_getattr` /
+  `_is_dataclass` / `_shallow_copy` / `_fields` each have a static
+  BODY (1 each) and the register ctor is present. The reference
+  emits the definitions for an ordinary TU.
+- GEN shape (generator-bearing module: a class plus a `yield`
+  function): all four have bodies=0, prototypes only, register ctor
+  absent. `compile_module_to_c` on the same shape agrees (bodies=0).
+  So the reference half loses the definitions precisely for
+  generator-bearing TUs — the `eaec095e1` gate reads the mutated
+  `_extra_no_mangle` set (coro registration adds generator body
+  names during lowering) — while ordinary TUs emit them. This
+  refines, and does not contradict, the pre-registered block above:
+  the definitions survive in generator-free TUs and are withheld in
+  generator-bearing ones, which is why the monolith/link build
+  (every TU that calls them through a generator-bearing module)
+  goes link-red while a plain probe does not.
+
+### Locus 3 — the `KeyError: 0` / 0-byte `.ci` chain: reference half CLEAN, binary half unmeasurable
+
+Reference dump measured this round (memslot gb16, peak 0.3 GB,
+exit 0, scratch cwd): `python3 <tree>/fire.py --dump
+<tree>/fire_compiler.py` → `fire_compiler.ci` 10,061,451 bytes
+(non-empty; cf. the binary's historical 0-byte shape),
+`fire_compiler.ast` 2,191,171 bytes, no `KeyError` on stderr/log.
+So with `d50a89fe1` landed, the reference path no longer reproduces
+the chain. In that `.ci` the dispatch symbols are prototype-only
+(`_mojo_dispatch_getattr`: 2 declarations, 722 mentions, 0 bodies —
+`fire_compiler.py` is generator-bearing, Locus 2), which is the
+ec65 gate again, not the tuple-kind chain.
+
+Binary half: a fresh binary from this tree is required to re-run
+`./mojo --dump fire_compiler.py` (exit 0, no `KeyError`, non-empty
+`.ci`) and the Done-when criterion-2 chain. (Build verdict for this
+base: see the addendum appended after the sole gb30 build below.)
+If `KeyError: 0` recurs on the binary after the ec65 fix lands,
+follow the 2026-12-01 instruction: `MOJO_DEBUG` note in
+`_tuple_slot_kind` (`mojo/middle/coro.py:1333` at HEAD) printing the
+element expression and `_static_env` entry; suspect loci at HEAD
+lines are `emit_c`'s `_KIND_CTYPE[kind]` (`coro.py:6617`),
+`_lower_one_async`'s (`coro.py:5640` in the 2026-12-01 numbering;
+`_KIND_CTYPE[kind]` reads now at `:6617`, `:11907`, `:12076`). Do
+NOT re-land a `.get(k, 'int64_t')` fallback at the lookup (tried,
+reverted, SIGSEGV deeper — 2026-12-01 status).
+
+### Locus 4 — PARKED item 1 verification of `f2b6d3ad3`: closed by a20n87, no new code here
+
+`f2b6d3ad3` is an ancestor (above). a20n87 measured the pin PASS
+and `suite stdlib-syntax` PASS at its base; `linkmode` was FAIL
+6 passed / 60 failed at that HEAD (baseline, recorded there) and
+`mojoc` did not build (gcc `-fgimple` rejections). This round
+changes no production code, so no new stdlib verdict is owed and
+none is claimed; `test_gimple.py` baseline on master is
+499 passed / 19 failed (a20n446/ec65-owned) — delta this round is
+zero by construction (doc-only commits).
+
+### Locus 5 — Done-when criterion 2 (full bootstrap chain): OPEN, externally blocked, not attempted
+
+`make bootstrap` past `bootstrap-stage2-dumps` + `bootstrap-verify`
+byte-identical remains the gate owner's (agent policy: no
+gate/bootstrap/native here). It is also blocked upstream
+independent of this doc: `bootstrap-stage2-dumps` is `disabled=`
+in `tools/suite.py` (`:3557`) under
+`bugs/gate-bootstrap-stage2-dumps.md`, whose current measured
+blockers in the stage2 binary are `fire.py` (`compile_to_gimple
+failed: object is not subscriptable`) and `myinterpreter.py`
+(`object is not an iterator`). No verdict is claimed for it here.
+
+### Exact closing sequence (in order)
+
+1. Lane a20n446 lands its ec65 fix stack (`5fe576079`, `b563ef100`,
+   `a39b3261e`, `b1931a1a9`, rebased as needed) on master. Re-verify
+   ancestry against the then-base first; do not duplicate it here.
+2. Re-run the pin at the new base (exact Done-when command,
+   memslot gb8): must PASS 18/18. Same 2-shape failure ⇒ the
+   rebase dropped a locus; stop and bisect the a20n446 stack diff,
+   do not patch around it in this doc's lane.
+3. Sole gb30 fleet-form build from that tree, absolute out dir, no
+   nested memcap, no sibling/CAS binary as proof, no `--no-cache`:
+   `tools/memslot.py --gb 30 --minutes 240 -- python3
+   tools/selfhost_probe.py build <ABS-out>`. The binary must appear
+   as `<ABS-out>/mojo_selfhost`; the `__mojo_dispatch_*` link family
+   ⇒ fix not landed — stop there.
+4. Binary probe: in a scratch dir,
+   `<ABS-out>/mojo_selfhost --dump <tree>/fire_compiler.py` must
+   exit 0 with no `KeyError` on stderr and a non-empty
+   `fire_compiler.ci`; plus `selfhost_probe.py probe <ABS-out>`
+   verdicts `identical` (not `DIFFERENT`) on the probe shapes it
+   covers. This is the binary clause Done-when criterion 2 needs
+   from this lane.
+5. Gate owner runs the full chain once
+   `bugs/gate-bootstrap-stage2-dumps.md` clears: `make bootstrap`
+   past `bootstrap-stage2-dumps`, then `bootstrap-verify`
+   byte-identical stage1 == stage2.
+6. Only in the commit where step 5 goes green: delete this doc,
+   and run `python3 tools/dangling_doc_refs.py --ratchet` to
+   exit 0 with zero NEW citations.
+
+Verdict this round: **partial** (census above committed; closable
+reference loci measured — pin discrimination, GEN/PLAIN dispatch
+discrimination, reference `fire_compiler.py` dump non-empty; binary
+and full-chain loci blocked by the pre-registered a20n446/ec65
+block and the `gate-bootstrap-stage2-dumps` doc). This doc stays.
+
