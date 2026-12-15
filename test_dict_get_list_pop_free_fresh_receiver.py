@@ -248,6 +248,37 @@ main()
     assert stdout.strip().splitlines() == ['int64_t', 'True'], stdout
 
 
+def test_get_preserves_struct_pointer_default_with_string_value_domain():
+    # The DEFAULT arm of the same contract: `d.get(k, <struct pointer>)` over
+    # a str-valued dict returns a `char *` result, and the pointer-valued
+    # default must keep its bits rather than be rendered as its decimal
+    # address by `mojo_cstr_or_int_str`. `_elem_name` hides the consumer's
+    # static `char *` view so the runtime tag check sees the object pointer.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def make_type() -> Type:
+    return Type('int64_t')
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    d = {'a': 'x'}
+    print(_elem_name(d.get('z', make_type())))
+    print(_elem_name(d.get('a', make_type())))
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['int64_t', 'x'], stdout
+
+
 def test_get_str_dict_keeps_scalar_alias_default_as_text():
     # A scalar default that is not one of the `int64_t`/`bool`/`double`/`str`
     # special cases (here an `Int32` function result) must still be rendered
