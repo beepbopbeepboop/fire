@@ -16938,6 +16938,52 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                         signature = (_home_ret_hit + ' ' + safe
                                      + signature[_rt_match.end():])
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
+                # a20n446 (warnings TU): two spellings here are invalid C
+                # in a TU that neither defines the symbol nor typedefs
+                # the struct -- the per-file dylib compile, where the
+                # rebuild above is skipped for variadic symbols and the
+                # defining module's structs are never typedef'd:
+                #
+                # * the `*args` PACKING SENTINEL `...` followed by more
+                #   parameters (`_py_warnings__add_filter (..., int64_t)`:
+                #   "expected ')' before ',' token"). C's `...` must be
+                #   last; truncate the list there, exactly as the rebuild
+                #   block above does for the signatures it owns.
+                _m_var = re.match(
+                    r'^(.*?\b' + re.escape(safe) + r'\s*)\((.*)\)\s*$',
+                    signature)
+                if _m_var:
+                    _vp = [_p.strip() for _p in _m_var.group(2).split(',')]
+                    if '...' in _vp:
+                        _vi = _vp.index('...')
+                        if _vi < len(_vp) - 1:
+                            signature = (_m_var.group(1) + '('
+                                         + ', '.join(_vp[:_vi + 1]) + ')')
+                # * a foreign struct pointer type (`WarningMessage *` in
+                #   the warnings TU, whose typedef lives in _py_warnings):
+                #   "unknown type name". Spell `void *` -- the spelling
+                #   this same TU's other extern section already uses for
+                #   these symbols -- unless the type is typedef'd here
+                #   (`_struct_typedef_texts`), a runtime handle type, or
+                #   the definition itself was declared in this TU
+                #   (`_sym_rec`, whose exact spelling must stand).
+                if _sym_rec is None:
+                    _tu_types = set(self._struct_typedef_texts.keys())
+                    for _ht in ('MojoList', 'MojoDict', 'MojoSet', 'MojoBytes',
+                                'MojoStr', 'MojoGenerator', 'MojoAsync',
+                                'MojoBoundMethod', 'MojoExc', 'MojoTStrTemplate',
+                                'MojoMemoryView', 'MojoStructFmt', 'Span',
+                                'ModuleLoader', 'FILE'):
+                        _tu_types.add(_ht)
+                    _seen_fk_types = set()
+                    for _mt in re.finditer(r'\b([A-Z][A-Za-z0-9_]*) \*', signature):
+                        _tn = _as_str(_mt.group(1))
+                        if (_tn in _tu_types or _tn.startswith('MojoTuple')
+                                or _tn in _seen_fk_types):
+                            continue
+                        _seen_fk_types.add(_tn)
+                        signature = re.sub(
+                            r'\b' + re.escape(_tn) + r' \*', 'void *', signature)
                 parts.append(f"#ifndef {safe}\nextern {signature};  /* from {module} */\n#endif")
                 # A SKIPPED generator (`_gmp_refuse_or_stub_generators` added
                 # it to `_unsupported_generator_names`) has no real C
