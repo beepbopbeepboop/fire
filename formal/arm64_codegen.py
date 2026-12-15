@@ -6582,6 +6582,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         key_elems = M.container_key_elements(e.index)
         if key_elems is not None and not M.container_key_is_admissible(e.index):
             raise CodegenError(M.container_key_element_refusal(e.index))
+        # Candidate safety, the same census placement asks — defence in
+        # depth for the bases placement's loop skips (a call-result root is
+        # not a name at all, so it never asks): the element-wise scan below
+        # dereferences every candidate key as a blob, and a table with a
+        # scalar key in it faulted (signal 11) on both architectures
+        # rather than answering. `model.dict_scan_keys_are_containers` is
+        # the one evidence both backends ask.
+        if key_elems is not None and not M.dict_scan_keys_are_containers(
+                self._vkinds, e.obj):
+            raise CodegenError(M.container_key_candidate_refusal(
+                M.spelled(e.obj), M.spelled(e.index)))
         if store:
             base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
             cap = self._dict_caps_by_name.get(base_name)
@@ -17402,8 +17413,19 @@ ctor_field_value=self._ctor_field_value_for(name),
                 if (M.is_multi_index(target.index)
                         and not M.is_mlir_template(target)
                         and self._is_dict_subscript(target.obj)
-                        and M.container_key_is_admissible(target.index)):
+                        and M.container_key_is_admissible(target.index)
+                        and M.dict_scan_keys_are_containers(
+                            self._vkinds, target.obj)):
                     pass
+                elif (M.is_multi_index(target.index)
+                        and not M.is_mlir_template(target)
+                        and self._is_dict_subscript(target.obj)
+                        and M.container_key_is_admissible(target.index)):
+                    # Dict-known and admissible, but the del scan would
+                    # dereference a candidate this function cannot
+                    # establish is a blob (see `_emit_dict_lookup_addr`).
+                    raise CodegenError(M.container_key_candidate_refusal(
+                        M.spelled(target.obj), M.spelled(target.index)))
                 else:
                     why = M.multi_index_refusal_for(
                         target, self._is_dict_subscript(target.obj),

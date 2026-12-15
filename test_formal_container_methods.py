@@ -840,6 +840,35 @@ TUPLE_CASES = [
      "a FLOAT element is still refused at placement: a float's bit "
      "pattern is not its equality (`-0.0 == 0.0`, `nan != nan`), so the "
      "word compare cannot be trusted with it"),
+    ("t_key_mixed_literal_r", ["d = {1: 7}", "v = d[(1, 2)]"], None,
+     "a tuple needle on a dict whose literal wrote a SCALAR key: the "
+     "element-wise scan dereferences every candidate key as a blob, and "
+     "the integer `1` as an address faulted (signal 11, both "
+     "architectures) where CPython raises KeyError — refused at "
+     "placement (`ValueKinds.dict_keys_are_all_containers`) rather than "
+     "emitted over a candidate it cannot dereference"),
+    ("t_key_mixed_insert_r", ["d = {1: 7}", "d[(1, 2)] = 9", "v = d[(1, 2)]"],
+     None,
+     "the legitimate MIXED dict — scalar literal key, tuple store, tuple "
+     "read-back, which CPython ANSWERS with 9 — is refused rather than "
+     "faulting: the read-back scan meets the integer candidate first "
+     "and dereferenced it as a blob (signal 11, both architectures). "
+     "Refusal is the honest answer for a table whose writers are not "
+     "all containers; answering it needs a candidate the scan can "
+     "classify at run time, which a word cannot carry"),
+    ("t_key_scalar_store_r", ["d = {}", "d[1] = 7", "v = d[(1, 2)]"], None,
+     "a SCALAR STORE is a writer too: `d[1] = 7` makes the table "
+     "mixed-keyed even though the literal wrote nothing, so the tuple "
+     "read refuses instead of dereferencing the stored integer"),
+    ("t_key_mixed_del_r", ["d = {1: 7, (1, 2): 9}", "del d[(1, 2)]"], None,
+     "`del` with a tuple needle on a mixed-keyed dict: the del scan is "
+     "the dict scan's compare, so it carries the same candidate-safety "
+     "refusal rather than dereferencing the scalar pair"),
+    ("t_key_empty_read_stop", ["d = {}", "v = d[(1, 2)]"], NO_ANSWER,
+     "an empty dict with NO writers at all: the all-containers evidence "
+     "is vacuous, the scan runs over zero candidates and misses, so the "
+     "program STOPS with the KeyError diagnostic where CPython raises — "
+     "the third outcome, not a refusal"),
 ]
 
 ALIAS_CASES = [
@@ -1175,6 +1204,7 @@ _NAMED_REFUSAL_FRAGMENTS = (
     "set element whose equality is not a word comparison",
     "which this build cannot establish to be a set",   # set_add_receiver_refusal
     "is the element of a set comprehension and is a",  # set_comprehension_element_refusal
+    "dereferences every candidate key as a blob",  # container_key_candidate_refusal
 )
 
 
