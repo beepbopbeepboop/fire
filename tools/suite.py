@@ -6678,6 +6678,12 @@ test('fresh-return-transitivity',
           'call (direct, local-bound and two-hop wrappers credited; '
           'identity/decorated/cyclic callees decline)')
 BUCKETS['check'].append('fresh-return-transitivity')
+test('set-copy-none-sentinel',
+     [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
+     desc='set(x) over a tuple/list value converts by runtime kind '
+          '(mojo_set_copy dispatch), and a None-sentinel parameter '
+          'tri-state resolves (omitted/explicit) against CPython')
+BUCKETS['check'].append('set-copy-none-sentinel')
 test('fw-walker-scalar-entries', [PY, 'test_fw_walker_scalar_entries.py'],
      mem='tiny',
      desc='the fw census walkers stop at scalar list/tuple entries and '

@@ -1103,12 +1103,21 @@ class GimpleGen:
         'divmod': 'mojo_divmod',
     }
 
+    # `arch` and `emit_registration_functions` are deliberately UNANNOTATED:
+    # both default to the `None` sentinel the body tests (`X is None` ->
+    # fall back to `emit_struct_defs` / host arch), and an annotation makes
+    # the codegen type the slot `char *`/`_Bool`, where the caller's padded
+    # `mojo_box_none()` coerces to a non-NULL pointer / TRUE and the
+    # `is None` test folds to constant False (measured a20n470: a temp gen
+    # for an imported module came out with registration functions ON).
+    # Unannotated, the slot is the plain word and the test asks the box's
+    # kind. The fields they feed keep their precise annotations.
     def __init__(self, do_imports: bool = False, emit_str_pool: bool = True, emit_struct_defs: bool = True,
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None,
-                 emit_registration_functions: bool = None):
+                 gpu_target: str = 'metal', arch=None,
+                 emit_registration_functions=None):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1131,15 +1140,16 @@ class GimpleGen:
         # the set field is a `MojoSet *` and `not` would read pointer
         # nullness (an empty set is still a live allocation) -- the
         # `len(...)` form is this file's emptiness idiom
-        # (`len(self._dispatch_tables) > 0`). NOTE (a20n460): the
-        # binary still suppresses every registration constructor
-        # after the len() form (trivial `print(1)` binary probe:
-        # 0 `__mojo_register_*` vs the reference's 8), so the
-        # remaining cause is upstream of the test -- how the compiled
-        # `_run_pipeline` construction evaluates this field (and/or
-        # `emit_registration_functions`) in the binary. The same
-        # pattern in isolation (small class, reference-compiled)
-        # evaluates correctly; see the umbrella doc's Status.
+        # (`len(self._dispatch_tables) > 0`). The a20n460 follow-up
+        # (len() form measured no binary change) is closed by a20n470,
+        # measured on an exact-shape reference-compiled snippet: the
+        # `()` default above travels as a tuple-list default CELL and
+        # reaches `set(no_mangle)` cast to `MojoSet *`, and
+        # `mojo_set_copy` read it as a set (len 1 for the empty tuple);
+        # it now dispatches on the registered kind and converts any
+        # other iterable. The `emit_registration_functions is None`
+        # conjunct was separately folded false on its `_Bool` slot;
+        # that parameter is unannotated now (see the signature note).
         self._ctor_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target

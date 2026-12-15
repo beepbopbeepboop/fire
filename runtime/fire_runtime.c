@@ -14349,8 +14349,20 @@ MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v)
 }
 
 MojoSet *mojo_set_copy(MojoSet *s) {
+    if (!s) return mojo_set_new();
+    /* The C type is the caller's CLAIM, not the runtime kind: `set(x)`
+     * lowers to this copy whenever x's declared type is a set, but the
+     * value handed over can be the tuple/list a caller actually passed
+     * (a `set[str] = ()` default travels as a tuple-list cell and reaches
+     * `set(no_mangle)` cast to MojoSet *). Reading list-as-set slots
+     * invented a phantom element (len 1 for the empty tuple), which in
+     * the self-hosted compiler suppressed every registration constructor
+     * gated on `len(self._ctor_no_mangle) == 0` (a20n470). Dispatch on
+     * the registered kind and convert any other iterable exactly as
+     * `set(x)` does; a genuine set keeps the slot copy below verbatim. */
+    if (!mojo_is_registered_set((int64_t)(intptr_t)s))
+        return mojo_set_from_iterable((int64_t)(intptr_t)s);
     MojoSet *out = mojo_set_new();
-    if (!s) return out;
     for (int64_t i = 0; i < s->cap; i++)
         _set_add_entry(out, &s->slots[i]);
     return out;
