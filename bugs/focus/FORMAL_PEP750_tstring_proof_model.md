@@ -1875,6 +1875,21 @@ unchanged).  Tests: readback layer 17 (both archs, refusals
 pinned, bound-str full file Lean-checked 0 sorries) — PASS
 (gb8, peak 2.4 GB).
 
+Slice E landed (per-element container tie): a DIRECT element
+read (`[t"..."][0].strings[0]`) unwraps in the gated matcher to
+the element literal — same Template event, def + readback +
+chain, was halt-only.  A BOUND list holding t-string elements
+binds the template sentinel in `_bind_one` (the ListExpr model
+refusal is gone for this shape only — a plain list still refuses
+by that name), each element registers as its own Template event
+by index, and gated element reads (strings, `.value` bound or
+direct) resolve through the per-element registration in
+`_tstring_member_info`.  Ungated element loads (bare element
+returned, strings load bound to a name) still refuse by name.
+Tests: layer 11's container unit pin and layer 13's container
+pins flip (def + readback + chain both archs, bound full file
+Lean-checked 0 sorries) — PASS (gb8, peak 2.9 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

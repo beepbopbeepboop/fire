@@ -563,6 +563,17 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             if name in env and _is_tstring(value):
                 return {**env,
                         name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
+            # A list literal holding t-string elements binds the
+            # template sentinel (the ListExpr model has no value):
+            # gated element reads resolve through the plan's
+            # per-element registrations, every other use refuses
+            # at the Var arms by name.  A list with no t-string
+            # element keeps the ordinary ListExpr refusal.
+            if isinstance(value, F.ListExpr) \
+                    and any(_is_tstring(_e)
+                            for _e in (value.elements or [])):
+                return {**env,
+                        name: f"{_TSTRING_SENTINEL_PREFIX}list_{name}"}
         return {**env, name: value_of(value, name)}
     return env
 
@@ -779,6 +790,23 @@ def _tstring_dead_bindings(fn):
     return out
 
 
+def _direct_list_element(b):
+    """The element a DIRECT list subscript denotes, or `b` itself:
+    `[t"..."][0]` is the literal at index 0 — the same Template
+    event, in the same BL order, as the literal-base read.  A
+    non-literal index, an out-of-range index or a non-literal
+    element answers `b` (no unwrap, no read)."""
+    if isinstance(b, F.SubscriptExpr) \
+            and isinstance(b.obj, F.ListExpr) \
+            and isinstance(b.index, Int) \
+            and isinstance(b.index.value, int) \
+            and 0 <= b.index.value < len(b.obj.elements or []):
+        elt = b.obj.elements[b.index.value]
+        if _is_tstring(elt):
+            return elt
+    return b
+
+
 def _tstring_gated_read(e, base_interps):
     """`(kind, index, base)` when `e` is a DIRECT gated member read.
 
@@ -795,23 +823,25 @@ def _tstring_gated_read(e, base_interps):
     — a non-literal index has no statement to emit."""
     if isinstance(e, F.SubscriptExpr) and isinstance(e.obj, F.MemberExpr) \
             and e.obj.member == "strings":
-        interps = base_interps(e.obj.obj)
+        base = _direct_list_element(e.obj.obj)
+        interps = base_interps(base)
         if interps is not None and isinstance(e.index, Int) \
                 and isinstance(e.index.value, int) \
                 and _gated_index_ok(interps, e.index.value, strings=True):
-            return ("strings", e.index.value, e.obj.obj)
+            return ("strings", e.index.value, base)
     if isinstance(e, F.MemberExpr) \
             and e.member in ("value", "expression", "format_spec",
                              "conversion") \
             and isinstance(e.obj, F.SubscriptExpr) \
             and isinstance(e.obj.obj, F.MemberExpr) \
             and e.obj.obj.member == "interpolations":
-        interps = base_interps(e.obj.obj.obj)
+        base = _direct_list_element(e.obj.obj.obj)
+        interps = base_interps(base)
         if interps is not None and isinstance(e.obj.index, Int) \
                 and isinstance(e.obj.index.value, int) \
                 and _gated_index_ok(interps, e.obj.index.value,
                                     strings=False):
-            return (e.member, e.obj.index.value, e.obj.obj.obj)
+            return (e.member, e.obj.index.value, base)
     return None
 
 
@@ -843,6 +873,16 @@ def _tstring_member_info(e, env, scope, typed=False):
         return None
     templates = getattr(scope, "tstring_templates", None) or {}
     literals = getattr(scope, "tstring_literals", None) or {}
+    list_elements = getattr(scope, "tstring_list_elements", None) or {}
+
+    def list_info(b):
+        # A bound list's element base (`xs[0]`): registered by
+        # (model, list name, literal index) in the plan.
+        if isinstance(b, F.SubscriptExpr) and isinstance(b.obj, Var) \
+                and isinstance(b.index, Int) \
+                and isinstance(b.index.value, int):
+            return list_elements.get((typed, b.obj.name, b.index.value))
+        return None
 
     def base_interps(b):
         if isinstance(b, Var):
@@ -855,14 +895,19 @@ def _tstring_member_info(e, env, scope, typed=False):
         if _is_tstring(b):
             info = literals.get((typed, id(b)))
             return info["interps"] if info else None
-        return None
+        info = list_info(b)
+        return info["interps"] if info else None
 
     g = _tstring_gated_read(e, base_interps)
     if g is None:
         return None
     base = g[2]
-    info = (templates.get((typed, base.name)) if isinstance(base, Var)
-            else literals.get((typed, id(base))))
+    if isinstance(base, Var):
+        info = templates.get((typed, base.name))
+    elif isinstance(base, F.SubscriptExpr):
+        info = list_info(base)
+    else:
+        info = literals.get((typed, id(base)))
     return (g[0], g[1], base, info) if info else None
 
 
@@ -1139,6 +1184,17 @@ def _tstring_stmt_events(st, bindings):
         if id(node_) in bindings:
             out.append(("binding", node_))
             return
+        if isinstance(node_, Assign) and ctx is None \
+                and isinstance(getattr(node_, "target", None), Var) \
+                and isinstance(getattr(node_, "value", None), F.ListExpr):
+            # Per-element container events: each t-string element of
+            # a bound list is its own Template event (def + chain in
+            # BL order), registered by index so a gated element read
+            # resolves.  The walk still descends the value below for
+            # any nested gated read.
+            for _k, _elt in enumerate(node_.value.elements or []):
+                if _is_tstring(_elt):
+                    out.append(("element", _elt, _k, node_.target.name))
         if isinstance(node_, Return) \
                 and _is_tstring(getattr(node_, "value", None)):
             # A RETURNED literal: the callee-side tie for helper-return
@@ -1305,7 +1361,7 @@ def _template_readback_text(fname, idx, r, params, info, read):
         f"lib/Extern.lean readback projections — no `sorry`. -/\n"
         f"theorem {name}{sig} (mem : Nat → UInt8) (addr : Nat)\n"
         f"    (hT : TemplateAt mem addr ({tmpl})) :\n")
-    if kind in ("print", "callarg", "return", "store"):
+    if kind in ("print", "callarg", "return", "store", "element"):
         # `callarg`: the binding is PASSed to a callee; the readback is
         # the TemplateAt fact itself (the caller-side supply's tie is
         # the callee's conditional readback instantiated by a reader,
@@ -2589,6 +2645,22 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
             if ev[0] == "binding":
                 _bn, _bnode, _breads = dead[id(ev[1])]
                 add_info(_bn, _bnode, _breads, env)
+            elif ev[0] == "element":
+                # A bound list's t-string element: registered by
+                # node identity like a literal, and by
+                # (list name, index) for gated element reads.
+                add_info(f"{ev[3]}[{ev[2]}]", ev[1],
+                         [("element", ev[2])], env, literal=True)
+                if scope is not None:
+                    try:
+                        _reg = getattr(scope, "tstring_list_elements",
+                                       None)
+                        if _reg is None:
+                            _reg = {}
+                            scope.tstring_list_elements = _reg
+                        _reg[(typed, ev[3], ev[2])] = infos[-1]
+                    except Exception:
+                        pass
             elif ev[0] == "store":
                 # The rewritten one-field store: registered under
                 # the holder NAME as well as by node identity, so a

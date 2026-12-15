@@ -1271,7 +1271,9 @@ class TestGeneratorSource(unittest.TestCase):
         # returned from a helper it refuses at the fold (the return
         # read is ungated and the callee's Template term is not
         # threaded through the call); from a container the ListExpr
-        # itself has no model value.  None of these may fall through
+        # itself has no model value (round 25: a t-string ELEMENT
+        # ties per-element — layer 13 — but a bare element load
+        # still refuses).  None of these may fall through
         # to the sentinel guards as if provenance existed.
         src_param = ('def f(t: Template) -> Int:\n'
                      '    printf("[%s]", t.strings[0])\n    return 0\n'
@@ -1313,9 +1315,13 @@ class TestGeneratorSource(unittest.TestCase):
             'def main(n) -> Int:\n    xs = [t"n={n}"]\n'
             '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
             if isinstance(f, F.FunctionDef)]
-        with self.assertRaises(NotImplementedError):
-            G._go_defs_for(SimpleNamespace(functions=fns_c2, externs=[]),
-                           fns_c2[0], tc)
+        # Round 25 flip: a bound list holding a t-string element
+        # binds the template sentinel and its gated element read
+        # ties by the per-element registration (def + readback).
+        _go_c2 = "\n\n".join(G._go_defs_for(
+            SimpleNamespace(functions=fns_c2, externs=[]), fns_c2[0], tc))
+        self.assertIn("def main_template_0", _go_c2)
+        self.assertIn("theorem main_template_read_0_0", _go_c2)
         # The div-trap in one arm PROVES (round 12 flip of the round-11
         # pin): the terminals' trap weakening restates each `none` arm
         # and the forced-walk halt guard is relaxed for exactly these
@@ -1452,10 +1458,13 @@ class TestGeneratorSource(unittest.TestCase):
         # round 14 (layer 14): construction-site slot evidence, not
         # annotation.  The store-before-read guard stays refused
         # there.
-        # Container-element: a DIRECT element read generates (halt
-        # reachability only — no readback tied, asserted so the exit
-        # is never read as a per-element tie); a BOUND list refuses
-        # at the ListExpr model fold.
+        # Container-element (round 25 flips): a DIRECT element read
+        # ties like a literal-base read (the subscript denotes the
+        # element literal itself), and a BOUND list binds the
+        # template sentinel with per-element registrations — both
+        # carry the element's Template def, readback and chain on
+        # both backends.  An ungated element load (a bare element
+        # returned, a strings load bound to a name) still refuses.
         src_cont_direct = ('def main(n) -> Int:\n'
                            '    printf("[%s]", [t"n={n}"][0].strings[0])\n'
                            '    return 0\n')
@@ -1465,16 +1474,43 @@ class TestGeneratorSource(unittest.TestCase):
                 p, err = _generate(tmp, src_cont_direct,
                                    f"tstring_cont_direct_{arch}", arch=arch)
                 self.assertIsNone(err, err)
-                self.assertNotIn("_template_read_", open(p).read())
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("theorem main_post_extern_template_0", text)
         src_cont_bound = ('def main(n) -> Int:\n'
                           '    xs = [t"n={n}"]\n'
                           '    printf("[%s]", xs[0].strings[0])\n'
                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_cont_bound,
+                                   f"tstring_cont_bound_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("theorem main_post_extern_template_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_cont_bound,
-                                "tstring_cont_bound_arm64")
+            p, err = _generate(tmp, src_cont_bound, "tstring_cont_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the container text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(
+                tmp,
+                'def main(n) -> Int:\n    xs = [t"n={n}"]\n'
+                '    return xs[0]\n',
+                "tstring_cont_word")
             self.assertIsNotNone(err)
-            self.assertIn("ListExpr", err)
+            self.assertIn("list subscript", err)
 
         # ── 14. Via-name caller supply; field-slot evidence ──
         # A readback-tagged binding passed as a bare call argument is
