@@ -906,6 +906,83 @@ def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
           f"the function-typed return read produced {declared!r}")
 
 
+def test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call(tmpdir):
+    """Step-22-c round 5, locus 3 measured wall (row 31's real site). The
+    outer template `wf[W, dtype]` IS concretely instantiated here (`W=Int`
+    from the writer argument, `dtype=DType.float32` from the value), and
+    locus 1 admits its inner bare `probe_nan(value)` shape — but the inner
+    demand is read from `wf`'s ORIGINAL generic source, where `value:
+    Scalar[dtype]` correctly infers nothing, and `wflib`'s own build
+    refuses at the uninstantiated template body (`wf: probe_nan is
+    called...`) before any instantiated text is walked. Closing row 31
+    needs demands read from INSTANTIATED concrete bodies (and a decision
+    on checking uninstantiated template bodies at all) — a programme, not
+    this pin's fix. The pin holds the measured refusal on both
+    architectures so the programme's landing flips it deliberately."""
+    nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
+              "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+    wflib = ("from nanlib import probe_nan\n"
+             "\n"
+             "def wf[W: AnyType, dtype: DType, //]"
+             "(writer: W, value: Scalar[dtype]) -> Int:\n"
+             "    if probe_nan(value):\n"
+             "        return 9\n"
+             "    return 7\n")
+    prog = ("from wflib import wf\n"
+            "\n"
+            "def main():\n"
+            "    var w: Int = 0\n"
+            "    var v: Scalar[DType.float32] = 1.0\n"
+            "    print(wf(w, v))\n")
+    cpython = ("def probe_nan(v):\n"
+               "    return True\n"
+               "\n"
+               "def wf(writer, value):\n"
+               "    return 9 if probe_nan(value) else 7\n"
+               "\n"
+               "def main():\n"
+               "    print(wf(0, 1.0))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(
+            tmpdir, arch, "mm_nested_wf", wflib, prog, cpython,
+            expect_ok=False, libname="wflib.mojo",
+            extra={"nanlib.mojo": nanlib})
+        check("probe_nan" in text and "does not export it" in text,
+              f"[{arch}] the nested concrete instantiation refused "
+              f"differently than measured: {text.strip()[-400:]}")
+
+
+def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
+    """Step-22-c round 5, locus 4 measured wall (row 27's `tile`). The
+    minimal shape — `comptime for s in sizes` over a `sizes: List[Int]`
+    comptime parameter, called bracketed in the SAME module — refuses at
+    the bracket itself (the explicit-parameter-list sentence): no
+    binding for a comptime List parameter exists on this path to
+    substitute into the body, so the `comptime for` never reaches a
+    lowering question. `tile.mojo` stacks more behind it (an existential
+    `Some[Static1DTileUnitFunc]` workgroup function called bracketed);
+    binding comptime List parameters + unrolling `comptime for` over
+    them is the programme. Pinned on both architectures."""
+    prog = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+            "    var acc: Int = 0\n"
+            "    comptime for s in sizes:\n"
+            "        acc += s\n"
+            "    return acc + v\n"
+            "\n"
+            "def main():\n"
+            "    print(f[[1, 2, 3]](10))\n")
+    cpython = ("def main():\n"
+               "    print(16)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
+                             prog, cpython, expect_ok=False)
+        check("explicit-parameter list" in text,
+              f"[{arch}] the comptime-for-over-List shape refused "
+              f"differently than measured: {text.strip()[-400:]}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -5331,6 +5408,10 @@ TESTS = [
      test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs),
     ("origin and function-type inference for a bare ref call (step-22-c locus 2)",
      test_origin_and_function_type_inference_for_a_bare_ref_call),
+    ("a concrete outer instantiation demands no inner bare call (step-22-c locus 3)",
+     test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call),
+    ("comptime for over a List parameter refuses at the bracket (step-22-c locus 4)",
+     test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

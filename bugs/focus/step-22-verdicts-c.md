@@ -640,3 +640,101 @@ other-refusal shape. No compiled-path file was touched.
 4. Rows 23, 24, 25, 28, 30, 32: true limits as before. Row 29's file
    additionally waits on a concrete `run` instantiation programme and
    row 28's `inlined_assembly` lowering (its `keep` body).
+
+## 2026-12-15 (round 5, loci 3–5): measured as programmes — nested-instantiation demands, comptime List-parameter binding, existential by-reference receivers
+
+Each remaining locus was probed end-to-end this round (both
+architectures, identical outcomes) and is a programme, not a slice;
+the measurements and pins below are the next rounds' starting points,
+recorded so they are not re-derived.
+
+**Locus 3 (row 31's real site) — demands are read from generic sources,
+and template bodies are checked uninstantiated.** Minimal nested shape
+measured: `wf[W: AnyType, dtype: DType, //](writer: W, value:
+Scalar[dtype])` in one module calling bare `probe_nan(value)` from
+another, called concretely (`W=Int`, `value: Scalar[DType.float32]`)
+from `main`. The outer instantiation is demanded and admitted; the
+build still refuses — in `wflib`'s own build, at the ORIGINAL `wf`
+template body (`wf: probe_nan is called... does not export it`) — for
+two stacked reasons: (a) the inner demand walk
+(`inferred_demands_for`) runs over `wf`'s generic source, where
+`Scalar[dtype]` correctly infers nothing, never over the instantiated
+concrete body (`value: Scalar[DType.float32]`), where locus 1's reader
+binds it; and (b) the uninstantiated template body itself is checked
+for imported-callee binding during the defining module's build (the
+generic-nocall probe in round 3 measured the same check with no caller
+at all), so the file refuses before any instantiated text is walked.
+Row 31's real `_write_float[W: Writer, dtype: DType, //](mut writer: W,
+value: Scalar[dtype])` is exactly this shape with a trait-bound `W`
+whose concrete callers (`simd.mojo`'s `write_to`, generic over
+`SIMD[dtype, width]` with an existential writer) are themselves
+generic. Closing sequence: (i) demands from instantiated bodies —
+after `_instantiated_sources` publishes a concrete body, walk IT for
+bare-inferred demands of its module's imports and publish those
+instantiations in the respective defining libraries (ordering: the
+dep dylibs are built from `below` before `mine` is instantiated, so
+this needs a second demand pass or a fixpoint in
+`build_module_dylib`); (ii) a decision on checking uninstantiated
+template bodies for imported callees, corpus-wide in effect (tile.mojo
+and _format_float.mojo both refuse there today); (iii) a concrete
+`W` for `_write_float` (its `Writer` trait bound + the existential at
+the `simd.mojo` call sites). Pin:
+`test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call`
+(refusal held deliberately; the programme's landing flips it).
+
+**Locus 4 (row 27, tile) — no binding for a comptime List parameter.**
+Minimal shape measured: `f[sizes: List[Int]](v)` with
+`comptime for s in sizes: acc += s`, called `f[[1, 2, 3]](10)` in the
+same module — refuses at the BRACKET (the explicit-parameter-list
+sentence; imported, the tuple-index sentence) before any `comptime
+for` lowering is reached: there is no binding for a `List[Int]`
+comptime parameter to substitute into the body. Behind that in
+`tile.mojo` stand an existential `Some[Static1DTileUnitFunc]`
+workgroup function called bracketed (`workgroup_function[tile_size](…)`)
+and a second overload with a variadic `*primary_tile_size_list: Int`
+runtime parameter beside a comptime `List[Int]` one. Closing sequence:
+bind comptime List parameters in the explicit-parameter reader
+(substitute the list display, as displays already substitute for
+struct value parameters), unroll `comptime for` over the substituted
+literal, then the existential-function lowering. Pin:
+`test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket`.
+
+**Locus 5 (row 33, `none.mojo`) — unchanged, two stacked programmes.**
+`writer.write_string("None")` on `mut writer: Some[Writer]`: the
+writer-method table's multi-field receiver refusal (by-reference frame
+receivers, steps 18a–d) AND the existential-never-bound limit (16e Q2
+B1) — neither half alone closes it, and no bounded slice separated in
+this round's probes (round 2's producer naming stands). Row 33
+re-sweep in the final verification below confirms the refusal
+unchanged.
+
+### Remaining, in order
+
+1. Locus 3 sequence above (instantiated-body demands fixpoint — the
+   bounded first step when it resumes is (i) for the dylib path, with
+   the nested pin flipped to build-and-run).
+2. Locus 4 sequence above (comptime List-parameter binding first).
+3. Locus 5: by-reference frame receivers, then existential
+   monomorphisation.
+4. Rows 23, 24, 25, 28, 30, 32: true limits as before. Row 29's file
+   additionally waits on a concrete `run` instantiation programme and
+   row 28's `inlined_assembly` lowering (its `keep` body).
+
+### Round 5 final verification (one gb16 reservation, all of it)
+
+`test_formal_monomorph.py` PASS=81 FAIL=3 (the same three pre-existing
+failures by name; +6 pins over round 4's PASS=75 — loci 1–2 build/unit
+pins and the two locus 3–4 refusal pins);
+`test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_imports.py` PASS=84
+FAIL=14, identical names on a disposable clean worktree at census base
+`6cf9a52e0` (locus 1 batch); `test_gimple.py` 518 passed / 0 failed
+(master baseline stated 517/0 — zero failures, one more case on this
+base; no gimple-path file touched); `test_formal_run.py` PASS=1451
+FAIL=0 — exactly the master baseline, zero delta. Rows 27/29/31/33
+re-swept on both architectures: unchanged CODEGEN refusals with the
+census messages, no other-refusal shape. `tools/dangling_doc_refs.py
+--ratchet` exit 0 (this doc stays: loci 3–5 above are open programmes
+and rows 23–25/28/30/32 true limits). No gate/bootstrap/native/
+full-check run (lane rules); no compiled-path file was touched in any
+locus, so no stdlib compile is owed.
