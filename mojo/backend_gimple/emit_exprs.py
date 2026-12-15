@@ -2120,13 +2120,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     (_gwins, _imp_home, _imp_field, _imp_fields, _imp_pending,
      _global_owner_mod) = bare_global_read_plan(gen, name)
     if _gwins:
-        # Record that THIS function has read `name` through the module-global
-        # route. A later bare-name assignment to the same name in this
-        # function routes its store to the same globals field only when this
-        # set holds the name (BUG-2026-018 read-then-write parity, e.g.
-        # `_passed = _passed + 1`); a write-only local binding stays local.
-        if not getattr(gen, '_in_toplevel_gen', False):
-            gen._func_global_reads.add(_as_str(name))
         return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name)
     ctype = gen._type_of(name)
     # membership + subscript, NOT `gen._c_names.get(name, name)` — on the

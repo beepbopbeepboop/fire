@@ -303,7 +303,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # parent's has to survive the closure's lowering intact.
     gen._fresh_vals = set()
     gen._fresh_str_tmps = set()
-    gen._func_global_reads = set()
     # The word facts are the same shape of per-function table and were the
     # bug the list above documents: `temp_counter` restarts at 0 for every
     # function, so a temp name an earlier function recorded as "this
@@ -1110,15 +1109,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._exc_obj_names: set            = set()
     # Names declared `global` inside this function — reads/writes route to module struct
     gen._func_declared_globals: set    = set()
-    # Own-module global names THIS function has already read as globals during
-    # lowering (recorded by emit_exprs._lower_IdentExpr when
-    # `bare_global_read_plan` wins). A bare-name assignment in the function
-    # routes to the globals struct only for a name the function has already
-    # read as a global (the BUG-2026-018 read-then-write parity shape:
-    # `_passed = _passed + 1` executes its RHS read first, then the store);
-    # a first-binding write-only local (`g = 5` with no prior global read of
-    # `g` in this function) stays a local, matching CPython and fire.py.
-    gen._func_global_reads: set        = set()
     # Names declared `nonlocal` inside this function. Same scoping discipline as
     # `_func_declared_globals` (save/restore around a nested body, or a
     # declaration inside an inner function would leak into its parent), but the
@@ -1293,7 +1283,6 @@ class FuncState:
         self.fs_exc_obj_names: set = set()
         self.fs_func_declared_globals: set = set()
         self.fs_func_declared_nonlocals: set = set()
-        self.fs_func_global_reads: set = set()
         self.fs_in_toplevel_gen: bool = False
         self.fs_toplevel_bound_globals: list = []
         self.fs_cstr_key_src: dict = {}
@@ -1428,7 +1417,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_exc_obj_names = gen._exc_obj_names
     st.fs_func_declared_globals = gen._func_declared_globals
     st.fs_func_declared_nonlocals = gen._func_declared_nonlocals
-    st.fs_func_global_reads = gen._func_global_reads
     st.fs_in_toplevel_gen = gen._in_toplevel_gen
     st.fs_toplevel_bound_globals = gen._toplevel_bound_globals
     st.fs_cstr_key_src = gen._cstr_key_src
@@ -1573,7 +1561,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._exc_obj_names = st.fs_exc_obj_names
     gen._func_declared_globals = st.fs_func_declared_globals
     gen._func_declared_nonlocals = st.fs_func_declared_nonlocals
-    gen._func_global_reads = st.fs_func_global_reads
     gen._in_toplevel_gen = st.fs_in_toplevel_gen
     gen._toplevel_bound_globals = st.fs_toplevel_bound_globals
     gen._cstr_key_src = st.fs_cstr_key_src
@@ -8664,40 +8651,6 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
         _elem_put(gen, name, elem)
 
 
-def bare_write_targets_global(gen, name: str, require_read: bool = True) -> bool:
-    """Whether a bare-name store to `name` lands on THIS module's globals
-    struct field.
-
-    True at module scope (`_in_toplevel_gen`), for a name this function
-    declared `global` (`_func_declared_globals`), and — when `require_read` is
-    True — for a name this function has ALREADY lowered a bare read of as
-    this module's global during the current body (`_func_global_reads`, set
-    by emit_exprs._lower_IdentExpr when `bare_global_read_plan` wins). That
-    last arm keeps the BUG-2026-018 read-then-write interpreter-parity shape
-    (`_passed = _passed + 1`): the RHS read resolves to the module global and
-    the store must update the same storage. A first-binding write that never
-    read the name through the global path (`g = 5` in a function) is NOT
-    routed here — Python scoping and fire.py's interpreter both bind a local
-    and leave the module global untouched.
-
-    `require_read=False` is the historical implicit-bare arm for `_write_dest`
-    (augmented-assignment and other direct-write paths whose lowering does
-    not go through `_gen_stmt_AssignStmt`'s routing branch)."""
-    if name not in gen._global_var_types:
-        return False
-    if gen._in_toplevel_gen:
-        return True
-    if gimple_exprtypes._name_set_has(
-            getattr(gen, '_func_declared_globals', None), name):
-        return True
-    if require_read and not gimple_exprtypes._name_set_has(
-            getattr(gen, '_func_global_reads', None), name):
-        return False
-    return (name not in gen.var_types
-            and getattr(gen, '_global_to_module', {}).get(name) in (
-                None, (gen.module_name if len(gen.module_name) > 0 else "root")))
-
-
 def _write_dest(gen, name: str) -> str:
     """Return the C lvalue for a write to variable `name`.
     Inside a closure, captured variables must be written through the env pointer."""
@@ -8746,19 +8699,27 @@ def _write_dest(gen, name: str) -> str:
     # emitted a write to an undeclared bare local ("PYTHON2_EXCEPTIONS
     # undeclared (first use in this function)") instead of the global —
     # a hard compile failure, not just a silently-dropped update.
-    if bare_write_targets_global(gen, name, require_read=False):
-        # BUG-2026-018 (box.3d/game test_framework): a write to a bare name
-        # that is THIS module's own global, from a function that never
-        # declared `global name`, must land on the globals struct for the
-        # augmented/read-then-write shapes this shared destination serves
-        # (`_passed = _passed + 1` in check() wrote a dead temp before the
-        # fix; every suite printed 0/0). This mirrors the IdentExpr READ
-        # path's exact condition (un-shadowed + owned by this module or
-        # unowned), keeping reads and writes on the SAME storage. Plain
-        # first-binding assignments do not reach this arm as bare writes —
-        # `_gen_stmt_AssignStmt`/`_gen_stmt_MultiAssignStmt` route only a
-        # read-then-write or declared/toplevel store to the field, and the
-        # local path declares `name` in `var_types` before calling here.
+    if (name in gen._global_var_types
+            and (gen._in_toplevel_gen
+                 or name in getattr(gen, '_func_declared_globals', ())
+                 # BUG-2026-018 (box.3d/game test_framework): a write to a
+                 # bare name that is THIS module's own global, from a
+                 # function that never declared `global name`, must still
+                 # land on the globals struct — the interpreter mutates the
+                 # module binding through its dynamic scope chain (8/8 in
+                 # test_field_access.mojo), while the compiled side used to
+                 # declare a fresh LOCAL here and drop every increment
+                 # (`_passed = _passed + 1` in check() wrote a dead temp;
+                 # every suite printed 0/0). This mirrors the IdentExpr
+                 # READ path's exact condition (un-shadowed + owned by this
+                 # module or unowned), keeping reads and writes on the SAME
+                 # storage — before this, the read half of `_passed + 1`
+                # already resolved to the global while the write went to a
+                # local.
+                 or (not gen._in_toplevel_gen
+                     and name not in gen.var_types
+                     and getattr(gen, '_global_to_module', {}).get(name) in (
+                         None, (gen.module_name if len(gen.module_name) > 0 else "root"))))):
         # `global x` declared in this function — write to the module
         # globals struct, mirroring the AssignStmt write path's routing
         # (otherwise AugAssign `x += 1` on a global emitted a LOCAL

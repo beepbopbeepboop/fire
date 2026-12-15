@@ -4312,6 +4312,31 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                             getattr(stmt, 'line', 0) or 0))
                 scope[_local_nm] = q
                 scope['__mod__' + _local_nm] = stmt.module
+                if gen._from_import_name_is_submodule(stmt.module, nm):
+                    # `from PKG import SUBMOD as A` binds a MODULE NAMESPACE,
+                    # exactly like the plain-`import` arm above, and needs
+                    # the same pre-scan registration for the same reason:
+                    # a lifted nested closure is emitted BEFORE the
+                    # enclosing body, so `_gen_stmt_FromImportStmt`'s
+                    # submodule branch (the only other writer of
+                    # `_module_alias_names`/`imported_symbols` for this
+                    # spelling) has not run when a direct `A.member(...)`
+                    # call inside the closure lowers -- it fell through
+                    # to dynamic getattr on the captured alias word and
+                    # raised `AttributeError: <member>` at run time
+                    # (418c53a7e's `_walk_b` calling
+                    # `_gex_ogb._fwg_children(...)` made the self-hosted
+                    # binary fail every compile). Mirror the body pass's
+                    # registration exactly, signature-entry guard included.
+                    _sub_mod = f"{stmt.module}.{nm}"
+                    if not (isinstance(gen.imported_symbols.get(_local_nm), dict)
+                            and 'signature' in gen.imported_symbols[_local_nm]):
+                        gen.imported_symbols[_local_nm] = {
+                            'module': _sub_mod,
+                            'return_type': 'unknown',
+                        }
+                    gen._module_alias_names.add(_local_nm)
+                    scope['__impmod__' + _local_nm] = _sub_mod
                 _lex = getattr(gen, '_lexical_func_import_homes', None)
                 if _lex is not None:
                     _prev_lex = _lex.get(_local_nm)
