@@ -502,3 +502,91 @@ citations, and run `python3 tools/dangling_doc_refs.py --ratchet` to
 zero NEW. If a shape is DIFFERENT, fix only this part's named place
 (per-element expansion vs kinds-length decline vs positional binding
 vs print path, per the decision rules above), rebuild, re-probe.
+
+## Status (2026-12-15, a20n449 build round): sole gb30 from-tree build fails at link on the ec65 dispatch-prelude family (a20n446-owned); binary locus blocked external, doc stays
+
+The single fleet-form build for the census Status above ran
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n449-p2p2-build -- python3 tools/selfhost_probe.py build
+/Users/mrs/net/chatgpt/claude/a20-a20n449-gir-selfhost-worklist-part2-pa/build/selfhost-a20n449-p2p2`,
+no nested memcap, no sibling/CAS binary, no `--no-cache`): **link
+exit 1, peak 16.9 GB, no `mojo_selfhost` produced**. The generated
+whole-closure object (`fire.o`) fails to link with 67 undefined
+symbols: the whole reflection-dispatch/prelude family —
+`__mojo_dispatch_asdict/fields/getattr/is_dataclass/repr_owned/
+setattr/shallow_copy`, `__mojo_generic_elem_repr`,
+`__mojo_repr_dict/list/set`, and ~55 `__mojo_elem_repr_<Node>`
+symbols (AssignStmt, CallExpr, FunctionDef, GimpleGen,
+MojoFunction, ...). Full list in this worktree's
+`build/a20n449-build.log` (234 lines).
+
+Discriminated as an external ec65 block, not this arm:
+
+- Mechanism named by the owning lane: a20n446 locus C commit
+  `b563ef100` (branch `work/a20n446-codegen-python-stdlib-closure`,
+  verified NOT an ancestor of this HEAD by `git merge-base
+  --is-ancestor`): eaec095e1 gated `_emit_reflection_dispatch` (and
+  every registration site) on `emit_registration_functions and not
+  self._extra_no_mangle`; `_extra_no_mangle` is MUTATED during
+  lowering (coro.register adds generator body names, elaboration
+  adds instance names), so any ordinary module that lowered a
+  generator lost every static dispatch definition while prototypes
+  remained. Locus E correction `b1931a1a9` (also not an ancestor):
+  dispatch gate rides `emit_struct_defs`. The gate site on this
+  HEAD is `module_gen.py:31262-31265`
+  (`_emit_reg = self.emit_registration_functions and not
+  self._extra_no_mangle; if _emit_reg: _emit_reflection_dispatch(...)`).
+- Same-base corroboration, independent tree: lane a20n448's sole
+  gb30 build on this base failed at link identically (peak
+  16.4 GB, commit `72457e290`, also not an ancestor here), naming
+  this lane's build as corroboration and `788a8e2d0` (this HEAD's
+  parent chain) as already naming the symptom as a20n446 fallout
+  of the ec65f01d9c merge resolution (test_gimple baseline
+  499 passed / 19 failed on this base — reported by the parent
+  lane, not re-run here; this round changed no production code).
+- Reference codegen is not uniformly broken: a reference
+  `--dump-full` of a dataclasses `asdict`/repr/getattr program on
+  this HEAD emits the definitions (measured in the generated
+  `.ci`: `_mojo_dispatch_getattr` definition, `_mojo_elem_repr_P`
+  definition, `_mojo_generic_elem_repr` and `_mojo_repr_list`
+  definitions all present). The whole-closure `fire.py` compile
+  lowers generators, mutating `_extra_no_mangle` — the locus-C
+  mechanism. No cas.py bug is proven or claimed (no `--no-cache`
+  used; `compile_key` folds `compiler_fingerprint()`, which hashes
+  every `mojo/**/*.py` — cas.py:84ff,220ff). A queued diagnostic
+  dump to separate fresh-vs-cached C was killed by exact pid while
+  still WAIT in memslot (ticket confirmed gone) once the locus-C /
+  a20n448 evidence made it redundant; no verdict is claimed from it.
+
+Therefore: reference locus complete (previous Status, `bfb4c6dbd`),
+binary locus blocked before measurement by the external ec65
+link-form regression. NO shape is claimed `identical` on a binary
+built from this base; the s1/s2 evidence stands for base
+`bf0eb0c04` only (5415aa2cf) and s3 remains reference-only
+(51a2237de). The doc is NOT deleted. No production code changed, so
+no stdlib-compile delta is owed.
+
+Exact closing sequence once a20n446's ec65 fix (`b563ef100` +
+`b1931a1a9` corrections) lands on master — re-check ancestry of
+the fix against the then-base first:
+
+1. Sole gb30 fleet-form build as above (ABSOLUTE out_dir); the
+   binary must appear as `<abs-dir>/mojo_selfhost`. If link fails
+   again on the same family, the fix has not landed — stop here.
+2. Ladder sanity: `print(1)`, `x = 1; print(x)`, def-only `10 * b`
+   must all `--dump-full` rc=0 on the new binary.
+3. Probe trivial + s1/s2/s3 (`tools/selfhost_probe.py probe
+   <abs-dir> ...`, shapes in `.tmp/a20n449-shapes/` or regenerate
+   from the test's `SHAPES`). Record per-shape verdicts.
+4. `SELFHOST_OUT=<abs-dir> python3
+   test_gir_selfhost_worklist_part2_part2.py` must pass BOTH
+   halves (reference already passes; see decision rules in the
+   2026-12-10 Status for which place a DIFFERENT verdict indicts).
+5. On all-`identical`: delete this doc in the same commit, repair
+   citations — `bugs/focus/GIR_selfhost_worklist-part2.md:1`
+   SPLIT line, header citations in sibling docs
+   `...-part2-part1.md:15`, `...-part2-part3.md:15`,
+   `...-part2-part4.md:15` (each cites this stem's `.md` path),
+   and the `bugs/hard/README.md:44` row — then
+   `python3 tools/dangling_doc_refs.py --ratchet` to exit 0
+   zero-NEW.
