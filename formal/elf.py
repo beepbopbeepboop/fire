@@ -442,8 +442,25 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     dynstr_size = sum(len(n) + 1 for n in names)
     n_exported = len(exports) if dylib else 0
     dynsym_size = (1 + len(external_syms) + n_exported) * _SYMSZ
-    dynamic_size = ((len(_dynamic_tags(needed, soname, bool(init_array_size),
-                                       runpaths, dynamic))
+    # NO relocation entries for the globals: their address-valued slots are
+    # filled by CODE in the startup stub (`x86_64_codegen._emit_global_init`),
+    # not by the loader. That is the same mechanism the Mach-O side uses and
+    # for the same reason — it needs no cooperation from the dynamic linker, and
+    # it is the one already proven against a real loader on this target. The
+    # `.init_array` entries are the opposite case: no code runs before the
+    # loader calls them, so each one DOES carry a relocation — an
+    # R_X86_64_RELATIVE whose addend is the stored link-time address.
+    #
+    # Computed BEFORE `dynamic_size`: whether a relocation table exists decides
+    # whether `_dynamic_tags` advertises `DT_RELA`/`DT_RELASZ`/`DT_RELAENT` at
+    # all. With no entries `rela_off` is the end of the body, one byte past
+    # every `PT_LOAD`, and naming it makes the `.dynamic` point the loader at
+    # an address no segment maps (even though `DT_RELASZ` is 0).
+    rela_size = _RELASZ * (len(external_syms)
+                           + init_array_size // _PTRSZ)
+    dynamic_size = ((len(_dynamic_tags(needed, soname,
+                                       bool(init_array_size), runpaths,
+                                       dynamic, rela_size > 0))
                      + 1) * 16 if dynamic else 0)
     # nbucket + nchain words, the bucket heads, then nchain chain links —
     # `chain[0]` is the STN_UNDEF slot and `chain[i]` is symbol i's next index,
@@ -466,16 +483,6 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
                   + (1 + len(external_syms) + n_exported))
                  * _HASH_WORD if dynamic else 0)
     got_size = _GOTSLOT * len(external_syms)
-    # NO relocation entries for the globals: their address-valued slots are
-    # filled by CODE in the startup stub (`x86_64_codegen._emit_global_init`),
-    # not by the loader. That is the same mechanism the Mach-O side uses and
-    # for the same reason — it needs no cooperation from the dynamic linker, and
-    # it is the one already proven against a real loader on this target. The
-    # `.init_array` entries are the opposite case: no code runs before the
-    # loader calls them, so each one DOES carry a relocation — an
-    # R_X86_64_RELATIVE whose addend is the stored link-time address.
-    rela_size = _RELASZ * (len(external_syms)
-                           + init_array_size // _PTRSZ)
 
     off = code_size
     # `.interp` sits between the code and `.dynstr`, inside the code segment:
@@ -602,7 +609,8 @@ def compute_got_addrs(code_size: int, external_syms: list[str],
 def _dynamic_tags(needed: list[str], soname: str = None,
                   has_init_array: bool = False,
                   runpaths: list = None,
-                  dynamic: bool = None) -> list:
+                  dynamic: bool = None,
+                  has_rela: bool = True) -> list:
     """The `.dynamic` TAGS, in the order they are written.
 
     `_layout` sizes the array from this list and `_dynamic_for` fills the
@@ -658,8 +666,17 @@ def _dynamic_tags(needed: list[str], soname: str = None,
     # unconditionally), so an image with `DT_RELA`/`DT_RELASZ` and no
     # `DT_RELAENT` dies in ld.so with "Inconsistency detected by ld.so ...
     # DT_RELAENT ... failed" before the entry point runs.
-    tags += [DT_SYMTAB, DT_SYMENT, DT_STRTAB, DT_STRSZ,
-             DT_RELA, DT_RELASZ, DT_RELAENT]
+    #
+    # The relocation trio is written ONLY when there are relocations to name
+    # (`has_rela`): an image with no extern slots and no `.init_array` has
+    # `rela_size == 0` and `rela_off` at the end of the body, outside every
+    # `PT_LOAD`, so advertising it hands the loader a virtual address no
+    # segment maps (LLVM `llvm-readelf` warns "unable to parse DT_RELA:
+    # virtual address is not in any segment"). A zero-entry table is absent,
+    # not an empty table at an unmapped address.
+    tags += [DT_SYMTAB, DT_SYMENT, DT_STRTAB, DT_STRSZ]
+    if has_rela:
+        tags += [DT_RELA, DT_RELASZ, DT_RELAENT]
     if dynamic:
         tags += [DT_HASH]
     if soname:
@@ -690,7 +707,8 @@ def _dynamic_for(lay: dict, str_offsets: dict, vaddr: int, needed: list[str],
               DT_INIT_ARRAYSZ: lay["init_array_size"]}
     runpaths = _norm_runpaths(lay.get("runpaths"))
     tags = _dynamic_tags(needed, soname, bool(lay["init_array_size"]),
-                         runpaths, bool(lay["dynamic_size"]))
+                         runpaths, bool(lay["dynamic_size"]),
+                         bool(lay["rela_size"]))
     if tags.count(DT_NEEDED) != len(needed):
         raise ValueError("the DT_NEEDED count and the dependency list "
                          "disagree, so one of them would be written twice")

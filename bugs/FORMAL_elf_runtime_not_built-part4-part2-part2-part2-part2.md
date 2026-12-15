@@ -727,3 +727,61 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3
     test_formal_elf_runtime_run.py` on Linux x86_64 and record its
     `uname -srm`, command, exit status and output tail in part1's Status.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  root-cause fix in the produced FILE's empty-relocation-table metadata landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `formal/elf.py::_dynamic_tags` emitted `DT_RELA`,
+    `DT_RELASZ` and `DT_RELAENT` unconditionally for every dynamic image.
+    An ET_DYN with no external symbols and no `.init_array` entries (a
+    dependency-only module library, a namespace library, a plain export
+    library — the shape of the fake runtime library the runtime-run harness
+    links) has `rela_size == 0`, so `rela_off` is the end of the body, one
+    past the last `PT_LOAD`. The resulting `.dynamic` names `DT_RELA` at a
+    virtual address outside every segment even though `DT_RELASZ` is 0;
+    LLVM's independent reader reports `warning: ... unable to parse DT_RELA:
+    virtual address is not in any segment: 0x40016d`. A zero-entry relocation
+    table is absent, not an empty table at an unmapped address (and glibc's
+    `elf_get_dynamic_info` only demands `DT_RELAENT` beside a present
+    `DT_RELA`).
+  * Fix, all in `formal/elf.py`: `_layout` now computes `rela_size` before
+    `dynamic_size` and passes `rela_size > 0` into `_dynamic_tags`;
+    `_dynamic_tags` gains `has_rela` and writes
+    `DT_RELA/DT_RELASZ/DT_RELAENT` only when there is at least one relocation
+    entry (always keeping `DT_SYMTAB/DT_SYMENT/DT_STRTAB/DT_STRSZ` and the
+    hash/soname/initializer tags as before); `_dynamic_for` passes
+    `bool(lay["rela_size"])` from the same layout. Because `_layout` is the
+    one shared layout, `compute_got_addrs` and the image builder keep the
+    same offsets when the trio is omitted.
+  * Pin, beside the `.dynamic`-metadata pin in
+    `test_formal_elf_needed_roundtrip.py`:
+    `test_empty_relocation_table_is_not_advertised`. It builds three
+    no-relocation ET_DYN shapes (plain export, namespace, deps+runpath),
+    asserts none advertise `DT_RELA/DT_RELASZ/DT_RELAENT` while the rest of
+    the dynamic metadata remains, and asserts every dynamic shape with
+    relocations keeps all three tags with `DT_RELA` mapped inside a
+    `PT_LOAD`, a positive multiple-of-`_RELASZ` `DT_RELASZ`, and
+    `DT_RELAENT == _RELASZ`. Pre-fix on this tree under `tools/memslot.py
+    --gb 8`: `test_formal_elf_needed_roundtrip.py` `237/240` with exactly the
+    three new no-relocation failures (each naming tags `0x7`, `0x8`, `0x9`);
+    post-fix `240/240`, exit 0. Regenerated the eight-image audit under
+    `.tmp/elfaudit/`; `llvm-readelf -d` reports no warnings or errors on any
+    of them (the three no-relocation shapes have no `RELA` tags).
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, all exit 0:
+    `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`;
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_exit_status.py` `55/55`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step is
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above; a further loader error has the segment
+    table, `.dynamic` metadata, hash chains, `.init_array` relocations,
+    exported-symbol bias, GOT-slot order and zero-relocation metadata
+    excluded, so paste `readelf -l -d -r --dyn-syms` plus the stderr into
+    this Status.

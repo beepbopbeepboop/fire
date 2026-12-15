@@ -669,6 +669,89 @@ def test_dynamic_table_has_loader_required_entries():
                   (nbucket, nchain))
 
 
+def test_empty_relocation_table_is_not_advertised():
+    """An image with no relocations must not name a `.rela.dyn` that is not there.
+
+    `DT_RELA` is a pointer the loader translates through a `PT_LOAD`; the
+    writer emitted `DT_RELA`/`DT_RELASZ`/`DT_RELAENT` unconditionally for
+    every dynamic image, and for a shared object with no externs and no
+    `.init_array` entries (a dependency-only module, a namespace library, a
+    plain export library) `rela_size` is zero while `rela_off` is the END of
+    the body — one byte past the last `PT_LOAD`. Read back from the file:
+    the loader finds a relocation table pointer outside every segment (an
+    independent reader, LLVM `llvm-readelf`, reports "unable to parse
+    DT_RELA: virtual address is not in any segment"), even though the size is
+    zero. A zero-entry relocation table is absent, not an empty table at an
+    address the loader cannot map: omit all three tags when `rela_size` is
+    zero, and keep all three (with `DT_RELA` inside a `PT_LOAD` and
+    `DT_RELASZ == entries * sizeof(Elf64_Rela)`) as soon as one entry exists.
+    """
+    entry = elf.DYLIB_BASE + 0x1000
+    no_relocs = [
+        ("ET_DYN with no relocations", elf.build_elf_dylib(
+            _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+            exports=[{"symbol": "mojo_api", "entry": entry}],
+            soname="libmodule.so")),
+        ("ET_DYN namespace with no relocations", elf.build_elf_dylib(
+            b"", base_addr=elf.DYLIB_BASE, exports=[], soname="libns.so",
+            namespace=True)),
+        ("ET_DYN deps-only with no relocations", elf.build_elf_dylib(
+            _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+            exports=[{"symbol": "mojo_api", "entry": entry}],
+            soname="libmodule.so", deps=[RUNTIME], runpaths=[CAS_DIR])),
+    ]
+    for what, image in no_relocs:
+        head = elf._read_header(image)
+        tags = {t: v for t, v in elf._dyn_entries(image, head)}
+        stray = [hex(t) for t in (elf.DT_RELA, elf.DT_RELASZ, elf.DT_RELAENT)
+                 if t in tags]
+        check(not stray,
+              f"{what}: with no .rela.dyn entries none of DT_RELA, "
+              f"DT_RELASZ or DT_RELAENT is advertised", stray)
+        check(elf.DT_SYMTAB in tags and tags.get(elf.DT_SYMENT) == elf._SYMSZ
+              and elf.DT_STRTAB in tags and elf.DT_STRSZ in tags
+              and elf.DT_HASH in tags and elf.DT_SONAME in tags,
+              f"{what}: the rest of the dynamic metadata is still present",
+              sorted(hex(t) for t in tags))
+    with_relocs = elf.build_elf_dylib(
+        _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"],
+        deps=[RUNTIME], runpaths=[CAS_DIR])
+    for what, image in [(w, i) for w, i in _kernel_images()
+                        if w != "ET_EXEC static"] + [
+            ("ET_DYN with relocations", with_relocs)]:
+        head = elf._read_header(image)
+        tags = {t: v for t, v in elf._dyn_entries(image, head)}
+        present = [t for t in (elf.DT_RELA, elf.DT_RELASZ, elf.DT_RELAENT)
+                   if t in tags]
+        check(len(present) == 3,
+              f"{what}: an image with relocation entries carries "
+              f"DT_RELA, DT_RELASZ and DT_RELAENT together",
+              [hex(t) for t in present])
+        if len(present) != 3:
+            continue
+        size = tags[elf.DT_RELASZ]
+        vaddr = tags[elf.DT_RELA]
+        check(size > 0 and size % elf._RELASZ == 0,
+              f"{what}: DT_RELASZ is a positive multiple of sizeof(Elf64_Rela) "
+              f"({elf._RELASZ})", size)
+        check(tags[elf.DT_RELAENT] == elf._RELASZ,
+              f"{what}: DT_RELAENT is sizeof(Elf64_Rela) ({elf._RELASZ})",
+              tags.get(elf.DT_RELAENT))
+        mapped = any(p_type == elf.PT_LOAD
+                     and p_vaddr <= vaddr
+                     and vaddr + size <= p_vaddr + p_filesz
+                     for p_type, _f, _o, p_vaddr, p_filesz, _m in
+                     elf._program_headers(image, head))
+        check(mapped,
+              f"{what}: the .rela.dyn at {vaddr:#x}..{vaddr + size:#x} is "
+              f"inside a PT_LOAD, so the loader can translate DT_RELA",
+              [(hex(p[3]), hex(p[3] + p[4]))
+               for p in elf._program_headers(image, head)
+               if p[0] == elf.PT_LOAD])
+
+
 def test_hash_table_uses_the_loader_chain_layout():
     """The SysV hash table is sized and indexed the way ld.so reads it.
 
@@ -928,6 +1011,7 @@ def main():
                  test_load_segments_are_congruent,
                  test_every_image_is_one_the_kernel_will_load,
                  test_dynamic_table_has_loader_required_entries,
+                 test_empty_relocation_table_is_not_advertised,
                  test_hash_table_uses_the_loader_chain_layout,
                  test_init_array_entries_carry_relative_relocations,
                  test_exported_symbol_values_receive_the_load_bias):
