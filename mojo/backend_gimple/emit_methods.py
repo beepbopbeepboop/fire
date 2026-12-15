@@ -9829,30 +9829,6 @@ def _ldm_values(gen, ov: str) -> tuple:
     # decimal.
     if not (gimple_ctypes.TypeLattice.is_word(_vt) and gen._dict_val_repr.get(ov)) and _vt:
         _elem_put(gen, t, _vt)
-    # A MIXED value domain ('mixed' / 'mixedbox' — disagreeing stores, or a
-    # None store) is NOT one statically-known kind, and the runtime already
-    # describes the result per slot: `mojo_dict_values` builds a kinds row
-    # from the dict's per-slot kind bytes (`fire_runtime.c`). What was
-    # missing is the CODEGEN half of that row: without the mark, every
-    # element reader took the homogeneous int arm and read each slot with
-    # the plain int accessor, so a None slot arrived as the bare 0 — the
-    # same word as the integer 0 — and iteration could not tell them
-    # apart. Measured (2026-12-15, dict-values None-kind loss; pinned by
-    # test_dict_read_source_propagation.py Test 26):
-    # `[v for v in d.values() if v is None]` over `{"a": 0, "b": None,
-    # "c": 7}` printed `[]` where CPython prints `[None]`, the `is not
-    # None` filter printed `[0, 0, 7]`, and the `for` statement over the
-    # same list missed the None too. Marking the temp is how every
-    # kinded-list reader (`_compr_list_loop`, `_gen_for_list`,
-    # `loops_shared`) routes the element reads through the boxed/tagged
-    # accessor and how `_list_repr_fn` picks the kinds walker for
-    # `print(d.values())` — the same mark the `keys()` arm sets for a
-    # runtime-kinded key domain (`_dict_key_list_elem`) and the `items()`
-    # arm sets for every pair's value slot. Deliberately NOT for a
-    # homogeneous domain: its single accessor is exact, and the
-    # containers/19 (all-int scores) paths depend on it staying exact.
-    if ginf._dict_val_mixed(gen, ov):
-        gen._word_mark_slot_kinds(t)
     return 'MojoList *', t
 
 
