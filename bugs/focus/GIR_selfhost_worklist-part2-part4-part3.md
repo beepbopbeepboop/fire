@@ -630,3 +630,37 @@ Exact closing sequence once a20n446's ec65 fix lands on master
    zero-NEW. If any shape diverges at step 3, fix at the first
    divergence in `emit_calls.py` (`_decline_spread_dict_pair` /
    `_kwp` capture-read) and re-run steps 2-3.
+
+## Status (2026-12-15, lane a20n461 interim: ancestry + written-kwarg control green; gb30 build next)
+
+Branch `work/a20n461-gir-selfhost-worklist-part2-pa`, base
+`dc5c085f8` (= master at spawn). No production code changed.
+
+- **Step 1 (ancestry re-check):** `git merge-base --is-ancestor
+  f08ffd1dd HEAD` is TRUE — a20n446's ec65 fix `f08ffd1dd`
+  ("ec65 regression family cleared") is on this base, as is
+  `ec65f01d9`. Parent verified upstream: `test_gimple` 517/0 +
+  header scan 102/0 (spawn brief).
+- **Step 2 (written-kwarg control): PASS.** `label(name="x")`
+  (`def label(name, sep="", tail=""): return name + sep + tail`),
+  `fire.py build` + run under gb8 memslot (`.tmp/a20n461_control/`):
+  peak 1.1 GB, build rc=0, compiled exe prints `x` rc=0 — exactly
+  CPython's output. a20n448 measured a raw address (`4304807552`)
+  for this same control pre-fix; the external ec65 block on the
+  compiler half is cleared on this base (no bisect needed).
+- **Citers re-checked on this base** (for step 5, after a green
+  build): parent `bugs/focus/GIR_selfhost_worklist-part2-part4.md`
+  line 1 SPLIT line still names part3 open; `bugs/hard/README.md`
+  line 43 still carries the row; LAND doc line 36 still lists this
+  path among conflicting files. The sibling part1 doc named in
+  a20n448's interim entry no longer exists under `bugs/` (only
+  this doc matches `GIR_selfhost_worklist-part2-part4-part3*`), so
+  that fourth citer is already repaired. No `tools/suite.py`
+  registration references this doc (no `disabled=` switch to flip).
+- **Next, in flight at this commit:** sole gb30 fleet-form build
+  (`tools/memslot.py --gb 30 --minutes 240 -- python3
+  tools/selfhost_probe.py build <abs-out-dir>`, no nested memcap,
+  no sibling/CAS binary), then step 4 verbatim. If the build is
+  still link-red with the a20n448 signature, this doc records it
+  verbatim and stays; no `identical` claim is made from a sibling
+  binary.
