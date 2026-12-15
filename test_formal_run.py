@@ -3120,6 +3120,43 @@ CASES = [
      "    printf(\"%d\", 1 if t.interpolations[0].conversion == \"None\" else 0)\n"
      "    return 0\n",
      "refuse:Template", None),
+    # A subscript of the conversion is the same class of question and was
+    # NOT refused: `printf("%s", c[0])` built on both architectures and
+    # died of SIGSEGV walking the returned byte as a pointer (the `%s`
+    # text evidence answers permissive `None` for a conversion base,
+    # where the plain-string `s[0]` control refuses by name), `%d`
+    # printed the byte, and `c[0] = 65` overwrote the helper's text.
+    # CPython's value is `None` (no subscript) or a one-character string,
+    # so every subscript form — read, store, direct or via the marked
+    # name — refuses by name at the one choke point both emitters share.
+    ("tstring_conversion_subscript_via_name_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"[%s]\", c[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_subscript_direct_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].conversion[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_subscript_number_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"%d\", c[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_subscript_store_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    c[0] = 65\n"
+     "    printf(\"[%s]\", c)\n"
+     "    return 0\n",
+     "refuse:Template", None),
     # `print(t)` renders through the runtime repr walk
     # (`mojo_template_repr`, the helper the compiled path prints a
     # Template with): the spelling below is this runtime's, trailing

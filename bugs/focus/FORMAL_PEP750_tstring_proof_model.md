@@ -1600,6 +1600,17 @@ with the f-string programme, named there.  Items 1/2/3/5/6 of
 the PARKED list and round 23's store remainders are unchanged
 programmes, recorded below; none is started until (a)–(c) land.
 
+Locus (a) landed same round: a subscript (read, store or
+augmented) of a conversion value — direct read or a
+`_conversion_vars`-marked name — now refuses by name
+(`template_conversion_refusal`, question "subscripted") at
+`_emit_subscript_addr` in both emitters, so the measured
+`strlen`-walk SIGSEGV and the helper-buffer overwrite are
+build refusals instead.  Four refusal rows
+(`tstring_conversion_subscript_{via_name,direct,number,store}_
+is_refused`) added beside round 8's set; the full 39-row
+t-string set re-runs PASS=159 FAIL=0 (gb8, peak 1.0 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

@@ -6955,6 +6955,23 @@ ctor_field_value=self._ctor_field_value_for(name),
             # through; x86-64's twin asks the same kind question in its
             # own `_emit_subscript_addr`.
             raise CodegenError(M.template_subscript_refusal(e))
+        if self._is_template_conversion_value(e.obj):
+            # A subscript of the conversion TEXT (`c[0]`, direct or via a
+            # marked name) is a None-or-character question like `len()`:
+            # CPython's value is `None` or a one-character string, so
+            # `None[0]` raises and `'r'[0]` is the string `'r'`, while the
+            # text here would answer the byte `'N'` of `"None"`. Measured
+            # before this guard: `printf("%s", c[0])` BUILT and died of
+            # SIGSEGV on both architectures (`%s` dereferencing the byte
+            # the string-subscript load returned, the text evidence
+            # answering permissive `None` for a conversion base where the
+            # plain-string control refuses by name), and `c[0] = 65`
+            # overwrote the helper's text buffer and printed `[A]`. One
+            # guard here covers read, store and augmented alike; a slice
+            # never reaches here and keeps the generic string-slice
+            # refusal both spellings already get.
+            raise CodegenError(M.template_conversion_refusal(
+                e.obj, "subscripted"))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)

@@ -4209,7 +4209,9 @@ def template_conversion_refusal(expr, question: str) -> str:
     But the text is not the value, and the contexts that ask the
     None-or-character question of it would answer from its characters:
     truthiness of the four-character string `"None"`, identity against
-    `None` (a pointer is never the None word), a length of 4. Those are
+    `None` (a pointer is never the None word), a length of 4, a
+    subscript of the text (`"None"[0]` is `'N'` where CPython's `None`
+    raises). Those are
     refused by name — `question` spells which one was asked — rather
     than answered from the spelling. The word flow carries no
     None-or-`str` kind to answer them with; that is the remainder this

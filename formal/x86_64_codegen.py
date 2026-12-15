@@ -8629,6 +8629,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # arm64's twin, in the same address computation both forms
             # (read/store/augmented) go through.
             raise CodegenError(M.template_subscript_refusal(e))
+        if self._is_template_conversion_value(e.obj):
+            # arm64's twin of the conversion-subscript guard: a subscript
+            # of the conversion text (direct or via a marked name) is a
+            # None-or-character question — CPython's `None` has no
+            # subscript and `'r'[0]` is a string, while the text here
+            # would answer the byte of `"None"`. Measured before the
+            # guard: `printf("%s", c[0])` built and segfaulted in
+            # `strlen` on both architectures, and `c[0] = 65` overwrote
+            # the helper's buffer. Read, store and augmented all pass
+            # here; a slice keeps the generic string-slice refusal.
+            raise CodegenError(M.template_conversion_refusal(
+                e.obj, "subscripted"))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
