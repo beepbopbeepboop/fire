@@ -576,3 +576,63 @@ this umbrella's binary evidence.
 3. When part1, part2 and part4 (incl. part4-part3) are each closed
    and deleted by their lanes, delete this doc in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+### Addendum (2026-12-15, a20n453): sole from-tree build attempted — link-blocked by the external ec65 registration regression (a20n446-owned); no binary verdict claimed
+
+Sole build, fleet form (`tools/memslot.py --gb 30 --minutes 240
+--label a20n453-p2-build -- python3 tools/selfhost_probe.py build
+<abs>/build/selfhost-a20n453`, no nested memcap, no sibling/CAS
+binary as proof, no `--no-cache`): admitted after the FIFO wait
+(system used 82.8/120 GB at go), **exit 1 at link, peak 19.2 GB, no
+`mojo_selfhost` produced** (out dir empty; log
+`build/selfhost-a20n453-build.log` in this worktree). Undefined
+symbols are the dispatch/prelude registration family verbatim:
+`__mojo_dispatch_asdict/fields/getattr/is_dataclass/repr_owned/
+setattr/shallow_copy`, `__mojo_generic_elem_repr`,
+`__mojo_repr_dict/list/set`, and ~55 `__mojo_elem_repr_<Node>`
+symbols (AssignStmt, CallExpr, FunctionDef, GimpleGen, ...).
+No cas.py bug is proven or claimed here (the build reached the real
+link stage; a cas fix requires proof + pin per lane rules, neither
+attempted — sibling a20n449's investigation, recorded in its own
+doc, likewise found no cas bug proven).
+
+Discriminated as the same external block, not this locus:
+
+- `ec65f01d9c` (merge introducing the regression) and `788a8e2d0`
+  (which already names this symptom as a20n446-scope fallout) are
+  both verified ancestors of this base `36559e0f4`. The ec65 diff
+  against `b051cb759` is dominated by `module_gen.py` (1647 lines
+  changed — the prelude/registration emission that defines those
+  dispatch symbols).
+- Corroborated on clean same-era trees by sibling lanes: a20n448
+  (part4-part3 final, peak 16.4 GB) and a20n449 (part2-part2, peak
+  16.9 GB) failed at link with the identical family, and a20n452
+  (part4 umbrella, 2026-12-15) was still link-red on it.
+- a20n446's fix commits (`b563ef100`, `b1931a1a9`) are NOT ancestors
+  of this base (verified) — they sit on that lane's branch.
+- `test_gimple.py` baseline on this era is 499 passed / 19 failed
+  (the ec65 regression, a20n446-owned, per spawn context); not
+  re-run here — this round changed no production code (doc-only
+  commits), so no delta is owed or claimed.
+
+Therefore funcs/28 under a binary built from THIS tree remains
+unmeasured this round (the a20n402/a20n429/a20n443 identical
+verdicts stand for their bases only), the step-2 neighbour probes
+above were not run (no binary exists to probe with), and this doc
+is NOT deleted: both the ec65 external block and the still-present
+sibling SPLIT children (part1/part2/part4-part3, above) remain.
+
+Exact closing sequence once a20n446's ec65 fix lands on master
+(re-check its ancestry against the then-base first):
+
+1. Sole gb30 fleet-form build as above; binary must appear as
+   `<abs-dir>/mojo_selfhost`. Same link family ⇒ fix not landed —
+   stop there.
+2. `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+3. Re-probe the step-2 neighbours (part1 method spreads, part4
+   `g(a, **k)` shape) on that binary for their owning lanes.
+4. When part1/part2/part4 docs are also closed and deleted by their
+   lanes, delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
