@@ -995,19 +995,20 @@ def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
           f"the function-typed return read produced {declared!r}")
 
 
-def test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call(tmpdir):
-    """Step-22-c round 5, locus 3 measured wall (row 31's real site). The
-    outer template `wf[W, dtype]` IS concretely instantiated here (`W=Int`
-    from the writer argument, `dtype=DType.float32` from the value), and
-    locus 1 admits its inner bare `probe_nan(value)` shape — but the inner
-    demand is read from `wf`'s ORIGINAL generic source, where `value:
-    Scalar[dtype]` correctly infers nothing, and `wflib`'s own build
-    refuses at the uninstantiated template body (`wf: probe_nan is
-    called...`) before any instantiated text is walked. Closing row 31
-    needs demands read from INSTANTIATED concrete bodies (and a decision
-    on checking uninstantiated template bodies at all) — a programme, not
-    this pin's fix. The pin holds the measured refusal on both
-    architectures so the programme's landing flips it deliberately."""
+def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
+    """Step-22-c round 6, locus 3 (row 31's real site; round 5 held this as
+    the measured refusal). The outer template `wf[W, dtype]` IS concretely
+    instantiated here (`W=Int` from the writer argument,
+    `dtype=DType.float32` from the value), and its inner bare
+    `probe_nan(value)` now DEMANDS: `build_module_dylib` walks the
+    instantiated concrete body (`value: Scalar[DType.float32]`) for demands
+    on its imports before those libraries are built, so `nanlib` publishes
+    `probe_nan[DType.float32, 1]` under bare-inferred provenance, the edge
+    is kept (no library-free refusal in the generic body, which is in no
+    image), and the instantiated body's call rewrites to the mangled name.
+    Builds and prints 9 on both architectures (CPython differential); the
+    generic-caller neighbour (no concrete instantiation anywhere) still
+    refuses at the imported template."""
     nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
               "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     wflib = ("from nanlib import probe_nan\n"
@@ -1031,15 +1032,29 @@ def test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call(tmpdi
                "\n"
                "def main():\n"
                "    print(wf(0, 1.0))\n")
+    generic_prog = ("from wflib import wf\n"
+                    "\n"
+                    "def wrap[dtype: DType](value: Scalar[dtype]) -> Int:\n"
+                    "    var w: Int = 0\n"
+                    "    return wf(w, value)\n"
+                    "\n"
+                    "def main():\n"
+                    "    var v: Scalar[DType.float32] = 1.0\n"
+                    "    print(wrap(v))\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(
+        got = run_pair_case(
             tmpdir, arch, "mm_nested_wf", wflib, prog, cpython,
+            libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
+        check(got == "9\n", f"[{arch}] printed {got!r}, expected '9\\n'")
+        fresh_cas()
+        text = run_pair_case(
+            tmpdir, arch, "mm_nested_wf_generic", wflib, generic_prog, cpython,
             expect_ok=False, libname="wflib.mojo",
             extra={"nanlib.mojo": nanlib})
-        check("probe_nan" in text and "does not export it" in text,
-              f"[{arch}] the nested concrete instantiation refused "
-              f"differently than measured: {text.strip()[-400:]}")
+        check("`wf` is called" in text and "does not export it" in text,
+              f"[{arch}] the generic-caller neighbour no longer refuses "
+              f"at the imported outer template: {text.strip()[-400:]}")
 
 
 def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
@@ -5499,8 +5514,8 @@ TESTS = [
      test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs),
     ("origin and function-type inference for a bare ref call (step-22-c locus 2)",
      test_origin_and_function_type_inference_for_a_bare_ref_call),
-    ("a concrete outer instantiation demands no inner bare call (step-22-c locus 3)",
-     test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call),
+    ("a concrete outer instantiation demands an inner bare call (step-22-c locus 3)",
+     test_a_concrete_outer_instantiation_demands_an_inner_bare_call),
     ("comptime for over a List parameter refuses at the bracket (step-22-c locus 4)",
      test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket),
     ("a bare call binds a bounded parameter to a conforming struct",

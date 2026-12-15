@@ -778,3 +778,60 @@ by-reference frame receivers stacked with existential-never-bound.
 Baselines given: `test_formal_run` isolated-verified 1459/0 at
 `27deb359c` (fresh counts per touched file owed; monomorph
 pre-existing 81/3 must not grow), `test_gimple` 529/0 delta if touched.
+
+## 2026-12-15 (round 6, locus 3): demands from instantiated bodies landed (dylib path) — nested pin flips to build-and-run
+
+Round 5's closing step (i), implemented in `formal/imports.py`.
+`build_module_dylib` now grows `mine` to a fixpoint over the concrete
+bodies it publishes (`_nested_instantiated_texts`: publish, walk the
+instantiated texts for own-template demands — bracketed, value and
+bare-inferred — merge, repeat; 32-round bound refused by name),
+BEFORE `dkey` is taken, so a nested own demand is part of the
+artifact's identity. The same final texts are then walked for demands
+on this module's imports (`below`/`below_bare`, merged by the factored
+`_merge_demand_tables`) BEFORE the dep libraries are built and before
+`library_free_edges` reads `below` — so the edge the inner call needs
+is kept, and `check_library_free_calls` no longer refuses the generic
+body for a demand its concrete instantiation states (the generic body
+is in no image; its declaration is dropped at compile). The demap half
+is the same walk read for rewriting: `imported_template_instantiations`'
+loop is factored into `_demap_for_consumer_text`, asked over each
+instantiated text (which carries no import statements — `paths` is the
+attribution), and the combined demap rewrites the extra sources too
+(`statements=` is per-source). Traceback-measured before: the refusal
+was `check_library_free_calls` (imports.py:4359 via :4862 on that base)
+over the generic `wf` body, with `below` empty because the walk read
+`Scalar[dtype]`.
+
+Measured: the round-5 nested shape (`wf[W, dtype]` in `wflib` calling
+bare `probe_nan(value)`, concretely instantiated from `main`) builds
+and prints 9 on arm64 (direct probe) — pin flipped (below). The
+generic-caller neighbour (outer call from a generic `wrap[dtype]` in
+the executable) still refuses at the imported outer template: the
+executable path's demand walk still reads the generic source, and
+threading it is the remaining half of (i) — recorded, not attempted
+here, because `_resolve_imports` build order has the same shape and
+half-threading it would publish outer instantiations whose inner
+demands the dep libraries were never asked for.
+
+Pin flipped: `test_a_concrete_outer_instantiation_demands_an_inner_bare_call`
+(was `..._does_not_demand_...`, the round-5 refusal hold) — concrete
+shape builds and prints 9 both architectures (CPython differential),
+generic neighbour refused at `wf`.
+
+Verification so far (memslot gb8/gb16): flipped pin + 17 neighbours
+PASS (subset driver: locus 1–2 pins, bracket qualification, census ×3,
+imported-struct/dotted/alias demap cases, two-demand-sets,
+literal-display/value-bracket). Full-file counts in the round's final
+verification. No compiled-path file touched.
+
+### Remaining, in order
+
+1. Locus 3 remainder: (i)-executable half (demands from instantiated
+   bodies on the `_resolve_imports` path) and (iii) a concrete `W` for
+   `_write_float` — its `Writer` trait bound plus the existential
+   writer at `simd.mojo`'s call sites. Row 31's file still refuses
+   (generic `_write_float`, no concrete instantiation in the file).
+2. Locus 4 (row 27): comptime `List[Int]` parameter binding.
+3. Locus 5 (row 33): by-reference frame receivers, then existential
+   monomorphisation.
