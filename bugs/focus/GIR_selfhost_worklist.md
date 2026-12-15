@@ -405,8 +405,8 @@ corpus; other untyped `node.body`/`node.params` reads in emit_funcs may need the
 ## Status 2026-12-14 (a20n418 GIR part5): NUL-string repr identical on from-tree binary, part5 doc deleted (full)
 
 The part 5 doc (the `repr("\x00")` / `strings/18_repr_string_quotes.py` defect: a
-NUL-bearing literal compiled to an empty C string) is deleted in this round's
-closing commit (a20n418 lane); its SPLIT leaves part5-part1 and part5-part2
+NUL-bearing literal compiled to an empty C string) is deleted in closing
+commit `297fe2535a` (a20n418 lane); its SPLIT leaves part5-part1 and part5-part2
 closed earlier and are ancestors of this tree (integrates `bf39133ea` and
 `72b3f3ad5`). Evidence on this tree (base `6dd78406a` = master; fleet green
 `3169f082c` an ancestor): fresh reference half — `test_gimple_string_nul_literal.py`
