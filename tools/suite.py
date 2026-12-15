@@ -190,6 +190,57 @@ import procrun                                                   # noqa: E402
 # ── Paths, mirroring what the Makefile used to spell out ─────────────────────
 RUNTIME_SRC = 'runtime/fire_runtime.c'
 RUNTIME_HDR = 'runtime/fire_runtime.h'
+
+
+def _runtime_local_includes(*entries: str) -> list[str]:
+    """Repo-local files textually `#include "..."`d by ``entries``, recursively.
+
+    `runtime/fire_runtime.c` pulls in sibling headers and `.inc` fragments by
+    quoted include (`fire_gc.inc`, `fire_re_engine.inc`,
+    `fire_repr_printable.inc`, ...), so they are compile inputs of every job
+    that builds the runtime. Deriving the closure from the source rather than
+    hand-listing siblings is what keeps a newly added `.inc` in every job's
+    cache key: `checked_run` replays a recorded PASS when none of a job's
+    `extra` inputs changed, and a hand list missed the newly landed
+    `fire_repr_printable.inc` (bug:SUITE_repr_printable_inc_cache_key).
+
+    Quoted includes resolve relative to the file that contains them; includes
+    that leave the repo or name system headers are not repo inputs and are
+    skipped. Sorted, and the entry files themselves are excluded from the
+    returned closure.
+    """
+    seen: set[str] = set()
+    stack = list(entries)
+    while stack:
+        rel = stack.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        full = os.path.join(REPO, rel)
+        if not os.path.isfile(full):
+            continue
+        try:
+            with open(full, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+        except OSError:
+            continue
+        for inc in re.findall(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"',
+                              text, re.M):
+            target = os.path.normpath(
+                os.path.join(os.path.dirname(rel), inc)).replace(os.sep, '/')
+            if target == '..' or target.startswith('../'):
+                continue
+            if os.path.isfile(os.path.join(REPO, target)):
+                stack.append(target)
+    return sorted(seen - set(entries))
+
+
+RUNTIME_INCLUDES = _runtime_local_includes(RUNTIME_SRC)
+# The full input set for any job whose result depends on compiling
+# `runtime/fire_runtime.c`: the source, its header, and every local file the
+# runtime textually includes (including anything a future generator adds).
+RUNTIME_INPUTS = [RUNTIME_SRC, RUNTIME_HDR] + [
+    p for p in RUNTIME_INCLUDES if p != RUNTIME_HDR]
 CORO_RUNTIME = [
     'runtime/fire_coro.c', 'runtime/fire_coro.h', 'runtime/fire_coro_ctx.h',
     'runtime/fire_coro_ctx_aarch64.S', 'runtime/fire_coro_ctx_generic.c',
@@ -1913,7 +1964,7 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
      # changes what this job exercises, so it is an input too.
      extra=['test_runner.py', 'exec_budget.py', 'tools/procrun.py',
             'myinterpreter.py', 'fire.py',
-            'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
+            'fire_main.py', *RUNTIME_INPUTS],
      desc='compile-and-execute runner over a hand-written corpus')
 # `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
 # 1800 (2026-12-09, the 8676ef1bd6 gate red): its 102 s healthy pass, and the
@@ -1961,7 +2012,7 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
 # resolving `mojo_c_getenv` through reflection was told the symbol did not
 # exist. On the gimple path, and predating FORMAL.md.
 test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
-     extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
+     extra=['test_ptr_registry.py', *RUNTIME_INPUTS],
      desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)')
 # The one dedicated group of the same harness, split out from `ptrreg` so the
 # large-integer-key case is named rather than folded into the always-green set.
@@ -1973,7 +2024,7 @@ test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
 # renders as its decimal instead of being dereferenced.
 test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
-     extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
+     extra=['test_ptr_registry.py', *RUNTIME_INPUTS],
      desc='a large integer dict key is not dereferenced as a pointer')
 # The boxed-string predicate's literal contract (a literal is a string only
 # once registered; an unregistered image address is an integer, including
@@ -1983,7 +2034,7 @@ test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
 # this change (fixed path measures ~50 ms against a 4 s budget).
 test('static-image-memo', [PY, 'test_runtime_static_image_memo.py'],
      mem='tiny', cache=True,
-     extra=['test_runtime_static_image_memo.py', RUNTIME_SRC, RUNTIME_HDR],
+     extra=['test_runtime_static_image_memo.py', *RUNTIME_INPUTS],
      desc='a literal is a boxed string only once registered, a dlopen-ed '
           'literal is classified by its registration at once, and the '
           'classification path stays fast')
@@ -2016,8 +2067,8 @@ test('returned-frame-layout', [PY, 'test_returned_frame_layout.py'],
 # the `cache key: cached spec X hashes its own test` check cannot see, because
 # that check only asks whether the spec hashes ITS OWN test.
 test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
-     extra=['test_runtime_header_scan.py', 'reflect.py', RUNTIME_SRC,
-            RUNTIME_HDR, 'runtime/fire_sqlite3.h', 'runtime/fire_zlib.h',
+     extra=['test_runtime_header_scan.py', 'reflect.py', *RUNTIME_INPUTS,
+            'runtime/fire_sqlite3.h', 'runtime/fire_zlib.h',
             'runtime/fire_ssl.h', 'runtime/fire_ncurses.h',
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
@@ -2263,8 +2314,7 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
                              'tools/pydiff_ok.txt', 'exec_budget.py',
-                             'runtime/fire_runtime.h',
-                             'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
+                             *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
      desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
@@ -2669,7 +2719,7 @@ test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
 test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_nonlocal.py', 'myinterpreter.py',
                              'fire.py', 'fire_main.py', 'driver.py',
-                             RUNTIME_SRC, RUNTIME_HDR],
+                             *RUNTIME_INPUTS],
      desc='nonlocal: interpreter and compiled paths agree with CPython')
 # The two COMPILE-AND-RUN suites over generated C. They were unregistered,
 # which is why the round-1 `yield from cls.<generator>` regression in
@@ -2712,26 +2762,26 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
 test('gimplerunner', [PY, 'test_gimple_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_runner.py', 'build_config.py',
                              'exec_budget.py',      # imported: must be in the key
-                             RUNTIME_SRC, RUNTIME_HDR, 'gimple_codegen.py'],
+                             *RUNTIME_INPUTS, 'gimple_codegen.py'],
      desc='compile-and-execute: plain programs, structs, closures, stdlib calls',
      disabled='bugs/gate-gimplerunner.md')
 test('gimplegenerators', [PY, 'test_gimple_generator_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_generator_runner.py',
                              'exec_budget.py',      # imported: must be in the key
-                             'build_config.py', RUNTIME_SRC, RUNTIME_HDR]
+                             'build_config.py', *RUNTIME_INPUTS]
          + CORO_RUNTIME,
      desc='compile-and-execute: every generator/coroutine shape, both backends',
      disabled='bugs/gate-gimplegenerators.md')
 
 test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_runtime_re.py', 'build_config.py', 'exec_budget.py',
-                             RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_re_engine.inc',
+                             *RUNTIME_INPUTS,
                              'runtime/test_fire_re_engine.c'],
      desc='run-time re: the engine against CPython, and a compiled program using it')
 
 test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_glob_compiled.py', 'build_config.py', 'exec_budget.py',
-                             RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_re_engine.inc'],
+                             *RUNTIME_INPUTS],
      desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython")
 
 # [1]'s round was "the silent no-op class", and this is the test that pins it.
@@ -2779,7 +2829,7 @@ test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
      # hidden by a cached PASS recorded before it.
      extra=GIMPLE_SOURCES + ['test_silent_noop_iter.py', 'build_config.py',
                              'fire.py', 'cas.py',
-                             RUNTIME_SRC, RUNTIME_HDR],
+                             *RUNTIME_INPUTS],
      desc='the silent no-op class: no loop may iterate zero times, read a '
           'container as another kind, or drop reversed/findall order')
 # The ORACLE's own suite: myinterpreter vs CPython, on programs written in the
@@ -2996,8 +3046,7 @@ test('x86-containers', [PY, 'test_x86_64_containers.py'], mem='tiny',
 test('runtime-fp16-param-x86-64', [PY, 'test_runtime_fp16_param_x86_64.py'],
      cache=True, mem='tiny', deps=['preflight'],
      extra=['test_runtime_fp16_param_x86_64.py', 'exec_budget.py',
-            RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_alloc_census.h',
-            'runtime/fire_gc.inc', 'runtime/fire_re_engine.inc'],
+            *RUNTIME_INPUTS],
      desc='`fire_runtime.c` still compiles for x86_64 clang, and a plain '
           '`__fp16` local still passes to `mojo_half_to_bits`')
 test('mutable-async-capture', [PY, 'test_mutable_async_capture.py'], mem='tiny',
@@ -3254,7 +3303,7 @@ test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
             'self-compile has grown past the class the old measurement chose. '
             '`module` (24) is the next rung up; over the 4 GB line and therefore a '
             'debt, not a fact -- see ' + MEM_DEBT_DOC,
-     artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + [RUNTIME_SRC, RUNTIME_HDR],
+     artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + RUNTIME_INPUTS,
      desc='build the one managed native compiler (-O2 -g0)')
 # The A/B native corpus (`test_ab_native.py`) is ENABLED: registered with no
 # `disabled=` and no `expect=`, in the `native` and `gate` buckets, and run in
@@ -3520,7 +3569,7 @@ test('bootstrap-stage2-cc', ['stage2/mojo'], driver='make', mem='small',
      deps=['bootstrap-stage1-transitive'],
      artifact='stage2/mojo', inputs=['stage1/fire.ci', 'stage1/fire_gen.cpp',
                                      'runtime/fire_async_runtime.cpp',
-                                     RUNTIME_SRC, RUNTIME_HDR],
+                                     *RUNTIME_INPUTS],
      memwhy='measured 4.1 GB (2026-11-14 bootstrap run, MEMLIMIT_GB=96, gcc '
             'completed): gcc -O0 over the 40 MB translation unit peaks at 4.1 GB; '
             '1.5x = 6.15 GB so `small` (8) is the ratchet class — `mid` (6) covers '
@@ -4682,7 +4731,7 @@ test('formal-read-before-store', [PY, 'test_formal_read_before_store.py'],
 # with and without eight padding functions, asserting every per-struct ask COUNT
 # is unchanged, so a derivation that started being asked per function again
 # fails rather than merely getting slower.
-# `RUNTIME_SRC`/`RUNTIME_HDR` are in the key because the last two rows build a
+# `RUNTIME_INPUTS` are in the key because the last two rows build a
 # FORMAL image, and a formal image links a per-arch `fire_runtime.o` compiled
 # from them (`formal/link.py`'s `get_runtime_object_path`): the x86_64 rows
 # were red at the 6ecdfabe gate because the runtime could not compile for
@@ -4696,14 +4745,14 @@ test('formal-bracketed-method-field-set',
      [PY, 'test_formal_bracketed_method_field_set.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_bracketed_method_field_set.py', 'formal/model',
-            'formal/build.py', RUNTIME_SRC, RUNTIME_HDR] + FORMAL_BUILD_INPUTS,
+            'formal/build.py', *RUNTIME_INPUTS] + FORMAL_BUILD_INPUTS,
      desc='a struct\'s field set, and the one store census it is derived from')
 # Every case is DIFFERENTIAL and each `this` case has a `self` twin that has
 # to compute the same thing, which is what stops the file from passing for the
 # wrong reason (a build that stopped taking ANY receiver would satisfy "the
 # `this` case prints 31" if the two spellings were not compared). It builds
 # and runs on both backends, so `FORMAL_BUILD_INPUTS` is in its key.
-# `RUNTIME_SRC`/`RUNTIME_HDR` are in the key for the same reason as the job
+# `RUNTIME_INPUTS` are in the key for the same reason as the job
 # above: every case builds a FORMAL image, and a formal image links a
 # per-arch `fire_runtime.o` compiled from them (`formal/link.py`'s
 # `get_runtime_object_path`) — the x86_64 rows were red at the 6ecdfabe gate
@@ -4717,7 +4766,7 @@ test('formal-bracketed-method-field-set',
 test('formal-receiver-spelling', [PY, 'test_formal_receiver_spelling.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_spelling.py', 'formal/model',
-            'formal/build.py', RUNTIME_SRC, RUNTIME_HDR] + FORMAL_BUILD_INPUTS,
+            'formal/build.py', *RUNTIME_INPUTS] + FORMAL_BUILD_INPUTS,
      desc='a receiver spelled `this`, diffed against a `self` twin and CPython')
 # `formal/imports.py`'s `HOST_OWNED_BLOBS` is the one place this tree says what
 # the words of another module's pointer MEAN, and it is a declaration rather
@@ -5486,7 +5535,7 @@ test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny
 test('linked-list-hash-values', [PY, 'test_linked_list_hash_values.py'], mem='tiny',
      extra=['test_linked_list_hash_values.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
-            'runtime/fire_runtime.c', 'runtime/fire_runtime.h'],
+            *RUNTIME_INPUTS],
      desc='compiled LinkedList hash values equal real Mojo (AHasher replication)')
 # Link-mode (`fire.py build`) LinkedList[T] builds for non-Int element
 # types: duplicate Node[T] symbols (inst object appended although the
@@ -5556,7 +5605,7 @@ test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], m
 test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_element.py'], mem='tiny',
      extra=['test_linked_list_copycounter_element.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
-            'runtime/fire_runtime.c', 'runtime/fire_runtime.h'],
+            *RUNTIME_INPUTS],
      desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────

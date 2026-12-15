@@ -6080,6 +6080,57 @@ def test_cached_spec_names_its_own_test():
               not missing, f'{missing} not in extra={sorted(named)}')
 
 
+def test_runtime_jobs_hash_textual_includes():
+    """Every job keying runtime/fire_runtime.c names its local #includes.
+
+    Regression pin for bug:SUITE_repr_printable_inc_cache_key. `checked_run`
+    replays a recorded PASS when none of a job's `extra` files changed, so a
+    job that compiles the runtime but does not name a textually included
+    sibling (fire_gc.inc, fire_re_engine.inc, fire_repr_printable.inc, ...)
+    serves a stale PASS when that sibling is regenerated. Parse the local
+    quoted includes directly from the runtime sources rather than trusting
+    suite.py's own helper, then require every registration whose `extra` or
+    artifact `inputs` names the runtime .c to name the whole closure.
+    """
+    local = set()
+    stack = ['runtime/fire_runtime.c']
+    while stack:
+        rel = stack.pop()
+        with open(os.path.join(suite.REPO, rel), encoding='utf-8') as fh:
+            text = fh.read()
+        for inc in re.findall(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"',
+                              text, re.M):
+            target = os.path.normpath(
+                os.path.join(os.path.dirname(rel), inc)).replace(os.sep, '/')
+            if target in local or target == '..' or target.startswith('../'):
+                continue
+            if os.path.isfile(os.path.join(suite.REPO, target)):
+                local.add(target)
+                stack.append(target)
+    check('runtime includes: the generated printable table is a local include',
+          'runtime/fire_repr_printable.inc' in local,
+          f'local includes seen: {sorted(local)}')
+    required = local | {'runtime/fire_runtime.c', 'runtime/fire_runtime.h'}
+    runtime_jobs = 0
+    missing = []
+    for name in sorted(suite.REGISTRY):
+        spec = suite.REGISTRY[name]
+        if isinstance(spec, suite.Fanout):
+            continue
+        for field in ('extra', 'inputs'):
+            entries = [str(e).replace(os.sep, '/')
+                       for e in (getattr(spec, field, ()) or ())]
+            if 'runtime/fire_runtime.c' not in entries:
+                continue
+            runtime_jobs += 1
+            absent = sorted(required - set(entries))
+            if absent:
+                missing.append(f'{name}.{field}: {absent}')
+    check('runtime includes: every job keying the runtime names its includes',
+          runtime_jobs > 0 and not missing,
+          f'{runtime_jobs} jobs checked; missing: ' + '; '.join(missing))
+
+
 def test_every_test_file_is_registered():
     """A test file nothing runs is a claim with no evidence behind it.
 
@@ -8048,6 +8099,7 @@ def main():
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,
+               test_runtime_jobs_hash_textual_includes,
                test_every_test_file_is_registered,
                test_the_trait_conformance_diagnostic_suites_are_gated,
                test_the_suite_self_test_registrations_are_gated,
