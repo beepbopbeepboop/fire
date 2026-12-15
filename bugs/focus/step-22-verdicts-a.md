@@ -405,3 +405,57 @@ hooks; a name-bound tuple needle still raw-compares (pinned stop
 above); a mixed scalar/tuple-key dict read still faults on both
 architectures (139, re-measured this round, same dereference shape
 as slice 1); a computed membership needle still raw-compares.
+
+## 2026-12-14: census at `f241b5602` (branch `work/a20n450-step-22-verdicts-a`)
+
+Ancestry verified against this branch's base: every prior slice of
+this doc is already ancestor — `68cdcb008` (rows 7/11 parser),
+`ca963f2b4` (row 4 `returns_on_every_path`), `abdd9a51b` +
+`432202468` (row 8), `fe99880fa` (row 9 slice 1), `a8eb1ef61`
+(row 9 slice 2). Nothing below redoes them. Rows 1, 2, 3, 5, 6, 7,
+10, 11 stand as slice 2 left them (resolved / moot / by-design /
+parse-fixed with a target-fact refusal behind it).
+
+Re-measured today (`fire.py build --formal --no-prove`, both
+architectures, memslot gb8):
+
+- Row 9's file still refuses at `s + "!"` in `k` (`+` on two
+  strings), both architectures. New measurements around it:
+  literal+literal concat folds and answers (`abcd`); a name/literal
+  or parameter operand refuses; `+=` refuses. An UNtyped nested
+  helper (`def k(s): return s + 1` inside `main`) now BINDS and
+  answers `2` on both architectures, so slice 2's second wall
+  behind the concat does not reproduce as spelled — the concat is
+  the only wall in front of `R 2` on the file itself. The runtime
+  string buffer slice 2's refusal cites as missing now exists
+  (`strdup` under `upper`/`lower`/`strip`/`rstrip`), which makes
+  the concat a lowering locus rather than a representation wall.
+- Mixed scalar/tuple-key dict (`{1: "x"}` read with `(1, 2)`, and
+  the legit `{1: "x"}` + tuple-store read-back) still faults with
+  signals (139) on BOTH architectures instead of answering or
+  refusing — the element-wise compare dereferences the scalar
+  candidate word.
+- A NAME-bound tuple needle (`d[t]`, `t = (1, 2)`, pair inserted
+  under the literal spelling) builds and stops with the KeyError
+  diagnostic where CPython answers `7` — the pinned
+  `t_key_name_reverse_stop` shape, both architectures.
+- A member-rooted dict base (`h.d[("a",)]`) still refuses at
+  placement with the tuple-index sentence; a CALL-result base
+  (`make()[("a",)]`, `make` returning `{"a": 1}`) BUILDS and stops
+  with a KeyError miss where CPython answers `1` — a wrong stop,
+  not a refusal, on both architectures.
+- Container membership needles refuse BY NAME on both
+  architectures for the spellings probed (`(1, 2) in [1, 2]`,
+  `(k("a"),) in d`): a named refusal, not the raw compare slice 2
+  recorded — the remaining membership questions are the name-bound
+  and canonical scan spellings, to be probed per spelling.
+
+Remaining loci, in the order this lane attacks them: (1) the
+mixed-dict fault — a crash on a program CPython answers must
+become an answer or a named refusal; (2) parameter string concat
+via the existing runtime buffer, which is also row 9's file
+(`R 2`); (3) the name-bound needle's element-wise compare;
+(4) member/call-result base placement evidence. A computed string
+USED AS a dict-key element compares by word today (interned
+literals only), so (2) may expose a content-compare locus inside
+the key scan — measured when it lands, not assumed.
