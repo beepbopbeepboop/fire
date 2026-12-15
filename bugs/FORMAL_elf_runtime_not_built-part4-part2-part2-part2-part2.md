@@ -837,3 +837,57 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     exported-symbol bias, GOT-slot order, zero-relocation omission and
     leading-NUL `.dynstr` excluded; a further loader error should paste
     `readelf -l -d -r --dyn-syms` plus the stderr into this Status.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  root-cause fix in the produced FILE's dynamic-table alignment landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `formal/elf.py::_layout` placed `.dynsym`, `.hash`,
+    `.dynamic`, `.got`, `.init_array` and `.rela.dyn` back-to-back at
+    whatever byte offset the previous section's length left, ignoring each
+    table's ELF64 ABI natural alignment (Elf64_Sym 8, Elf32_Word 4,
+    Elf64_Dyn 8, Elf64_Addr/Rela 8). Read back from the produced file,
+    every dynamic shape in `_kernel_images()` was misaligned:
+    `DT_SYMTAB` at `0x400083`/`0x40007d`, `DT_HASH` at `0x4000b3`/
+    `0x4000c5`, `DT_RELA` at `0x400193`/`0x4001b9`, `PT_DYNAMIC`'s
+    `p_vaddr`/`p_offset` 1 or 3 mod 8, and GLOB_DAT/RELATIVE `r_offset`
+    slots 1 or 3 mod 8 (the literal harness image had `.dynsym` at an odd
+    address, 1 mod 8). A strict-alignment loader refuses such an image
+    and x86-64 tolerates it only by accident.
+  * Fix, all in `formal/elf.py`: `_align(n, alignment)` helper (and
+    `_page_align` now calls it); `_layout` aligns each dynamic table to
+    `_PTRSZ` (8), or `_HASH_WORD` (4) for `.hash`, before placing it, so
+    every offset derived from the layout — including `compute_got_addrs`'s
+    patched GOT slots — moves together; `_assemble` writes zero-filled
+    padding to each layout offset through a `_pad_to` helper and checks
+    `.dynsym`/`.dynamic` lengths beside the existing `.dynstr`/`.hash`/
+    `.init_array`/`.rela.dyn` checks.
+  * Pin, beside the `.dynstr` pin and over the same `_kernel_images()`
+    dynamic shapes plus an ET_DYN with `.init_array`:
+    `test_formal_elf_needed_roundtrip.py::test_dynamic_tables_are_naturally_aligned`.
+    Read from the FILE, it asserts `PT_DYNAMIC` `p_vaddr`/`p_offset` are
+    8-byte aligned, `DT_SYMTAB` is 8-byte aligned, `DT_HASH` is 4-byte
+    aligned, `DT_RELA` is 8-byte aligned, every relocation target
+    `r_offset` is 8-byte aligned, and `DT_INIT_ARRAY`/`DT_INIT_ARRAYSZ`
+    are 8-byte aligned. Pre-fix on this tree under
+    `tools/memslot.py --gb 8`: `test_formal_elf_needed_roundtrip.py`
+    `264/290` with exactly the 26 new failures (4 dynamic shapes x 5
+    checks + the init-array shape x 6); post-fix `290/290`, exit 0.
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, all exit
+    0: `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`;
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_exit_status.py` `55/55`;
+    `test_formal_elf_dylink_command.py` `38/38`;
+    `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when; an independent x86-64
+    emulation of the rebuilt computed image ran the relocations, runtime
+    call and exit tail and observed exit_group 11).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above. The loader-visible file now additionally
+    has every dynamic table at its natural ABI alignment.

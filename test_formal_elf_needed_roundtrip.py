@@ -1061,6 +1061,78 @@ def test_dynstr_starts_with_the_empty_string():
               f"{strings[1:24]!r}")
 
 
+def test_dynamic_tables_are_naturally_aligned():
+    """Every dynamic table starts at its ELF ABI alignment.
+
+    The ELF64 ABI gives each table a natural alignment: `.dynsym` entries are
+    Elf64_Sym (8-byte fields, alignment 8), `.hash` is a table of 32-bit words
+    (alignment 4), `.dynamic` entries are Elf64_Dyn (alignment 8), `.got`,
+    `.init_array` and `.rela.dyn` entries are 8-byte words (alignment 8).
+    The writer laid every section out back-to-back at whatever offset the
+    previous section's byte length happened to leave, so `.dynsym`, `.hash`,
+    `.dynamic`, `.got` and `.rela.dyn` were misaligned on some images (for
+    the shapes below: offsets like 0x561 and 0x5f1, odd alignment classes).
+    A loader on an architecture that faults on unaligned accesses refuses to
+    start such an image, and on x86-64 the misalignment still makes every
+    table address disagree with its ABI. Each table is now placed at an
+    aligned offset with zero-filled padding between sections, read back from
+    the produced FILE.
+    """
+    from formal.model import GlobalDataImage
+    entry = elf.DYLIB_BASE + 0x1000
+    images = [(w, i) for w, i in _kernel_images()
+              if any(p[0] == elf.PT_DYNAMIC
+                     for p in elf._program_headers(i, elf._read_header(i)))]
+    gimg = GlobalDataImage(blob=b"\x00" * 64, fixups=[],
+                           init_flag_offset=0)
+    images.append(("ET_DYN with init_array", elf.build_elf_dylib(
+        _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"],
+        deps=[RUNTIME], runpaths=[CAS_DIR],
+        mod_init_addrs=[entry, entry + 0x40], globals_image=gimg)))
+    for what, image in images:
+        head = elf._read_header(image)
+        phdrs = elf._program_headers(image, head)
+        dyn_phdr = next(p for p in phdrs if p[0] == elf.PT_DYNAMIC)
+        dyn = elf._dyn_entries(image, head)
+        tags = {t: v for t, v in dyn}
+        check(dyn_phdr[3] % 8 == 0 and dyn_phdr[2] % 8 == 0,
+              f"{what}: PT_DYNAMIC's p_vaddr ({dyn_phdr[3]:#x}) and p_offset "
+              f"({dyn_phdr[2]:#x}) are 8-byte aligned, the alignment of "
+              f"Elf64_Dyn", (dyn_phdr[2] % 8, dyn_phdr[3] % 8))
+        check(tags[elf.DT_SYMTAB] % 8 == 0,
+              f"{what}: DT_SYMTAB ({tags[elf.DT_SYMTAB]:#x}) is 8-byte "
+              f"aligned, so every Elf64_Sym entry starts aligned",
+              tags[elf.DT_SYMTAB] % 8)
+        check(tags[elf.DT_HASH] % 4 == 0,
+              f"{what}: DT_HASH ({tags[elf.DT_HASH]:#x}) is 4-byte aligned, "
+              f"the alignment of its 32-bit words", tags[elf.DT_HASH] % 4)
+        if elf.DT_RELA in tags:
+            check(tags[elf.DT_RELA] % 8 == 0,
+                  f"{what}: DT_RELA ({tags[elf.DT_RELA]:#x}) is 8-byte "
+                  f"aligned, the alignment of Elf64_Rela",
+                  tags[elf.DT_RELA] % 8)
+            rela = elf._at_vaddr(image, head, tags[elf.DT_RELA],
+                                 tags[elf.DT_RELASZ])
+            bad = []
+            for i in range(len(rela) // elf._RELASZ):
+                off, info, addend = struct.unpack_from(
+                    "<QQq", rela, i * elf._RELASZ)
+                if off % 8 != 0:
+                    bad.append((hex(off), info & 0xFFFFFFFF, addend))
+            check(not bad,
+                  f"{what}: every relocation target r_offset is an 8-byte "
+                  f"aligned slot in .got/.init_array", repr(bad))
+        if elf.DT_INIT_ARRAY in tags:
+            check(tags[elf.DT_INIT_ARRAY] % 8 == 0
+                  and tags[elf.DT_INIT_ARRAYSZ] % 8 == 0,
+                  f"{what}: DT_INIT_ARRAY ({tags[elf.DT_INIT_ARRAY]:#x}) and "
+                  f"its size are 8-byte aligned",
+                  (tags[elf.DT_INIT_ARRAY] % 8,
+                   tags[elf.DT_INIT_ARRAYSZ] % 8))
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -1085,7 +1157,8 @@ def main():
                  test_hash_table_uses_the_loader_chain_layout,
                  test_init_array_entries_carry_relative_relocations,
                  test_exported_symbol_values_receive_the_load_bias,
-                 test_dynstr_starts_with_the_empty_string):
+                 test_dynstr_starts_with_the_empty_string,
+                 test_dynamic_tables_are_naturally_aligned):
         try:
             case()
         except Exception:

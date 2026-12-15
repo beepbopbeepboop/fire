@@ -193,9 +193,14 @@ _PTRSZ = 8
 _PAGE_SIZE = 0x1000
 
 
+def _align(n: int, alignment: int) -> int:
+    """`n` rounded UP to the next multiple of `alignment` (a power of two)."""
+    return (n + alignment - 1) // alignment * alignment
+
+
 def _page_align(n: int) -> int:
     """`n` rounded UP to the next `_PAGE_SIZE` multiple."""
-    return (n + _PAGE_SIZE - 1) // _PAGE_SIZE * _PAGE_SIZE
+    return _align(n, _PAGE_SIZE)
 
 
 def _ident() -> bytes:
@@ -506,14 +511,24 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # rather than appended by a caller who might forget `compute_got_addrs`.
     interp_off = off
     off += len(interp)
+    # Each dynamic table starts at its ELF64 ABI natural alignment so the
+    # loader's typed reads of it are valid, not merely tolerated by x86-64:
+    # `.dynsym` (Elf64_Sym, 8), `.hash` (32-bit words, 4), `.dynamic`
+    # (Elf64_Dyn, 8), `.got`/.init_array/.rela.dyn (Elf64_Addr/Rela, 8).
+    # `_assemble` writes the zero-filled padding this reserves before each
+    # table, so the offsets `compute_got_addrs` reads stay exact.
     dynstr_off = off
     off += dynstr_size
+    off = _align(off, _PTRSZ)
     dynsym_off = off
     off += dynsym_size
+    off = _align(off, _HASH_WORD)
     hash_off = off
     off += hash_size
+    off = _align(off, _PTRSZ)
     dynamic_off = off
     off += dynamic_size
+    off = _align(off, _PTRSZ)
     got_off = off
     off += got_size
     # `.init_array` is the loader's list of functions to call while it brings
@@ -534,6 +549,7 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # chosen slide. This is the ELF mechanism `ld` emits for a shared
     # object's `.init_array`, and the counterpart of the Mach-O side's
     # image-relative `__init_offsets`.
+    off = _align(off, _PTRSZ)
     init_array_off = off
     off += init_array_size
     # The .globals CONTENT sits at the end of the image but is MAPPED at
@@ -545,6 +561,7 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # globals_off` at the page-aligned `GLOBALS_VM`, and a non-congruent pair
     # is an mmap offset the loader refuses. `_assemble` writes the padding
     # between `.rela.dyn` and the blob, and nothing addresses those bytes.
+    off = _align(off, _PTRSZ)
     rela_off = off
     off += rela_size
     globals_off = _page_align(off) if globals_size else off
@@ -930,40 +947,65 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
 
     buf.extend(b"\x00" * (text_file_offset - len(buf)))  # header page padding
     buf.extend(code)                       # .text
+
+    def _pad_to(section_off: int, what: str) -> None:
+        """Zero-fill up to the layout's offset for `what` inside the file."""
+        target = text_file_offset + section_off
+        if target < len(buf):
+            raise ValueError(f"the {what} offset {target:#x} overlaps the "
+                             f"bytes already written through {len(buf):#x}")
+        if target > len(buf):
+            buf.extend(b"\x00" * (target - len(buf)))
+
+    _pad_to(lay["interp_off"], ".interp")
     buf.extend(interp)                     # .interp (dynamic executables)
     if len(dynstr_data) != lay["dynstr_size"]:
         raise ValueError(f"the .dynstr is {len(dynstr_data)} bytes and the "
                          f"layout reserved {lay['dynstr_size']}, so DT_STRSZ "
                          f"and every later .dynamic address would name the "
                          f"wrong bytes")
+    _pad_to(lay["dynstr_off"], ".dynstr")
     buf.extend(dynstr_data)                # .dynstr
+    if len(dynsym_data) != lay["dynsym_size"]:
+        raise ValueError(f"the .dynsym is {len(dynsym_data)} bytes and the "
+                         f"layout reserved {lay['dynsym_size']}, so DT_SYMTAB "
+                         f"and the .rela.dyn symbol indices would name the "
+                         f"wrong entries")
+    _pad_to(lay["dynsym_off"], ".dynsym")
     buf.extend(dynsym_data)                # .dynsym
     if len(hash_data) != lay["hash_size"]:
         raise ValueError(f"the .hash table is {len(hash_data)} bytes and the "
                          f"layout reserved {lay['hash_size']}, so the "
                          f"DT_HASH address in .dynamic would name the wrong "
                          f"bytes")
+    _pad_to(lay["hash_off"], ".hash")
     buf.extend(hash_data)                  # .hash
+    if len(dynamic_data) != lay["dynamic_size"]:
+        raise ValueError(f"the .dynamic is {len(dynamic_data)} bytes and the "
+                         f"layout reserved {lay['dynamic_size']}, so the "
+                         f"PT_DYNAMIC segment would name the wrong bytes")
+    _pad_to(lay["dynamic_off"], ".dynamic")
     buf.extend(dynamic_data)               # .dynamic
+    _pad_to(lay["got_off"], ".got")
     buf.extend(b"\x00" * lay["got_size"])  # .got, filled by the loader
     if len(init_array) != lay["init_array_size"]:
         raise ValueError(f"the .init_array is {len(init_array)} bytes and the "
                          f"layout reserved {lay['init_array_size']}, so the "
                          f"DT_INIT_ARRAYSZ in .dynamic would name the wrong "
                          f"number of initializers")
+    _pad_to(lay["init_array_off"], ".init_array")
     buf.extend(init_array)                 # .init_array, called at load
     if len(rela_data) != lay["rela_size"]:
         raise ValueError(f"the .rela.dyn is {len(rela_data)} bytes and the "
                          f"layout reserved {lay['rela_size']}, so DT_RELA and "
                          f"DT_RELASZ would name the wrong bytes")
+    _pad_to(lay["rela_off"], ".rela.dyn")
     buf.extend(rela_data)                  # .rela.dyn, inside the first PT_LOAD
     # Zero padding between `.rela.dyn` and the globals, so the globals segment
     # starts at the page-aligned offset `_layout` reserved for it (its
     # p_vaddr is the page-aligned GLOBALS_VM; a PT_LOAD's two numbers must be
     # congruent). Nothing addresses these bytes.
-    pad = lay["globals_off"] - (lay["rela_off"] + lay["rela_size"])
-    if pad:
-        buf.extend(b"\x00" * pad)
+    _pad_to(lay["globals_off"], ".globals")
     buf.extend(gblob)                      # .globals, the module-global slots, last
 
     buf.extend(b"\x00" * (total_size_padded - total_size))
