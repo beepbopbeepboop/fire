@@ -8107,7 +8107,16 @@ class Interpreter:
             obj = nxt
         setattr(obj, parts[-1], mod)
 
-    def _is_instance(self, obj, class_name):
+    # `class_name: str` is load-bearing, not decoration (a20n470): left
+    # unannotated, the temp-gen registration for an imported module
+    # recorded this slot as the `int64_t` placeholder (the getattr-name
+    # body evidence only resolves once fire_compiler is inlined), and
+    # every `<MojoClass>.interpreter._is_instance(f, '<literal>')` call
+    # lowered before this definition coerced the literal to int64_t --
+    # 7 gcc "makes pointer from integer" errors in the self-host build
+    # TU, while `self._is_instance` calls after the definition passed
+    # `char *` clean. The annotation pins every registration to `char *`.
+    def _is_instance(self, obj, class_name: str):
         """Check if obj is an instance of class_name from fire_compiler."""
         cls = getattr(N, class_name, None)
         return cls is not None and isinstance(obj, cls)
