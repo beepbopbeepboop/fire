@@ -6,6 +6,92 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n419 round 5 — PARTIAL: inherited-method value-read locus (1) fixed + pinned; factory pin advances to the `conflict_handler` locus)
+
+Branch `work/a20n419-compile-fail-tools-scripts-sum`, commit
+`7fcc52487` on base `1165eb0d5` (which carries `519b2c5ad`).
+
+- **Root cause measured:** the failing shape is a VALUE read, not a
+  call — `ArgumentParser.__init__` does
+  `add_group = self.add_argument_group`. The direct-call path already
+  resolved the defining struct (`_lmc_defining_struct` in
+  `_lower_struct_method_call`); the value-read twin in
+  `_lower_MemberExpr` keyed only on the receiver's own struct, and it
+  failed two ways in generated C (synthetic `Child(Base(object))`
+  repro): inside `Child.__init__` the read hit a phantom
+  presence-checked `record` FIELD minted into `Child`'s layout by the
+  self-reads field pass (`_gmi_collect_self_reads` excludes only the
+  struct's OWN method names, and the unmerged subclass has no grafted
+  `record`), raising `AttributeError: 'Child' object has no attribute
+  'record'`; outside, the gate answered on the phantom `Child_record`
+  `func_return_types` key and bound a symbol no TU declares (gcc
+  `Child_record undeclared`). The direct call in the same function
+  already emitted `Base_record` throughout.
+- **Fix:** (a) `emit_exprs._lower_MemberExpr` method-value gate
+  resolves `_lmc_defining_struct` and binds the defining struct
+  (criteria + `@property` arm read on the defining struct; an
+  override still wins, the walk stops at the receiver; unknown
+  defining struct keeps the receiver name exactly as before);
+  (b) `module_gen._gmp_register_struct_fields` self-reads mint skips
+  names defined anywhere in the struct's MRO (the `self`-read twin of
+  the existing `_scan_body_for_local_field_access` guard; names the
+  subclass ASSIGNS were already fields from the write pass, so
+  instance shadowing is preserved); (c) that local-field scan's
+  direct-base-only guard widened to the full MRO walk (a grandchild
+  read minted the same phantom one level down); (d)
+  `emit_methods._lower_bound_method_value`: an inherited `@classmethod`
+  read as a value binds `cls` to the receiver's class tag, not the
+  defining struct's (erased receivers unchanged).
+- **Pin:** `test_inherited_method_value_read_on_subclass_runs`
+  (explicit-`(object)` hierarchy; value read positional + kwargs and
+  direct call inside `__init__`, inherited `@property` read,
+  grandchild MRO depth two, override wins, outside value/direct
+  reads; CPython-differential). Red pre-fix per shape above; green
+  post-fix.
+- **Generated C measured** (synthetic TU): `Child` loses the phantom
+  `record` field and its presence arm; `_funcptr_Base_record` is bound
+  in both `Child___init__` and `main`; `_mojo_getattr_Child` answers
+  `record` with `(Base *)obj` cast.
+- **Factory pin advanced.** `test_argparse_argumentparser_cross_unit_runs`
+  no longer fails with `AttributeError: ... 'add_argument_group'`:
+  construction now resolves and CALLS `_ActionsContainer.add_argument_group`,
+  builds the `_ArgumentGroup`, and enters its `__init__`. First failure
+  is now verbatim `ValueError: invalid conflict_resolution value: 0`,
+  frames `argparse__ActionsContainer__get_handler` <-
+  `argparse__ActionsContainer___init__` <-
+  `mojo_bound_method_call_kw_1` <- `argparse__ArgumentGroup___init__`
+  <- `argparse__ActionsContainer_add_argument_group` <-
+  `mojo_bound_method_call_1` <- `argparse_ArgumentParser___init__` <-
+  `mojo_bound_method_call_kw` <- client `main`: the
+  `update('conflict_handler', container.conflict_handler)` +
+  `super_init(description=..., **kwargs)` hop delivers `0` (an int)
+  where `'error'` belongs. Not chased this round (scope was locus (1)).
+  The warnings dyld abort again did not manifest in this round's builds.
+
+Verification (memslot gb8 named jobs; cached builds only, no
+`--no-cache`): new pin PASS (with the round-3 and round-4 pins,
+3 passed); `test_gimple.py` direct **506 passed, 0 failed**;
+`tools/suite.py stdlib-syntax` exit 0 (peak 4.4 GB); dylib driver
+rc 0, 253 modules, 0 `skip` lines, export table 1350/1351 (sole
+undefined is the pre-existing
+`HelpFormatter._iter_indented_subactions` generator); the driver's
+six generic-instance "not emitted" notes are as at the parent commit.
+Full factory + probes files: 61 passed, 7 failed — the factory pin
+above, the pre-existing p9 probes failure, and five C++-coroutine-path
+/gettext failures verified IDENTICAL on base `1165eb0d5` in a temp
+worktree (removed) — pre-existing, not this change. No headers
+changed, so no census, `rt_sigs` regeneration or header scan. No
+gate/bootstrap/native/full-check run (owner's call).
+
+Remaining, in order: (1) the `conflict_handler` kwargs-dict bound-call
+locus above (`_ArgumentGroup.__init__` -> `_ActionsContainer.__init__`
+delivering `0`); (2) the warnings signature-hash determinism locus
+(latent, order-dependent — not reproduced in this round's builds);
+(3) factory pin prints `hello`, recording following loci
+(`add_argument` dispatch, `parse_args`, Namespace reads) verbatim;
+(4) this doc's Done-when (real `summarize_stats.py` output ==
+CPython on the fixture, incl. Counter).
+
 ## Status (2026-12-14, lane a20n416 round 4 — PARTIAL: `basename` locus (1) fixed + pinned; factory pin advances to the `add_argument_group` locus)
 
 Branch `work/a20n416-compile-fail-tools-scripts-sum`, commit
