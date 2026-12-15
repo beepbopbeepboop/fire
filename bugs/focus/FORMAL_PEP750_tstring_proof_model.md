@@ -1689,6 +1689,302 @@ shape still refuses cleanly ("no proof was generated") — the
 ident scan governing one-field holders is unchanged
 (round 23), recorded remainder.
 
+### 2026-12-15 (twenty-fifth round, a20n478 census): ancestry of (a)–(d) re-verified; every remaining programme re-measured verbatim, both archs
+
+Census on branch `work/a20n478-formal-pep750-tstring-proof-mo`
+at HEAD `95fcf54a0` (focus-lane resume; no code changed yet this
+round):
+
+- **Ancestry**: `f780077b9` (the a20n454 (a)–(d) land) and every
+  commit below are ancestors of HEAD (`git merge-base
+  --is-ancestor`): (a) `a814adc87`, (b) `89661136d`, (c)
+  `b965df30a`, (d) `87ab3a341`; `dd1cb2882`, `4bc6a8084`,
+  `0c68f4f8c`, `3c6440635`, `900a428c2`, `16f213af0`, `7a3e8aab0`,
+  `aa863e090`, `1fc8ead15`, `dca2f6357`, `211405511`, `c0e63f81c`,
+  `2c9d78921`, `998da2f11`, `3d7ba223b`, `c75657d26`, `a36c8fecf`,
+  `c709c1a34`, `b33100e0d`.  PARKED item 4 remains stale (round
+  23 landed it); round 24's (a)–(d) are the last landed loci.
+- **Measured this round** (proof level, `compile_formal(prove=True,
+  check=False)`, both archs; "generator's own word" = the tail after
+  that phrase, verbatim):
+  - P1 TemplateAt instantiation: param-caller (literal and
+    via-name) and helper-return via-name — arm64 refuses with the
+    P3 walk word below (identical plain control, P3); x86_64
+    generates with the CONDITIONAL generic readbacks only
+    (`f_template_param_read_*` / `main_template_read_*` /
+    `main_template_return_read_*` present, no instantiation
+    theorem discharging the hypothesis at the call site).
+  - P2 forwarding: literal arg — both archs refuse "model: a
+    t-string literal in VALUE position has no value in the
+    semantic model"; via-name arg — both archs refuse "model: `t`
+    is a Template value read as a word; only gated interpolation
+    `.value` reads have a model term".  Field-returning helper
+    (free function `return s.t` and method `return self.t`) —
+    both archs refuse at the EMITTER: "main: 'u.strings' is a
+    field access through 'u', and this path has no way to say
+    what 'u' holds" (the call-bound `u` has no construction
+    evidence, so `_is_template_base` cannot classify it — an
+    emitter locus before any proof question).
+  - P3 arm64 walk non-leaf: plain control (`f` calls `printf`,
+    `main` returns `f(n)`) — arm64 refuses, x86_64 generates.
+    Verbatim (arm64): "universal theorem: a call into the same
+    image cannot be followed by this walk, and the callee at
+    0x10000078c is not a straight-line leaf, because it calls OUT
+    of the image at 0x10000080c, so the run stops there and the
+    theorem becomes reachability of that call — which the
+    callee's own return address cannot also be, because the two
+    answers are about different terminals."
+  - P5 container: direct `[t"..."][0].strings[0]` — generates
+    both archs with NO readback (halt-only, pinned round 20).
+    Bound list (strings and `.value` reads) — both archs refuse:
+    "model: a ListExpr has no value in the semantic model".
+  - P6 trap-stop: straight-line `10 // n` before a call — arm64
+    refuses "universal theorem: CFG decomposition unsupported
+    for this function shape … the call at … targeting … (OUTSIDE
+    this export's own range …)"; x86_64 generates.  Div in one
+    arm — arm64 generates the trap-WEAKENED disjunction
+    (`main_call_or_return`, `none => True`), no theorem stating
+    reachability OF the trap stop.
+  - One-field readback: construction form proves both archs
+    (word-form `main_template_field_read_s_t_0`).  Store form —
+    both archs refuse "model: a t-string literal in VALUE
+    position …" (the emitter door (d) builds; the proof fold
+    refuses the store's literal — note layer 16's pin still
+    expects the pre-(d) emitter word "field access through" and
+    is stale on this tree).  Name-valued framed store — both
+    archs refuse with the same VALUE-position word at the
+    stored name's binding.  No-construction holder — both archs
+    refuse at the emitter: "main: 's' has no home".
+  - `str(t)` proof term: `printf("%s", str(t))` and `repr(t)` —
+    both archs refuse VALUE position (the gated scan does not
+    see through the str/repr call).  Bound `x = str(t)` — both
+    archs refuse "model: call to `str` has no model in this
+    image".  `print(str(t))` — GENERATES both archs with a
+    `_template_read_` (the print ctx gates the name through the
+    call).  Literal `printf("%s", str(t"n={n}"))` — generates
+    both archs halt-only, no Template def/readback (the literal
+    scan does not see through `str()`; never read as a tie).
+    `f"{t}"` — both archs refuse at the f-string lowering
+    ("an f-string literal on line 3 is refused on this path: its
+    value is its INTERPOLATED text, and this path has no buffer
+    to compose one in"), the general f-string programme.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close): 1. TemplateAt instantiation threading
+(call-site composition of the chain conclusion with the callee
+readback; the honest citation for a TemplateReturn CallView
+contract). 2. Forwarding/field helper-return compositions
+(gated return-of-parameter; emitter classification for a
+call-bound Template base). 3. Arm64 walk non-leaf intra-image
+follow (return-address map over a callee that calls out).
+4. Per-element container tie (direct-element readback event +
+bound-list sentinel discipline).  5. One-field store readback
+(the ident scan's store arm) + name-valued store gating.
+6. `str(t)` proof term (gated through str/repr in printf, as
+print already gates).  7. Trap-stop terminal theorem proper.
+Items are attempted in this order; a programme that measures
+as not closable this round is landed as FULL STRUCTURE (scans,
+statements, wiring, pinned refusals) with `sorry` ONLY at a
+ledgered `lib/Scaffold.lean` leaf, or recorded bounded with its
+verbatim refusal — never silently dropped.
+
+Slice A landed (loci 1+2, proof half): TemplateAt instantiation
+threading as composition theorems, and forwarding/bound-return
+helper compositions.
+- Call-arg t-string literals are Template events now
+  (`_tstring_stmt_events` records a direct literal argument with
+  the `callarg` site): the caller gets its Template def and its
+  constructor-chain tie (x86_64 P1a previously had neither).
+- `<caller>_instantiates_<callee>_<p>_<r>` /
+  `..._return_<name>_<r>` composition theorems specialise the
+  generic arrival/return readbacks to the concrete term, proved
+  by `exact` of the readback instantiated (index bound proved
+  inline by the concrete-list decide; the word equality `hw` and
+  the chain's `TemplateAt` are the stated hypotheses — the
+  call-step facts the walk follow (locus 3) discharges).  No
+  CallView return contract was added: no generated theorem could
+  cite one honestly until the walk follows the intra-image call,
+  and PARKED item 1's own rule forbids uncited contracts.
+- Forwarding (`return t` of a Template parameter) gates as a
+  `("return", None)` param site whose readback states the entry
+  fact for the returned word; `_call_arg_term`'s constant dummy
+  now EXCLUDES return sites (the callee model is not constant in
+  the binder), so a direct `return fwd(t"...")` keeps its VALUE
+  refusal while the via-name sentinel binding composes.
+- Bound-name returns (`t = t"..."; return t`) gate the same way
+  in the callee (readback site + fold registration in
+  `_registered_return_literal_term`, sentinel AND site required).
+  `_fn_returns_template_value` (literal/bound/param) is the one
+  broad predicate both sentinel consumers read;
+  `_fn_return_template_shape` is the strict unanimous predicate
+  instantiation reads.
+- En route, a pre-existing scope hole measured by the forwarding
+  shape: `generate_arm64_proof`'s tc never carried `fns` (only
+  `_go_defs_for`'s copy did), so the universal walk's collector
+  scope folded call bindings scopeless — latent until a LEAF
+  Template-returning helper (no constructor calls to trip the
+  earlier walk refusal) reached it.  tc now carries the function
+  table (`tc["fns"] = _vscope`).
+Measured: literal/via-name param supply and literal/bound/
+forwarding helper returns generate on x86_64 with def+chain+
+both instantiations (Lean-accepted, 2 trust sorries); forwarding
+generates on arm64 too (leaf follow, FULL file Lean-checked,
+0 sorries — layer 15's flip); param-supply/helper-return arm64
+shapes keep the locus-3 leaf refusal verbatim.  Tests: readback
+layers 1–16 (pins flipped at 11/13/14/15; layer-16 one-field pin
+corrected to the post-(d) VALUE word) + dead-binding test PASS
+(gb8, peak 2.7 GB).
+
+Slice C landed (one-field store readback): the pipeline rewrites
+`s.t` to bare `s` everywhere (`_rewrite_self_fields`), so the
+store arrives as a plain rebinding and the holder was counted
+bound twice — measured origin of the census refusal.  Landed:
+the ident scan's store arm (rewritten and raw spellings; a
+t-string-literal store after the construction is gated evidence,
+every other store still vetoes), the arrivals two-pass binding
+count excluding literal stores to construction-bound names plus
+the written-outside-init gate's removal for the one-field arm
+(the scan's store arm is the veto now), the fold's rebind
+intercept in `_bind_one` (a t-string rebinding of an already-bound
+name binds the template sentinel), and the store event in
+`_tstring_stmt_events` registering the stored literal under the
+holder name so value-position gated `.value` reads resolve.
+Measured: store-then-read and store-then-`.value` (bound and
+returned) generate on both backends with the word-form field
+readback / concrete readback and the constructor chain; int
+store/rebinding controls refuse at the emitter as before;
+name-valued stores refuse in the fold as before.  Tests:
+readback layer 16 flips (scan unit, generation, full-file Lean
+0 sorries) — PASS (gb8, peak 2.5 GB).
+
+Slice D landed (`str(t)` proof term): a str/repr/String spelling
+walks its operand as a print operand in every gated scan
+(`_str_call_ctx` — readback, param, field, ident field and
+call-result scans, plus the literal-event scanner), so
+`printf("%s", str(t))` / `repr(t)` term the binding with a
+print-site readback, a member read inside `str()` keeps its
+readback, and a literal spelling terms like a literal-base read
+(def + readback + chain, was halt-only).  A bound `x = str(t)`
+binds the new str sentinel (the conversion sentinel's twin:
+word uses refuse by name at both Var arms, printf/print uses
+prove); a direct value-position spelling keeps the call refusal,
+and `f"{t}"` stays with the f-string programme (emitter refusal,
+unchanged).  Tests: readback layer 17 (both archs, refusals
+pinned, bound-str full file Lean-checked 0 sorries) — PASS
+(gb8, peak 2.4 GB).
+
+Slice E landed (per-element container tie): a DIRECT element
+read (`[t"..."][0].strings[0]`) unwraps in the gated matcher to
+the element literal — same Template event, def + readback +
+chain, was halt-only.  A BOUND list holding t-string elements
+binds the template sentinel in `_bind_one` (the ListExpr model
+refusal is gone for this shape only — a plain list still refuses
+by that name), each element registers as its own Template event
+by index, and gated element reads (strings, `.value` bound or
+direct) resolve through the per-element registration in
+`_tstring_member_info`.  Ungated element loads (bare element
+returned, strings load bound to a name) still refuse by name.
+Tests: layer 11's container unit pin and layer 13's container
+pins flip (def + readback + chain both archs, bound full file
+Lean-checked 0 sorries) — PASS (gb8, peak 2.9 GB).
+
+Slice B landed (forwarding/field helper-return compositions,
+emitter + proof): a call-bound Template base classifies in both
+emitters from the callee's UNANIMOUS Template returns
+(`call_bound_template_base` / `call_expr_template_base` in
+`formal/model/structs.py` — literal, forwarded parameter, or a
+declared-Template field load; annotation alone never suffices,
+a mixed return never classifies).  Proof side: field returns
+join the template-value predicate (with structs), method calls
+resolve through the unique lifted-name candidate in both
+`_bind_one` and the call-result bindings, and the callee fold
+renders a field return under its unanimous-shape registration.
+Measured: free-function and method field returns build, run
+(three new both-arch `test_formal_run` rows) and generate with
+the generic return readback on x86_64; arm64's free shape ties
+the same way, its method shape takes the frame-proof form
+(generates, no Template readback claimed — pinned as such);
+a direct call base builds/runs and generates halt-only; an Int
+field return keeps its ordinary word model (no sentinel, no
+readback).  No instantiation for field shapes (no concrete
+term — recorded, by the shape predicate's design).  Tests:
+readback layer 18 + t-string run set PASS=175 FAIL=0 (gb8).
+
+Slice F landed (arm64 walk non-leaf intra-image follow, single
+call site): `_same_image_call_plan` accepts ONE intra-image call
+site whose callee calls out of the image (multi-site and
+duplicate-target shapes keep their named refusals; recursion
+unchanged).  `generate_arm64_proof` computes the plan before its
+call filter and widens the filter through that callee's extent,
+selects the halt in EXECUTION order (caller's out-calls before
+the call site, then the callee's, then the caller's after), and
+composes the halt post-dominance as entry→call-site ∧
+callee-entry→halt (the whole-range question reads the call's
+fallthrough as a bypass the followed call never takes).  The
+Slice A instantiations' `hw` hypotheses remain — discharging
+them needs the call-step composition, not just the follow — but
+every arm64 caller shape that stopped at this boundary now
+generates full files Lean-checked at 0 sorries: the plain
+non-leaf control, literal/via-name Template-param supply,
+literal/bound helper returns, and single-site method calls
+(field readbacks included).  A halt behind a source conditional
+inside the callee still refuses by name (composed check), as do
+two-site and same-callee-twice shapes.  Tests: readback layers
+11/13/14/15/16 pins flip to generated+Lean-checked; the two
+plan-unit pins restate the boundary (single accepts, multi-site
+refuses OUT-not-RECURSION, unlinked-BL synthetic rebuilt
+two-callee) — PASS (gb8, peak 4.1 GB).
+
+Slice G landed as FULL STRUCTURE with the boundary measured
+(trap-stop terminal): `_two_path_call_terminals` now records the
+ONE pre-BL bounded stop reachable on the call arm (`trap_pc`),
+and the generated file carries a NOTE naming that stop beside
+the weakened disjuncts.  The reachability walk itself was
+attempted guarded and measured as a dead end, precisely: a
+halt_only walk whose exit is the trap stop falls into the
+recursion arm at the arm's printf BL past the guard
+("unsupported: recursion argument bound"), and the guard's own
+premise is a codegen-invented cbz with no source-condition fact
+for a forced walk to take.  The terminal proper therefore needs
+the guard-premise forced walk (the FORMAL_integer_overflow
+step-2 programme named at the walk's trap arm) — recorded there
+and here, not faked.  The straight-line div shape keeps its
+CFG-decomposition refusal for the same reason.  Tests: layer
+11's div pin gains the NOTE assertions (named stop, no
+`reaches_trap_at` theorem claimed) — PASS (gb8).
+
+Round 25 wrap-up (a20n478, Slices A–G above): TemplateAt
+instantiation compositions, forwarding/bound/field helper-return
+threading (emitter door + proof), the arm64 single-site non-leaf
+walk follow, per-element container ties, the one-field store
+readback, `str(t)` proof terms, and trap-stop structure landed,
+each with both-arch pins flipped from refusal to generated (and
+Lean-checked where the layer already checked).  Final counts on
+the finished tree: readback layers 1–18 + dead-binding test PASS,
+`TestCallProofs` + `TestX86TemplateTie` PASS (25 tests total,
+gb8), `test_formal_run.py` t-string set PASS=175 FAIL=0 (172 at
+a20n454 + 3 field-return rows), `dangling_doc_refs --ratchet`
+clean.  No gate/bootstrap/native/full check (owner's call);
+formal-only touches except Slice B's emitter classification
+doors, covered by the run rows above.
+
+Still open here, in order: discharging the instantiations'
+`hw` word equalities (call-step composition — the walk now
+follows the call, but no theorem yet composed the chain
+conclusion with the callee entry state); the multi-site
+non-leaf follow and the halt-after-a-followed-leaf-call shape
+(measured refusing: `printf("%d", f(n))` with leaf `f` — the
+halt post-dominance bypass, same family); the trap-stop
+terminal proper (guard-premise forced walk, Slice G) and with
+it the straight-line div shape; direct call-base readbacks
+(halt-only today); name-valued field stores and
+no-construction holders; list elements arrived via names;
+`f"{t}"` and the f-string programme generally; and the ELF
+container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
