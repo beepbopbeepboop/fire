@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part1, GIR_selfhost_worklist-part4-part2, GIR_selfhost_worklist-part4-part3, GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
+SPLIT: GIR_selfhost_worklist-part4-part1, GIR_selfhost_worklist-part4-part3, GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
 
 # GIR self-host worklist part 4: repr of containers holding None/bool uses the generic path
 
@@ -242,3 +242,19 @@ Exact remaining plan (integrator, in order):
 Blockers: the 24 GB self-host build (xhard programme above) and its memslot queue
 under fleet load. No code blocker is known on the reference path. This doc must
 not be deleted on the reference-path results above alone.
+
+## Status (2026-12-14, a20n417: part2 strings/20 tuple runtime-kinded closed on a from-tree binary)
+
+The tuple-literal part (strings/20: `repr((None,))`, `repr((True, 2.5))`,
+`repr((1, (2,), [3]))` routing through `mojo_repr_list_kinds`) is deleted in
+this round's closing commit (lane a20n417-gir-selfhost-worklist-part4-pa).
+Evidence on this tree (base `b2f40d4f0`; fleet green `3169f082c` an ancestor):
+reference `test_gimple_list_repr_precedence.py` PASS exit 0; sole from-tree
+build (`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`) exit 0, peak 16.8 GB, no nested
+memcap and no sibling/CAS binary; `SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4_part2.py` 2 tests OK, probe
+`20_tuple_repr identical (0 diff lines)`, 4 `mojo_repr_list_kinds (` calls in
+the probe `.ci`. No production code touched this round (the tuple pairing
+landed earlier in `2924d6b45`), so no stdlib/test_gimple baseline is owed.
+This umbrella and the remaining parts stay open for their own Done-when.
