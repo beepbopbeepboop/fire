@@ -5182,6 +5182,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 if M.one_word_local_template_base(
                         cur, expr.name, self._structs, _kind_of):
                     return True
+                if M.one_word_local_template_store_base(
+                        cur, expr.name, expr, self._structs, _kind_of):
+                    # arm64's twin arm: the store-established door for a
+                    # rewritten bare one-field base.
+                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \

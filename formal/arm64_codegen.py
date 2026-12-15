@@ -10318,6 +10318,12 @@ ctor_field_value=self._ctor_field_value_for(name),
                 if M.one_word_local_template_base(
                         cur, expr.name, self._structs, _kind_of):
                     return True
+                if M.one_word_local_template_store_base(
+                        cur, expr.name, expr, self._structs, _kind_of):
+                    # The store-established twin: a preceding literal
+                    # store to the sole field (`s.t = t"..."`) is the
+                    # evidence the construction door tombstones on.
+                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \

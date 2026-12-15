@@ -1663,6 +1663,32 @@ f-string at all); the measured `f"{t:>5}"` prints `>5`
 pre-existing fold anomaly is recorded in the census above and
 belongs to that programme, not this locus.
 
+Locus (d) landed same round: the one-field holder's
+store-then-read emitter door (round 23's recorded remainder).
+Measured: the store itself always built (plain Int/String
+one-field stores beside it build too), but the READ after a
+literal store refused at the emitter on both backends — the
+construction door (`one_word_local_template_base`) tombstones
+on any store through the one-field identity
+(`struct_field_written_outside_init`), and the bare rewritten
+base had no store door (the framed-holder spelling built
+since round 23).  Landed: `one_word_local_template_store_base`
+(`formal/model/structs.py`, shared) — encounter-order nearest
+preceding event for the base (plain store to `<name>.<sole>`
+or plain rebinding of `<name>`) must hold a Template-kind
+value, augmented store answers False, sole field read from
+the construction binding that must precede the read — called
+from both emitters' `_template_base_by_construction` IdentExpr
+arms beside the construction door.  Measured: stored literal
+then `strings[0]`/`interpolations[0].value` build and answer
+(`[m=]`/10) both backends; int store, int rebinding and
+augmented store controls refuse by name.  Three rows (two
+answered, `both_arch_names`; one refusal); t-string set
+PASS=172 FAIL=0, parity PASS=91 FAIL=0.  Proof level for this
+shape still refuses cleanly ("no proof was generated") — the
+ident scan governing one-field holders is unchanged
+(round 23), recorded remainder.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

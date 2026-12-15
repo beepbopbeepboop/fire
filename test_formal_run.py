@@ -3281,6 +3281,42 @@ CASES = [
      "    t = t\"n={n}\"\n"
      "    printf(\"%d\", 1 if str(t) == repr(t) else 0)\n"
      "    return 0\n", 0, "1"),
+    # A one-field holder's field STORE then read: the store itself always
+    # built (the plain Int/String one-field stores beside it build too),
+    # but the read after it refused -- the construction door tombstones
+    # on any store through the one-field identity, and the bare
+    # rewritten base had no store door (the framed-holder spelling
+    # built). The nearest-preceding-store door now establishes the base
+    # from the literal store, on both backends; the stored template's
+    # chunk/value are what the read answers.
+    ("tstring_onefield_store_then_read_builds_and_evaluates",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    s.t = t\"m={n}\"\n"
+     "    printf(\"[%s]\", s.t.strings[0])\n"
+     "    return 0\n", 0, "[m=]"),
+    ("tstring_onefield_store_then_value_builds_and_evaluates",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    s.t = t\"m={n}\"\n"
+     "    printf(\"%d\", s.t.interpolations[0].value)\n"
+     "    return 0\n", 0, "10"),
+    # The door's other half: a non-Template nearest store establishes
+    # nothing, so the read refuses by name exactly as it did before the
+    # door existed -- the store does not become evidence by being near.
+    ("tstring_onefield_int_store_then_read_is_refused",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    s.t = 42\n"
+     "    printf(\"[%s]\", s.t.strings[0])\n"
+     "    return 0\n",
+     "refuse:field access through", None),
     # The `print` door is the only one: `%s` of the Template itself
     # still refuses by name (its word is a struct pointer, not text),
     # so the repr spelling cannot be reached by dressing the pointer
@@ -28341,7 +28377,11 @@ def main():
                          "tstring_string_ctor_builds_and_evaluates",
                          "tstring_print_str_builds_and_evaluates",
                          "tstring_str_bound_is_text_builds_and_evaluates",
-                         "tstring_str_equals_repr_builds_and_evaluates"}) - {
+                         "tstring_str_equals_repr_builds_and_evaluates",
+                         "tstring_onefield_store_then_read_builds_and_"
+                         "evaluates",
+                         "tstring_onefield_store_then_value_builds_and_"
+                         "evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
