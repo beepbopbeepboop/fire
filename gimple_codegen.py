@@ -7322,9 +7322,10 @@ class GimpleGen:
     def _subst_idents(self, expr, mapping: dict):
         return grsl._subst_idents(self, expr, mapping)
     def _format_percent_spec(self, full_spec: str, conv: str, et: str, ev: str,
-                             enode=None, width_ints: list | None = None) -> str:
+                             enode=None, width_ints: list | None = None,
+                             bstr: bool = False) -> str:
         return grsl._format_percent_spec(self, full_spec, conv, et, ev, enode,
-                                         width_ints)
+                                         width_ints, bstr)
     def _cast_for_list(self, elem_type: str, val: str, suf: str) -> str:
         return grsl._cast_for_list(self, elem_type, val, suf)
     def _type_expr_to_ann(self, node) -> str:
