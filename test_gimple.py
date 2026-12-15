@@ -19078,6 +19078,14 @@ main()
                   'imported_overload_suffix_is_order_independent')
     _run_isolated(test_method_double_star_forward_binds_kwargs_slot_whole,
                   'method_double_star_forward_binds_kwargs_slot_whole')
+    _run_isolated(test_word_receiver_pop_dispatches_on_dict,
+                  'word_receiver_pop_dispatches_on_dict')
+    _run_isolated(test_callable_class_tag_word,
+                  'callable_class_tag_word')
+    _run_isolated(test_construct_through_class_tag_word,
+                  'construct_through_class_tag_word')
+    _run_isolated(test_dict_ctor_positional_plus_kwargs_merges,
+                  'dict_ctor_positional_plus_kwargs_merges')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19683,6 +19691,318 @@ def test_method_double_star_forward_binds_kwargs_slot_whole():
                     if 'get_kw' in l)[:600])
         c_file = os.path.join(td, 'fwd.c')
         exe = os.path.join(td, 'fwd.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_word_receiver_pop_dispatches_on_dict():
+    """`kwargs.pop(k, default)` on a word-typed (unannotated) dict
+    parameter pops the dict.
+
+    The parameter's static type is the `int64_t` word (`.pop()` is on
+    both dict and list, so usage inference cannot type it), and the
+    opaque-word guess block coerced the receiver to `char *` (its else
+    arm), so the str table stubbed the call to 0 (`TODO: char*.pop`) —
+    argparse's `_pop_action_class` answered action 0 and raised
+    `unknown action 0` inside `add_argument`. The word arm now
+    runtime-dispatches dict-vs-list via the dict registry, like
+    `remove`/`clear`/`update`. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "word_receiver_pop_dispatches_on_dict"
+    src = (
+        'class C(object):\n'
+        '    def pop_it(self, kwargs, default=None):\n'
+        "        return kwargs.pop('action', default)\n"
+        '\n'
+        '    def top(self, kwargs):\n'
+        '        return self.pop_it(kwargs)\n'
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    d = {"action": "help"}\n'
+        '    print(c.top(d))\n'
+        '    print(len(d))\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'pop.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if 'TODO: char*.pop' in c_src:
+            problems.append('generated C still stubs the word .pop() '
+                            'as a char* method')
+        c_file = os.path.join(td, 'pop.c')
+        exe = os.path.join(td, 'pop.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_callable_class_tag_word():
+    """`callable(cls)` answers 1 for a class retrieved as a bare type-tag
+    word from a dict.
+
+    A compiled class stored in a dict arrives back as its registered
+    struct TAG (the word `register('action', 'help', _HelpAction)`
+    stored), and `mojo_is_callable_word` answered only from the
+    function/bound-method/vararg registries and `dladdr` — a tag is none
+    of those (it is not an address), so argparse's
+    `if not callable(action_class)` raised `unknown action
+    <_HelpAction tag>` for a registered action. The runtime now also
+    answers 1 for tags in the struct-tag / alloc-by-tag /
+    dataclass-builder registries (the same tables `mojo_dyn_call`
+    constructs through). Single-TU linked run vs CPython, including the
+    negative arms."""
+    global _PASS, _FAIL
+    name = "callable_class_tag_word"
+    src = (
+        'class C(object):\n'
+        '    def __init__(self, x):\n'
+        '        self.x = x\n'
+        '\n'
+        'def main():\n'
+        '    c = C(1)\n'
+        '    print(c.x)\n'
+        "    d = {'c': C}\n"
+        "    print(callable(d['c']))\n"
+        '    print(callable(12345))\n'
+        "    print(callable('s'))\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'callable.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'callable.c')
+        exe = os.path.join(td, 'callable.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_construct_through_class_tag_word():
+    """Calling a class VALUE retrieved from a dict constructs it: the
+    bare type-tag word allocates through the alloc-by-tag registry and
+    binds `__init__` by name (positional words, then the kw dict through
+    the method-signature registry, then registered defaults).
+
+    `action_class(**kwargs)` in argparse's `add_argument` reaches
+    `mojo_dyn_call` with the `_HelpAction` tag its registry dict stored;
+    the fnptr/dyn dispatch called the tag as a function pointer (signal
+    at the tag address). The tag-construct arm (`mojo_tag_construct_*`)
+    now sits beside the dataclass-builder arm in `mojo_dyn_call` and
+    every `mojo_fnptr_call_N`/`_kw_N` helper, and `_gmp_method_sig_row`
+    registers methods whose defaults are non-literal globals
+    (`mode=SUPPRESS`) with has=0 instead of declining the whole row, so
+    by-name binding exists for them. The warm-up direct construction is
+    load-bearing in program mode: alloc-by-tag registration is seeded
+    by direct constructions (library units register every struct); a
+    class only ever constructed through a tag word in program mode is a
+    recorded residual. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "construct_through_class_tag_word"
+    src = (
+        'SUPPRESS = "supp"\n'
+        '\n'
+        'class C(object):\n'
+        '    def __init__(self, x, mode=SUPPRESS):\n'
+        '        self.x = x\n'
+        '        self.mode = mode\n'
+        '\n'
+        'def main():\n'
+        '    warm = C(0)\n'
+        '    print(warm.x)\n'
+        "    d = {'c': C}\n"
+        "    cls = d['c']\n"
+        "    obj = cls(7, mode='append')\n"
+        '    print(obj.x)\n'
+        '    print(obj.mode)\n'
+        '    obj2 = cls(8)\n'
+        '    print(obj2.x)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'ctor.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'ctor.c')
+        exe = os.path.join(td, 'ctor.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_dict_ctor_positional_plus_kwargs_merges():
+    """`dict(mapping, k=v)` copies the mapping AND stores the written
+    keywords over it.
+
+    `_lower_builtin_dict`'s positional branch emitted only
+    `mojo_dict_copy` and dropped `node.kwargs` outright (the
+    kwargs-only form was already handled) — argparse's
+    `return dict(kwargs, dest=dest, option_strings=option_strings)`
+    in `_get_optional_kwargs` therefore returned the bare kwargs copy,
+    the constructed action read `option_strings` as missing/empty, and
+    `add_argument` raised `action 'help' is not valid for positional
+    arguments`. The written keywords now store through the same
+    per-pair helper as the kwargs-only form (frozendict's mixed form
+    already did). Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "dict_ctor_positional_plus_kwargs_merges"
+    src = (
+        'def main():\n'
+        "    d = dict({'a': 1, 'b': 2}, b=3, c=4)\n"
+        "    print(d['a'])\n"
+        "    print(d['b'])\n"
+        "    print(d['c'])\n"
+        '    print(len(d))\n'
+        "    p = dict([('x', 1)], y=2)\n"
+        "    print(p['x'])\n"
+        "    print(p['y'])\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'dictctor.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'dictctor.c')
+        exe = os.path.join(td, 'dictctor.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(

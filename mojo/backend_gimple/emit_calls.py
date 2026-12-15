@@ -8411,8 +8411,10 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'callable' and len(node.args) == 1
             and not gen._locally_binds_name('callable')):
         at, av = gen.lower_expr(node.args[0])
-        return 'int', gen._call_expr(
-            'int', 'mojo_is_callable_word', [('int64_t', gen._to_int64(at, av))])
+        # `_Bool`, like the isinstance arms: an `int` result prints `1`
+        # where CPython prints `True`.
+        return '_Bool', gen._cast('_Bool', gen._call_expr(
+            'int', 'mojo_is_callable_word', [('int64_t', gen._to_int64(at, av))]))
     # `_locally_binds_name` gate: a module can define its OWN top-level
     # `any`/`all` (e.g. tokenize.py's `def any(*choices): return
     # group(*choices) + '*'`, called with exactly 1 arg at
@@ -12509,6 +12511,18 @@ def _lower_builtin_dict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # the reason `module_gen.py`'s own header spells out.
     import mojo.backend_gimple.emit_infra as _gdi
     _gdi._copy_dict_metadata(gen, t, av)
+    # `dict(mapping, k=v, ...)` — the written keywords update the copy
+    # (CPython: `dict({'a': 1}, a=2)` is `{'a': 2}`); the positional-only
+    # branch above dropped them outright, so argparse's
+    # `return dict(kwargs, dest=dest, option_strings=option_strings)`
+    # returned the bare kwargs copy and the constructed action read
+    # `option_strings` as missing/empty. Same per-pair store helper as
+    # the kwargs-only form above.
+    for _kw_key, _kw_val in (node.kwargs or []):
+        gex._emit_dict_pair_store(gen, t,
+                                  gimple_ctypes.StringLiteral(value=_kw_key,
+                                                              line=node.line, col=node.col),
+                                  _kw_val)
     return 'MojoDict *', t
 
 

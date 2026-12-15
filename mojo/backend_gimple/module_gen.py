@@ -8792,9 +8792,12 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     (its definition-site body was refused in this TU, so the csym is
     declared but never defined here and naming it would dangle), a
     `@staticmethod` (its C
-    function takes no receiver slot to prepend), a float/double-typed
-    DEFAULTED parameter (no word spelling), and a non-literal default
-    (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:
+    function takes no receiver slot to prepend), and a float/double-typed
+    DEFAULTED parameter (no word spelling). A non-literal default does
+    NOT decline the row: the parameter registers with has=0 (no word
+    default stated) so by-name binding of supplied keywords still works
+    (see `_gmp_method_sig_default_word` for the spellings it can state).
+    Boxing mirrors the plain row:
     the `_param_box_names` / `_param_box_defaults` / `_param_kind_names`
     / `_param_none_defaults` rows, consulted under every key a method
     registers under (bare method name, `Struct_method`, that plus the
@@ -8912,7 +8915,20 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
             _pn in _kind_names and _is_word_slot,
             _none_d and _is_word_slot, _struct_names)
         if _w is None:
-            return None
+            # A non-literal default (a module global like
+            # `_HelpAction.__init__`'s `dest=SUPPRESS`) has no word
+            # spelling usable at load time, but declining the WHOLE row
+            # also loses the parameter NAMES — and by-name binding of the
+            # supplied keywords is the row's whole job (a keyword call
+            # through the bound value then dropped the dict entirely and
+            # called positional-only). Register the name with no default
+            # (has=0): the bound-kw core pads a missing such parameter
+            # with the 0 word, exactly what an unregistered callee's
+            # short call reads from its argument registers today, while
+            # supplied keywords bind by name as they should.
+            _words.append('(int64_t)0')
+            _has.append(0)
+            continue
         _words.append(_w)
         _has.append(1)
     return (_csym, _names, _words, _has)

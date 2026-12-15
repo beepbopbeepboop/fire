@@ -3491,6 +3491,41 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
     return 'int', result
 
 
+def _lmc_word_pop(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[str, str]:
+    """`x.pop(...)` on an untyped word: dict or list decided at run time.
+
+    One arm of `_lower_method_call`, which tests the condition and calls this."""
+    # `.pop()` is real on BOTH dict and list (a set has no pop) — the
+    # guess block below coerced it to `char *` (its else arm), so a dict
+    # operand arrived as a string and the str table stubbed the call to 0
+    # (`kwargs.pop('action', default)` in argparse's `_pop_action_class`
+    # answering 0 -> "unknown action 0"). Runtime-dispatch via the dict
+    # registry, exactly like `_lmc_word_remove_clear`.
+    ip = gen._new_temp('int64_t')
+    ov_local = gen._ensure_local(ot, ov)
+    if gimple_ctypes.TypeLattice.is_word(ot):
+        gen._copy(ip, f"{ov_local}")
+    else:
+        gen._cast_into(ip, 'int64_t', ov_local)
+    if not node.args:
+        return 'int64_t', gen._new_val('int64_t', '0')
+    result = gen._new_temp('int64_t')
+    bb_dict = gen._new_bb(); bb_not_dict = gen._new_bb(); bb_after = gen._new_bb()
+    isd = gen._call_expr('int', 'mojo_is_registered_dict', [('int64_t', ip)])
+    gen._cond_goto(isd, bb_dict, bb_not_dict)
+    gen._emit_label(bb_dict)
+    dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
+    _dt, _dv = gen._lower_dict_method(dp, 'pop', node.args, node.kwargs)
+    gen._copy(result, gen._coerce_to_type(_dt, 'int64_t', _dv))
+    gen._goto(bb_after)
+    gen._emit_label(bb_not_dict)
+    lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
+    _lt, _lv = gen._lower_list_method(lp, 'pop', node.args, node.kwargs)
+    gen._copy(result, gen._coerce_to_type(_lt, 'int64_t', _lv))
+    gen._emit_label(bb_after)
+    return 'int64_t', result
+
+
 # Method NAMES the opaque-word arm of `_lower_method_call` coerces to a container
 # (or to a str) by name. A word receiver that is not dyn-evidenced takes that
 # coercion; a dyn word takes the run-time split in
@@ -8148,6 +8183,11 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # commit e8a7135b8 Finding 4.
     if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method == 'update' and node.args:
         return _lmc_word_update(gen, node, ot, ov)
+
+    # `.pop()` on an untyped word: dict or list at run time (see
+    # `_lmc_word_pop`); the guess block below would coerce it to `char *`.
+    if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method == 'pop':
+        return _lmc_word_pop(gen, node, ot, ov)
 
     if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method in _WORD_CONTAINER_GUESS_METHODS:
         ip = gen._new_temp('int64_t')
