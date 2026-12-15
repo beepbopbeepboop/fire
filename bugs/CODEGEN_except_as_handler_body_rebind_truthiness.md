@@ -1,11 +1,11 @@
 # CODEGEN except-as handler-body rebind: truthiness reads the forced exception type, not the rebound value
 
-Found 2026-12-13 while measuring the binding shapes named by
-`bugs/GIR_selfhost_worklist-part7-part3.md` item 3 (comptime-for targets /
+Found 2026-12-13 while measuring the binding shapes named by the GIR
+part 7 chain's dict-read record item 3 (comptime-for targets /
 with-aliases / except-handler targets), reference-compiled
 (`test_gimple_runner.compile_mojo_to_gimple_exe`) vs CPython on this tree.
-PRE-EXISTING and independent of the dict-record staleness class that doc's
-fix landed: the record now travels correctly (see below), but the
+PRE-EXISTING and independent of the dict-record staleness class that
+work's fix landed: the record now travels correctly (see below), but the
 truthiness consumer never consults it for a handler-bound name.
 
 ## What I ran

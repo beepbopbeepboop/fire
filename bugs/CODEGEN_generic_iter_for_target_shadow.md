@@ -6,9 +6,9 @@ local) takes the generic-iter dispatch path in `_gen_for_iter`
 (file-lines / dict-iter / registered-list / set / gen-handle / class-members /
 boxed-list branches). The target's handling on that path is broken in two
 measured ways. Found 2026-12-12 while measuring the binding shapes named by
-`bugs/GIR_selfhost_worklist-part7-part3.md` item 3 (for-loop targets /
+the GIR part 7 chain's dict-read record item 3 (for-loop targets /
 function parameters / augassign); PRE-EXISTING and independent of the
-record-staleness class that doc's fix landed — G1 carries no dict record at
+record-staleness class that work's fix landed — G1 carries no dict record at
 all, and E2 was broken identically before the rebind fix (this path's
 consumers never consult the record; they read the raw target/shadow word).
 

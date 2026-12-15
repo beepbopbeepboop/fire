@@ -30,17 +30,18 @@ the lookup — instead of duplicating it in the nested-`.get` shape.
 
 Both padding loops have a second by-name lookup of the same class, left
 explicitly "for the next pass" by part 1: the DEFAULT lookup for an omitted
-argument. The value twin (`_lnc_pad_args`, `emit_calls.py`) builds
-`_dflt_by_pos` from the raw tuple-unpacked name and looks it up through the
-imported `_as_str`; the statement twin (`_gen_stmt_ExprStmt`,
-`emit_stmts.py`) builds `_dflt_by_pos_s` and looks it up through `_as_str` on
-both sides. Neither side uses the same-module `str` view the loops' sibling
-`_kwn_here` lookup was converted to, so on the self-hosted path the lookup
-can miss in the int-word domain and an omitted `show(1)` pads `0` instead of
-the declared defaults (`b=10, c=100` in funcs/41's omitted shape). Both
-builds and both lookups now go through that view (`_ggc_as_str` in
-`emit_calls.py`, `ggc._ggc_as_str` in `emit_stmts.py`); in the reference the
-names are already `str`, so the helper is the identity there.
+argument. Rescue adaptation (2026-12-14): this branch originally converted
+both loops' default build+lookup to the same-module `str` view by analogy.
+Master measured the opposite shape in the self-hosted binary and landed it
+(chain-close 79b0f1a35): subscripting the loop-built default pairs misaligns
+(an omitted `b` padded with `c`'s default), and routing the build/lookup
+through the cross-module `ggc._ggc_as_str` view missed outright (omitted
+slots padded 0), while the value twin's plain unpacked keys with an
+`_as_str` lookup pad correctly. Both loops therefore keep master's measured
+pair here: `{pn: _dv for pn, _dv in _dflts}` (statement twin:
+`{_dpn_s: _dpv_s for _dpn_s, _dpv_s in _dflts}`) built by UNPACKING each
+pair, and `_dflt_by_pos.get(_as_str(...))` lookups. The guard below pins
+that pair in both loops.
 
 Parts, all cheap:
   1. Structural guard: parses `mojo/backend_gimple/emit_calls.py` and requires both
@@ -57,8 +58,10 @@ Parts, all cheap:
      semantics. Fails before the fix (the nested `.get` is there).
   3. Structural guard: parses both padding loops (`_lnc_pad_args` in
      `emit_calls.py`, `_gen_stmt_ExprStmt` in `emit_stmts.py`) and requires
-     the default-by-name dict BUILD and LOOKUP on each side to go through
-     the same-module `str` view. Fails before the fix (raw/`_as_str` keys).
+     the default-by-name dict BUILD to unpack each pair under its plain
+     name and the LOOKUP to probe through `_as_str` (master's measured
+     pair; see the rescue note above). Fails on the subscript/str-view
+     shapes.
   4. The reference corpus program `funcs/26_kwargs_sorted_items.py` is registered in
      `tools/pydiff_ok.txt` and matches CPython under `tools/pydiff.py` — the reference
      half of the verdict. The self-hosted verdict itself needs the built binary:

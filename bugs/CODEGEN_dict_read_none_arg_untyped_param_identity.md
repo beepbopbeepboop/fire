@@ -1,7 +1,7 @@
 # CODEGEN: a `None` read out of a dict loses its identity when passed to an untyped parameter
 
-Found 2026-12-14 while measuring the dict-read ESCAPE path for
-`bugs/GIR_selfhost_worklist-part7-part3.md` (eleventh round). Pre-existing:
+Found 2026-12-14 while measuring the dict-read ESCAPE path for the GIR
+part 7 chain's dict-read record propagation (eleventh round). Pre-existing:
 the same program answers False before and after that round's
 `_box_escaping_dict_slot_read` fix.
 
