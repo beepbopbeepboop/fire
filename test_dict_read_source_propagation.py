@@ -47,9 +47,9 @@ truthiness was broken by a separate mechanism (the forced `char *` exception
 type outranking the record arm in `_ensure_bool_cond`); test 24 pins it now
 that the record arm runs before the cstr/pointer arms for non-float slots.
 
-Test 25 (2026-12-15) pins the no-dict plain-integer `is None` case below
-(CODEGEN_is_none_integer_zero_word, landed from its finished branch): a
-comprehension/for/range target over 0 must not answer `is None`.
+Test 25 (2026-12-15) pins the no-dict plain-integer `is None` case below,
+landed from its finished branch: a comprehension/for/range target over 0
+must not answer `is None`.
 
 Tests 15-18 (2026-12-13, eighth round) close the last two unmeasured shapes
 the doc's item 3 named -- match-statement capture binds and rebinds under an
