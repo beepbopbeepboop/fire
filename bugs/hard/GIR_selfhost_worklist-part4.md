@@ -247,7 +247,7 @@ not be deleted on the reference-path results above alone.
 
 The tuple-literal part (strings/20: `repr((None,))`, `repr((True, 2.5))`,
 `repr((1, (2,), [3]))` routing through `mojo_repr_list_kinds`) is deleted in
-this round's closing commit (lane a20n417-gir-selfhost-worklist-part4-pa).
+closing commit `a8f8df18b` (lane a20n417-gir-selfhost-worklist-part4-pa).
 Evidence on this tree (base `b2f40d4f0`; fleet green `3169f082c` an ancestor):
 reference `test_gimple_list_repr_precedence.py` PASS exit 0; sole from-tree
 build (`tools/memslot.py --gb 30 --minutes 240 -- python3
