@@ -9083,6 +9083,24 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
+    # A local bound ONCE from a dispatch-field read (`nargs = action.nargs`
+    # in `_get_nargs_pattern`): the local's word is that read's word -- the
+    # shared None box when the field stores it -- but the read temp's marks
+    # do not survive into the local name, so `nargs is None` raw-compared
+    # against 0 and answered False for the box (the MemberExpr arm below
+    # asks the store classes for the read itself; this is its one-hop
+    # copy). Single-binding only: any other binder form disqualifies.
+    if isinstance(_other_node, gimple_ctypes.IdentExpr):
+        try:
+            _binds_nb = ginf._local_bindings(gen, _as_str(_other_node.name))
+        except Exception:
+            _binds_nb = []
+        if len(_binds_nb) == 1 and isinstance(_binds_nb[0], gimple_ctypes.MemberExpr):
+            try:
+                if ginf.member_may_be_none_box(gen, _as_str(_binds_nb[0].member)):
+                    _maybe_none = True
+            except Exception:
+                pass
     # A struct FIELD with a recorded `None` store (`self._cached_formatter
     # = None` in `ArgumentParser.__init__`): its None is the shared BOX
     # (a non-refs field's None store boxes it), whatever its other stores
