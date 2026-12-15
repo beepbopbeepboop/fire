@@ -522,3 +522,54 @@ exit 1 by design. No production code touched; no test_gimple delta
 Binary clause (strings/17, 19, 20 `identical` + `mojo_repr_list_kinds (`
 on a from-tree build at THIS base) is next; a20n442's verdict covers
 only strings/19, so 17/20 (+19 re-check) need the fresh gb30 probe.
+
+### 2026-12-15 round (a20n452): fresh gb30 build LINK-RED — external ec65 block, doc stays
+
+Sole from-tree fleet-form build at `fbce96c0a` (doc-only on
+`1fd8d8264`; `tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`, no nested memcap, no
+sibling/CAS binary, no `--no-cache`): **exit 1, peak 15.7 GB, no
+`mojo_selfhost` produced**. Link failed with undefined symbols
+`__mojo_dispatch_asdict/fields/getattr/is_dataclass/repr_owned/
+setattr/shallow_copy`, `__mojo_elem_repr_<Struct>` (per struct),
+`__mojo_generic_elem_repr`, `__mojo_repr_dict/list/set`, all
+referenced from `fire.o`.
+
+Block, named precisely: at the last-green base `71962515a` the
+reflection-dispatch gate in `mojo/backend_gimple/module_gen.py` was
+plain `if self.emit_registration_functions:
+_emit_reflection_dispatch(self, parts)`; `eaec095e1` (landed via the
+`ec65f01d9` merge-resolution, with `4f76c0391`) added
+`and not self._extra_no_mangle` at six sites (now `module_gen.py`
+`:3805, :20098, :21272, :21336, :31263, :31548`). `_extra_no_mangle`
+is the `@export`-name set (`module_gen.py:18999`), also used as the
+generic-instance proxy in `_ctor_sym` (`:2780`) — a whole-generator
+truthiness test, so in the monolith `fire` closure the root
+generator withholds the reflection definitions while inlined code
+calls them. Every green build on record for this family
+(`eeb3582ba` a20n442 strings/19, `8192ee09e` a20n436 strings/17+19+20,
+`ccde47e27`, `a27cfa1e8`, `0fc68eebc`) has a tree containing none of
+`eaec095e1`/`4f76c0391`/`ec65f01d9`/`788a8e2d0`/`8d6ab5205`
+(`--is-ancestor` verified false against each build commit).
+Control: `test_reflection_dispatch_registration_gate.py` PASS 2/2
+(memslot gb8, peak 0.0 GB) — ordinary single-TU emission is fine;
+the break is monolith registration-gate specific and sits in the
+ec65 set owned by lane a20n446 (the same regression as the
+`test_gimple.py` 499 passed/19 failed baseline; untouched by this
+round, which changed no production code).
+
+Exact closing sequence: (1) a20n446 lands the ec65 fix such that
+the monolith root still emits the reflection definitions while the
+dylib generic-instance dedup eaec wanted is kept; (2) one fresh
+sole gb30 build from that master, absolute out dir; (3)
+`SELFHOST_OUT=<out> python3 test_gir_selfhost_worklist_part4.py`
+plus direct probes (17, 19, 20 all `identical`, `mojo_repr_list_kinds (`
+wherever the reference has it — a20n442's recorded verdict covers
+only strings/19, so 17/20 need this fresh probe); (4) only then
+delete this doc in the same commit, drop its `bugs/hard/README.md`
+row and its token in the parent `GIR_selfhost_worklist.md` SPLIT
+line/bullet, and run `python3 tools/dangling_doc_refs.py --ratchet`
+to zero-NEW. Verdict this round: **partial** (census + reference
+half landed as `fbce96c0a`; binary clause blocked externally as
+above). This doc must not be deleted on the reference-path results
+alone.
