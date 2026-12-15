@@ -44,8 +44,15 @@ Continuation round 6 (2026-12-13, a20n99 resume) cases, same file:
 the capture-free variadic nested closure's cpp-backend value now
 wraps as a MojoVarargFn (generation pin + build/run pin; capturing
 variadic under cpp pinned too), and capturing nested defs read as
-values from coroutine bodies stay loudly build-refused on both
-backends (eligibility boundary, measured).
+values from coroutine bodies were measured loudly build-refused on
+both backends (eligibility boundary, measured).
+
+Continuation (2026-12-15, a20n468) update to that last case: both
+legs now compose those shapes (alias read, direct await,
+awaited-factory return, variadic twins -- build+RUN == CPython):
+stack-switch through the dyn-value helper (capture-free alias
+pinned on its original SS-hoisted loop, star spread included),
+cpp through the make_closure read + callable-word provenance.
 
 Continuation round 5 (2026-12-13) cases, same file: param-callee
 under the default MIXED backend (was a loud build failure); capturing
@@ -673,18 +680,36 @@ def main():
                     src_star, 'stackswitch', 'Unsupported shape')
 
 
-def test_capturing_nested_read_from_cpp_body_stays_loud():
-    # (a20n99 round) A capturing nested def bound/read as a value from
-    # inside an ASYNC (coroutine) body: `f = inner; await f(1)` and
-    # `return inner` awaited through the value in the caller. Measured
-    # 2026-12-13: both shapes are refused LOUDLY at build time on BOTH
-    # backends (eligibility: coro._async_awaits_ok's bound-callee arm /
-    # _dyn_value_call_ok's call-bound provenance does not admit a local
-    # bound from a nested def name or from an awaited factory) -- never
-    # a stubbed or wrong-value program. The SS materialization
-    # (make_closure at the .ci read site) exists for sync enclosing
-    # bodies; extending composition to coroutine-body reads is the
-    # named remainder in the doc Status.
+def test_capturing_nested_read_from_coroutine_body():
+    # (a20n99 round, measured 2026-12-13) A capturing nested def
+    # bound/read as a value from inside an ASYNC (coroutine) body:
+    # `f = inner; await f(1)` and `return inner` awaited through the
+    # value in the caller. Both were refused LOUDLY on both backends
+    # then (no admitted provenance for a nested-name or await-bound
+    # local) -- never a stubbed or wrong-value program.
+    #
+    # (a20n468, 2026-12-15) The SS leg now COMPOSES (see doc Status
+    # census + L1/L3): a capturing nested def of an async body is a
+    # C++ nested closure, so its read materializes the cpp
+    # make_closure word and `_async_awaits_ok`/`_await_drive_stmts`
+    # route it through the cross-backend dyn-value helper under
+    # dyn-args discipline -- measured build+RUN == CPython (42) for
+    # the alias read, the direct await (previously a silent
+    # `__mgco_..._inner_start: unavailable` stub + 0 under SS), and
+    # the awaited-factory return (`f = await outer(...)` joins the
+    # dyn-value provenance set). The capture-FREE alias keeps the
+    # SS-hoisted `_start` loop (star spreads included), pinned here
+    # as the no-regression guard for that split.
+    #
+    # The cpp leg now composes too (a20n468 L2/L3): the cpp-body read
+    # of a capturing nested def spells `{base}_make_closure(...)`
+    # (capture-free variadic: the MojoVarargFn wrap) instead of the
+    # bare `_start`, and locals bound from that read / from an
+    # awaited factory are recorded callable words, so
+    # `await f(...)` lowers through dyn-call + DynAwaiter -- all
+    # measured build+RUN == CPython below, variadic twins included
+    # on both backends. Mutating captures still refuse loudly in
+    # the capture-forwarding arm and are not composed here.
     src_read = '''
 import asyncio
 async def outer(n):
@@ -695,6 +720,18 @@ async def outer(n):
     print(r)
 async def main_async():
     await outer(41)
+def main():
+    asyncio.run(main_async())
+'''
+    src_direct = '''
+import asyncio
+async def outer(n):
+    async def inner(x):
+        return x + n
+    r = await inner(41)
+    print(r)
+async def main_async():
+    await outer(1)
 def main():
     asyncio.run(main_async())
 '''
@@ -711,17 +748,102 @@ async def main_async():
 def main():
     asyncio.run(main_async())
 '''
-    # Generation-level refusal (the build-level refusal was measured
-    # with the same message on both backends; the generation pin
-    # carries the full exception text, where the build harness's
-    # 400-char tail can cut the needle off a two-function message).
     for shape_name, shape_src in (('capturing nested read in coroutine body',
                                    src_read),
+                                  ('capturing nested direct await in coroutine body',
+                                   src_direct),
                                   ('capturing nested returned from coroutine body',
                                    src_ret)):
-        for mode in ('stackswitch', 'cpp'):
-            _expect_refused(f'{shape_name} refused loudly under {mode}',
-                            shape_src, mode, 'Unsupported shape')
+        brc, rrc, out, err = _fire_build_run(shape_src, 'stackswitch')
+        check(f'{shape_name} composes under stack-switch',
+              brc == 0 and rrc == 0 and out == '42\n',
+              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    # Capture-free alias + star spread: the SS-hoisted loop arm must
+    # keep working exactly as before the capturing split (the dyn
+    # arm packs positionally only and must not claim this shape).
+    src_cf = '''
+import asyncio
+async def outer(n):
+    async def inner(x):
+        return x + 1
+    f = inner
+    r = await f(*[41])
+    print(r)
+async def main_async():
+    await outer(0)
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src_cf, 'stackswitch')
+    check('capture-free nested alias with star spread under stack-switch',
+          brc == 0 and rrc == 0 and out == '42\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    # Variadic twins (capturing: make_closure wraps itself;
+    # capture-free: the VarargFn wrap / SS-hoisted variadic word):
+    # measured == CPython on both backends.
+    src_var_cap = '''
+import asyncio
+async def outer(n):
+    async def inner(*args, **kwds):
+        return len(args) + len(kwds) + n
+    f = inner
+    r = await f(1, k=3)
+    print(r)
+async def main_async():
+    await outer(40)
+def main():
+    asyncio.run(main_async())
+'''
+    src_var_cf = '''
+import asyncio
+async def outer(n):
+    async def inner(*args, **kwds):
+        return len(args) + len(kwds)
+    f = inner
+    r = await f(1, 2, k=3)
+    print(r)
+async def main_async():
+    await outer(0)
+def main():
+    asyncio.run(main_async())
+'''
+    for mode in ('stackswitch', 'cpp'):
+        for shape_name, shape_src, want in (
+                ('variadic capturing nested read in coroutine body',
+                 src_var_cap, '42\n'),
+                ('variadic capture-free nested read in coroutine body',
+                 src_var_cf, '3\n')):
+            brc, rrc, out, err = _fire_build_run(shape_src, mode)
+            check(f'{shape_name} composes under {mode}',
+                  brc == 0 and rrc == 0 and out == want,
+                  f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    # cpp leg: every shape above now composes under cpp as well
+    # (alias capture-free included -- previously a loud refusal).
+    src_cf_plain = '''
+import asyncio
+async def outer(n):
+    async def inner(x):
+        return x + 1
+    f = inner
+    r = await f(41)
+    print(r)
+async def main_async():
+    await outer(0)
+def main():
+    asyncio.run(main_async())
+'''
+    for shape_name, shape_src in (('capturing nested read in coroutine body',
+                                   src_read),
+                                  ('capturing nested direct await in coroutine body',
+                                   src_direct),
+                                  ('capturing nested returned from coroutine body',
+                                   src_ret),
+                                  ('capture-free nested read in coroutine body',
+                                   src_cf_plain)):
+        brc, rrc, out, err = _fire_build_run(shape_src, 'cpp')
+        check(f'{shape_name} composes under cpp',
+              brc == 0 and rrc == 0 and out == '42\n',
+              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
 def test_cross_scheduler_parking_stays_loud():
@@ -774,7 +896,7 @@ def run_all():
     test_capturing_nested_closure_composition()
     test_variadic_nested_closure_cpp_value()
     test_ss_call_bound_await_eligibility_generation()
-    test_capturing_nested_read_from_cpp_body_stays_loud()
+    test_capturing_nested_read_from_coroutine_body()
     test_cross_scheduler_parking_stays_loud()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
     return _FAIL == 0

@@ -1,3 +1,222 @@
+## 2026-12-15 (a20n468 round) — (3) COMPOSED both backends (alias/direct/returned + variadic twins == CPython); (2) verified end-to-end; (4) syntax-clean; (1) parking still the named programme — doc stays open for (1) + full-file LINK caveat
+
+Commits: census `330adc69b`, SS leg `1048e5656`, cpp leg
+`e4359d1ea`. Base `655220dd7`.
+
+### (3) Capturing nested defs read as values from coroutine bodies — FIXED, both backends
+
+Measured build+RUN == CPython for every shape, both backends:
+alias read (`f = inner; await f(1)` -> 42), direct await
+(`await inner(41)` -> 42; was a silent SS `__mgco_..._inner_start:
+unavailable` stub + 0), awaited-factory return
+(`f = await outer(41); await f(1)` -> 42), capture-free alias
+(42, star-spread form included on SS), variadic capturing twin
+(42) and variadic capture-free twin (3) on both backends. Pinned
+in `test_capturing_nested_read_from_coroutine_body` (12 checks).
+
+Root causes and fixes, per leg:
+
+* **SS (L1+L3):** a capturing nested def of an async body is a
+  C++ nested closure, but eligibility admitted the alias through
+  the callable-word arm whose SS resume loop dereferenced the
+  `MojoAsync *` handle as a `MojoGenerator *` (rc138 crash), and
+  direct awaits addressed a nonexistent `__mgco_` `_start`
+  (stub+0). Fix in `mojo/middle/coro.py`: `_nested_def_captures`
+  names the capturing set (the same split the hoist makes —
+  capture-free nested defs are SS-hoisted and keep their loop,
+  star spreads included); capturing provenance (alias binds,
+  direct awaits, await-bound factory results) routes through
+  `__mojo_async_run_dyn_value` under `_dyn_args_ok` discipline,
+  at eligibility (`_async_awaits_ok(fn, nested)`,
+  `_await_stmt_ok`'s capturing branch, `_scan_callable_word_vars`
+  narrowed) and at drive (`_value_bound_names` +
+  `_async_value_names_for`, guard in `_await_drive_stmts`).
+* **cpp (L2+L3):** the cpp-body read spelled the bare
+  `{base}_start` (captures as trailing args a call through the
+  value cannot supply) and alias/await-bound locals had no
+  dyn-word provenance. Fix in
+  `mojo/backend_gimple/cpp_core.py`: `_cpx_ident_expr`'s nested
+  arm spells `{base}_make_closure(captures...)` (capture-free
+  variadic: `mojo_vararg_fn_new` wrap of the packed `_start`),
+  and `_cpp_stmt` records locals bound from that read or from
+  `await factory(...)` as callable words (reassignment path via
+  `_cpp_reads_unknown_kind_object`).
+
+Residual sub-boundaries (named, still loud, unchanged epistemics):
+mutating captures refuse in the capture-forwarding arm on both
+legs; a capturing nested def read from an async METHOD body
+(site-B `_async_closure_api`) is not covered by the site-C
+qualified arm and stays refused by name there; dyn-arm argument
+discipline (no spreads/doubles) routes SS-unsupported argument
+shapes to the cpp fallback, which composes the shapes measured
+here. A nested def the SS hoist declines for reasons other than
+capturing (ineligible/unthreadable capture plan) keeps its
+pre-existing defined-callee stub risk on the direct-await arm —
+not widened or narrowed by this round.
+
+### (2) Variadic cpp value — verified end-to-end
+
+Round 6's generation fix now build+RUNS == CPython on both
+backends (capture-free `3`, capturing-variadic `42` under cpp;
+the pin file's variadic cases pass). The round-6 environment
+blocker (dylib dyld-init `__dataclass_fields__`) does not
+reproduce on this base: a trivial asyncio program builds and
+prints `7`, and the pins above run.
+
+### (4) Round-1 TU errors — syntax-clean measured; LINK caveat stands
+
+Both generated TUs for the full 3.14 `contextlib.py` pass
+`gcc-mp-15 -fgimple -fsyntax-only` / `g++-mp-15 -std=c++20
+-fsyntax-only` with 0 errors on this base (census section
+below). The full file has still never been LINKED as an entry
+(its import closure falls back per-module; those walls are
+their own docs), so (4) is closed at syntax level only.
+
+### (1) Cross-scheduler parking — unchanged programme, still loud
+
+Not attempted: it needs the link-model decision and the
+shared-state/single-runtime merge recorded in round 6 (Option B
+first step there: hoist the SS scheduler state into one
+`MojoSchedState` published via dlsym, share at least the wake
+tables, copy-local fallback for standalone links; tests named
+there). On this host (3.15 Lib) the pinned parking shape
+currently dies earlier with `No module named '_warnings'` —
+baseline-identical on unedited `655220dd7` (measured in a
+detached worktree), as is the method-closure cpp refusal in the
+same pin file; neither is this round's change and neither is
+claimed fixed here. On a 3.14 host the round-5 measurement
+(loud `did not complete`, never a wrong value) is the standing
+boundary until the merge lands.
+
+### Verification (this round)
+
+    test_regress_codegen_contextlib_inner_default_backend.py (full)
+      -> 35 passed, 4 failed; all 4 failures baseline-identical on
+         unedited 655220dd7 (detached worktree, same host):
+         method-closure SS `_warnings` runtime, method-closure cpp
+         generation refusal (+ exception twin), parking
+         `_warnings` runtime. No new failure from this round.
+    test_capturing_nested_read_from_coroutine_body -> 12/12 PASS
+    test_gimple.py (fresh direct run) -> 527 passed, 0 failed
+      == baseline 527/0 at 060960a3c (Δ0); suite `gimple` PASS too
+    test_await_callable_param_gimple.py -> 8/8 PASS
+    test_coro_nested_async_capture.py -> 25/25 PASS
+    suite stdlib-syntax -> PASS (exit 0)
+    build_stdlib_dylib.py direct -> rc0, skip count 0, 254 modules
+      == baseline 0 skips / 254 modules (Δ0); suite registration
+      is DISABLED by its own doc (bugs/gate-stdlib-dylib.md)
+    contextlib.py 3.14 generation both modes + TU syntax -> clean
+      (census below)
+
+No gate/bootstrap/native/full-check run (owner directive for
+this lane). Self-host proxies/builds for the touched compiler
+files were not run: the gb30 fleet build is currently red on
+the prototype-spelling locus in another lane, so a from-tree
+binary verdict is recorded as pending there, not assumed here;
+the interpreter-path pins above are the measured evidence.
+
+## 2026-12-15 (a20n468 census, commit-before-code) — base measured; (4) TU errors gone at syntax level; env blocker gone; (3) SS leg now admits-but-crashes (materialization locus), cpp leg still loud; (1) parking unchanged
+
+Base: `655220dd74f1a71fa520c4442707ec6811349081` on
+`work/a20n468-compile-fail-lib-contextlib-re` (`060960a3c` is an
+ancestor). Prerequisites the earlier rounds named, all verified
+ancestors of HEAD (`git merge-base --is-ancestor`): rounds 1-5
+`2f2398fa9`, `1bd4a1190`, `7f46d71a4`, `d61aa0d65`, `125a7ff4a`;
+round-6 variadic cpp fix `a6c7df6fd`; SS call-bound eligibility
+`b689bce8b` landed as `27ac7c97e` (a20n117) with its run leg in
+`0f9073fcf` (a20n213); `50c7d3016` (a20n200); whole-contextlib.cpp
+part14 `55125e911`.
+
+Reproduced on this base (verbatim outcomes):
+
+* `Lib/contextlib.py` (CPython 3.14.6 file at
+  `/Users/mrs/net/Python-3.14.6/Lib/contextlib.py`),
+  `compile_to_gimple_with_cpp(..., do_imports=False)`: stack-switch
+  OK (ci 302,284 B + cpp 120,866 B), cpp OK (ci 286,949 B + cpp
+  127,102 B). The title's member-module refusal does not reproduce.
+  Both generated TUs pass a syntax check (`gcc-mp-15 -fgimple
+  -fsyntax-only -x c` for the `.ci`, `g++-mp-15 -std=c++20
+  -fsyntax-only` for the `.cpp`, 0 errors in all four) — round 6's
+  item (4) (`_fix_exception_context` undeclared, its unit's `throw`
+  conversion, `exc.__cause__` on `char *`) does not reproduce at
+  syntax level on this base; the full file has still never been
+  LINKED as an entry, so (4) is downgraded to that caveat, not
+  claimed closed here.
+* Environment blocker (round 6): GONE. A trivial
+  `asyncio.run(main_async())` printing `7` builds and runs `7`
+  (`fire.py build`, memslot gb8), and round 6's generation-only
+  variadic pins now build+RUN == CPython on both backends
+  (capture-free variadic nested closure: `3` under cpp and under
+  stack-switch, measured this round).
+* Item (3)(a) capturing nested def read as a value from a coroutine
+  body (`async def outer(n)`: `async def inner(x): return x + n`;
+  `f = inner; await f(1)`): stack-switch generation now SUCCEEDS
+  (make_closure present, no unavailable stub) but the built program
+  CRASHES (run rc 138, backtrace through `coro_run` /
+  `__mojo_coro_resume`, no stdout) instead of printing CPython's
+  `42` — eligibility admits a shape whose async-enclosing capture
+  materialization is broken, so the round-6 loud pin
+  (`test_capturing_nested_read_from_cpp_body_stays_loud`, which
+  expects refusal on both backends) is stale on the SS leg and is
+  NOT a pass. cpp generation still refuses loudly by name
+  (`Unsupported shape(s): main_async/outer ... got CallExpr`),
+  via `cpp_core._cpx_await_expr`: `await f(1)` finds no
+  `_nested_async_api` hit under the alias `f` and
+  `_cpp_dyn_call_expr` admits no dynamic word for it.
+* Item (3)(b) capturing nested def RETURNED from a coroutine and
+  awaited through the value (`f = await outer(41); await f(1)`):
+  both backends still refuse loudly by name (`Unsupported
+  shape(s): main_async ... got CallExpr`) — an await-bound local
+  has no admitted provenance (`_dyn_value_call_ok` is call-bound
+  only; the cpp dyn-word sets have no await-bound arm).
+* Item (1) cross-scheduler parking: unchanged locus (SS generation
+  OK; the pinned runtime loud refusal is the round-5/6 measured
+  boundary; scheduler-merge options and the decision needed are
+  recorded in round 6 below — still the named remainder, not
+  attempted as a census item).
+
+Loci for this round, in order:
+
+* L1 (SS materialization): a capturing nested async def read as a
+  value (`f = inner`, `return inner`) inside an ASYNC enclosing
+  stack-switch body must materialize the closure constructor with
+  the enclosing body's capture BOX handles (the sync-enclosing arm
+  landed in round 5; the async-enclosing read currently reaches a
+  trampoline whose capture slot receives the raw param word —
+  measured crash above). Fix at the read site / capture-box
+  threading in `mojo/middle/coro.py` (+ `_callable_value_symbol`'s
+  capturing arm in `calls_shared.py` if that is where the read
+  answers), until SS build+RUN == CPython `42` for both (3)(a) and
+  the materialization half of (3)(b), or eligibility refuses the
+  async-enclosing read loudly by name again (crash is not an
+  option; a loud refusal is the floor).
+* L2 (cpp materialization + provenance): the cpp-body read of a
+  site-C capturing nested def must spell
+  `{base}_make_closure(captures...)` (capture names read in the
+  enclosing cpp scope via the existing `_cpp_async_capture_args`)
+  instead of the bare `{base}_start` that
+  `module_gen._cpp_resolve_fnvalue_word` answers, and a local bound
+  from such a read (or from a capture-free nested/top-level async
+  fnvalue) must be recorded as a dynamic callable word
+  (`_cpp_object_word_locals` / `_cpp_word_locals`) so `await f(1)`
+  lowers through `_cpp_dyn_call_expr` + DynAwaiter. Mutating
+  captures and the capture-free VARIADIC value (needs the
+  MojoVarargFn wrap, spelling to be measured) stay loud until
+  measured correct — never the bare packed `_start`.
+* L3 (await-bound provenance, both legs): `f = await factory(...)`
+  then `await f(...)` admitted the same way call-bound provenance
+  is (SS: extend the `call_bound_names` evidence in
+  `_async_awaits_ok` to a name bound from an await of a known
+  async call; cpp: record the await-bound word local in
+  `_cpp_stmt`'s declaration recording), sharing L1/L2's
+  materialization for the factory's `return inner`. Runtime
+  helpers already refuse non-callable/non-int-kind words loudly;
+  eligibility must not admit a name whose provenance is weaker
+  than call-bound.
+* (1) parking and full-file LINK of `contextlib.py` remain named
+  remainders unless L1-L3 force a decision change; neither is
+  silently reclassified as done by a generation-only pass.
+
 ## 2026-12-13 (continuation round 6, a20n99 resume) — (2) variadic cpp value FIXED at generation; (1) scheduler-merge plan recorded; (3) boundary measured + pinned loud; two pre-existing master regressions named
 
 Resume per owner directive 2026-12-13 (parked work resumes on master
