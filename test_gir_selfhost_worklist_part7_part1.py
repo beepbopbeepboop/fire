@@ -11,15 +11,18 @@ Three parts, all cheap:
      `_kwn_here = ...` assignment inside `_gen_stmt_ExprStmt` to be `ggc._ggc_as_str(...)`.
      Fails before the fix (it is `_as_str(...)`).
   2. Omitted-default guard: the `_dflt_by_pos_s` defaults-dict build in the same loop must
-     UNPACK each recorded `(name, default)` pair (`for _pn, _dv in _dflts`), not subscript it
-     (`_dp[0]` / `_dp[1]`). The recorded pairs are built by `param_default_pairs`' explicit
-     loop-append; reading them back by subscript in the comprehension is the shape measured
-     to misalign in the self-hosted binary (an omitted `b` padded with `c`'s default in
-     funcs/41, and the same next-slot shape in funcs/43), while the value twin's unpacking
-     build in `_lnc_pad_args` and this function's own unpacking `kwarg_dict` build both work.
+     mirror the value twin `_lnc_pad_args` exactly: `_dflts` read through
+     `ggc._pdefs_for(gen, fname, raw_name)` (typed-local presence tests, not a
+     `.get(...) or .get(...)` chain), each recorded `(name, default)` pair UNPACKED
+     (`for _pn, _dv in _dflts`) with the plain unpacked name as key, and the lookup by
+     `_as_str(_slot_names_s[_pos])`. Measured against a from-tree self-hosted binary:
+     the subscript build padded an omitted `b` with `c`'s default (funcs/41, funcs/43
+     likewise), the unpacking build routed through `ggc._ggc_as_str` missed outright
+     (omitted slots padded 0), while the value twin's forms — same layout helper, same
+     recorded pairs — probe `identical` in value position against the same binary.
      A miniature of the exact shape (loop-built pairs + indexing comprehension + a
-     runtime-string slot lookup) is WRONG under the reference compiler and OK when the
-     comprehension unpacks. The key must still be `ggc._ggc_as_str(...)` (part 1 part 2).
+     runtime-string slot lookup) is WRONG/CRASH under the reference compiler and OK
+     when the comprehension unpacks.
   3. The reference corpus program `funcs/41_kwargs_statement_fixed_param.py` is registered in
      `tools/pydiff_ok.txt` and matches CPython under `tools/pydiff.py`, and a funcs/41-shaped
      synthetic (omitted middle parameter) compiles and runs identically to CPython. The
@@ -67,12 +70,6 @@ def check_lookup_view() -> int:
     return 0
 
 
-def _is_ggc_as_str(node) -> bool:
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == '_ggc_as_str'
-            and isinstance(node.func.value, ast.Name) and node.func.value.id == 'ggc')
-
-
 def check_defaults_build_unpacking() -> int:
     with open(SRC, encoding='utf-8') as f:
         tree = ast.parse(f.read(), filename=SRC)
@@ -100,9 +97,10 @@ def check_defaults_build_unpacking() -> int:
                   'the (name, default) pair; unpack it (`for _pn, _dv in _dflts`)'
                   % (site.lineno, ast.unparse(gen.target)))
             return 1
-        if not _is_ggc_as_str(v.key):
-            print('FAIL: line %d: defaults-dict key is `%s`, not ggc._ggc_as_str(...)'
-                  % (site.lineno, ast.unparse(v)))
+        if ast.unparse(v.key) != ast.unparse(gen.target.elts[0]):
+            print('FAIL: line %d: defaults-dict key is `%s`, not the plain unpacked name `%s` '
+                  '(the value twin form; a routed key view measured as a miss in the binary)'
+                  % (site.lineno, ast.unparse(v), ast.unparse(gen.target.elts[0])))
             return 1
         if ast.unparse(v.value) != ast.unparse(gen.target.elts[1]):
             print('FAIL: line %d: defaults-dict value is `%s`, not the unpacked default `%s`'
@@ -115,8 +113,43 @@ def check_defaults_build_unpacking() -> int:
                 print('FAIL: line %d: defaults-dict build subscripts a recorded pair: `%s`'
                       % (site.lineno, ast.unparse(v)))
                 return 1
-    print('PASS: %d defaults-dict build(s) unpack each (name, default) pair, keyed by '
-          'ggc._ggc_as_str' % len(builds))
+    # The pairs themselves must come through `_pdefs_for`'s typed-local
+    # presence tests (the value twin's source), not a `.get(...) or
+    # .get(...) or []` chain.
+    srcs = [n for n in ast.walk(fn)
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == '_dflts' for t in n.targets)]
+    if not srcs:
+        print('FAIL: no `_dflts = ...` recorded-defaults source found in _gen_stmt_ExprStmt')
+        return 1
+    for site in srcs:
+        v = site.value
+        ok = (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute)
+              and v.func.attr == '_pdefs_for'
+              and isinstance(v.func.value, ast.Name) and v.func.value.id == 'ggc')
+        if not ok:
+            print('FAIL: line %d: recorded defaults come from `%s`, not '
+                  'ggc._pdefs_for(gen, fname, raw_name)' % (site.lineno, ast.unparse(v)))
+            return 1
+    # The lookup must be the value twin's `_as_str(...)` form.
+    lookups = [n for n in ast.walk(fn)
+               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr == 'get'
+               and isinstance(n.func.value, ast.Name)
+               and n.func.value.id == '_dflt_by_pos_s']
+    if not lookups:
+        print('FAIL: no `_dflt_by_pos_s.get(...)` lookup found in _gen_stmt_ExprStmt')
+        return 1
+    for site in lookups:
+        ok = (site.args and isinstance(site.args[0], ast.Call)
+              and isinstance(site.args[0].func, ast.Name)
+              and site.args[0].func.id == '_as_str')
+        if not ok:
+            print('FAIL: line %d: defaults-dict lookup is `%s`, not _as_str(...)'
+                  % (site.lineno, ast.unparse(site)))
+            return 1
+    print('PASS: %d defaults-dict build(s) unpack each (name, default) pair keyed by the '
+          'plain name, from ggc._pdefs_for, looked up by _as_str' % len(builds))
     return 0
 
 
