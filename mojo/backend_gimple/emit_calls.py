@@ -271,18 +271,7 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     Presence tests into typed locals instead of nested `.get(a, .get(b, d))`:
     an untyped `.get()` result is a boxed word in the compiled compiler, which
     lost the stored `True` and made every `*args, **kwargs` callee look
-    vararg-less (the `*extra` pack was never built, params/30).
-
-    The stored bool is read back with an explicit `== True` comparison, never
-    as a plain assignment/return of the subscript: a bool-valued dict
-    subscript lowers to a boxed-word slot re-read cast straight to `_Bool`,
-    and a box word is nonzero even for a stored `False` — so every
-    `**kwargs`-only callee (`has_vararg` recorded `False`) read back `True`
-    and got a phantom empty `*args` tuple packed ahead of its dict
-    (funcs/26's statement `describe(...)` calls emitted two arguments, the
-    first an empty tuple cast to `MojoDict *`). The comparison unboxes by
-    slot kind; a miniature of this exact read shape is WRONG under the
-    reference compiler in the plain form and OK in the `== True` form."""
+    vararg-less (the `*extra` pack was never built, params/30)."""
     _tbl: dict = gen._func_kwargs_has_vararg
     # Same-module `str` view for both candidate names: the imported
     # `_as_str`'s `-> str` does not resolve at a call site in this file
@@ -294,11 +283,10 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     _b: str = _ggc_as_str(secondary)
     out: bool = default
     if _a in _tbl:
-        return _tbl[_a] == True
-    _b: str = _ggc_as_str(secondary)
-    if _b in _tbl:
-        return _tbl[_b] == True
-    return default
+        out = _tbl[_a]
+    elif _b in _tbl:
+        out = _tbl[_b]
+    return out
 
 
 def _sole_local_def_params(gen, fname_raw: str):
@@ -8429,10 +8417,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'callable' and len(node.args) == 1
             and not gen._locally_binds_name('callable')):
         at, av = gen.lower_expr(node.args[0])
-        # `_Bool`, like the isinstance arms: an `int` result prints `1`
-        # where CPython prints `True`.
-        return '_Bool', gen._cast('_Bool', gen._call_expr(
-            'int', 'mojo_is_callable_word', [('int64_t', gen._to_int64(at, av))]))
+        return 'int', gen._call_expr(
+            'int', 'mojo_is_callable_word', [('int64_t', gen._to_int64(at, av))])
     # `_locally_binds_name` gate: a module can define its OWN top-level
     # `any`/`all` (e.g. tokenize.py's `def any(*choices): return
     # group(*choices) + '*'`, called with exactly 1 arg at
@@ -12529,18 +12515,6 @@ def _lower_builtin_dict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # the reason `module_gen.py`'s own header spells out.
     import mojo.backend_gimple.emit_infra as _gdi
     _gdi._copy_dict_metadata(gen, t, av)
-    # `dict(mapping, k=v, ...)` — the written keywords update the copy
-    # (CPython: `dict({'a': 1}, a=2)` is `{'a': 2}`); the positional-only
-    # branch above dropped them outright, so argparse's
-    # `return dict(kwargs, dest=dest, option_strings=option_strings)`
-    # returned the bare kwargs copy and the constructed action read
-    # `option_strings` as missing/empty. Same per-pair store helper as
-    # the kwargs-only form above.
-    for _kw_key, _kw_val in (node.kwargs or []):
-        gex._emit_dict_pair_store(gen, t,
-                                  gimple_ctypes.StringLiteral(value=_kw_key,
-                                                              line=node.line, col=node.col),
-                                  _kw_val)
     return 'MojoDict *', t
 
 
@@ -16233,13 +16207,8 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # looking the parameter's name up IN that dict: `describe(**extra)` as a
     # bare statement read `extra["kwargs"]`, missed, and passed NULL, so the
     # callee saw an empty kwargs (funcs/26 line 15 compiled to `0`, CPython
-    # `2`). A root free-function definition carries the `**` spelling in its
-    # params; a hint-named METHOD callee carries it in `_slot_names` (the
-    # emit_methods aligned names keep the prefix), so scan those too —
-    # without this, `self._get_positional_kwargs(*args, **kwargs)` read
-    # `kwargs["**kwargs"]`, missed, passed NULL as the callee's kwargs dict,
-    # and `'required' in kwargs` segfaulted inside `mojo_dict_contains`
-    # (argparse's `add_argument`, reached from the client factory pin).
+    # `2`). Only a root free-function definition carries the `**` spelling;
+    # a hint-named method callee keeps the by-name lookup it had.
     _kw_slot_pos: int = -1
     _fd_kw = _root_function_def(gen, fname_raw)
     if _fd_kw is not None:
@@ -16249,10 +16218,6 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             if _pnk.startswith('**'):
                 _kw_slot_pos = _ci_kw
             _ci_kw += 1
-    if _kw_slot_pos < 0:
-        for _si_kw in range(len(_slot_names)):
-            if _as_str(_slot_names[_si_kw]).startswith('**'):
-                _kw_slot_pos = _si_kw
     # Surplus positionals against a DEFINED fixed-arity callee (the layout
     # names its slots and it has no `*args` slot for the surplus to pack
     # into): CPython's TypeError, and a runtime fact because the packed
