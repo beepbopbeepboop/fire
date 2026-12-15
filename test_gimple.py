@@ -19687,7 +19687,18 @@ def test_method_double_star_forward_binds_kwargs_slot_whole():
             print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
             _FAIL += 1
             return
-        if '"**kwargs"' in c_src:
+        # Slit-aware: the literal text "**kwargs" legitimately appears in
+        # the method-signature registration names array; the bad shape was
+        # a dict_contains/get on the forwarded dict KEYED BY that literal
+        # (through its pooled slit variable).
+        _bad_lookup = False
+        for _m in re.finditer(r'static char \* (_slit_\d+) = "\*\*kwargs";', c_src):
+            _sv = _m.group(1)
+            if (f'mojo_dict_contains (kwargs, {_sv})' in c_src
+                    or f'mojo_dict_get_int (kwargs, {_sv})' in c_src
+                    or f'mojo_dict_get_boxed (kwargs, {_sv})' in c_src):
+                _bad_lookup = True
+        if _bad_lookup:
             problems.append(
                 'generated C still looks the "**kwargs" key up in the '
                 'forwarded dict instead of binding it whole')
