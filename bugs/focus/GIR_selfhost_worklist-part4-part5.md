@@ -5,7 +5,9 @@ SPLIT: GIR_selfhost_worklist-part4-part5-part1
 Split from `GIR_selfhost_worklist-part4` (hard). This is the closer part: it lands the
 hard doc's own Done-when test over all three affected programs and writes down where the
 `_RuntimeKinded` tag is set in the reference and where it was dropped in the compiled
-path. It assumes parts 1–4 (`GIR_selfhost_worklist-part4-part1` … `-part4`) have landed;
+path. It assumes parts 1–4 (the list-literal `_RuntimeKinded` tag fix for
+`strings/17`, the tuple-literal twin for `strings/20`, the `b`/`n` slot-kind part
+for `strings/19`, and the remaining writers/readers audit) have landed;
 if one has not, this part reports exactly which program/shape still differs instead of
 re-fixing it.
 
@@ -54,7 +56,7 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
 
 ## Status (2026-12-11, replan)
 
-Replanned into `GIR_selfhost_worklist-part4-part5-part1`. The rest of this doc is owned elsewhere: the three-program fix is in the part4 fix docs (`GIR_selfhost_worklist-part4-part1`, `-part2`, `-part3`), and the Done-when test `test_gir_selfhost_worklist_part4.py` already exists. Its built-binary run is the integrator's `tools/selfhost_probe.py build` and `probe`, not a fast-tier test, so no part of it is filed here.
+Replanned into `GIR_selfhost_worklist-part4-part5-part1`. The rest of this doc is owned elsewhere: the three-program fix is in the part4 fix docs (the list-literal tag fix for `strings/17`, the tuple tag fix for `strings/20`, and the `b`/`n` slot-kind fix for `strings/19`), and the Done-when test `test_gir_selfhost_worklist_part4.py` already exists. Its built-binary run is the integrator's `tools/selfhost_probe.py build` and `probe`, not a fast-tier test, so no part of it is filed here.
 
 ## Status (2026-12-13, planning round — lane `a20n12-gir-selfhost-worklist-part4-pa`)
 
