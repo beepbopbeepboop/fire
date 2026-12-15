@@ -19626,29 +19626,33 @@ def test_method_double_star_forward_binds_kwargs_slot_whole():
     segfaulted in `mojo_dict_contains` (argparse's
     `_ActionsContainer.add_argument` forwarding into
     `_get_positional_kwargs`, reached from the cross-unit factory pin:
-    backtrace signal=11 in `_dict_lookup_k`). Shape pin over the generated
-    C (no `"**kwargs"` key lookup; the slot is a `mojo_dict_copy` of the
-    forwarded dict): the linked-run half of this locus is the factory pin
-    itself, whose client now loads and enters `add_argument` (the
-    synthetic's own caller-side vararg packing is a different, already
-    recorded locus and must not mask this shape)."""
+    backtrace signal=11 in `_dict_lookup_k`). The companion half is the
+    DIRECT call into a vararg method (`c.add("inp", nargs="?")`,
+    `self.add_argument('-h', '--help', action='help', ...)`):
+    `_resolve_overload`'s survivor filter required every written keyword
+    name to appear in the candidate's `param_names`, so a `**kwargs`
+    candidate declined, the call fell back to plain positional lowering,
+    and the positionals bound raw into the `*args`/`**kwargs` C slots
+    (strings cast to MojoList*/MojoDict*) while the written keywords were
+    dropped. Shape (no `"**kwargs"` key lookup; the slot is a
+    `mojo_dict_copy` of the forwarded dict) + single-TU linked run vs
+    CPython, which exercises both halves (the outer direct call packs,
+    the inner forward binds whole)."""
     global _PASS, _FAIL
     name = "method_double_star_forward_binds_kwargs_slot_whole"
     src = (
         'class C(object):\n'
         '    def get_kw(self, dest, **kwargs):\n'
-        "        if 'required' in kwargs:\n"
-        "            return 'bad'\n"
-        "        kwargs['dest'] = dest\n"
-        '        return kwargs\n'
+        '        print(dest)\n'
+        "        print(kwargs.get('nargs'))\n"
+        '        return len(kwargs)\n'
         '\n'
         '    def add(self, *args, **kwargs):\n'
         '        return self.get_kw(*args, **kwargs)\n'
         '\n'
         'def main():\n'
         '    c = C()\n'
-        '    r = c.add("inp", nargs="?")\n'
-        '    print(r)\n'
+        '    print(c.add("inp", nargs="?"))\n'
         '\n'
         'main()\n')
     problems = []
@@ -19656,6 +19660,11 @@ def test_method_double_star_forward_binds_kwargs_slot_whole():
         entry = os.path.join(td, 'fwd.py')
         with open(entry, 'w') as fh:
             fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
         try:
             c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
         except Exception as e:
@@ -19672,6 +19681,27 @@ def test_method_double_star_forward_binds_kwargs_slot_whole():
                 'into the callee kwargs slot: ' + '; '.join(
                     l.strip()[:160] for l in c_src.splitlines()
                     if 'get_kw' in l)[:600])
+        c_file = os.path.join(td, 'fwd.c')
+        exe = os.path.join(td, 'fwd.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         _FAIL += 1
