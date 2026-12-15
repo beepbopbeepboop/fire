@@ -12,10 +12,18 @@ a20n97): the bare construction `CopyCounter(10)` materializes the plain
 undefined bare extern -- the shape the `std.datatypes` spelling produced
 (round-4 Status in bugs/CODEGEN_linked_list_reflection_and_struct_elements).
 That spelling imports a module that does not exist in the current stdlib
-checkout (the real definition lives in `test_utils/types.mojo`), so the
-remaining CopyCounter gap is the IMPORTED struct's location/materialization,
-not the bare inferred ctor for a struct the TU can see. This pin locks the
-local half; the imported half stays open in the bug doc.
+checkout (the real definition lives in `test_utils/types.mojo`). The
+IMPORTED half (a20n474): with the compiled file anchored IN the stdlib test
+tree -- the `compile_stdlib.py` context, where `_resolve_test_relative_module`
+(`mojo/middle/funcs_shared.py`) walks up from the file's directory and finds
+`test/test_utils/` -- the same bare constructions materialize
+(`_alloc_CopyCounter_1_T_5_Int64_...`, no bare extern) and run with exact
+stdout. Out-of-tree the same source erases (no `_alloc_`, runtime
+`AttributeError: value`): `test_utils` is a stdlib-internal test package,
+locatable only in-tree, which is the scoping real Mojo has too. This pin
+locks both halves; the anchor is a path string under
+`STDLIB_PATH/test/collections/` (no file is created in the stdlib tree --
+resolution anchors on the path, measured).
 
 The build is the single-translation-unit path (`compile_module_to_c` +
 gcc -fgimple + the runtime + a wrapper `main`, the
@@ -88,6 +96,28 @@ def main():
 '''
 EXPECTED = '10\n1\n1\n2\n2\n'
 
+IMPORTED_MODULE_NAME = 'llcopyimported'
+
+# The real imported shape: `from test_utils import CopyCounter` (the stdlib
+# test tree's package, re-exported from `test/test_utils/__init__.mojo`),
+# bare `CopyCounter(10)` / `CopyCounter(copy=x)` constructions -- CopyCounter
+# is generic with `T = NoneType` + `*trivial_copy: Bool = False` defaults, so
+# the bare ctor infers `CopyCounter[Int]` (`_1_T_5_Int64_...` in the C).
+IMPORTED_SOURCE = '''\
+from std.collections import LinkedList
+from test_utils import CopyCounter
+
+def main():
+    var x = CopyCounter(10)
+    print(x.value)
+    var y = CopyCounter(copy=x)
+    print(y.copy_count)
+    var l = LinkedList[CopyCounter](CopyCounter(1), CopyCounter(2))
+    for e in l:
+        print(e.value)
+    print(len(l))
+'''
+
 
 def _run(cmd, what):
     r = subprocess.run(cmd, capture_output=True, text=True,
@@ -98,47 +128,46 @@ def _run(cmd, what):
     return True
 
 
-def main() -> int:
+def _check_program(source, module_name, src_path, expected, label) -> bool:
+    """Compile `source` single-TU (anchored at `src_path`), require the
+    CopyCounter instance to materialize (no bare extern), build and run,
+    and require exact stdout. Returns True on PASS."""
     os.makedirs(SCRATCH, exist_ok=True)
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
-        src = os.path.join(tmp, f'{MODULE_NAME}.mojo')
-        with open(src, 'w') as f:
-            f.write(SOURCE)
-
-        c = compile_module_to_c(SOURCE, src, MODULE_NAME, linkable=False)
+        c = compile_module_to_c(source, src_path, module_name, linkable=False)
         # The bare inferred ctor must materialize the struct, not fall back
         # to the undefined bare extern (`extern int64_t CopyCounter (...)`
         # + `_t1 = CopyCounter (10);`).
         if 'extern int64_t CopyCounter' in c or '= CopyCounter (' in c:
             bad = [ln.strip() for ln in c.splitlines()
                    if 'CopyCounter (' in ln and ('extern' in ln or '= CopyCounter (' in ln)]
-            print('FAIL  bare CopyCounter ctor lowered to an undefined extern:\n'
-                  + '\n'.join(bad[:5]))
-            return 1
+            print(f'FAIL  [{label}] bare CopyCounter ctor lowered to an '
+                  'undefined extern:\n' + '\n'.join(bad[:5]))
+            return False
         if '_alloc_CopyCounter' not in c:
-            print('FAIL  no CopyCounter instance materialized in the TU')
-            return 1
+            print(f'FAIL  [{label}] no CopyCounter instance materialized in the TU')
+            return False
         m = re.search(r'int64_t _(\w+)_main \(void\)', c)
-        if m is None or m.group(1) != MODULE_NAME:
-            print(f'FAIL  no _{MODULE_NAME}_main entry in the generated C')
-            return 1
+        if m is None or m.group(1) != module_name:
+            print(f'FAIL  [{label}] no _{module_name}_main entry in the generated C')
+            return False
 
-        c_path = os.path.join(tmp, f'{MODULE_NAME}.c')
+        c_path = os.path.join(tmp, f'{module_name}.c')
         with open(c_path, 'w') as f:
             f.write(c)
         wrap_path = os.path.join(tmp, 'wrapper.c')
         with open(wrap_path, 'w') as f:
             f.write('#include <stdint.h>\n'
-                    f'int64_t _{MODULE_NAME}_main(void);\n'
-                    'int main(void) { _' + MODULE_NAME + '_main(); return 0; }\n')
+                    f'int64_t _{module_name}_main(void);\n'
+                    'int main(void) { _' + module_name + '_main(); return 0; }\n')
 
         gcc = find_gcc()
         runtime_dir = os.path.join(HERE, 'runtime')
         prog_o = os.path.join(tmp, 'prog.o')
         wrap_o = os.path.join(tmp, 'wrapper.o')
         rt_o = os.path.join(tmp, 'fire_runtime.o')
-        exe = os.path.join(tmp, 'llcopycounter-bin')
+        exe = os.path.join(tmp, f'{module_name}-bin')
         steps = [
             ([gcc, '-O0', '-fgimple', f'-I{runtime_dir}', '-c',
               '-o', prog_o, c_path], 'gcc -fgimple of the generated C'),
@@ -151,21 +180,48 @@ def main() -> int:
         ]
         for cmd, what in steps:
             if not _run(cmd, what):
-                return 1
+                return False
 
         ran = run_captured([exe])
         if ran.returncode != 0:
-            print(f'FAIL  copycounter-element binary exit {ran.returncode}: '
+            print(f'FAIL  [{label}] binary exit {ran.returncode}: '
                   f'{ran.stderr[:500]}')
-            return 1
-        if ran.stdout != EXPECTED:
-            print(f'FAIL  stdout {ran.stdout!r}, want {EXPECTED!r}')
-            return 1
+            return False
+        if ran.stdout != expected:
+            print(f'FAIL  [{label}] stdout {ran.stdout!r}, want {expected!r}')
+            return False
 
-        print('PASS  LinkedList[CopyCounter-class] bare ctor + iteration run (single-TU)')
-        return 0
+        print(f'PASS  [{label}] LinkedList[CopyCounter] bare ctor + iteration run (single-TU)')
+        return True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main() -> int:
+    # Local half: the struct is defined in the TU itself, source file in a
+    # scratch dir (the original pin's shape).
+    os.makedirs(SCRATCH, exist_ok=True)
+    local_tmp = tempfile.mkdtemp(dir=SCRATCH)
+    try:
+        local_src = os.path.join(local_tmp, f'{MODULE_NAME}.mojo')
+        with open(local_src, 'w') as f:
+            f.write(SOURCE)
+        if not _check_program(SOURCE, MODULE_NAME, local_src, EXPECTED, 'local'):
+            return 1
+    finally:
+        shutil.rmtree(local_tmp, ignore_errors=True)
+
+    # Imported half: `from test_utils import CopyCounter` resolves only with
+    # the compiled file anchored in the stdlib test tree (the
+    # `compile_stdlib.py` context). The anchor is a path string; no file is
+    # created in the stdlib tree (resolution walks up from the path).
+    from module_loader import STDLIB_PATH
+    anchor = os.path.join(STDLIB_PATH, 'test', 'collections',
+                          'a20n474_probe_imported.mojo')
+    if not _check_program(IMPORTED_SOURCE, IMPORTED_MODULE_NAME, anchor,
+                           EXPECTED, 'imported'):
+        return 1
+    return 0
 
 
 if __name__ == '__main__':

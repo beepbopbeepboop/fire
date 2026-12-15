@@ -6,6 +6,27 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-15 locus 1 (a20n474): imported CopyCounter pinned in-tree; inference/materialization verified, location is in-tree-only by design
+
+`test_linked_list_copycounter_element.py` extended with the imported half
+(suite job `linked-list-copycounter-element`, unchanged registration):
+`from test_utils import CopyCounter` with bare `CopyCounter(10)` /
+`CopyCounter(copy=x)` / `LinkedList[CopyCounter]` iteration, compiled
+single-TU with the source path anchored under
+`STDLIB_PATH/test/collections/` (the `compile_stdlib.py` context; anchor
+is a path string, no file created in the stdlib tree -- resolution walks
+up from the path in `_resolve_test_relative_module`). Asserts no bare
+extern, `_alloc_CopyCounter` materialized, exact stdout `10/1/1/2/2`.
+PASS direct under memslot gb8, peak 0.2 GB, both halves. No compiler
+change was needed for the in-tree shape: imported-generic materialization
+and `_d2_ctor_args` inference already fire there (census probe). The
+out-of-tree erasure (same source from a scratch dir: no `_alloc_`,
+`AttributeError: value`) is the measured scoping of the stdlib-internal
+`test_utils` package -- real Mojo likewise resolves it only in-tree --
+recorded, not "fixed" by a global fallback. Remaining loci unchanged:
+Item 2 reflection, erased-Optional carrier, true `Some[Hasher]`,
+interpreter iteration.
+
 ### 2026-12-15 census (a20n474, branch work/a20n474-codegen-linked-list-reflection, base 95fcf54a0): ancestry verified; all loci reproduced verbatim; link-mode _colorize blocker gone on this base
 
 Census only (this commit precedes any code). Ancestry (`git merge-base
