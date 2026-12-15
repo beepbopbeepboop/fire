@@ -1390,3 +1390,71 @@ file was touched — `formal/monomorph.py`, `formal/imports.py`,
 `formal/model/layout.py` and the two formal backends are formal-path
 tooling — so no stdlib compile is owed, as in rounds 2–7. No
 gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 9): census on base `334ea6541` — A+B/W1/W3a stack ancestry verified, overloads 1–4 + o3-real + dynamic neighbour re-measured both architectures verbatim, W2 owned locus-by-locus
+
+Lane `a20n504-step-22-verdicts-c` (branch
+`work/a20n504-step-22-verdicts-c`, base `334ea6541`, parent's landing of
+a20n497 at `f753ddc71`). Census before code. Ancestry
+(`git merge-base --is-ancestor` against HEAD, all True): locus A
+`8c232a986`; locus B `0cdbac3bd`; locus W1 `6ac1a5f7e`; locus W3a
+`945020bca`; overload-4 pin `4623f44d3`; round-8 final Status
+`ce314d3d2` via land `f753ddc71`. Siblings censused, not edited/
+duplicated: a DONE (its doc is gone from `bugs/focus/`), b and d docs
+present and their lanes running (census only this round).
+
+Row 27 overloads re-measured (minimal imported shapes, both
+architectures identical, `memslot --gb 8`):
+
+- **Overload 1** (List comptime param + bracketed existential wg):
+  builds, prints `300\n303\n` — unchanged.
+- **Overload 2** (variadic `*sizes` + trailing existential wg):
+  builds, prints `300\n303\n` — unchanged.
+- **Overload 3 minimal** (`tile3[[4, 2], 1](10)`): builds, prints
+  `17\n` — unchanged (locus A).
+- **Overload 4 real** (`tile2d[[3, 1], [2, 4]]`, twin List brackets):
+  builds, prints the six corners `3200\n3230\n3202\n3232\n3204\n3234\n`
+  — unchanged.
+- **Overload 3 real, arithmetic miniature** (`tile3[[4, 2], 1](10, 99,
+  3, 5, 7)`: mixed bracket + `*primary` + trailing `primary_cleanup`,
+  body `comptime n = len(sec)` / `comptime for i in range(n)` /
+  `acc += primary[i] + sec[i] + cleanup`): REFUSED both architectures,
+  verbatim first refusal:
+  `tlib.mojo: tile3_<mangled>: 'primary' has no home…` (the bracket
+  clone publishes still-variadic). Unit level re-measured:
+  `all_bracketed_calls` reads `{'tile3': [('[4, 2]', '1')]}`;
+  `value_demands_for` admits `('[4, 2]', '1')`; `variadic_demands`
+  reads `{}` from the BRACKETED call; the bracket clone keeps
+  `*primary: Int` and `primary[i]`; the variadic clone alone renders
+  the two comptime statements as `pass` (bracket params free) — no
+  joint demand exists at any level, confirming round 8's W2 sequence.
+- **Overload 3 real, workgroup shape** (same axes plus bracketed
+  existential `wg[sec](…)` / `wg[cleanup](…)`, trailing `wg` by
+  keyword): REFUSED both architectures with the same
+  `'primary' has no home` first refusal in the bracket clone.
+- **Dynamic-display neighbour** (`tile3[[w, 2], 1]` from a generic
+  `wrap[w]`): REFUSED both architectures —
+  `tlib.mojo: tile3_<mangled>: 'w' has no home…` — the recorded
+  free-`w` clone; assess in-scope guard vs record below.
+- **Standalone `tile.mojo`** (`tools/formal_sweep.py -j1`, both
+  architectures, gb8): CODEGEN both, classified family (a name has no
+  home), no other-refusal shape, no sweep regression, first refusal
+  verbatim both archs: `tile: 'primary_tile_size_list' has no home:
+  this module declares no module-level name by that spelling, and the
+  reading function declares no local or parameter by it either. …` —
+  UNCHANGED. This is the generic-body axis: the standalone image
+  compiles overload 3's generic body uninstantiated (no concrete
+  caller in the file), which is W2's axis plus W1's executable half;
+  an imported concrete call exercises neither.
+
+Owned this round, in round 8's W2 order: (i) a joint demand key —
+bracket args plus the variadic arity tag — for bracketed calls to
+variadic templates; (ii) `instantiate` composing the axes, reporting
+the public bracket args in `instantiate_all`'s made tuples so the
+demap key stays the consumer's spelling; (iii) consumer rewrite +
+trailing-kwarg positionalization under the joint mangled name;
+(iv) defining-lib drop covering both originals (W1 + `_drop_var`).
+Baselines (given; fresh counts owed at close, deltas only):
+`test_formal_run` 1477/0 at `bbd64b213`, `test_formal_monomorph`
+91/2 same names, `test_formal_imports` 89/12 identical names. No
+code touched this census commit.
