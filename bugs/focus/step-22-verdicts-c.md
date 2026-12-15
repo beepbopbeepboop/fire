@@ -937,3 +937,28 @@ Row 33 re-sweep in the final verification: unchanged CODEGEN.
 3. Row 27 remainder (tile overloads/variadic name-home; existential
    workgroup function — same witness programme as 1, for a function
    existential).
+
+### Round 6 final verification (memslot gb8/gb16 throughout)
+
+`test_formal_monomorph.py` PASS=83 FAIL=3 — the same three pre-existing
+failures by name (package re-export demand, non-conforming-struct
+refusal wording, constants-only module); +2 over census PASS=81 is the
+new locus-5 pin and this base's added case, FAIL count unmoved at 3 as
+required. `test_formal_imports.py` PASS=87 FAIL=14 with the identical
+14 names reproduced on a disposable clean worktree at census base
+`93955dfd4` (removed after) — zero delta. `test_formal_specialization.py`
+PASS=23 FAIL=0; `test_refusal_taxonomy.py` 366/366;
+`test_formal_run.py` PASS=1472 FAIL=0 (exit 0; the allocation-walk
+change for `ComptimeForStmt` temps is in both backends). Rows
+27/29/31/33 re-swept both architectures: unchanged CODEGEN refusals
+with the census messages, no other-refusal shape, no sweep regression.
+`tools/dangling_doc_refs.py --ratchet` exit 0 (this doc stays: loci
+remainders above and rows 23–25/28/30/32 true limits are open).
+No compiled-path (gimple) file was touched — `formal/monomorph.py`,
+`formal/imports.py` and the two formal backends' allocation walks are
+formal-path tooling, and no `mojo/middle` file changed
+(`bracket_items` is the formal reader; the middle
+`specialization_args` ListExpr flattening remains for the through-value
+spelling — recorded in locus 4's entry) — so no stdlib compile and no
+`test_gimple` delta are owed. No gate/bootstrap/native/full-check run
+(lane rules).
