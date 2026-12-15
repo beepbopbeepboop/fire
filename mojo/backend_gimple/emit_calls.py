@@ -16297,6 +16297,29 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                          (f"({_ptype}){_raw}"
                           if not gimple_ctypes.TypeLattice.is_word(_ptype)
                           else f"{_raw}"))
+        # The same name in the `**` dict is CPython's multiple-values
+        # TypeError, not a silent positional win (`add3(*args,
+        # **{"c": 3})` with a 3-element `args`, and the method shim's
+        # `calc.add3(*args, c=3)`, both printed the sum where CPython
+        # raises). The vararg binder makes this judgment in its
+        # in-range arm; the decline path here never did. Binder-bound
+        # pairs already had the binder's judgment, and the callee's
+        # own `**kwargs` slot (a dict-typed slot at `_kw_slot_pos`)
+        # takes the dict whole below, not by this name lookup.
+        if (_has_kwp and not binder_bound and _kwnames
+                and _pos < len(_kwnames) and _pos != _kw_slot_pos
+                and not gimple_ctypes.TypeLattice.is_dict(_ptype)):
+            _pn_dup = _as_str(_kwnames[_pos])
+            if _pn_dup and _pn_dup != '*' and _pn_dup != '...' \
+                    and not _pn_dup.startswith('**'):
+                _dup_b = gen._rt_call('int', 'mojo_dict_contains',
+                                      [_kwv, gen._intern_string(_pn_dup)])
+                _bb_dup, _bb_nodup = gen._new_bb(), gen._new_bb()
+                gen._cond_goto(f"{_dup_b} != 0", f"{_bb_dup}", f"{_bb_nodup}")
+                gen._emit_label(_bb_dup)
+                gen._emit_call('void', '', 'mojo_raise_type_error',
+                               [('char *', gen._intern_string(gimple_ctypes._c_escape(f"{_as_str(fname_raw)}() got multiple values for argument '{_pn_dup}'")))])
+                gen._emit_label(_bb_nodup)
         gen._goto(f"{_bb_merge}")
         gen._emit_label(_bb_out)
         # A required slot the packed list does not reach, with no `**`
