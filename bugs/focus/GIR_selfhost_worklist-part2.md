@@ -329,3 +329,133 @@ round, even though its own Done-when is met (below).
 3. When every owned leaf is closed and deleted, delete this doc from
    `bugs/focus/` in that commit and run the dangling-refs ratchet to
    zero-new.
+
+## Status (2026-12-14, a20n429 reconciliation + probe round): two part1 compiler shapes fixed; sole remaining leaf is swarm-held (binary verdict measured identical)
+
+Branch `work/a20n429-gir-selfhost-worklist-part2`, at master `f5a8d88e8`
+(`git rev-list --left-right --count HEAD...master` = 0/0 at spawn).
+Fix commit `2f08bbda1` on this branch. Ancestors verified
+(`git merge-base --is-ancestor`): fleet green `3169f082c`, a20n410
+closing commit `b98cd90e6` (land `6dd78406a`), a20n413 closing commit
+`a1de23823` (land `a2ffca513`), a20n420 closing commit `db05136e3`
+(land `22c438aab`, parent repair `f180d43b4`), a20n402 `8f72f9bd5`'s
+base ancestors `8a6ae0370`, `972057a90`, `fca35dff23`, `70e005550`,
+`b4c7e0669`, `fcd1628a9`, `f78847ec6`, `1863d6031`.
+
+### Descendant census vs master (every leaf and SPLIT parent)
+
+Closed leaves (doc absent at HEAD; deletion commit in parentheses):
+part1-part1 (`04df00d3a`), part1-part3 (`32b3b9833`),
+part1-part2-part1 (`c4a4be87b`), part1-part2-part2 (`88e94a165`),
+part1-part2-part3 (`f3a3958c3`), part1-part2-part4 (`b98cd90e6`,
+a20n410), part2-part2-part1 (`51a2237de`), part3-part1 (`c3be49d21`),
+part3-part2 (`066b97719`), part3-part3 (`ba43dc910`), part3-part4
+(`f8e074a43`), part4-part1-part1 (`91520fc68`),
+part4-part1-part2 (`61818e598`), part4-part1-part3 (`58c41fc0e`),
+part4-part1-part4 (`a1a86efc2`), part4-part1-part5 (`ab517ad58`),
+part4-part2-part1 (`c9b2f2ded`), part4-part2-part2 (`db05136e3`,
+a20n420), part4-part3-part1 (`f78847ec6`), part4-part3-part2
+(`a1de23823`, a20n413). All twenty verified ancestors of HEAD.
+
+SPLIT parents still present: this umbrella; part1; part1-part2;
+part2-part2; part3; part4; part4-part1; part4-part2 (its SPLIT line
+already records no open children); part4-part3 (same).
+
+Sole remaining leaf: part2-part2-part2, still present and live-claimed
+by branch `work/a20n194-gir-selfhost-worklist-part2-pa` (claim
+`a20n194-gir-selfhost-worklist-part2-pa`). Not edited by this lane.
+
+### Fix landed this round (`2f08bbda1`, part1 compiler half)
+
+Fresh reference halves exposed two compiler-half failures in the
+part1 Done-when test's family shapes (written-kwargs method spreads,
+landed unexe-verified in an earlier round while the stdlib dylib was
+red): `method_written_kwarg_duplicate_raises` compiled to `321`
+where CPython raises TypeError, and `method_written_kwarg_tagged`
+compiled its second line to `1|None|0` for CPython's `1|None|False`.
+Both fixed at their measured loci, pins already in tree:
+
+- Duplicate: the fixed-slot spread consumer now raises CPython's
+  multiple-values TypeError when an in-range slot is also named in
+  the `**` dict (mirrors the vararg binder's in-range arm; guarded
+  off for binder-bound pairs and the callee's own `**kwargs` slot).
+  Also fixes the free-function and method `**dict` duplicate forms
+  (measured TypeError on all four variants after the fix).
+- Tagged: the written-kwargs method shim now passes the kwarg
+  expression map to the kwargs-dict packer, so a `False` written
+  keyword stores through the node-decided dict store instead of
+  `mojo_dict_set_int(0)`.
+
+Verification: part1 test reference 6/6 and compiler 59/59 PASS (was
+FAIL on exactly those two shapes); `test_gimple.py` 506 passed /
+0 failed (baseline); `compile_stdlib.py` exit 0, 610 passed,
+0 unexpected, peak 4.4 GB; part4 family compiler halves unchanged
+(49/4/3/28 PASS).
+
+### Reference halves and sole-build probes (all fresh, this round)
+
+- Reference halves: umbrella PASS; part1-part2 static test PASS
+  (3 tests); part2-part2 PASS on 3 shapes; held leaf's dump test
+  PASS (2 shapes, 321/654); part3 reference PASS; part4 PASS
+  (ref 6, compiler 49); part4-part1 PASS (4/4); part4-part2 PASS
+  (3/3, plus its reference pin PASS 6 shapes); part4-part3 PASS
+  (ref 6, compiler 28, plus its classification pin PASS:
+  BINDER=9, DECLINE=17, NEITHER=2).
+- Sole build, fleet form (memslot gb30, 240 min, no nested memcap)
+  from this tree into `build/selfhost-a20n429`: exit 0, peak
+  19.8 GB, binary produced. No sibling/CAS binary used.
+- Probes `identical` (rc=0, 0 diff lines): umbrella funcs/28;
+  part2-part2 (3 shapes); part3 (2 tests OK); part4 (6 shapes);
+  part4-part1 (4 shapes); part4-part2 (3 shapes, plus the closed
+  a20n420 leaf's self-host pin, 4 shapes); part4-part3 (28 shapes,
+  plus the closed a20n413 leaf's pin half PASS); held leaf
+  part2-part2-part2 (both shapes identical — its binary verdict is
+  met; only the holder's doc deletion remains).
+- Probes `DIFFERENT` at still-open SPLIT-parent loci (pins exist in
+  the part1 test's self-hosted half; NOT fixed here — measured
+  compiled-read divergences for their owning lanes):
+  `method_var_spread` (11 diff lines: the three fixed-slot temp
+  declarations carry the one-byte box sentinel type instead of
+  `int64_t`, body otherwise identical — the method `_exp` list
+  construction feeding the consumer's `_ptype`); and
+  `method_vararg_spread` (57 diff lines: the binary takes the
+  generic pack path instead of the vararg-binder slice path —
+  candidate star-slot detection in the method spread dispatch
+  reads differently compiled). Neighbour from the a20n402 Status
+  (`g(a, **k)` called as `g(*[1])` and `g(1)`) still probes
+  DIFFERENT (30 diff lines); the reference compiler itself binds
+  the literal 0 for the `**k` slot on the literal-spread call
+  (compiled run prints `k` as None), so that locus needs both its
+  reference padding fix (spread calls skip the kwargs-slot pack)
+  and its compiled-read fix in the part4 lane. A further unpinned
+  neighbour measured this round: the free-function written-kwargs
+  spread (`show3(*args, b=None, c=False)`) compiles to the
+  container bound as parameter 0 — the method shim is the template
+  for the part1 lane.
+
+### Disposition
+
+This umbrella doc is NOT deleted: the sole remaining leaf is the
+swarm-held part2-part2-part2 above, whose binary verdict this round
+measured `identical` on both shapes — an external block (its doc
+deletion belongs to the claiming branch), not a code block. The
+part1 parent's two probe DIFFERENTs and the part4 neighbour above
+remain for their owning lanes' rounds.
+
+### Exact next steps
+
+1. Holder of part2-part2-part2: its Done-when dump test passes and
+   both shapes probe `identical` on a from-tree binary (this round);
+   delete its doc in the closing commit per its own lane.
+2. Part1 lane: chain-probe the method `_exp` element reads (the
+   sentinel-typed slot temps) and the candidate star-slot dispatch
+   (`_expand_method_unknown_spread` in the method module), then the
+   free-function written-kwargs shim; re-run the part1 test full
+   (all halves) on a from-tree binary.
+3. Part4 lane: the neighbour `_fwd`/padding locus above (reference
+   literal-0 binding on spread calls to a `**kwargs` callee, plus
+   the compiled path divergence), with stdlib-syntax +
+   test_gimple baseline owed by that change.
+4. When the held leaf and both parents above are closed, delete
+   this doc in that commit and run the dangling-refs ratchet to
+   zero-new.
