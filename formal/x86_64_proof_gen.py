@@ -1093,22 +1093,14 @@ def generate_x86_64_proof(prog, code, info) -> str:
     if _conv_chains:
         _template_chains = ((_template_chains + "\n\n" + _conv_chains)
                             if _template_chains else _conv_chains)
-    _fns_by_name_x86 = {getattr(g, "name", ""): g
-                        for g in (getattr(prog, "functions", None) or [])}
     _tie_emitted = (f"theorem {func_name}_post_extern_template_" in _template_chains
                     or f"theorem {func_name}_post_extern_conversion_" in _template_chains
                     or bool(AP._tstring_param_arrivals(fn))
                     or bool(AP._tstring_field_arrivals(
                         fn, tc.get("structs_by_name") or tc.get("structs") or {}))
                     or bool(AP._tstring_call_result_bindings(
-                        fn, _fns_by_name_x86,
-                        tc.get("structs_by_name") or tc.get("structs") or {}))
-                    or bool(AP._tstring_direct_call_sites(
-                        fn, _fns_by_name_x86,
-                        tc.get("structs_by_name") or tc.get("structs") or {}))
-                    or bool(AP._tstring_list_call_sites(
-                        fn, _fns_by_name_x86,
-                        tc.get("structs_by_name") or tc.get("structs") or {})))
+                        fn, {getattr(g, "name", ""): g
+                             for g in (getattr(prog, "functions", None) or [])})))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 
     parts = [_PREAMBLE.format(
