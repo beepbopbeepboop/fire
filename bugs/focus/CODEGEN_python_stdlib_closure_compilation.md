@@ -2,6 +2,75 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (a20n503 census, this lane's ONE locus: the
+`_mojo_dup` dylib-load wall; umbrella remainders
+bpayload/tokenlist/mock/headerregistry/yield-delegate are other
+lanes'/future scope and are NOT touched here). Census on HEAD
+`f753ddc71`; repro reproduced verbatim pre-fix; mechanism isolated
+to `_func_mangleable`'s tier order; fix next.**
+
+- **Repro (measured this lane, memslot gb8):** written-kwarg control
+  `def label(name, sep="", tail=""): return name + sep + tail` +
+  `print(label(name="x"))`: `fire.py build` rc0 (peak 1.1 GB) but
+  the exe aborts pre-main — `dyld: symbol not found in flat
+  namespace '_mojo_dup'`, rc134 (CPython prints `x`). Identical to
+  a20n500's measurement at `9569ee8ce` (CAS cleared there by a
+  genuine `--no-cache` rebuild; no cache suspicion carried here).
+- **Dylib census (`nm build/libmojostdlib.arm64.dylib`):**
+  DEFINED `T _std_sys__libc_mojo_dup_9f63a2` and
+  `T _std_sys__libc_mojo_dup2_2dbb98` (the `std.sys._libc` wrappers,
+  `@inline(.always)` `external_call["dup", c_int]` bodies in the
+  host Mojo stdlib); UNDEFINED `_dup`, `_dup2` (libc — correct)
+  AND `_mojo_dup`, `_mojo_dup2` (orphans — the wall). No source at
+  HEAD spells `mojo_dup` (`git grep` over py/c/h/mofo empty): the
+  orphan is minted dynamically by `_safe_name('dup') -> 'mojo_dup'`
+  (`mojo/middle/types.py:3072-3073`, `dup` ∈ `_C_RESERVED_FUNCS`).
+- **Mechanism (three spellings for one imported name):** in an
+  importer TU (measured callers: `std/io/io.mojo:45,78` imports and
+  calls `dup`; `std/testing/assert_aborts.mojo:28,150` likewise
+  `dup2`), `_func_csym('dup')` answers the UNMANGLED base
+  `mojo_dup` because `_func_mangleable` (`emit_funcs.py:4861`)
+  returns False at its `_LIBC_DECLARED` short-circuit BEFORE the
+  `_imported_def_pts`/`_imported_src_def_pts` tiers (4874-4877)
+  that would have recognised the real imported Mojo definition.
+  The definition TU answers the mangled
+  `std_sys__libc_mojo_dup_9f63a2` (its local-def tier at 4859
+  fires first), and the importer extern (`emit_infra.py:1963-1968`
+  `_NEEDS_SELF_EXTERN` pin + 2007 mangle gate) declares plain libc
+  `int dup (int)`. Call, extern and definition therefore name
+  three different symbols; only the call's spelling is defined
+  nowhere, and dyld's flat namespace aborts every exe linking the
+  dylib before `main`.
+- **Window census (negatives measured, not assumed):** the
+  briefed introducing range `1cf9c3fa6..9569ee8ce` is
+  empty/reversed — `9569ee8ce` is an ANCESTOR of `1cf9c3fa6`
+  (`merge-base --is-ancestor`), so that window claim is refuted as
+  stated. a20n490's commits `5eb5747c7`/`58554b424` (the
+  `fire_coro_gen.c` candidate) contain no dup/pipe/close emission
+  (diff grep: only the word "closed") — refuted as the textual
+  source. Parent2 `b051cb759` is a docs-only move (3 files under
+  `bugs/x86/`), no code. The `_LIBC_DECLARED` short-circuit
+  predates the window (present since the `f785141ef` restructure);
+  `47c861504` (2026-11-15, stdlib-dylib part 8) added the
+  `_imported_def_pts` tier BELOW it, leaving the libc pre-emption
+  in place. `emit_funcs.py`/`emit_calls.py`/`emit_infra.py` have
+  zero commits in `9569ee8ce..f753ddc71`, so the wall stands
+  unchanged on current master. The exact commit that first
+  exposed the orphan in a built dylib is not isolated (a20n493's
+  absent-at-base verdict was measured against its own base's
+  generated references, not this dylib's); the mechanism above
+  needs no introducing commit to fix.
+- **Fix locus (next, this lane):** move the `_LIBC_DECLARED`
+  short-circuit in `_func_mangleable` below the
+  `_imported_def_pts`/`_imported_src_def_pts` tiers (keeping it
+  above the final `imported_symbols`-signature tier): a name with
+  a real recorded Mojo home definition mangles to the definition's
+  symbol in importer TUs too; a pure libc name with no home
+  definition still answers False and keeps its plain spelling.
+  Single implementation site (`gimple_codegen.py:6218` delegates
+  to `emit_funcs._func_mangleable`). Pin: control prints `x`,
+  `nm -u` clean of `_mojo_dup*`, dylib rc0/0-skips.
+
 **Status 2026-12-15 (tenth entry, a20n482 census): open — census on
 base `7495aba32`; ec65/prototype/ctor ancestry verified, the
 `_is_instance` annotation (`126e6bd29`, lane a20n470) is NOT an
