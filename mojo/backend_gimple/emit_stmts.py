@@ -1400,6 +1400,18 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_val_types[tname] = gen._dict_val_types[v]
             if v in gen._dict_nested_val_types:
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+        # An EMPTY `{}` initialiser is a storage default, not evidence of an
+        # int64 value type. When Phase 1.7's store-hit join already recorded
+        # the global dict's value type (`_global_dict_val_types`, e.g. a
+        # function stores `d["x"] = 2.5`), seed the name from that instead:
+        # otherwise the module-level read after the function call saw the
+        # default int64 and took the boxed subscript accessor, casting the
+        # box word to double. Mirrors the list arm above.
+        if (_as_str(tname) in gen._global_dict_val_types
+                and value_node is not None
+                and _is_empty_container_literal(value_node)):
+            gen._dict_val_types[_as_str(tname)] = \
+                _as_str(gen._global_dict_val_types[_as_str(tname)])
         # ...and the KEY DOMAIN, for the same reason and by the same route: a
         # later `d.keys()` reads the global back into a fresh temp
         # (`_lower_IdentExpr` copies this entry onto it), and without it an

@@ -16344,6 +16344,33 @@ def _gmh_phase17_value_type(self, _value):
             return 'int64_t'
 
 
+def _phase17_dict_read_pending(gen, _value, _deferred_names: set) -> bool:
+    """Does `_value`'s C type depend on a dict VALUE type Phase 1.7 has not
+    learned yet?
+
+    `_global_dict_val_types` for an empty dict global (`d = {}`) filled by
+    subscript stores is joined from `_gmi_phase17_collect_appends`' store
+    hits AFTER the top-level global scan. A global bound to a read of that
+    dict (`xA = d["x"]`) scanned before then saw no value type and fell to
+    the int64_t default, freezing the field as a box slot: a double value
+    was truncated on store and printed `1` / compared false. Such a bind is
+    deferred until the dict table is filled. A bind to another deferred name
+    (`yA = xA`) waits too, so resolving in source order propagates the type.
+    """
+    if isinstance(_value, IdentExpr):
+        return _as_str(_value.name) in _deferred_names
+    if not (isinstance(_value, SubscriptExpr)
+            and isinstance(_value.obj, IdentExpr)):
+        return False
+    _dn = _as_str(_value.obj.name)
+    if _dn in (getattr(gen, 'var_types', None) or {}):
+        return False
+    _gtype = (getattr(gen, '_global_var_types', None) or {}).get(_dn)
+    if not gimple_ctypes.TypeLattice.is_dict(_gtype):
+        return False
+    return _dn not in (getattr(gen, '_global_dict_val_types', None) or {})
+
+
 def _gmh_phase17_set_gtype(self, _gname: str, _ctype: str, _own: bool = True):
     """Record a Phase 1.7 global-type conclusion into the
     whole-program-shared dict, and — only when the statement is THIS
@@ -29393,6 +29420,11 @@ def gen_module_impl(self, stmts: list):
                        + (_flatten_resolved_conditionals(imported_stmts)
                           if (self.do_imports or self.link_imports) else []))
     _phase17_own_ids = set(id(s) for s in _phase17_own_stmts)
+    # Binds whose RHS is a dict-subscript read whose dict value type the
+    # store-hit join below fills only after this scan (see
+    # `_phase17_dict_read_pending`); resolved right after that join.
+    _phase17_deferred_globals: list = []
+    _phase17_deferred_names: set = set()
 
 
 
@@ -29414,6 +29446,10 @@ def gen_module_impl(self, stmts: list):
         gap; this is the GLOBAL/module-scope sibling)."""
         if _own and self._is_none_literal(_value):
             _none_init_globals.add(_as_str(_gname))
+        if _phase17_dict_read_pending(self, _value, _phase17_deferred_names):
+            _phase17_deferred_globals.append((_as_str(_gname), _value, _own))
+            _phase17_deferred_names.add(_as_str(_gname))
+            return
         _gmh_phase17_set_gtype(self, _gname, _gmh_phase17_value_type(self, _value), _own)
         if isinstance(_value, (ListExpr, TupleExpr)) and _value.elements:
             _elt = self._quick_type(_value.elements[0])
@@ -29908,6 +29944,13 @@ def gen_module_impl(self, stmts: list):
             _dvt = gimple_exprtypes.dict_kind_join(_dvt, _sv)
         if _dvt not in (None, 'none'):
             self._global_dict_val_types[_gname] = 'int64_t' if gimple_ctypes.TypeLattice.is_bool(_dvt) else _dvt
+
+    # Now that every dict global's value type is known, settle the global
+    # binds that were waiting on one (`xA = d["x"]`); source order lets an
+    # alias (`yA = xA`) see the earlier resolved type.
+    for _di in range(len(_phase17_deferred_globals)):
+        _dg = _phase17_deferred_globals[_di]
+        _phase17_infer_global_type(_dg[0], _dg[1], _dg[2])
 
     _gmi_scan_try_imports(
         self, _phase17_mod,

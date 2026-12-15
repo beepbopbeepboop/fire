@@ -1533,6 +1533,107 @@ EXPECT_FN_GLOBAL_READ = (
 )
 
 
+# Test 23 (2026-12-15) is the scalar-DOUBLE dict-read global half: a dict
+# whose recorded value type is scalar `double` answers a subscript through
+# the typed accessor (`mojo_dict_subscript_double`) returning a C `double`,
+# but Phase 1.7 typed a module global bound to that read as the `int64_t`
+# box slot (the dict value table was filled only after the global scan, and
+# `_quick_type` did not consult it there). The store truncated the double to
+# an int (`(int64_t)1.5` = 1), so print spelled `1`, `== 1.5` was false at
+# module level and in a function. The bind is now deferred until the dict
+# value table is filled, and a global double field survives the read. The
+# direct-double-literal guard and the mixed-domain boxed-path guard (test 21
+# covers the same shape) pin the boundaries; expected answers are CPython's.
+SRC_DOUBLE_GLOBAL_READ = '''
+d = {}
+d["x"] = 1.5
+xA = d["x"]
+print(xA)
+if xA == 1.5:
+    print("eq: true")
+else:
+    print("eq: false")
+if xA == 9.0:
+    print("eq9: true")
+else:
+    print("eq9: false")
+def f():
+    if xA == 1.5:
+        print("fn-eq: true")
+    else:
+        print("fn-eq: false")
+    print("fn-x:", xA)
+f()
+yA = xA
+print("yA:", yA)
+if yA == 1.5:
+    print("yA-eq: true")
+else:
+    print("yA-eq: false")
+
+# function-filled dict: the store-hit join reaches the deferred bind too
+df = {}
+def fill():
+    df["x"] = 2.5
+fill()
+zA = df["x"]
+print("zA:", zA)
+if zA == 2.5:
+    print("zA-eq: true")
+else:
+    print("zA-eq: false")
+def fz():
+    if zA == 2.5:
+        print("fz-eq: true")
+    else:
+        print("fz-eq: false")
+fz()
+
+# direct double-literal global guard
+litA = 1.5
+print("lit:", litA)
+if litA == 1.5:
+    print("lit-eq: true")
+else:
+    print("lit-eq: false")
+def flit():
+    if litA == 1.5:
+        print("flit-eq: true")
+    else:
+        print("flit-eq: false")
+flit()
+
+# mixed-domain dict takes the boxed path and stays correct
+dm = {}
+dm["f"] = False
+dm["x"] = 1.5
+xm = dm["x"]
+print("xm:", xm)
+if xm == 1.5:
+    print("xm-eq: true")
+else:
+    print("xm-eq: false")
+'''
+
+EXPECT_DOUBLE_GLOBAL_READ = (
+    "1.5\n"
+    "eq: true\n"
+    "eq9: false\n"
+    "fn-eq: true\n"
+    "fn-x: 1.5\n"
+    "yA: 1.5\n"
+    "yA-eq: true\n"
+    "zA: 2.5\n"
+    "zA-eq: true\n"
+    "fz-eq: true\n"
+    "lit: 1.5\n"
+    "lit-eq: true\n"
+    "flit-eq: true\n"
+    "xm: 1.5\n"
+    "xm-eq: true\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -1628,6 +1729,10 @@ def main() -> int:
                   "`-> bool` return, the untyped-arg escape, the toplevel-"
                   "rebind and function-assign guards)",
                   SRC_FN_GLOBAL_READ, EXPECT_FN_GLOBAL_READ) and ok
+    ok = run_case("Test 23: a single-double-value dict read bound to a "
+                  "module global (print, `==`, function read, alias and "
+                  "function-filled dict, plus the literal and mixed guards)",
+                  SRC_DOUBLE_GLOBAL_READ, EXPECT_DOUBLE_GLOBAL_READ) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")
