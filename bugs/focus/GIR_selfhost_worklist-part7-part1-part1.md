@@ -113,3 +113,38 @@ On a green probe: delete this doc with `git rm` in the same commit, run
 names. If an extended shape is DIFFERENT, record the `.ci` diff here and
 the lookup shape that still misses; do not change the viewed sites to make
 the probe pass by symmetry -- read the diff first.
+
+## Status — 2026-12-15 (a20n480 census, lane a20n480-gir-selfhost-worklist-part7-pa)
+
+Census first, against branch `work/a20n480-gir-selfhost-worklist-part7-pa`
+at `7d6befe37` (ancestor of master `ea7c63fb8`, one doc-only commit ahead;
+master is not re-checked out here). `git merge-base --is-ancestor`
+TRUE for every named prerequisite:
+
+- `79b0f1a35` — GIR part7 chain close (26/41/42/43 identical, doc chain
+  deleted at that time; this doc was reopened in narrow form by
+  `c4dcaaedf`, also an ancestor).
+- `6ae7a8f19` — rescue port: same-module str view on every kwarg_dict pair
+  in `emit_calls.py`/`emit_methods.py`; `ddfb70d59` — the part-4 pins in
+  `test_gir_selfhost_worklist_part7_part1.py`; both landed on master via
+  `f0751a1f8` ("LAND … emit_calls/emit_methods keyword-name views merged"),
+  which is an ancestor of HEAD. The reference fix named above is therefore
+  already on this base; what remains is only the binary half.
+- `ac0b60267` — a20n470 registration-ctor fix ("mojo_set_copy dispatches on
+  runtime kind; GimpleGen None-sentinel params unannotated"): now an
+  ancestor of HEAD and of master (it is the merge-base of HEAD and
+  `work/a20n470-gir-selfhost-compiled-output-d`, whose tip it is). The
+  known gcc `_is_instance` int-conversion wall (×7, recorded by a20n472
+  `b01420602` pre-probe on a base where `ac0b60267` was absent) is owned by
+  lane a20n470 (in flight; its gb30 build was holding a memslot at census
+  time) and precedes any probe here.
+- `27deb359c` — baseline tree for the isolated-verified `test_gimple`
+  529/0 tally cited in the lane brief, and `1e321a000` — the prior rescue
+  re-anchor base named in the Status above: both ancestors of HEAD.
+
+No live citation of this doc's path was found outside the doc itself at
+census (`grep -rn GIR_selfhost_worklist-part7-part1-part1 --include='*.md'`
+hits only this file; the umbrella `GIR_selfhost_worklist.md` prose names
+the part7-part1 family generically, not this leaf). Reference-half
+re-measurement (gb8) and the sole gb30 fleet-form build follow in this
+lane; no binary verdict is claimed by this census commit.
