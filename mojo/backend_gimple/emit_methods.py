@@ -12890,7 +12890,7 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
 
 
 def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
-                                  arg_pairs, arg_kinds, full_param_list,
+                                  arg_pairs, arg_kinds, full_param_list: list,
                                   has_receiver, cand):
     """`obj.m(*args)` (and `**kw` beside it) against an ordinary method: expand
     the unknown-arity spread across the method's non-self slots.
@@ -12912,7 +12912,18 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
     _exp: list = []
     _start0: int = 1 if has_receiver else 0
     for _ei in range(_start0, len(full_param_list)):
-        _exp.append(_gmm_as_str(full_param_list[_ei]))
+        # A `str`-typed local for the element read: `full_param_list` reaches
+        # this function as an untyped word, so the bare subscript compiles to
+        # `mojo_word_subscript`, whose str element comes back BOXED; appending
+        # that box word stored the box pointer as the type string. Downstream
+        # the fixed-slot consumer unboxed it once and used the inner box's
+        # bytes as the C type (`\x01 _t18;` declarations, body identical —
+        # `method_var_spread` probe, 11 diff lines), and the `'...'` fallback
+        # below compared the box bytes instead of the sentinel. The typed
+        # local makes the compiled read unbox to the string value
+        # (`mojo_unbox_plain` on the box, the bare pointer otherwise).
+        _ep_m: str = _gmm_as_str(full_param_list[_ei])
+        _exp.append(_ep_m)
     if not _exp:
         return None
     _names_m: list = []
@@ -12920,7 +12931,10 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
     if cand is not None:
         _names_m = _slot_param_names(cand)
         for _ni in range(len(_names_m)):
-            if _gmm_as_str(_names_m[_ni]) == '*':
+            # Same typed-read reason as `_ep_m` above: the element may be a
+            # boxed string word, and a raw compare reads the box header.
+            _nm_m: str = _gmm_as_str(_names_m[_ni])
+            if _nm_m == '*':
                 _star_m = _ni
     if _star_m < 0:
         for _ei2 in range(len(_exp)):
@@ -12928,11 +12942,24 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
                 _star_m = _ei2
     _fname_raw_m = f"{struct_name}.{method}"
     if _star_m >= 0:
+        if len(_names_m) == len(_exp) - 1:
+            # The star was found on `_exp`'s `'...'` sentinel but the
+            # candidate names arrived unspliced (no `'*'` slot): splice it
+            # at the star index so the binder's slot alignment holds. In
+            # the reference execution `_slot_param_names` already spliced,
+            # so this is unreachable there; compiled, a names read that
+            # missed the splice (or an absent candidate row for a pure
+            # `*args` method, whose fixed-name list is empty) lands here
+            # and previously declined to the generic pack path with the
+            # container bound as one vararg element
+            # (`method_vararg_spread` probe, 57 diff lines).
+            _names_m = _names_m[:_star_m] + ['*'] + _names_m[_star_m:]
         if not _names_m or len(_names_m) != len(_exp):
             return None
         _kw_m: int = -1
         for _ni2 in range(len(_names_m)):
-            if _gmm_as_str(_names_m[_ni2]).startswith('**'):
+            _nm_k: str = _gmm_as_str(_names_m[_ni2])
+            if _nm_k.startswith('**'):
                 _kw_m = _ni2
         return ggc._bind_spread_vararg_call(
             gen, mangled, _fname_raw_m, node, arg_pairs, _kw_m, _names_m,
