@@ -8686,10 +8686,7 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     excluding the receiver (the registry's bound), a generator/async
     definer (its csym has no plain body to call -- the plain row's
     `_generator_api`/`_async_value_api` checks, plus the
-    `_generator_method_api` (struct, name) key), a prototype-only method
-    (its definition-site body was refused in this TU, so the csym is
-    declared but never defined here and naming it would dangle), a
-    `@staticmethod` (its C
+    `_generator_method_api` (struct, name) key), a `@staticmethod` (its C
     function takes no receiver slot to prepend), a float/double-typed
     DEFAULTED parameter (no word spelling), and a non-literal default
     (see `_gmp_method_sig_default_word`). Boxing mirrors the plain row:
@@ -8719,18 +8716,6 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
     except Exception:
         return None
     if not _csym or _csym in _C_RESERVED_FUNCS:
-        return None
-    # A method whose definition-site body was REFUSED in this TU is
-    # prototype-only (see the transactional fallback in gen_module_impl):
-    # taking its address in the load-time registration constructor is a
-    # reference to a symbol this TU deliberately did not define, so the
-    # monolithic dylib (linked with dynamic_lookup) carried an undefined
-    # `_std_utils_fast_div_FastDiv___rtruediv__` and EVERY compiled program
-    # aborted at load with `dyld: symbol not found` before main. The class
-    # tables and getattr arms already skip this set; registration must too.
-    # A bound keyword call through the prototype-only method falls back to
-    # the unregistered positional path, the same as any declined row.
-    if _csym in (getattr(self, '_prototype_only_syms', None) or ()):
         return None
     _gma = getattr(self, '_generator_method_api', None) or {}
     try:

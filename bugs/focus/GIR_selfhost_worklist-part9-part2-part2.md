@@ -29,8 +29,10 @@ itself is seconds once the binary exists.
 
 ## Notes
 
-- Depends on `GIR_selfhost_worklist-part9-part2-part1` (the ladder must pass first; a crash in the
-  ladder is a crash here).
+- Depends on the divmod / unknown-declaration ladder part (the ladder must pass first; a crash
+  in the ladder is a crash here). That ladder part closed 2026-12-14 (a20n409 lane): both
+  ladder halves pass on a from-tree gb30 binary, the four-pair chain is identical, and the
+  funcs/32 probe reports `identical`.
 - If `probe` still reports `DIFFERENT` after part 1 passes, read the diff lines before changing
   anything. The chain is the first place to look, and the parameter steps are not the suspects.
 - The parent `test_gir_selfhost_worklist_part9.py` covers `params/21` too. It stays until
@@ -330,3 +332,10 @@ itself is seconds once the binary exists.
     NOT deleted this round.
   - Not run, by lane scope: gate / bootstrap / native / full check; and no
     gb30 build (gate above).
+- 2026-12-14 (a20n409, ladder-part closure): the divmod / unknown-declaration
+  ladder part this part depends on closed on a from-tree gb30/240 binary
+  built in that lane (both ladder halves PASS, four-pair `chain` identical,
+  funcs/32 `probe` observed `identical (0 diff lines)`, `suite.py stdlib`
+  exit 0). This part's own Done-when test run remains this lane's to do, so
+  this doc is NOT deleted by that round; only its Depends citation above is
+  rewritten (naming the ladder crash class, not the deleted ladder doc).
