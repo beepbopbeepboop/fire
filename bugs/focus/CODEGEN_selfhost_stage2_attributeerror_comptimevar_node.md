@@ -610,3 +610,32 @@ discrimination, reference `fire_compiler.py` dump non-empty; binary
 and full-chain loci blocked by the pre-registered a20n446/ec65
 block and the `gate-bootstrap-stage2-dumps` doc). This doc stays.
 
+### Addendum 2026-12-15 (a20n457): sole gb30 build at this base LINK-RED — binary half unmeasurable, no probe claimed
+
+Sole from-tree fleet-form build (doc-only census commit `20ffe49f4`
+on `27a0351e1`, so the code built is exactly `27a0351e1`):
+`tools/memslot.py --gb 30 --minutes 240 --label a20n457-build --
+python3 tools/selfhost_probe.py build
+<abs-worktree>/build/selfhost-a20n457`, no nested memcap, no
+sibling/CAS binary as proof, no `--no-cache`. **Exit 1 at link,
+peak 15.9 GB, no `mojo_selfhost` produced** (out dir empty; log
+`build/selfhost-a20n457-build.log` in this worktree). `ld: symbol(s)
+not found for architecture arm64` on 67 unique undefined symbols,
+every one referenced from `fire.o`: `__mojo_dispatch_asdict/
+fields/getattr/is_dataclass/repr_owned/setattr/shallow_copy`,
+`__mojo_generic_elem_repr`, `__mojo_repr_dict/list/set`, and 56
+`__mojo_elem_repr_<Node>` symbols (AssignStmt, CallExpr,
+FunctionDef, GimpleGen, ...). This is the pre-registered ec65
+family verbatim, at this base — identical in shape to a20n452's
+(`fbce96c0a`, peak 15.7 GB) and a20n453's measurements. No cas.py
+bug is proven or claimed (the build reached the real link stage).
+
+Therefore the `./mojo_selfhost --dump fire_compiler.py` check and
+every `selfhost_probe.py probe` `identical` verdict for this doc
+remain unmeasured at this base, exactly as Locus 3 above records.
+Closing sequence steps 3-4 stand unchanged: a20n446 lands → sole
+gb30 build → binary dump/probe `identical` + non-empty `.ci` →
+gate-owner bootstrap chain → delete this doc + ratchet. Do not
+re-attempt the gb30 build on a pre-a20n446 base; it re-measures
+this same link wall.
+
