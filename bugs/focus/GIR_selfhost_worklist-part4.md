@@ -478,3 +478,47 @@ owed. The parent doc (with its SPLIT line) and the owned doc are removed
 in the closing commit, the hard-index row is removed, and citations are
 rewritten to name the bug and the closing commit; `--ratchet` exit 0
 zero-NEW. This umbrella doc itself stays.
+
+## Status (2026-12-14, a20n452 census + reference half; binary verdict next)
+
+Base `1fd8d8264` (includes `788a8e2d0`). Census of every SPLIT
+child/descendant stem named in this doc, verified with
+`git merge-base --is-ancestor <closing> HEAD` and `find bugs -name
+'<stem>.md'` (all absent except this umbrella):
+
+| stem | closing commit (ancestor) | doc |
+|---|---|---|
+| part4-part1 | `71dac765a` (a20n428, strings/17 identical) | absent |
+| part4-part2 | `a8f8df18b` (a20n417, strings/20 identical; code `2924d6b45`) | absent |
+| part4-part3 | `278a1f8bf` (a20n414, strings/19 identical) | absent |
+| part4-part3-part1 | `d6c9a9042` (shared `is_none_literal_expr`) | absent |
+| part4-part3-part2 | `8c3188e35` (reference kinds pins) | absent |
+| part4-part3-part3 | `eeb3582ba` (a20n442; code `7477c2c07`) | absent |
+| part4-part3-part3-part1 | `8ee031ff6` (a20n224) | absent |
+| part4-part3-part3-part2 | `210674c0d` (a20n218) | absent |
+| part4-part3-part3-part3 | `eeb3582ba` (a20n442, strings/19 identical, five shapes) | absent |
+| part4-part4 (SPLIT line) | `5b145633b` (writers/readers audit) | absent |
+| part4-part5 | `8192ee09e` (a20n436, strings/17+19+20 identical) | absent |
+
+Tag-loss census refreshed: still ZERO unpaired `_RuntimeKinded(`
+writers — four constructor sites (`emit_infra.py:9576` helper body;
+`emit_exprs.py:14190/14201/14218` triples in `_lower_tuple_literal`,
+each followed by `_word_mark_slot_kinds` + `_word_mark_runtime_kinded`)
+and 17 `mark_runtime_kinded_container` calls elsewhere. The recorded
+tag set/drop sites above stand.
+
+Fresh reference half this round (memslot gb8, peak 0.6 GB):
+`test_gimple_list_repr_precedence.py` PASS,
+`test_rowless_list_repr.py` PASS, `test_ptr_registry.py --group
+kinds_table` 4/4, `test_mixed_kind_name_representation.py` PASS all
+20 cases, `test_gir_selfhost_worklist_part4_part1.py --pins` 3/3,
+`_part4.py` all PASS (writer audit), `_part3_part1.py` PASS,
+`_part3_part2.py` PASS (`ipnb`/`n`/`bb`/`ii`),
+`test_gir_slot_kind_compiled_model.py` PASS, `tools/pydiff.py` over
+strings/17, 19, 20 `3 programs: OK 3`, and
+`test_gir_selfhost_worklist_part4.py` with `SELFHOST_OUT` unset FAILS
+exit 1 by design. No production code touched; no test_gimple delta
+(baseline 499/19 untouched — this round touches no code in that set).
+Binary clause (strings/17, 19, 20 `identical` + `mojo_repr_list_kinds (`
+on a from-tree build at THIS base) is next; a20n442's verdict covers
+only strings/19, so 17/20 (+19 re-check) need the fresh gb30 probe.
