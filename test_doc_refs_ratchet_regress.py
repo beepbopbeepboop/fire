@@ -1678,16 +1678,16 @@ def test_gate_doc_refs_b11f1eed_gains_are_retargeted():
     coro_deleted = 'CODEGEN_coro_star_args_str_double_elements_yield_as_int'
     assert not os.path.exists(os.path.join(HERE, 'bugs', coro_deleted + '.md')), \
         f'the deleted {coro_deleted} doc is back; its fix deleted it'
-    with open(os.path.join(
-            HERE, 'bugs', 'hard',
+    # The contextlib doc itself was deleted with its a20n490 fix
+    # (4561041dd, 5eb5747c7, 58554b424), so its former citation of the
+    # deleted coro star-args doc (fix commit 10ee514eb) is moot:
+    # the doc is gone from both trees it lived in.
+    for _ctx_dir in ('focus', 'hard'):
+        assert not os.path.exists(os.path.join(
+            HERE, 'bugs', _ctx_dir,
             'COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_'
-            'something_not_a_structure_or_union.md'),
-              encoding='utf-8') as f:
-        contextlib_text = f.read()
-    assert 'bugs/' + coro_deleted + '.md' not in contextlib_text, \
-        'the contextlib doc cites the deleted coro star-args doc again'
-    assert '10ee514eb' in contextlib_text, \
-        'the contextlib doc no longer names the coro star-args fix commit'
+            'something_not_a_structure_or_union.md')), \
+            'the deleted-with-its-fix contextlib doc is back in bugs/' + _ctx_dir
     parent5 = 'GATE_red_recover-land_2026-11-02-part5'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'hard', parent5 + '.md')), \
