@@ -1955,6 +1955,36 @@ CFG-decomposition refusal for the same reason.  Tests: layer
 11's div pin gains the NOTE assertions (named stop, no
 `reaches_trap_at` theorem claimed) — PASS (gb8).
 
+Round 25 wrap-up (a20n478, Slices A–G above): TemplateAt
+instantiation compositions, forwarding/bound/field helper-return
+threading (emitter door + proof), the arm64 single-site non-leaf
+walk follow, per-element container ties, the one-field store
+readback, `str(t)` proof terms, and trap-stop structure landed,
+each with both-arch pins flipped from refusal to generated (and
+Lean-checked where the layer already checked).  Final counts on
+the finished tree: readback layers 1–18 + dead-binding test PASS,
+`TestCallProofs` + `TestX86TemplateTie` PASS (25 tests total,
+gb8), `test_formal_run.py` t-string set PASS=175 FAIL=0 (172 at
+a20n454 + 3 field-return rows), `dangling_doc_refs --ratchet`
+clean.  No gate/bootstrap/native/full check (owner's call);
+formal-only touches except Slice B's emitter classification
+doors, covered by the run rows above.
+
+Still open here, in order: discharging the instantiations'
+`hw` word equalities (call-step composition — the walk now
+follows the call, but no theorem yet composed the chain
+conclusion with the callee entry state); the multi-site
+non-leaf follow and the halt-after-a-followed-leaf-call shape
+(measured refusing: `printf("%d", f(n))` with leaf `f` — the
+halt post-dominance bypass, same family); the trap-stop
+terminal proper (guard-premise forced walk, Slice G) and with
+it the straight-line div shape; direct call-base readbacks
+(halt-only today); name-valued field stores and
+no-construction holders; list elements arrived via names;
+`f"{t}"` and the f-string programme generally; and the ELF
+container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
