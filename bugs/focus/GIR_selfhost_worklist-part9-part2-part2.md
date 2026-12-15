@@ -30,7 +30,8 @@ itself is seconds once the binary exists.
 ## Notes
 
 - Depends on the divmod / unknown-declaration ladder part (the ladder must pass first; a crash
-  in the ladder is a crash here). That ladder part closed 2026-12-14 (a20n409 lane): both
+  in the ladder is a crash here). That ladder part closed 2026-12-14 (a20n409 lane, closing
+  commit `17c44e500`): both
   ladder halves pass on a from-tree gb30 binary, the four-pair chain is identical, and the
   funcs/32 probe reports `identical`.
 - If `probe` still reports `DIFFERENT` after part 1 passes, read the diff lines before changing

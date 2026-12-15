@@ -370,7 +370,7 @@ answers a scalar name. New pin `test_fw_walker_scalar_entries.py`.
 
 - The part 9 part 2 part 1 ladder doc (divmod shapes plus unknown-declaration
   rejection on the self-hosted binary; walker-scalar guard `133ac4b3b`) is
-  deleted in this round's closing commit. Evidence on this tree (base
+  deleted in closing commit `17c44e500` (a20n409 lane). Evidence on this tree (base
   `3fe1221cb`; fleet green `3169f082c` an ancestor): reference ladder PASS;
   neighbours part1+part2 10/10 PASS; `tools/pydiff.py` on funcs/32 prints
   `1 programs: OK 1`. Sole from-tree build (`tools/memslot.py --gb 30
