@@ -1041,6 +1041,15 @@ EXPECT_WITH_KEYWORD = (
 # so `(_Bool)<box address>` read True and `(double)<box address>` read
 # 4.3e9. After the fix the escape uses the value the read produced and marks
 # it a runtime-kind word, so every conversion answers CPython's value.
+#
+# The `take_none` lines are the 2026-12-15 extension: a stored None
+# escaping to an untyped parameter that identity-tests it was flattened by
+# `mojo_box_int` in `box_word_value`, because the escape
+# marks the read a DYN word and the tagged-parameter boxing only preserved
+# words it knew were boxes. `take_none(d["n"])` and `take_none(nn)` (nn bound
+# from the read) printed False where CPython says True; the literal and the
+# plain-local spellings were correct. The fix never flattens a runtime-kind
+# (dyn) word or a recorded dict read into a box-holding slot.
 SRC_ESCAPE = '''
 def flag(tbl, primary, secondary, default: bool) -> bool:
     out: bool = default
@@ -1061,6 +1070,9 @@ def ret_double(d) -> float:
 def take_bool(b: bool):
     print(b)
 
+def take_none(x):
+    print(x is None)
+
 def probes():
     tbl = {"a": False, "b": True, "x": 0.5, "n": None}
     print(flag(tbl, "a", "a", True))
@@ -1075,8 +1087,31 @@ def probes():
     print(y)
     z = tbl["n"]
     print(z is None)
+    # A stored None escaping to an UNTYPED parameter whose body identity-
+    # tests it (`take_none` is a `param_none_test_names` parameter, so the
+    # call boxes its argument): the dict read's None box must survive the
+    # argument boundary. Measured pre-fix: the direct read and a name bound
+    # from it answered False (the argument was flattened with
+    # `mojo_box_int`), while the literal and the plain local answered True.
+    # The bool/double reads and the plain 0 are the guards: none of them
+    # is None, before or after.
+    take_none(None)
+    take_none(tbl["n"])
+    nn = tbl["n"]
+    take_none(nn)
+    take_none(tbl["a"])
+    take_none(tbl["x"])
+    take_none(0)
 
 probes()
+
+# The same three spellings at toplevel (the doc's original program): a
+# literal, a direct dict read, and a global bound from a dict read.
+gd = {"n": None}
+take_none(None)
+take_none(gd["n"])
+gn = gd["n"]
+take_none(gn)
 '''
 
 EXPECT_ESCAPE = (
@@ -1089,6 +1124,15 @@ EXPECT_ESCAPE = (
     "0.5\n"
     "False\n"
     "False\n"
+    "True\n"
+    "True\n"
+    "True\n"
+    "True\n"
+    "False\n"
+    "False\n"
+    "False\n"
+    "True\n"
+    "True\n"
     "True\n"
 )
 

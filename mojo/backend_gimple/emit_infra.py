@@ -8221,6 +8221,39 @@ def box_word_value(gen, value_node, vtype: str, v: str,
         if isinstance(value_node, gimple_ctypes.IdentExpr) \
                 and _as_str(value_node.name) in gen._cur_untyped_params:
             return v, 'int64_t'
+        # A word of RUNTIME kind (a container-slot read, a recorded dict
+        # read) already IS the tagged spelling a literal of the same kind
+        # gets above: the boxed accessor answers a double/bool/None slot
+        # with its own box and an int/str slot with its bare word. Flattening
+        # it with `mojo_box_int` below destroys that kind -- a None box
+        # becomes the integer 0, a bool box 0/1, a double box its truncation
+        # -- so a tagged-word parameter that identity-tests its argument
+        # (`def take_none(x): ... x is None`, a `param_none_test_names`
+        # parameter) answered False for `take_none(d["n"])` while the
+        # literal and local spellings answered True (measured 2026-12-15:
+        # `_t = mojo_dict_subscript_boxed(...); _t2 = mojo_box_int(_t)`).
+        # The escape that marks a dict read a runtime-kind word
+        # (`_box_escaping_dict_slot_read`) runs before the call-argument
+        # boxing, so the dyn mark is present here; the dict-read RECORDS
+        # are the same evidence for a path that reaches this function
+        # without an escape, and a recorded read's word came from the
+        # boxed accessor by construction. A dyn word statically known to
+        # be a bool from a BARE source (a bool field, a `bool(...)` call)
+        # is the one exception: its word is the bare 0/1, so it still
+        # takes the `mojo_box_from_bool` arm below.
+        _dsr = getattr(gen, '_dict_slot_reads', None)
+        _drsrc = getattr(gen, '_dict_read_src', None)
+        if ((_dsr is not None and _as_str(v) in _dsr)
+                or (_drsrc is not None and _as_str(v) in _drsrc)
+                or (isinstance(value_node, gimple_ctypes.IdentExpr)
+                    and ((_dsr is not None
+                          and _as_str(value_node.name) in _dsr)
+                         or (_drsrc is not None
+                             and _as_str(value_node.name) in _drsrc)))):
+            return v, 'int64_t'
+        if gen._word_is_dyn(v) \
+                and not gimple_exprtypes.is_python_bool_expr(gen, value_node):
+            return v, 'int64_t'
         _w = gen._to_int64(vtype, v)
         if gimple_exprtypes.is_python_bool_expr(gen, value_node):
             return gen._call_expr('int64_t', 'mojo_box_from_bool', [('int64_t', _w)]), 'int64_t'
