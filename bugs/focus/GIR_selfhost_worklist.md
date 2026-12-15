@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
+SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -8,7 +8,6 @@ Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/c
 Measured with mojoc77 (HEAD, 2026-12-12): 267 SAME, 25 DIFF, 1 crash of 293 (mojoc76 246/46/1; mojoc75 228/64/1; mojoc51 before master's large merge 232/60/1). The only crash is params/41, which BOTH engines refuse alike (needs the `_mojo_dflt_` cell feature, patches/c4.md) — not a divergence. Second bootstrap (tools/bootstrap_dylib.py): 93/93 dylibs build, stage-A link ~24 min; stage A's python-level exceptions inside the compiled compiler were removed by the typed-read fixes, the remaining stage-A divergences are output diffs (re-measure with `python3 tools/bootstrap_dylib.py use`). [mojoc79: 276 SAME, no regressions vs mojoc77; full self-hosted --dump-full now reaches import compilation and dies in exprtypes._gmi_nested_struct_defs (list read of boxed element) while compiling fire_compiler] [mojoc104 (after upstream churn broke self-host to 0 SAME): 276 SAME of 293; 3 baseline programs strings/32, flow/14, params/33 still DIFF; see /tmp/gcdev/patches/stab.md]
 
 Open crashes:
-- containers/34 segfault (`mojo_set_sorted(NULL)` in typed except; descendant-list fix landed in source, still crashes: re-trace on mojoc31).
 - funcs/28 `object is not subscriptable`: `arg_pairs: list` annotation landed, still crashes; next suspect the one-pair path in `lower_call_args`.
 - params/41: refused by the Python reference too (mutable kw-only default on a generator); not a self-host bug, needs the `_mojo_dflt_` cell design in /tmp/gcdev/patches/c4.md.
 
@@ -437,3 +436,40 @@ The SPLIT line above drops part 8, the hard-index row is removed, and the citing
 test docstrings are rewritten to name the bug, all in this commit. This umbrella
 stays open for its remaining parts; no verdict for their shapes is claimed here.
 No production code was touched this round.
+
+### Status 2026-12-14 (lane a20n425): part 1 (containers/34) closed — probe `identical` on a from-tree binary
+
+Branch `work/a20n425-gir-selfhost-worklist-part1`, base `22c438aab`
+(= master at measurement time). No production code touched this
+round, so no compiled-path gate is owed beyond the named tests'
+own halves, which ran below.
+
+Reconciled ancestors on this base (all `git merge-base --is-ancestor`
+true): checkpoint `677172e68` (fixes 1–5), superseding rewrite
+`776a762fc` (fix 6 closed by construction), scan fix `b4c7e0669`
+landed via `237042a19`, and fleet green `3169f082c`.
+
+Measured fresh on this tree:
+
+- Reference pins under gb8: `test_gir_selfhost_worklist_part1_part1.py`
+  4/4 OK; `test_gir_selfhost_worklist_part1_part2.py` PASS (no
+  `mojo_set_sorted(` in the reference containers/34 compile);
+  `test_unknown_decl_check.py` ok. The named test without
+  `SELFHOST_OUT` still fails loudly naming the env var (by design).
+- Sole from-tree build: `python3 tools/memslot.py --gb 30
+  --minutes 240` wrapping `python3 tools/selfhost_probe.py build
+  <absolute-out-dir>` (no nested memcap): exit 0, peak 17.6 GB,
+  `mojo_selfhost` produced. No sibling/CAS binary was substituted.
+- `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part1.py`
+  under gb8: exit 0, 1 test OK. Direct probe line:
+  `34_list_copy_independent rc=0 utf8-ok identical (0 diff lines)`.
+  The binary `.ci` is byte-identical to the reference `.ci`
+  (`cmp` clean) and neither contains `mojo_set_sorted(` (0 hits
+  each). The refined `stdlib_path` leaf suspect in
+  `unknown_decl_check` did not fire: no unknown-declaration
+  divergence on this program, so no code fix was made.
+
+The part 1 doc is deleted in closing commit `a9bb69e2e`
+(this lane a20n425); the SPLIT line and the open-crashes bullet
+above are repaired, and its hard-README citation row is dropped.
+This parent doc is not deleted here: it stays for its own lane.
