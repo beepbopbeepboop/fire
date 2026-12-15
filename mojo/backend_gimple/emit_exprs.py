@@ -11492,7 +11492,8 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
             if conv in ('s', 'r') and gimple_ctypes.TypeLattice.is_bytes(et):
                 part_val = ev
             else:
-                cstr = gen._format_percent_spec(full_spec, conv, et, ev, _enode)
+                cstr = gen._format_percent_spec(full_spec, conv, et, ev, _enode,
+                                                None, True)
                 part_val = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [f"{cstr}"])
         acc_val = part_val if acc_val is None else gen._rt_call('MojoBytes *', 'mojo_bytes_concat', [f"{acc_val}", f"{part_val}"])
     if acc_val is None:

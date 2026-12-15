@@ -268,16 +268,16 @@ def test_percent_width_borrowed_element_is_not_freed():
 
 
 def test_percent_star_c_frees_its_buffer():
-    # `%*c` renders the code through sprintf into a malloc'd buffer; the cat
-    # copies it and keeps nothing. (The operand is an int: nothing else to
-    # free, and the static-width `%5c` path returns a table pointer, never
-    # fresh -- see the filed correctness bug for its dropped width.)
+    # `%*c` renders the code through the UTF-8/code-point runtime helper into
+    # a fresh malloc'd buffer; the cat copies it and keeps nothing. (The
+    # operand is an int: nothing else to free. Width specs like `%5c` and
+    # `%*c` all take this path now, not C sprintf.)
     lines = _lines(_compile(
         'def f(w: int, n: int) -> str:\n'
         '    return "%*c!" % (w, n)\n'))
-    bufs = _sprintf_buffers(lines)
-    assert len(bufs) == 1, "\n".join(lines)
-    _assert_freed_once_after_read(lines, bufs[0])
+    assert _sprintf_buffers(lines) == [], "\n".join(lines)
+    buf = _temp_from(lines, "mojo_percent_c_word")
+    _assert_freed_once_after_read(lines, buf)
 
 
 def test_runtime_percent_width_is_unchanged_by_the_free():
