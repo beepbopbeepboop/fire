@@ -529,3 +529,28 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   re-run green; (4) only then delete this doc and the LAND doc together
   + ratchet zero-NEW with citations fixed by symptom/closing commit.
   Done-when unchanged.
+- 2026-12-14 (lane a20n447-land-codegen-stdlib-dylib-typi, round 14, branch
+  `work/a20n447-land-codegen-stdlib-dylib-typi`): PARTIAL — step 7 NOT
+  executed; blocked by the `ec65f01d9c` merge-resolution string-as-address
+  regression owned by lane a20n446
+  (`CODEGEN_python_stdlib_closure_compilation`); this doc and the LAND doc
+  both stay. No code landed (a20n446's fixes not duplicated).
+  Ancestor-verified (`git merge-base --is-ancestor`, all YES): `9c8f7926c`
+  (a20n427 typed-getattr fallback + bound vararg packing), `788a8e2d0`
+  (_mo_obj_name hoist + TypeLattice.is_int64), `469e98e25` (round 13),
+  `ec65f01d9c`. Fresh runs (memslot gb8, cached builds only, no
+  `--no-cache`): factory pin `test_argparse_argumentparser_cross_unit_runs`
+  FAILED — verbatim `Unhandled exception: AttributeError: add_argument`
+  (`mojo_raise` <- `mojo_raise_name_error` <- `mojo_obj_getattr` <-
+  `_gimple_main`); the round-13 `AttributeError: reset` locus is gone
+  (construction passes `_check_help`), the client `p.add_argument("inp")`
+  getattr now fails. Probes p13/p15/p17/p18/p19/p20/p21: 1 passed
+  (p13 compile-shape), 6 failed (p15, p17, p18, p19, p20, p21); p21
+  verbatim run output `4335513992 / 4335514000 / defc / 7 / C2 / 9 /
+  4335514200 / Y / 4335514216 / Q` vs expected `A / B / defc / 7 / C2 / 9 /
+  X / Y / P / Q` — raw string pointers instead of strings, the exact
+  string-as-address signature of the ec65 regression. Closing sequence:
+  a20n446 lands the ec65 fix; factory pin re-run gb8 must print `hello`
+  (re-measure the `add_argument` getattr after it); the 7 probes re-run
+  green; only then delete this doc and the LAND doc together + ratchet
+  zero-NEW. Done-when unchanged.
