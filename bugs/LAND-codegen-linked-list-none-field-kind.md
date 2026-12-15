@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-codegen-linked-list-none-field-kind` (task `bug-codegen-linked-list-none-field-kind`; its tip is also saved as `refs/archive/work/bug-codegen-linked-list-none-field-kind`, so dropping it loses nothing).
 **Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 38 behind it; task started 2026-12-15 11:27:22
-**Original work:** Fix the bug (a refs-only word field storing the bare 0 for None was read through `mojo_word_is_none`, so `ll.head is None` answered False and the list walk dereferenced the NULL head in `classes/12_linked_list_nodes`; fixed at the compare/mark root in ca4b6eb12, landed by the pydiff-ratchet LAND) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or
+**Original work:** Fix the bug in bugs/CODEGEN_linked_list_none_field_kind_read.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or
 **Original claims:** bug:CODEGEN_linked_list_none_field_kind_read
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

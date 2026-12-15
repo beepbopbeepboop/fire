@@ -7216,60 +7216,6 @@ def member_may_be_none_box(gen, field_name) -> bool:
     return _ans and not _saw_refs
 
 
-def member_word_none_param_obs(gen, field_name) -> bool:
-    """Could a bare 0 in member `field_name` BE None -- the WORD convention?
-
-    The companion of `member_may_be_none_box` (which answers the BOX
-    convention: could the member hold the shared None box), asked by the same
-    dispatch-read arms, which mark the read temp `refs_none` in addition to
-    `maybe_none` when this answers True -- a word carrying both facts takes
-    the union test (`_lbt_boxed_none_compare`'s both-conventions arm), and a
-    word carrying only this fact keeps the bare-0 word compare.
-
-    The evidence is a `=None`-defaulted parameter store (`self.<f> = <param>`,
-    the tri-state's code 2) whose call-site observations are REFS-ONLY
-    (`param_value_class` == 'refs'): every observed argument is a reference
-    and none is a scalar, so a bare 0 reaching the field came from a
-    refs-shaped word -- a refs-only field read (`Node(value, self.head)` in
-    `classes/12_linked_list_nodes`, whose bare 0 IS None under stage 5c rule
-    1) or a NULL pointer -- both None answers. A SCALAR observation
-    (`Action("z", nargs=0)` in the dispatch-field pin) disqualifies the
-    member: the field's bare 0 can then be the integer 0, and the box-kind
-    read is the right test there. 'unknown' (no observation at all) also
-    disqualifies: nothing here proves a bare 0, and the tri-state's code-2
-    evidence is about the padded default's box, which `member_may_be_none_box`
-    already answers. A pointer field is excluded for the same reason the
-    member-name survey excludes it: a pointer field's None is the bare NULL
-    the word compare already answers right.
-    """
-    _fname = _as_str(field_name)
-    _structs = getattr(gen, '_pv_structs', None) or {}
-    _field_maps = getattr(gen, 'struct_field_types', None) or {}
-    for _sn in list(_structs.keys()):
-        _sst = _structs[_sn]
-        if _sst is None:
-            continue
-        _sn_s = _as_str(_sn)
-        _flds = _as_dict(_field_maps.get(_sn_s) or {})
-        if _fname not in _flds:
-            continue
-        if not gimple_ctypes.TypeLattice.is_int_word(_as_str(_flds[_fname])):
-            continue
-        for _m in (getattr(_sst, 'methods', None) or []):
-            _found: list = []
-            _self_field_stores(getattr(_m, 'body', []), _found)
-            for _f, _v in _found:
-                if _as_str(_f) != _fname:
-                    continue
-                if not (isinstance(_v, gimple_ctypes.IdentExpr)
-                        and param_default_is_none(_m, _as_str(_v.name))):
-                    continue
-                _ckey = _sn_s + '_' + _as_str(_m.name)
-                if param_value_class(gen, _ckey, _as_str(_v.name)) == 'refs':
-                    return True
-    return False
-
-
 def _pv_bits(cls) -> int:
     if cls == 'refs':
         return _PV_REFS

@@ -2310,11 +2310,16 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # flow/23_mixed_int_float (int `/` folded to floor division), was fixed
 # at the root in d1f8af0d4; the job is re-enabled on that fix plus this
 # timeout, with the full listed corpus re-run green to prove it.
-# Re-enabled 2026-12-15: the red at e0cc1ca43b was classes/12_linked_list_nodes
-# (a refs-field bare-0 None read through the box-kind gate) and
-# params/39_sorted_copy_vs_inplace (a mutator's int-0 value folded to a
-# constant-False `is None`); both fixed at the compare/mark root, with the
-# full listed corpus re-run green (296/296) to prove it.
+# Re-enabled 2026-12-15 (ADAPT, bug-land-gate-pydiff-ratchet-2): the red at
+# e0cc1ca43b was classes/12_linked_list_nodes (a refs-field bare-0 None read
+# through the box-kind gate) and params/39_sorted_copy_vs_inplace (a mutator's
+# int-0 value folded to a constant-False `is None`). The classes/12 half
+# landed separately as f85e8dbe7 (integrated 9f0e3c668); this change carries
+# only the mutator half (`_mutator_none_value` + `_MUTATOR_NONE_METHODS`), so
+# the two landings do not duplicate `member_word_none_param_obs` or its pin.
+# With f85e8dbe7 present the full listed corpus re-runs green (296/296,
+# measured on the integrated tree); on a tree without f85e8dbe7 classes/12
+# still crashes, which is that change's pin, not this one's.
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
