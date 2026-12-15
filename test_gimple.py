@@ -19082,6 +19082,8 @@ main()
                   'method_double_star_forward_binds_kwargs_slot_whole')
     _run_isolated(test_word_receiver_pop_dispatches_on_dict,
                   'word_receiver_pop_dispatches_on_dict')
+    _run_isolated(test_boxed_none_dict_key_round_trips,
+                  'boxed_none_dict_key_round_trips')
     _run_isolated(test_callable_class_tag_word,
                   'callable_class_tag_word')
     _run_isolated(test_construct_through_class_tag_word,
@@ -19791,6 +19793,105 @@ def test_word_receiver_pop_dispatches_on_dict():
                             'as a char* method')
         c_file = os.path.join(td, 'pop.c')
         exe = os.path.join(td, 'pop.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_boxed_none_dict_key_round_trips():
+    """A `None` value boxed for a box-holding parameter is stored under the
+    None KEY domain, not the str key "None".
+
+    `register('action', None, _StoreAction)` (argparse's `_ActionsContainer`
+    shape): the callee's `value` parameter is box-holding, so the argument
+    arrives as the shared None box. `_emit_call`'s `char *` coercion spelled
+    that box through `mojo_word_cstr_value` into the heap string "None", and
+    the callee's `registry[value] = obj` filed it under the str key "None" --
+    while `_registry_get('action', None, ...)`, whose value word keeps the
+    box, probes the keykind-3 sentinel domain `mojo_dict_key_word` spells a
+    None box as. The lookup missed, `_registry_get` answered its default,
+    and `add_argument` raised `ValueError: unknown action 0`. The tagged
+    argument now passes its bits through by cast (as a literal `None` to a
+    `char *` parameter already did), so store and lookup agree by kind.
+    Single-TU linked run vs CPython: None and str keys both round-trip
+    through register/get and through `kwargs.pop('action', None)`."""
+    global _PASS, _FAIL
+    name = "boxed_none_dict_key_round_trips"
+    src = (
+        'class C(object):\n'
+        '    def __init__(self):\n'
+        '        self.reg = {}\n'
+        "        self.register('action', None, 111)\n"
+        "        self.register('action', 'store', 222)\n"
+        "        self.register('type', None, 333)\n"
+        '\n'
+        '    def register(self, name, value, obj):\n'
+        '        r = self.reg.setdefault(name, {})\n'
+        '        r[value] = obj\n'
+        '\n'
+        '    def rget(self, name, value, default=None):\n'
+        '        return self.reg[name].get(value, default)\n'
+        '\n'
+        '    def popclass(self, kwargs, default=None):\n'
+        "        a = kwargs.pop('action', default)\n"
+        "        return self.rget('action', a, a)\n"
+        '\n'
+        '    def top(self, kwargs):\n'
+        "        print(self.rget('action', None, 'MISS'))\n"
+        "        print(self.rget('action', 'store', 'MISS2'))\n"
+        '        print(self.popclass({}))\n'
+        "        print(self.popclass({'action': 'store'}))\n"
+        "        print(self.popclass({'action': None}))\n"
+        "        print(self.rget('type', None, 'MISS3'))\n"
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    c.top({})\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nonekey.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if 'mojo_word_cstr_value' in c_src:
+            problems.append('generated C still spells a boxed argument '
+                            'through mojo_word_cstr_value')
+        c_file = os.path.join(td, 'nonekey.c')
+        exe = os.path.join(td, 'nonekey.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
