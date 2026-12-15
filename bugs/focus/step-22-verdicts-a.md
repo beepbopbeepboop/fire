@@ -459,3 +459,100 @@ via the existing runtime buffer, which is also row 9's file
 USED AS a dict-key element compares by word today (interned
 literals only), so (2) may expose a content-compare locus inside
 the key scan — measured when it lands, not assumed.
+
+## 2026-12-15: locus 1 landed — mixed-key dicts refuse instead of faulting (branch `work/a20n450-step-22-verdicts-a`)
+
+The element-wise key scan dereferences every candidate key word as a
+blob, so it is sound only while every key in the table is a container.
+Mixed scalar/tuple dicts faulted (signal 11, both architectures) on
+`{1: "x"}` read with `(1, 2)` and on the legitimate mixed dict that
+stores and reads back a tuple key. Admission now requires unanimity
+over the writers, through one evidence both placement and both
+emitters ask: `ValueKinds.dict_keys_are_all_containers`
+(`formal/model/calls.py`) — the name's every binding is the one
+literal in `dict_inits()`, no escape retracts it (the row-8 store
+evidence set, plus names occurring inside a nested def/lambda), and
+every literal pair key and every `d[k] = v` store key writes a blob
+(`_key_node_writes_a_blob`: a container literal, or a list-kind word;
+a string's `char *` is a scalar here, since the scan would read its
+bytes as a count). Zero writers is vacuously admitted — `d = {}` read
+with a tuple needle scans zero candidates and stops with the KeyError
+diagnostic, as CPython raises. `formal/build.py`'s placement now asks
+`model.dict_scan_keys_are_containers` instead of dict-NESS;
+`_emit_dict_lookup_addr` in both backends asks it as defence in depth
+for the bases placement's loop skips, and `_emit_del`'s admission
+carries the same conjunct with `model.container_key_candidate_refusal`
+as its sentence. Measured after (both architectures): mixed literal,
+mixed insert-read-back and scalar-store tables refuse at placement;
+the call-result base `make()[("a",)]` refuses in the emitter (it
+built and stopped with a wrong KeyError miss before) — the call-base
+half of census locus (4) collapses into this gate; tuple-only tables
+answer exactly as slice 2 left them.
+
+Pins in `test_formal_container_methods.py` (tuple group):
+`t_key_mixed_literal_r`, `t_key_mixed_insert_r` (CPython answers 9;
+refused here — answering a mixed table needs a runtime candidate
+classification a word cannot carry), `t_key_scalar_store_r`,
+`t_key_mixed_del_r` (refusals), `t_key_empty_read_stop` (NO_ANSWER).
+Verification (memslot gb8): tuple group 18 answers / 10 refusals /
+2 stops per architecture (slice-2 baseline 18 / 6 / 1 — the delta is
+exactly the five new pins); full container file PASS=6 FAIL=0;
+`test_formal_value_model.py` PASS=158 FAIL=0; `test_formal_run.py`
+PASS=1412 FAIL=0 (identical to slice 2). No gate/bootstrap/native/
+full-check run (lane rules).
+
+### What remains
+
+Locus (2) parameter string concat via the runtime buffer (row 9's
+file, `R 2`); locus (3) the name-bound needle's element-wise compare
+(`t_key_name_reverse_stop` still stops — its dict is tuple-only by
+this census, so the scan side is now safe to extend); locus (4)
+member-rooted bases, narrowed to the placement evidence question (the
+call-result spelling now refuses by name in the emitter instead of
+stopping wrong).
+
+## 2026-12-15: locus 3 landed — name-bound tuple needles compare element-wise (branch `work/a20n450-step-22-verdicts-a`)
+
+`d[t]` with `t` a name holding a tuple blob compared raw blob
+pointers, so the reverse cross-spelling (literal insert, name read)
+missed and stopped where CPython answers. Both halves of the
+dereference are now gated separately and asked together:
+`model.container_name_needle_is_blob` (the name's established kind is
+a list-kind blob) and locus 1's `dict_scan_keys_are_containers`
+(every candidate is a blob). When both hold, the scan compares by
+run-time count then element words — arm64's new
+`_emit_key_blob_eq_dyn` (X10-X15 + ok; cursors + remaining), the
+x86-64 lookup's inline dyn loop (RAX/RCX cursors, R8 remaining,
+R9/RDX temps; RDI preserved because the insert arm writes it), and
+the matching `del` arms on both backends. When either declines, the
+raw-pointer compare stands exactly as before (the `t_hash_r`
+same-name model, now subsumed where the gates hold). First measure
+of the new loop faulted arm64: `encode_cbz_xn` takes `(offset, reg)`,
+and the dyn loop's first spelling branched on x0 — caught by
+`t_hash_r` (signal 11), fixed to `(0, 11)`, disassembly-verified
+(`cbz x11`).
+
+Pins: `t_key_name_reverse_stop` flipped to the answer case
+`t_key_name_reverse` (CPython's 7, both architectures);
+`t_key_name_del` added (name spelling deletes the literal-inserted
+pair, the other pair still reads); `t_key_name_scalar_stop` added
+(name needle on a scalar-keyed dict keeps the raw compare and stops
+with the KeyError diagnostic — the gate, pinned). Verification
+(memslot gb8): tuple group 20 answers / 10 refusals / 2 stops per
+architecture (locus-1 baseline 18 / 10 / 2 — exactly the two flipped
+answers); full container file PASS=6 FAIL=0;
+`test_formal_value_model.py` PASS=158 FAIL=0; `test_formal_run.py`
+PASS=1412 FAIL=0. Standalone probes (`d[(1,2)]=7; d[t]`, `d[t]=1;
+d[t]`) answer 7 / 1 on both architectures. No gate/bootstrap/
+native/full-check run (lane rules).
+
+### What remains
+
+Locus (2) parameter string concat via the runtime buffer (row 9's
+file, `R 2`; a computed string used as a dict-key ELEMENT still
+compares by word, measured when it lands); locus (4) member-rooted
+dict bases at placement (the call-result spelling already refuses
+by name in the emitter); membership with a container needle, which
+refuses by name today (`container_membership_refusal`) — lifting it
+for dict haystacks with the dyn compare is the same shape as this
+locus and stays separable.

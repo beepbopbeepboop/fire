@@ -10131,6 +10131,28 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         key_elems = M.container_key_elements(e.index)
         if key_elems is not None and not M.container_key_is_admissible(e.index):
             raise CodegenError(M.container_key_element_refusal(e.index))
+        # Candidate safety, the same census placement asks — defence in
+        # depth for the bases placement's loop skips (a call-result root is
+        # not a name at all, so it never asks): the element-wise scan below
+        # dereferences every candidate key as a blob, and a table with a
+        # scalar key in it faulted (signal 11) on both architectures
+        # rather than answering. `model.dict_scan_keys_are_containers` is
+        # the one evidence both backends ask.
+        if key_elems is not None and not M.dict_scan_keys_are_containers(
+                self._vkinds, e.obj):
+            raise CodegenError(M.container_key_candidate_refusal(
+                M.spelled(e.obj), M.spelled(e.index)))
+        # A NAME-bound blob needle (`d[t]`, `t = (1, 2)`) compares
+        # element-wise at RUN time when both halves of the dereference
+        # are established blobs — the needle's kind and this table's
+        # writer census — and keeps the raw-pointer compare otherwise
+        # (the `t_hash_r` same-name model: a miss where CPython answers
+        # is a stop, never a fault). The dyn arm below is the run-time-
+        # count form of the static compare beside it.
+        dyn_needle = (key_elems is None
+                      and M.dict_scan_keys_are_containers(self._vkinds, e.obj)
+                      and M.container_name_needle_is_blob(self._vkinds,
+                                                          e.index))
         if store:
             cap = self._dict_caps_by_name.get(base_name)
             if cap is None:
@@ -10159,10 +10181,42 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # key at dict + 8 + 16*i
         self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
-        if key_elems is None:
+        if key_elems is None and not dyn_needle:
             self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
             self._emit_setcc_bool(Reg.R8, "sete")
             self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        elif dyn_needle:
+            # A name-bound blob needle: the run-time-count form of the
+            # static compare below (arm64 `_emit_key_blob_eq_dyn`'s
+            # shape). Counts first — a mismatch is the next candidate —
+            # then element words until the needle's count is spent.
+            # Registers: RAX/RCX are the candidate/needle cursors and
+            # R8 the remaining count (RCX/RDX are dead in this scan:
+            # the live words are RSI/R10/R11/RDI/R9, and
+            # `_emit_elem_addr` writes only its dst); R9/RDX are the
+            # element temps once the cursors hold the pointers (RDI is
+            # NOT a temp — it is the word the insert arm writes).
+            dyn_loop = f"{fn}_dkd{wid}_loop"
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RDI, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R9))
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.RDI))
+            self.asm.emit(encode_add_r64_imm8(Reg.RCX, 8))
+            self.asm.label(dyn_loop)
+            self.asm.emit(encode_cmp_r64_imm8(Reg.R8, 0))
+            self._emit_jcc(COND_E, hit_label)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.RAX, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RCX, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDX))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_add_r64_imm8(Reg.RCX, 8))
+            self.asm.emit(encode_sub_r64_imm8(Reg.R8, 1))
+            self._emit_jmp(dyn_loop)
+            self.asm.label(next_label)
         else:
             # Element-wise at run time, arm64 `_emit_key_blob_eq`'s shape:
             # the candidate blob's count first (a length mismatch is the
@@ -12447,8 +12501,19 @@ preference.
                 if (M.is_multi_index(target.index)
                         and not M.is_mlir_template(target)
                         and self._is_dict_subscript(target.obj)
-                        and M.container_key_is_admissible(target.index)):
+                        and M.container_key_is_admissible(target.index)
+                        and M.dict_scan_keys_are_containers(
+                            self._vkinds, target.obj)):
                     pass
+                elif (M.is_multi_index(target.index)
+                        and not M.is_mlir_template(target)
+                        and self._is_dict_subscript(target.obj)
+                        and M.container_key_is_admissible(target.index)):
+                    # Dict-known and admissible, but the del scan would
+                    # dereference a candidate this function cannot
+                    # establish is a blob (see `_emit_dict_lookup_addr`).
+                    raise CodegenError(M.container_key_candidate_refusal(
+                        M.spelled(target.obj), M.spelled(target.index)))
                 else:
                     why = M.multi_index_refusal_for(
                         target, self._is_dict_subscript(target.obj),
@@ -12623,6 +12688,35 @@ preference.
                 self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RSI))
                 self._emit_jcc(COND_NE, next_label)
             self._emit_jmp(found_label)
+        elif (M.dict_scan_keys_are_containers(self._vkinds, target.obj)
+                and M.container_name_needle_is_blob(self._vkinds,
+                                                    target.index)):
+            # A name-bound blob needle: the run-time-count form of the
+            # static compare above (arm64 `_emit_key_blob_eq_dyn`'s
+            # shape). RAX/RSI are the candidate/needle cursors and R8
+            # the remaining count; R9/R10 are the element temps once
+            # the cursors hold the pointers (the shift loop below
+            # rewrites R10 as a pair half either way).
+            dyn_loop = f"{fn}_ddkd{iid}_loop"
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.R10, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R9))
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.R10))
+            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
+            self.asm.label(dyn_loop)
+            self.asm.emit(encode_cmp_r64_imm8(Reg.R8, 0))
+            self._emit_jcc(COND_E, found_label)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.RAX, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
+            self.asm.emit(encode_sub_r64_imm8(Reg.R8, 1))
+            self._emit_jmp(dyn_loop)
         else:
             self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
             # SETcc then a TEST before the Jcc: a bare Jcc after a SETcc reads

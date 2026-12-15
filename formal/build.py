@@ -16723,31 +16723,34 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 call.args[0], dialect_ctx, unit_fields, struct_names))
             if isinstance(call.func, F.SubscriptExpr):
                 dialect_brackets.setdefault(id(root), call.func)
-        # Whether a subscript's base is a KNOWN DICT, for the tuple-index
-        # question in the loop below (built lazily, on the first subscript
-        # that asks, so a function with no tuple-key subscript never pays for
-        # the scan). This pass runs before emission, so the emitters'
-        # flow-sensitive `_dict_vars` is not available here; the evidence is
-        # the whole-function one `ValueKinds` already carries, read two ways
-        # because the two binding arms record differently: `is_dict_value`
-        # (a dict literal or comprehension base, a `var`-declared dict, a
-        # `Dict[…]`-annotated parameter) UNION the `dict_inits()` tombstone
-        # names — a plain `d = {}` ASSIGNMENT never reaches `_dict_names`
-        # (measured: `is_dict_value(d)` answers None for row 9's `d = {}`,
-        # while `dict_inits()` holds `d`), and the tombstone drops a name
-        # the moment any binding disagrees, so unanimity holds either way.
-        # No `slot_key`/`declared_is_dict`/`callee_is_dict` hooks are
-        # supplied: member and call-result bases answer None/False here and
-        # keep their refusal, which is conservative — the emitters' declared-
-        # field evidence needs frame-candidate resolution this pass does not
-        # own. The element conjunct is the emitters' contract, not an
-        # invention: both now materialise a container-literal key and compare
-        # it element-wise at RUN time against the candidate blob, so a
-        # computed element (a name, an arithmetic expression, a call) whose
-        # value is one word compares by that word — the same model scalar
-        # dict keys use. What keeps a spelling refused is an element that
-        # builds a container (or a float) anywhere in its subtree, whose
-        # word is a blob address or a bit pattern rather than its equality
+        # Whether a subscript's base is a KNOWN DICT WHOSE KEYS ARE ALL
+        # CONTAINERS, for the tuple-index question in the loop below (built
+        # lazily, on the first subscript that asks, so a function with no
+        # tuple-key subscript never pays for the scan). This pass runs
+        # before emission, so the emitters' flow-sensitive `_dict_vars` is
+        # not available here; the evidence is the whole-function writer
+        # census `ValueKinds.dict_keys_are_all_containers` carries — every
+        # literal pair key and every `d[k] = v` store key in this function
+        # writes a blob, the name's every binding is the one literal in
+        # `dict_inits()` (a plain `d = {}` ASSIGNMENT reaches that
+        # tombstone even though it never reaches `_dict_names`), and no
+        # escape retracts it. Dict-NESS alone stopped being the question
+        # when the scan went element-wise: `_emit_key_blob_eq` dereferences
+        # every candidate key as a blob, so a known dict with a scalar key
+        # in it faulted (signal 11, both architectures) on
+        # `{1: "x"}` read with `(1, 2)` — measured. A dict this function
+        # did not build from a visible literal (a parameter, a call
+        # result, a member field) states no writers and declines, which
+        # keeps its refusal; the emitters ask the same census as defence
+        # in depth for the bases this loop skips. The element conjunct is
+        # the emitters' contract, not an invention: both materialise a
+        # container-literal key and compare it element-wise at RUN time
+        # against the candidate blob, so a computed element (a name, an
+        # arithmetic expression, a call) whose value is one word compares
+        # by that word — the same model scalar dict keys use. What keeps a
+        # spelling refused is an element that builds a container (or a
+        # float) anywhere in its subtree, whose word is a blob address or
+        # a bit pattern rather than its equality
         # (`model.container_key_is_admissible` is the one rule both emitters
         # and this pass ask).
         _dict_scan = []
@@ -16756,12 +16759,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
             if not M.container_key_is_admissible(s.index):
                 return False
             if not _dict_scan:
-                _vk = M.ValueKinds(fn)
-                _dict_scan.append((_vk, frozenset(_vk.dict_inits())))
-            _vk, _inits = _dict_scan[0]
-            if _vk.is_dict_value(s.obj) is True:
-                return True
-            return isinstance(s.obj, F.IdentExpr) and s.obj.name in _inits
+                _dict_scan.append(M.ValueKinds(fn))
+            return M.dict_scan_keys_are_containers(_dict_scan[0], s.obj)
 
         for sub in M.iter_nodes(fn.body):
             if isinstance(sub, F.IdentExpr):

@@ -6532,6 +6532,60 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_cset_xd_cond(13, "eq"))
             self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
 
+    def _emit_key_blob_eq_dyn(self, cand: int, ok: int) -> None:
+        """X{ok} = 1 iff the blob in X{cand} equals the MATERIALISED needle
+        blob at `[SP+0]`, by RUN-TIME count then element words.
+
+        The name-bound needle's twin of `_emit_key_blob_eq`: the needle is
+        a blob a NAME holds (`t = (1, 2)`, then `d[t]`), so its arity is
+        not known to this emitter and the static helper's unrolled loop
+        has no bound to unroll to. The world this runs in is gated by the
+        caller (`model.container_name_needle_is_blob` for the needle,
+        `model.dict_scan_keys_are_containers` for the table): the needle
+        word is a blob pointer, and every candidate in the table is a
+        blob, so dereferencing either count — and, once the counts agree,
+        either element run — is reading a blob this build established.
+        On a table the census declines, the caller keeps the raw-pointer
+        compare instead (the `t_hash_r` same-name model), and this helper
+        is never reached.
+
+        Registers: X10 holds the needle base until the cursors are built,
+        X11 is the remaining count, X12/X13 the candidate/needle cursors,
+        X14/X15 the two element temps — X10-X15 and `ok` only, so every
+        caller's live scan state (the base, the count, the index, the
+        candidate in X{cand}) survives, exactly `_emit_key_blob_eq`'s
+        contract widened by the two temps a run-time loop needs.
+        """
+        self._while_counter += 1
+        n = self._while_counter
+        fn = self.func_name
+        loop = f"{fn}_kbd{n}_loop"
+        done = f"{fn}_kbd{n}_done"
+        self.asm.emit(encode_movz_wd_imm(ok, 1))
+        self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 0))   # X10 = needle blob
+        self.asm.emit(encode_ldr_xt_xn_imm(11, 10, 0))   # X11 = needle count
+        self.asm.emit(encode_ldr_xt_xn_imm(14, cand, 0))  # X14 = cand count
+        self.asm.emit(encode_cmp_xn_xm(14, 11))
+        self.asm.emit(encode_cset_xd_cond(13, "eq"))
+        self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
+        self.asm.emit(encode_add_xd_xn_imm(12, cand, 8))  # cand cursor
+        self.asm.emit(encode_add_xd_xn_imm(13, 10, 8))    # needle cursor
+        self.asm.emit(encode_cmp_xn_xm(14, 11))
+        self._emit_b_cond_to("ne", done)
+        self.asm.label(loop)
+        self.asm.emit(encode_cbz_xn(0, 11))
+        self.asm.emit_label_rel(done, here_offset=-4)
+        self.asm.emit(encode_ldr_xt_xn_imm(14, 12, 0))
+        self.asm.emit(encode_ldr_xt_xn_imm(15, 13, 0))
+        self.asm.emit(encode_cmp_xn_xm(14, 15))
+        self.asm.emit(encode_cset_xd_cond(14, "eq"))
+        self.asm.emit(encode_and_xd_xn_xm(ok, ok, 14))
+        self.asm.emit(encode_add_xd_xn_imm(12, 12, 8))
+        self.asm.emit(encode_add_xd_xn_imm(13, 13, 8))
+        self.asm.emit(encode_sub_xd_xn_imm(11, 11, 1))
+        self._emit_b_to(loop)
+        self.asm.label(done)
+
     def _emit_dict_lookup_addr(self, e: F.SubscriptExpr,
                                  store: bool = False) -> None:
         """X0 = &dict[key] value slot. A missing key on a READ stops the
@@ -6595,6 +6649,28 @@ ctor_field_value=self._ctor_field_value_for(name),
         key_elems = M.container_key_elements(e.index)
         if key_elems is not None and not M.container_key_is_admissible(e.index):
             raise CodegenError(M.container_key_element_refusal(e.index))
+        # Candidate safety, the same census placement asks — defence in
+        # depth for the bases placement's loop skips (a call-result root is
+        # not a name at all, so it never asks): the element-wise scan below
+        # dereferences every candidate key as a blob, and a table with a
+        # scalar key in it faulted (signal 11) on both architectures
+        # rather than answering. `model.dict_scan_keys_are_containers` is
+        # the one evidence both backends ask.
+        if key_elems is not None and not M.dict_scan_keys_are_containers(
+                self._vkinds, e.obj):
+            raise CodegenError(M.container_key_candidate_refusal(
+                M.spelled(e.obj), M.spelled(e.index)))
+        # A NAME-bound blob needle (`d[t]`, `t = (1, 2)`) compares
+        # element-wise at RUN time when both halves of the dereference
+        # are established blobs — the needle's kind and this table's
+        # writer census — and keeps the raw-pointer compare otherwise
+        # (the `t_hash_r` same-name model: a miss where CPython answers
+        # is a stop, never a fault). `_emit_key_blob_eq_dyn` is the
+        # run-time-count form of the static compare below.
+        dyn_needle = (key_elems is None
+                      and M.dict_scan_keys_are_containers(self._vkinds, e.obj)
+                      and M.container_name_needle_is_blob(self._vkinds,
+                                                          e.index))
         if store:
             base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
             cap = self._dict_caps_by_name.get(base_name)
@@ -6627,6 +6703,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             # Element-wise at run time against the materialised needle at
             # [SP+0]: the candidate blob's count, then each element word.
             self._emit_key_blob_eq(len(key_elems), 6, 8)
+        elif dyn_needle:
+            # A name-bound blob needle: the same compare at run-time
+            # count (`_emit_key_blob_eq_dyn`), so the literal spelling
+            # that inserted the pair and the name spelling that reads it
+            # meet, as they already did in the other direction.
+            self._emit_key_blob_eq_dyn(6, 8)
         else:
             self.asm.emit(encode_ldr_xt_xn_imm(7, 31, 0))   # X7 = lookup key
             self.asm.emit(encode_cmp_xn_xm(6, 7))
@@ -17494,8 +17576,19 @@ ctor_field_value=self._ctor_field_value_for(name),
                 if (M.is_multi_index(target.index)
                         and not M.is_mlir_template(target)
                         and self._is_dict_subscript(target.obj)
-                        and M.container_key_is_admissible(target.index)):
+                        and M.container_key_is_admissible(target.index)
+                        and M.dict_scan_keys_are_containers(
+                            self._vkinds, target.obj)):
                     pass
+                elif (M.is_multi_index(target.index)
+                        and not M.is_mlir_template(target)
+                        and self._is_dict_subscript(target.obj)
+                        and M.container_key_is_admissible(target.index)):
+                    # Dict-known and admissible, but the del scan would
+                    # dereference a candidate this function cannot
+                    # establish is a blob (see `_emit_dict_lookup_addr`).
+                    raise CodegenError(M.container_key_candidate_refusal(
+                        M.spelled(target.obj), M.spelled(target.index)))
                 else:
                     why = M.multi_index_refusal_for(
                         target, self._is_dict_subscript(target.obj),
@@ -17656,11 +17749,23 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_xm_lsl4(4, 4, 5))
         self.asm.emit(encode_ldr_xt_xn_imm(4, 4, 0))  # pair key
         _del_elems = M.container_key_elements(target.index)
-        if _del_elems is not None:
+        # A name-bound blob needle takes the run-time-count compare under
+        # the same two gates as the lookup scan (the dict scan's own
+        # admission, asked at `_emit_del` for the literal spelling).
+        _del_dyn = (_del_elems is None
+                    and M.dict_scan_keys_are_containers(self._vkinds,
+                                                        target.obj)
+                    and M.container_name_needle_is_blob(self._vkinds,
+                                                        target.index))
+        if _del_elems is not None or _del_dyn:
             # Container key: element-wise at run time against the
             # materialised needle at [SP+0], the dict scan's own compare.
-            # X5 is the result word; the helper touches X10-X13 only.
-            self._emit_key_blob_eq(len(_del_elems), 4, 5)
+            # X5 is the result word; the helper touches X10-X13 only (the
+            # dyn form widens that to X14/X15 for its element temps).
+            if _del_elems is not None:
+                self._emit_key_blob_eq(len(_del_elems), 4, 5)
+            else:
+                self._emit_key_blob_eq_dyn(4, 5)
             self.asm.emit(encode_cbnz_xn(0, 5))
         else:
             self.asm.emit(encode_ldr_xt_xn_imm(5, 31, 0))  # want key

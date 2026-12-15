@@ -228,6 +228,88 @@ def container_key_element_refusal(needle) -> str:
             f"element-wise.")
 
 
+def container_key_candidate_refusal(spelled_base: str,
+                                    spelled_index: str) -> str:
+    """Why a container-key scan on `spelled_base` must not be emitted.
+
+    The element-wise compare dereferences EVERY candidate key word as a
+    blob — `[count][elem]…` — so it is sound only while every pair in the
+    table holds a blob. Measured on this tree, both architectures,
+    signal 11: `d = {1: "x"}` read with `(1, 2)` faults dereferencing the
+    integer key `1` as an address, and so does the legitimate mixed dict
+    `{1: "x"}` that stores `(1, 2)` and reads it back — CPython answers
+    the second program with the stored value and raises `KeyError` for
+    the first, and neither answer is a crash. The writers of `spelled_base`
+    do not establish that every key is a container (a scalar literal pair,
+    a scalar store, an escape this function cannot follow, or a base this
+    function did not build from a literal it can see), so this is refused
+    rather than emitted as a scan that faults on a program CPython
+    answers. See `ValueKinds.dict_keys_are_all_containers`, the one
+    evidence both backends and placement ask.
+    """
+    return (
+        f"{spelled_index} on `{spelled_base}` is refused: the element-wise "
+        f"container-key scan dereferences every candidate key as a blob "
+        f"(`[count][elem]…`), which is sound only while every key in the "
+        f"table is a container — measured, `{{1: \"x\"}}` read with a tuple "
+        f"needle faulted (signal 11) on both architectures, dereferencing "
+        f"the integer key `1` as an address, where CPython raises "
+        f"`KeyError`. Nothing in this function establishes that every key "
+        f"`{spelled_base}` can hold is a container — a scalar pair or store "
+        f"wrote one, the dict escapes this scan, or the base was not built "
+        f"from a literal here — so the scan is refused rather than emitted "
+        f"over candidates it cannot safely dereference. Keep the dict's "
+        f"keys all containers (or all scalars) in this function, and do "
+        f"not hand the dict anywhere else")
+
+
+def dict_scan_keys_are_containers(vk, obj) -> bool:
+    """True when every candidate an element-wise scan of `obj`'s dict could
+    dereference is established to be a container blob.
+
+    The ONE evidence placement (`formal/build.py`) and both emitters' dict
+    scans ask, so the architectures cannot admit different tables. A NAME
+    answers from its whole-function writer census
+    (`ValueKinds.dict_keys_are_all_containers`); a dict LITERAL base from
+    its own pairs; every other base — a member, a call result — states no
+    writers this function can see and answers False. Defence in depth
+    beside placement: placement skips a subscript whose root is not a name
+    at all (a call-result base), which is exactly the spelling this gate
+    exists to refuse in the emitter.
+    """
+    if vk is None:
+        return False
+    if isinstance(obj, F.IdentExpr):
+        return vk.dict_keys_are_all_containers(obj.name)
+    if isinstance(obj, F.DictExpr):
+        return vk.dict_literal_keys_are_all_containers(obj)
+    return False
+
+
+def container_name_needle_is_blob(vk, index) -> bool:
+    """True when `index` is a NAME this function established holds a blob.
+
+    The needle half of the name-bound tuple key (`t = (1, 2)` then
+    `d[t]`): the static element-wise compare needs a container LITERAL
+    needle to unroll against, and a name's arity is a run-time fact, so
+    the emitters compare it with a run-time-count loop
+    (`_emit_key_blob_eq_dyn` and its x86-64 twin) — sound only while the
+    needle word really is a blob pointer, which is what the name's
+    established kind states. Anything else (a literal, a call, a name of
+    scalar or unstated kind) declines and keeps the raw word compare.
+    Asked beside `dict_scan_keys_are_containers`, never instead of it:
+    both halves of "every word this compare dereferences is a blob" have
+    to hold, the needle's and every candidate's.
+    """
+    if vk is None or not isinstance(index, F.IdentExpr):
+        return False
+    try:
+        kind = vk.kind_of(index)
+    except Exception:
+        return False
+    return kind is not None and is_list_kind(kind)
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.

@@ -822,15 +822,30 @@ TUPLE_CASES = [
      "len(d)",
      "`del` with a computed element: the name spelling removes the pair "
      "the literal spelling inserted, both architectures"),
-    ("t_key_name_reverse_stop",
-     ["d = {}", "t = (1, 2)", "d[(1, 2)] = 7", "v = d[t]"],
-     NO_ANSWER,
-     "the REVERSE cross-spelling still stops: a NAME-bound tuple needle "
-     "`d[t]` compares raw blob pointers (the `t_hash_r` same-name model), "
-     "so it misses the pair the literal spelling inserted and stops with "
-     "the KeyError diagnostic where CPython answers — a measured stop, "
-     "pinned so the divergence is a row and not a silence; the "
-     "literal-needle spellings above compare element-wise at run time"),
+    ("t_key_name_reverse",
+     ["d = {}", "t = (1, 2)", "d[(1, 2)] = 7"], "d[t]",
+     "the REVERSE cross-spelling ANSWERs: a NAME-bound tuple needle "
+     "`d[t]` compares element-wise at run time (count, then each element "
+     "word — the run-time-count form of the literal compare), so it "
+     "meets the pair the literal spelling inserted, both architectures. "
+     "This pin was `t_key_name_reverse_stop`, a NO_ANSWER stop on the "
+     "raw-pointer model, before the dyn compare landed; the same-name "
+     "model in `t_hash_r` is subsumed by it, not contradicted"),
+    ("t_key_name_del",
+     ["d = {(1, 2): 7, (3, 4): 9}", "t = (1, 2)", "del d[t]"],
+     ("v=%d len=%d\\n", ["d[(3, 4)]", "len(d)"]),
+     "`del` with a NAME-bound tuple needle: the del scan takes the same "
+     "run-time-count compare, so the name spelling removes the pair the "
+     "literal spelling inserted and the other pair still reads, both "
+     "architectures"),
+    ("t_key_name_scalar_stop",
+     ["d = {1: 7}", "t = (1, 2)", "v = d[t]"], NO_ANSWER,
+     "a name-bound tuple needle on a SCALAR-keyed dict keeps the "
+     "raw-pointer compare: the all-containers census declines, so no "
+     "candidate is dereferenced as a blob and the read STOPS with the "
+     "KeyError diagnostic (CPython raises KeyError for this program "
+     "too) — the gate is what stands between this pin and locus 1's "
+     "fault"),
     ("t_key_nested_r", ["d = {}", "d[((1, 2),)] = 7"], None,
      "a NESTED container element is still refused at placement "
      "(`model.container_key_is_admissible`): its word is a blob address, "
@@ -840,6 +855,35 @@ TUPLE_CASES = [
      "a FLOAT element is still refused at placement: a float's bit "
      "pattern is not its equality (`-0.0 == 0.0`, `nan != nan`), so the "
      "word compare cannot be trusted with it"),
+    ("t_key_mixed_literal_r", ["d = {1: 7}", "v = d[(1, 2)]"], None,
+     "a tuple needle on a dict whose literal wrote a SCALAR key: the "
+     "element-wise scan dereferences every candidate key as a blob, and "
+     "the integer `1` as an address faulted (signal 11, both "
+     "architectures) where CPython raises KeyError — refused at "
+     "placement (`ValueKinds.dict_keys_are_all_containers`) rather than "
+     "emitted over a candidate it cannot dereference"),
+    ("t_key_mixed_insert_r", ["d = {1: 7}", "d[(1, 2)] = 9", "v = d[(1, 2)]"],
+     None,
+     "the legitimate MIXED dict — scalar literal key, tuple store, tuple "
+     "read-back, which CPython ANSWERS with 9 — is refused rather than "
+     "faulting: the read-back scan meets the integer candidate first "
+     "and dereferenced it as a blob (signal 11, both architectures). "
+     "Refusal is the honest answer for a table whose writers are not "
+     "all containers; answering it needs a candidate the scan can "
+     "classify at run time, which a word cannot carry"),
+    ("t_key_scalar_store_r", ["d = {}", "d[1] = 7", "v = d[(1, 2)]"], None,
+     "a SCALAR STORE is a writer too: `d[1] = 7` makes the table "
+     "mixed-keyed even though the literal wrote nothing, so the tuple "
+     "read refuses instead of dereferencing the stored integer"),
+    ("t_key_mixed_del_r", ["d = {1: 7, (1, 2): 9}", "del d[(1, 2)]"], None,
+     "`del` with a tuple needle on a mixed-keyed dict: the del scan is "
+     "the dict scan's compare, so it carries the same candidate-safety "
+     "refusal rather than dereferencing the scalar pair"),
+    ("t_key_empty_read_stop", ["d = {}", "v = d[(1, 2)]"], NO_ANSWER,
+     "an empty dict with NO writers at all: the all-containers evidence "
+     "is vacuous, the scan runs over zero candidates and misses, so the "
+     "program STOPS with the KeyError diagnostic where CPython raises — "
+     "the third outcome, not a refusal"),
 ]
 
 ALIAS_CASES = [
@@ -1175,6 +1219,7 @@ _NAMED_REFUSAL_FRAGMENTS = (
     "set element whose equality is not a word comparison",
     "which this build cannot establish to be a set",   # set_add_receiver_refusal
     "is the element of a set comprehension and is a",  # set_comprehension_element_refusal
+    "dereferences every candidate key as a blob",  # container_key_candidate_refusal
 )
 
 
