@@ -5434,6 +5434,44 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._cast_into(zero, 'int64_t', '0')
         gen._binop_into(b, n, '!=', zero)
         return b
+    # A dict entry read (`if d[k]:`, or `if x:` over an `x = d[k]` binding):
+    # the read's word IS the value — the boxed subscript accessor answers a
+    # kind-1/3/4 slot (double, bool, None) with its own box and an int/str
+    # slot with its bare word — so truthiness asks `mojo_truthy_word` of THAT
+    # word, which dispatches by kind (a box recurses into its payload, a
+    # char* by emptiness, a container by length, any other word by nonzero).
+    # This used to RE-READ the entry through the tagged twin: the re-read
+    # answers the entry's CURRENT value, so a mutation between the read and
+    # the test changed the answer — measured 2026-12-14 (reference-compiled
+    # vs CPython): `x = d["f"]; d["f"] = True; if x:` printed truthy for the
+    # stored False, and the `not` arm (which delegates here) answered false
+    # too. The re-read was left from the layout where the subscript handed
+    # back the raw slot; the word carries the kind itself (the same principle
+    # as `_box_escaping_dict_slot_read`'s fix). The record is still the gate:
+    # it says this word came from a `d[k]` read whose kind is a runtime fact.
+    #
+    # The record arm sits BEFORE the char*/pointer arms, and answers for
+    # every non-floating static type: the forced handler binding
+    # (`except ... as e:` binds `e` as `char *` for the handler's extent —
+    # `_emit_except_handler`) keeps that `char *` static type after the body
+    # rebinds `e = d["f"]`, so the word in the slot is a box pointer cast to
+    # `char *`; the old placement (word-ctypes only, after the cstr arm)
+    # truth-tested it as a C string (`mojo_truthy_cstr`), reading the box's
+    # non-empty header bytes as truthy for a stored False. The record is keyed
+    # by the presented word (`_dict_record_keys`) and says the word is a
+    # kind-carrying read, whichever static type the slot carries. A double /
+    # float slot is excluded: the assignment already converted the read to
+    # the numeric value (not the kind-carrying word), so its own `!= 0.0`
+    # arm is the correct test.
+    _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
+    if (_dsrc is not None
+            and not (gimple_ctypes.TypeLattice.is_double(ctype)
+                     or gimple_ctypes.TypeLattice.is_c_float(ctype))):
+        _dw = val if gimple_ctypes.TypeLattice.is_word(ctype) else gen._cast('int64_t', val)
+        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', _dw)])
+        _dtb = gen._new_temp('_Bool')
+        gen._binop_into(_dtb, _dtn, '!=', '0')
+        return _dtb
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         n = gen._call_expr('int', 'mojo_truthy_cstr', [('char *', val)])
         b = gen._new_temp('_Bool')
@@ -5465,27 +5503,7 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._cast_into(zero, 'int64_t', '0')
         gen._binop_into(b, ip, '!=', zero)
         return b
-    # A dict entry read (`if d[k]:`, or `if x:` over an `x = d[k]` binding):
-    # the read's word IS the value — the boxed subscript accessor answers a
-    # kind-1/3/4 slot (double, bool, None) with its own box and an int/str
-    # slot with its bare word — so truthiness asks `mojo_truthy_word` of THAT
-    # word, which dispatches by kind (a box recurses into its payload, a
-    # char* by emptiness, a container by length, any other word by nonzero).
-    # This used to RE-READ the entry through the tagged twin: the re-read
-    # answers the entry's CURRENT value, so a mutation between the read and
-    # the test changed the answer — measured 2026-12-14 (reference-compiled
-    # vs CPython): `x = d["f"]; d["f"] = True; if x:` printed truthy for the
-    # stored False, and the `not` arm (which delegates here) answered false
-    # too. The re-read was left from the layout where the subscript handed
-    # back the raw slot; the word carries the kind itself (the same principle
-    # as `_box_escaping_dict_slot_read`'s fix). The record is still the gate:
-    # it says this word came from a `d[k]` read whose kind is a runtime fact.
-    _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
-    if _dsrc is not None and gimple_ctypes.TypeLattice.is_word(ctype):
-        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', val)])
-        _dtb = gen._new_temp('_Bool')
-        gen._binop_into(_dtb, _dtn, '!=', '0')
-        return _dtb
+    # (The dict-read-source record arm is above the cstr/pointer arms.)
     if gimple_ctypes.TypeLattice.is_word(ctype) and (
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
             or val in gen._cur_untyped_params
