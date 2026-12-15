@@ -1410,14 +1410,14 @@ def _defined_symbols_by_object(objs: list, include_weak: bool = False) -> dict:
             line = line.rstrip()
             if not line:
                 continue
-            # `-A` prefixes every line with "<object path>:" (may or may not
-            # have a space after the colon depending on symbol type). Split at
-            # the first ":" rather than matching the path list.
-            cut = line.find(':')
+            # `-A` prefixes every line with "<object path>: ". Split at the
+            # first ": " rather than matching the path list: one scan, and a
+            # path cannot contain ": " in any location this compiler runs in.
+            cut = line.find(': ')
             if cut < 0:
                 continue
             cur = line[:cut]
-            rest = line[cut + 1:].lstrip()  # strip leading space if present
+            rest = line[cut + 2:]
             if cur not in out:
                 out[cur] = set()
             parts = rest.split()
@@ -2433,7 +2433,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # the first and drop the colliding module (and its reflection exports). This
         # is a stopgap; the real fix is overload-aware mangling of free functions
         # (STDLIB-BUGS.md SB-1). Written plainly so the self-host compiler handles it.
-
         all_exports = []
         seen_syms = set()
         skipped = 0
@@ -2453,7 +2452,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        _inst_defs = _defined_symbols_by_object(_inst_objs, include_weak=True) if _inst_objs else {}
+        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
         # The CPython companions (`CPYTHON_DYLIB_MODULES`) exist only so the
@@ -2473,8 +2472,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             _row[4] is not None and _cpy_paths.get(os.path.realpath(_row[0])) == CPYTHON_DYLIB_MODULES[0]
             for _row in results)
         _companions_left_out = 0
-
-        # Phase 1: process all main module objects, build seen_syms
         for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
@@ -2508,15 +2505,12 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             seen_syms |= defs
             objs.append(ofile)
             all_exports.extend(exports)
-
-        # Phase 2: process all instance objects against complete seen_syms
-        for path, name, ofile, exports, error, _hit, inst_objs in results:
-            if error is not None:
-                continue
-            if (_anchor_failed
-                    and _cpy_paths.get(os.path.realpath(path), CPYTHON_DYLIB_MODULES[0])
-                    != CPYTHON_DYLIB_MODULES[0]):
-                continue
+            # The instance objects this module's C calls into. Same clash rule
+            # the module object just went through: the first definition wins and
+            # a later copy is demoted to file-local. An instance whose ONLY
+            # symbol clashes and cannot be localized is left off the link (its
+            # reference stays undefined, the documented source-fallback state)
+            # rather than failing the whole dylib.
             for _io in inst_objs:
                 if _io in _inst_seen:
                     continue
@@ -2534,7 +2528,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     _idefs = _idefs - _iclash
                 seen_syms |= _idefs
                 objs.append(_io)
-
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
         if _companions_left_out:
@@ -2726,38 +2719,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # renaming afterwards produces an artifact that disagrees with its own
             # name.
             staged = os.path.join(workdir, os.path.basename(out))
-
-            # Final global dedup: check all objects (module + instance + runtime + reflect)
-            # for any remaining symbol clashes. This catches cases where an instance object
-            # didn't clash during Phase 2 but ends up defining the same symbols as another object.
-            all_defs = _defined_symbols_by_object(objs, include_weak=True)
-            global_seen = set()
-            final_objs = []
-            final_localized = 0
-            for o in objs:
-                defs = all_defs.get(o, set())
-                # Drop objects that define C runtime reserved symbols (_init, _fini)
-                # These belong to crti.o/crtn.o and cause link-time multiple definition errors.
-                if '_init' in defs or '_fini' in defs:
-                    final_localized += 1
-                    continue
-                clash = defs & global_seen
-                if clash:
-                    edited = _localize_symbols(o, clash, workdir, 'global_' + os.path.basename(o))
-                    if edited:
-                        o = edited
-                        defs = _defined_symbols(gcc, o, include_weak=True)
-                        clash = defs & global_seen
-                        if clash:
-                            final_localized += 1
-                            continue
-                        final_localized += 1
-                    else:
-                        continue
-                global_seen |= defs
-                final_objs.append(o)
-            objs = final_objs
-
             # Linking depends on whether runtime is included or linked separately.
             # link_driver=cxx: the production dylib now always folds in mojo_
             # async_runtime.o (a real C++20 translation unit, not plain -fgimple C)
@@ -3165,7 +3126,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1122
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1121
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it
