@@ -2663,9 +2663,9 @@ def module_templates_by_path(path: str, project_root: str = None) -> dict:
     return _closure_template_slice(templates, edges, path)
 
 
-def instantiation_demands(module_path: str, consumer_src: str,
+def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                            project_root: str = None,
-                           own_templates=(), closure=None) -> dict:
+                           own_templates=(), closure=None) -> tuple:
     """`{module path: {template: [(type arg, …), …]}}` — what `consumer_src`
     asks of `module_path`'s re-export closure.
 
@@ -2692,6 +2692,18 @@ def instantiation_demands(module_path: str, consumer_src: str,
     2026-10-04: 16 calls, 1.56 s of a 4.6 s build — 34%). `None` keeps the
     standalone walk, which is what the three single-module callers want and what
     makes this a keyword a caller can leave alone.
+
+    Returns `(demands, bare_inferred)` (step-22-c round 5): `demands` is the
+    table `instantiation_demands` has always returned, and `bare_inferred`
+    is `{path: {template: [(arg, …), …]}}` naming, per declaring module, the
+    subset demanded by a BARE call (`inferred_demands_for` below) — the
+    provenance `instantiate_all` is handed beside the demands, because it is
+    the only provenance under which a bare literal for a function template's
+    value parameter is admitted.  The two tables merge identically in every
+    caller that already merges `demands` (same keys, same dedup), and the
+    bare table is intersected with the consumer-struct filter's survivors at
+    the end of each module's arm, so a dropped demand drops its provenance
+    with it.
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
     # The TYPE-argument demands, and the permissive superset that also sees a
@@ -2708,9 +2720,11 @@ def instantiation_demands(module_path: str, consumer_src: str,
     else:
         templates = _closure_template_slice(closure[0], closure[1], module_path)
     out = {}
+    bare_out = {}
     for p, names in templates.items():
         own_here = (own_templates
                     if os.path.abspath(p) == os.path.abspath(module_path) else ())
+        bare_here: dict = {}
         got = MM.demands_from_calls(found, names, own=own_here)
         value_names = {n for n in names
                        if any(a not in set(found.get(n, ()))
@@ -2745,6 +2759,12 @@ def instantiation_demands(module_path: str, consumer_src: str,
                 for a in args:
                     if a not in got[name]:
                         got[name].append(a)
+                    # This arm is the bare-INFERRED provenance (round 5):
+                    # record it beside the demand it rides on, whether or
+                    # not the demand was already in `got` from a bracket.
+                    bare_here.setdefault(name, [])
+                    if a not in bare_here[name]:
+                        bare_here[name].append(a)
         except MM.MonomorphError as e:
             # A bound violation of an INFERRED binding is the user's error and the
             # same refusal the explicit bracket gives (`Box[Cat]`); swallowing it
@@ -2808,7 +2828,33 @@ def instantiation_demands(module_path: str, consumer_src: str,
             pass
         if got:
             out[p] = got
-    return out
+            # Provenance rides only on demands that survived the filter
+            # above: intersect with `got` as it now stands, per name.
+            bare_kept = {n: [a for a in aa if a in got.get(n, ())]
+                         for n, aa in bare_here.items()}
+            bare_kept = {n: aa for n, aa in bare_kept.items() if aa}
+            if bare_kept:
+                bare_out[p] = bare_kept
+    return out, bare_out
+
+
+def instantiation_demands(module_path: str, consumer_src: str,
+                           project_root: str = None,
+                           own_templates=(), closure=None) -> dict:
+    """`{module path: {template: [(type arg, …), …]}}` — what `consumer_src`
+    asks of `module_path`'s re-export closure.
+
+    The demands half of `_instantiation_demands_with_provenance`, which see
+    for the provenance table and the full contract.  Kept as the public
+    shape every existing caller and test reads (`demands_key`, the
+    library-free edge rule, the closure-slice pins); the three sites that
+    publish instantiations ask the provenance form instead and hand the
+    bare-inferred subset to `instantiate_all` beside these demands.
+    """
+    demands, _bare = _instantiation_demands_with_provenance(
+        module_path, consumer_src, project_root=project_root,
+        own_templates=own_templates, closure=closure)
+    return demands
 
 
 def _search_roots(relative_to: str, project_root: str) -> list:
@@ -4602,7 +4648,8 @@ def module_dylib_path(out_dir: str, module_identity: str, source_path: str,
 def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                        arch: str = "arm64", project_root: str = None,
                        _stack=(), _parent: str = None,
-                       demands: dict = None, closure: dict = None) -> str:
+                       demands: dict = None, closure: dict = None,
+                       demands_bare_inferred: dict = None) -> str:
     """Compile `source_path` in full into a dylib; return its path.
 
     "In full" = every public function the module defines. Its own imports are
@@ -4643,6 +4690,15 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     digests to the empty string and nothing is added to the name, so every
     existing module dylib keeps the exact path it had before this parameter
     existed.
+
+    `demands_bare_inferred` is `{module path: {template: [(type arg, …), …]}}`
+    naming the subset of `demands` a BARE call inferred (step-22-c round 5) —
+    the provenance `_instantiated_sources` hands `instantiate_all`, because
+    it is the only provenance under which a bare literal for a function
+    template's value parameter publishes a boundary symbol.  It is NOT part
+    of the artifact identity: the same `(template, args)` publishes the same
+    body under the same mangled name under either provenance, so `dkey`
+    above is computed from `demands` alone, exactly as before.
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
     here = os.path.abspath(source_path)
@@ -4673,6 +4729,14 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             module_source_text(source_path),
             module_statements(source_path)).items():
         mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
+    # The bare-inferred provenance for `mine`: what the importing chain
+    # handed down in `demands_bare_inferred`, plus what this module asks of
+    # its OWN templates by a bare call — the same two sources `mine` itself
+    # merges, read through the provenance half of each.
+    mine_bare = dict((demands_bare_inferred or {}).get(here) or {})
+    for _tmpl, _args in MM.own_bare_inferred_demands(
+            module_source_text(source_path)).items():
+        mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
     dkey = MM.demands_key(mine)
     key = (arch, here, dkey)
     if key in _BUILT:
@@ -4734,15 +4798,26 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     # top would miss it. The two sets are merged by path and the merge is
     # idempotent, so the same demand reached by two routes is still one.
     below = dict(demands or {})
-    for other, wanted in instantiation_demands(
+    below_bare = dict(demands_bare_inferred or {})
+    _below_demands, _below_bare = _instantiation_demands_with_provenance(
             source_path, module_source_text(source_path),
             project_root=project_root or source_path,
             own_templates=MM.template_names(module_source_text(source_path)),
-            closure=closure).items():
+            closure=closure)
+    for other, wanted in _below_demands.items():
         merged = dict(below.get(other) or {})
         for tmpl, args in wanted.items():
             merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
         below[other] = merged
+    # The provenance half of the same merge (step-22-c round 5): each level
+    # answers for its own call sites, so a bare-inferred demand two levels
+    # down reaches the declaring module with its provenance intact, merged
+    # by the same idempotent union.
+    for other, wanted in _below_bare.items():
+        merged = dict(below_bare.get(other) or {})
+        for tmpl, args in wanted.items():
+            merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
+        below_bare[other] = merged
     dep_dylibs = []
     # PER EDGE (`library_free_edges`): an import that binds nothing the
     # dependency could publish as one symbol needs no library, and asking for one
@@ -4772,7 +4847,8 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                                project_root=project_root or source_path,
                                _stack=_stack + (os.path.abspath(source_path),),
                                _parent=module_identity, demands=below,
-                               closure=closure)
+                               closure=closure,
+                               demands_bare_inferred=below_bare)
         if d:
             dep_dylibs.append(d)
 
@@ -4904,7 +4980,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # the failure mode of disagreeing is a call that binds a symbol the
             # library never emitted — so it goes through them instead.
             extra_sources, extra_prefixes = _instantiated_sources(
-                source_path, mine, prefix)
+                source_path, mine, prefix, bare_inferred=mine_bare)
             # The OTHER half of the same demand, and the one this path could not
             # do before: the declaration is an extra source, so the library
             # carries the instantiated body, but this module's OWN call site
@@ -4988,7 +5064,8 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     return out
 
 
-def _instantiated_sources(source_path: str, wanted: dict, prefix: str) -> tuple:
+def _instantiated_sources(source_path: str, wanted: dict, prefix: str,
+                          bare_inferred=()) -> tuple:
     """`([(mangled, args, path), …], {path: prefix})` — the instantiated
     definitions `source_path` is asked to publish, written into the CAS.
 
@@ -5013,7 +5090,14 @@ def _instantiated_sources(source_path: str, wanted: dict, prefix: str) -> tuple:
     from formal import monomorph as MM            # lazy — pulls the middle tier
     if not wanted:
         return [], {}
-    made, _failed = MM.instantiate_all(module_source_text(source_path), wanted)
+    # `bare_inferred` is the bare-call subset of `wanted` for THIS module
+    # (step-22-c round 5) — the provenance that admits a function template's
+    # value literal as a boundary symbol this library publishes.  The same
+    # provenance the importer's demap was built with
+    # (`imported_template_instantiations`), so the symbol the importer binds
+    # is the symbol this library emits.
+    made, _failed = MM.instantiate_all(module_source_text(source_path), wanted,
+                                       bare_inferred=bare_inferred)
     return made, {p: prefix for _t, _m, _a, p in made}
 
 
@@ -5220,10 +5304,20 @@ def imported_template_instantiations(source_path: str, stmts: list,
     demap: dict = {}
     out: dict = {}
     for dep in paths:
-        for owner, wanted in instantiation_demands(
+        dep_demands, dep_bare = _instantiation_demands_with_provenance(
                 dep, consumer, project_root=project_root or source_path,
-                closure=closure).items():
-            made, _failed = MM.instantiate_all(module_source_text(owner), wanted)
+                closure=closure)
+        for owner, wanted in dep_demands.items():
+            # Bare-inferred provenance (step-22-c round 5): the subset of
+            # this owner's demands a bare call inferred, handed beside the
+            # demands so `instantiate_all` admits a function template's
+            # value literal under that provenance alone.  The demap this
+            # produces is the SAME table the defining library publishes from
+            # (`_instantiated_sources` asks for the same provenance), so the
+            # importing and exporting halves cannot disagree about the body.
+            made, _failed = MM.instantiate_all(
+                module_source_text(owner), wanted,
+                bare_inferred=dep_bare.get(owner) or ())
             for base, mangled, args, gen_path in made:
                 demap.setdefault((base, args), mangled)
                 if mangled in out:
@@ -5303,7 +5397,13 @@ def _own_instantiations(consumer_src: str, source_path: str, demap: dict,
                 entries.append(a)
     if not wanted:
         return {}
-    made, _failed = MM.instantiate_all(consumer_src, wanted, record=True)
+    # Bare-inferred provenance for this module's OWN templates (step-22-c
+    # round 5): the subset a bare call inferred, beside the full demand set
+    # exactly as the imported half hands it over in
+    # `imported_template_instantiations`.
+    made, _failed = MM.instantiate_all(
+        consumer_src, wanted, record=True,
+        bare_inferred=MM.own_bare_inferred_demands(consumer_src))
     for key, mangled in MM.demap_from(made).items():
         demap.setdefault(key, mangled)
     out: dict = {}

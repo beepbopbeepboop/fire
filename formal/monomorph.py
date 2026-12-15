@@ -780,7 +780,7 @@ def _arg_is_bare_value(text: str) -> bool:
     return bool(text) and _BARE_VALUE_RE.fullmatch(text) is not None
 
 
-def instantiate(src: str, name: str, args) -> tuple:
+def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
     `args` is the consumer's own spelling of the type arguments, in bracket
@@ -788,6 +788,20 @@ def instantiate(src: str, name: str, args) -> tuple:
     before anything is substituted: a bracket with the wrong arity is not an
     instantiation of this template, and mangling it anyway would publish a
     symbol whose body was built from a parameter the source never bound.
+
+    `bare_inferred` is the PROVENANCE of the arguments (step-22-c round 5,
+    locus 1): True only when `args` were inferred from a BARE call's declared
+    argument types (`_bare_call_demand`), never for a bracket the consumer
+    wrote. It lifts exactly one refusal — a bare literal bound to a FUNCTION
+    template's VALUE parameter — and only after the declaration-kind check
+    below has confirmed every bare literal sits in a value parameter's
+    position. The default (bracketed provenance) keeps that refusal, which is
+    what keeps `widen[3]`/`tile[2, 3]` non-demands in `value_demands_for`:
+    the local comptime-specialization machinery owns the bracketed call, and
+    a bare call has no bracket for it to read, so the bare-inferred spelling
+    is the one that needs a boundary symbol. Admission turns on provenance
+    alone, uniformly for every name (round 4's decision: no
+    `sqrt`/`count_leading_zeros` list).
 
     **A VARIADIC parameter is exempt from the exact count, and only it.**
     `split_variadic_params` is the one reader of the distinction; this function
@@ -928,7 +942,7 @@ def instantiate(src: str, name: str, args) -> tuple:
     bare = [i for i, a in enumerate(args) if i < len(fixed)
             and _arg_is_bare_value(a)]
     if bare:
-        if kind == KIND_FN:
+        if kind == KIND_FN and not bare_inferred:
             # NO per-name exception here -- decided 2026-12-14 (step-22
             # verdicts-c round 4).  A `sqrt`/`count_leading_zeros` special
             # case stood here (commit efe3d942d): it raised byte-identical
@@ -950,6 +964,14 @@ def instantiate(src: str, name: str, args) -> tuple:
             # its body uses) must be refused by name of that construct, not
             # by the function's.  Pinned by
             # `test_no_sqrt_or_count_leading_zeros_name_exception`.
+            #
+            # Round 5 (a20n465) threaded that provenance: this raise now
+            # fires only for the BRACKETED provenance (`bare_inferred` False,
+            # the default every bracket reader still asks with).  A
+            # bare-INFERRED tuple falls through to the declaration-kind
+            # check below, which admits it only when every bare literal
+            # binds a VALUE parameter — so a bare-inferred `1` for a type
+            # parameter still refuses, with that check's sentence.
             raise MonomorphError(
                 f"{name}[{', '.join(args)}] is a comptime specialization of a "
                 f"FUNCTION template, and a value specialization of a function "
@@ -1185,7 +1207,10 @@ def _display_text(expr, values) -> str:
 
 
 def _bracketed_calls_pair(consumer_src: str) -> tuple:
-    """`(type-arg map, permissive map)` for `consumer_src`, derived once.
+    """`(type-arg map, permissive map, bare-inferred map)` for
+    `consumer_src`, derived once.  The third map is the bare-INFERRED subset
+    of the first (step-22-c round 5): the provenance `instantiate` asks for
+    before it admits a bare literal for a function template.
 
     The ONE walk behind `all_instantiation_calls` and `all_bracketed_calls`:
     they read the SAME top-level statements with the SAME scope bindings and
@@ -1231,6 +1256,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
             module_level.add(name)
         typed: dict = {}
         permissive: dict = {}
+        bare_inferred: dict = {}
         tnames = set(template_names(consumer_src))    # once, not per call node
         for st in stmts:
             values = _names_bound_in(st) \
@@ -1259,8 +1285,17 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
                             consumer_src=consumer_src)
                         if inferred:
                             typed.setdefault(bname, set()).add(inferred)
+                            # The bare-INFERRED subset of `typed`, kept apart
+                            # because it is the ONLY provenance `instantiate`
+                            # admits a bare literal for a FUNCTION template
+                            # under (step-22-c round 5): a bracketed call that
+                            # produced the same tuple is the local
+                            # specialization machinery's, and merging the two
+                            # here would admit `widen[3]` by the back door.
+                            bare_inferred.setdefault(bname, set()).add(inferred)
         return ({k: tuple(sorted(v)) for k, v in typed.items()},
-                {k: tuple(sorted(v)) for k, v in permissive.items()})
+                {k: tuple(sorted(v)) for k, v in permissive.items()},
+                {k: tuple(sorted(v)) for k, v in bare_inferred.items()})
     return _derived_from_source("all_instantiation_calls", consumer_src, derive)
 
 
@@ -1302,6 +1337,21 @@ def all_bracketed_calls(consumer_src: str) -> dict:
     return {k: list(v) for k, v in _bracketed_calls_pair(consumer_src)[1].items()}
 
 
+def bare_inferred_calls(consumer_src: str) -> dict:
+    """`{base name: sorted([(arg, …), …])}` — the BARE calls in
+    `consumer_src` to templates `consumer_src` itself declares whose type
+    arguments were inferred from declared argument types (`_bare_call_demand`).
+
+    The provenance half of `all_instantiation_calls`: every entry here is also
+    there, but the converse is false — a bracketed `Pair[Int]()` is in the
+    first map and not here.  `instantiate_all` asks this map (for an imported
+    template, `inferred_demands_for`'s result, which is the same reader over
+    another module's templates) which demands it may admit a bare literal for
+    under a FUNCTION template; everything else keeps the bracketed refusal.
+    """
+    return {k: list(v) for k, v in _bracketed_calls_pair(consumer_src)[2].items()}
+
+
 #: A type-argument spelling an ANNOTATION reader will carry into a demand: a
 #: bare or dotted identifier, or an integer literal (a comptime-VALUE type
 #: argument, as in `Random[10]`), and nothing else.  An annotation is a STRING
@@ -1325,6 +1375,27 @@ def _return_type_key(callee_name: str) -> str:
     return callee_name + "()"
 
 
+def _function_type_return(ann) -> str:
+    """The return type of a FUNCTION-TYPE annotation, or "" when `ann` is not
+    one (step-22-c locus 2, row 29).
+
+    A parameter declared `func: def() thin -> T_out` reaches this reader with
+    the parser's normalized spelling `def ... -> T_out` (the argument list
+    collapses to `...`), so the return is read off the LAST `->`.  A
+    conversion prefix on the return (`ref[origin] T`, `owned T`) is stripped:
+    the declared-type table carries TYPES, and a call result's type is `T`
+    whatever storage the return convention wraps it in.
+    """
+    if not isinstance(ann, str):
+        return ""
+    m = re.match(r"^\s*def\b.*->\s*(.+?)\s*$", ann, re.S)
+    if not m:
+        return ""
+    ret = re.sub(r"^(?:ref|owned|inout|mut)\s*(?:\[[^\]]*\]\s*)?", "",
+                 m.group(1).strip())
+    return ret.strip()
+
+
 def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
     """`{name: annotation string}` for the names a bare call's arguments can be
     read against: the enclosing function's parameters and `VarDecl`
@@ -1339,6 +1410,12 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
     a function with a declared `->` annotation resolves to that annotation.
     And a `var a = <call>` with no explicit annotation resolves through the
     callee's declared return type.
+
+    A FUNCTION-TYPED parameter or `var` (`func: def() thin -> T_out`, row 29)
+    contributes the same `name()` key from its ANNOTATION: the parameter is
+    not a `FunctionDef` node for Pass 1 to find, so without this read
+    `var x = func()` resolved to no type at all and every bare call consuming
+    `x` inferred nothing — measured on `quick_bench.mojo`'s `keep(x)`.
     """
     from formal import model as M
     declared: dict = {}
@@ -1346,6 +1423,10 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
         for entry in (getattr(enclosing_stmt, "params", None) or []):
             if isinstance(entry, (list, tuple)) and entry:
                 declared[entry[0]] = entry[1] if len(entry) > 1 else None
+                ret = _function_type_return(
+                    entry[1] if len(entry) > 1 else None)
+                if ret:
+                    declared.setdefault(_return_type_key(entry[0]), ret)
         scope = getattr(enclosing_stmt, "body", None) or []
     elif stmts is None:
         return declared
@@ -1374,6 +1455,9 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
                     ann = declared.get(_return_type_key(callee_name))
         if isinstance(ann, str) and ann.strip():
             declared.setdefault(n.name, ann)
+            ret = _function_type_return(ann)
+            if ret:
+                declared.setdefault(_return_type_key(n.name), ret)
     return declared
 
 
@@ -1577,9 +1661,66 @@ def _effective_fn_args(call, fparams):
     return eff
 
 
-def _bind_from_annotations(call, declared, tmpl, params) -> dict:
+def _origin_params_by_fn_param(fn, tmpl, params) -> dict:
+    """`{fn parameter name: origin template parameter}` for a FUNCTION
+    template (step-22-c locus 2, row 29's `keep`).
+
+    An origin parameter (`origin: Origin` in the template's comptime
+    annotations) appears in NO parameter annotation — it sits in the
+    `ref[origin]` conversion, which the parser records (prefix form only)
+    as `param_convs[name] == 'ref'` while dropping the bracket's name — so
+    the annotation walk in `_bind_from_annotations` can never bind it and
+    every `keep(x)`-shaped call inferred nothing.  The mapping is read
+    from the argument-list TEXT: a `ref[...]`/`mut[...]`/`inout[...]`
+    bracket in conversion position (before the parameter name or before
+    its annotation — the suffix form's `param_convs` is empty, measured)
+    naming THIS origin parameter.  A `Self.o` bracket (a struct method's
+    origin, not a function template parameter) names no entry of `params`
+    and maps nothing.
+    """
+    annots = getattr(fn, "comptime_param_annotations", {}) or {}
+    origin_params = {p for p in params
+                     if re.match(r"^\s*Origin\b", str(annots.get(p, "")))}
+    if not origin_params:
+        return {}
+    import elaborate
+    from fire_compiler import split_top_level_commas
+    out: dict = {}
+    for seg in split_top_level_commas(elaborate._argument_list_text(tmpl)):
+        m = re.match(r"(?:(?:ref|mut|inout|owned|out)\s*"
+                     r"(?:\[[^\]]*\]\s*)?)?(\*?\*?[A-Za-z_]\w*)",
+                     seg.strip())
+        if not m:
+            continue
+        pname = m.group(1).lstrip('*')
+        # The `ref[...]` bracket in CONVERSION position — before the name
+        # (`ref[origin] value: T`) or before its annotation (`value:
+        # ref[origin] T`).  Text, not `param_convs`: the parser records the
+        # conversion only for the prefix form (measured: the suffix form's
+        # `param_convs` is `{}`), and both spellings name the same origin.
+        b = re.search(r"(?:^\s*|:\s*)(?:ref|mut|inout)\s*"
+                      r"\[\s*([A-Za-z_][\w.]*)\s*\]", seg)
+        if not b:
+            continue
+        oname = b.group(1)
+        if oname.startswith("Self."):
+            oname = oname[5:]
+        if oname in origin_params:
+            out[pname] = oname
+    return out
+
+
+def _bind_from_annotations(call, declared, tmpl, params,
+                           enclosing_ref_params=()) -> dict:
     """Keyword-aware binding of template params from argument annotations and
     type-spelled defaults (16c).  Comptime-value defaults do NOT settle a param.
+
+    `enclosing_ref_params` names the enclosing function's parameters passed
+    by `ref` (step-22-c locus 2): an origin bound from such an argument
+    would be the ENCLOSING template's origin wearing a concrete spelling,
+    so origin binding below declines those arguments and the call keeps
+    refusing — the generic forwarder `wrap[origin](ref[origin] v): keep(v)`
+    is not a concrete instantiation.
     """
     import elaborate
     from fire_compiler import Parser, py_tokenize
@@ -1646,6 +1787,41 @@ def _bind_from_annotations(call, declared, tmpl, params) -> dict:
                 if re.search(r'\b' + re.escape(tp) + r'\b', pann_s):
                     binding[tp] = arg_ann
                     break
+        # Origin parameters (step-22-c locus 2): bound from the argument's
+        # STORAGE, not its type — an owned local or owned parameter passed
+        # by name is mutable storage in this frame, and `MutOrigin`
+        # (`Origin[mut=True]`, `formal/model/layout.py`'s alias table) is
+        # its spelling.  Every fn parameter sharing the origin must
+        # qualify: one literal or call-result argument among them leaves
+        # the origin unbound (its anonymous origin is not this frame's
+        # storage to name), and an argument that is itself the enclosing
+        # function's `ref` parameter forwards an enclosing origin, which
+        # no concrete spelling may claim (`enclosing_ref_params`).
+        origin_for = _origin_params_by_fn_param(fn, tmpl, params)
+        if origin_for:
+            eref = set(enclosing_ref_params or ())
+            by_origin: dict = {}
+            for i, arg in enumerate(eff):
+                if arg is None or i >= len(fparams):
+                    continue
+                pentry = fparams[i]
+                pname = (pentry[0] if isinstance(pentry, (list, tuple))
+                         and pentry else pentry)
+                if not isinstance(pname, str):
+                    continue
+                op = origin_for.get(pname.lstrip('*'))
+                if op:
+                    by_origin.setdefault(op, []).append(arg)
+            for op, oargs in by_origin.items():
+                if op in binding or not oargs:
+                    continue
+                def _owned_local(a):
+                    return (isinstance(a, F.IdentExpr)
+                            and a.name not in eref
+                            and isinstance(declared.get(a.name), str)
+                            and bool(declared.get(a.name).strip()))
+                if all(_owned_local(a) for a in oargs):
+                    binding[op] = "MutOrigin"
     defaults = elaborate.type_param_defaults(tmpl)
     for p in params:
         if p not in binding:
@@ -1693,7 +1869,32 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
         # it the argument's declared annotation bound `T := Int` for anything but
         # `Int` -- `ident(x)` with `x: Float64` printed the bit pattern.  The
         # annotation reader below binds the annotation itself.
-        binding = _bind_from_annotations(call, declared, template_src, params)
+        # The enclosing function's own `ref` parameters (step-22-c locus 2):
+        # an origin bound from one of those would claim a concrete spelling
+        # for the enclosing template's origin.
+        enclosing_ref_params = {
+            n for n, c in ((getattr(enclosing_stmt, "param_convs", None)
+                            or {}).items())
+            if c == "ref"} if isinstance(enclosing_stmt, F.FunctionDef) else set()
+        if isinstance(enclosing_stmt, F.FunctionDef) \
+                and isinstance(consumer_src, str) and consumer_src:
+            # The suffix form (`value: ref[origin] T`) records no conv, so
+            # the AST table above misses it; the enclosing source's own
+            # origin mapping (_origin_params_by_fn_param's text read) names
+            # those parameters by the same rule the callee side uses.
+            try:
+                esrc = elaborate.extract_fn_source(
+                    consumer_src, enclosing_stmt.name)
+                if esrc:
+                    enclosing_ref_params |= set(
+                        _origin_params_by_fn_param(
+                            enclosing_stmt, esrc,
+                            elaborate.type_param_names(esrc)))
+            except Exception:
+                pass
+        binding = _bind_from_annotations(
+            call, declared, template_src, params,
+            enclosing_ref_params=enclosing_ref_params)
         if all(p in binding for p in params):
             if not _inferred_binding_ok(binding, enclosing_tparams):
                 return None
@@ -1745,8 +1946,15 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
     # `count_leading_zeros` exception; see the decision at the bare-value
     # refusal in `instantiate`).  The local machinery owns the BRACKETED call,
     # not this bare one, so treat any such refusal as "not a demand" here.
+    # The test is asked with THIS call's provenance (`bare_inferred=True`,
+    # step-22-c round 5): a bare call has no bracket for the specialization
+    # machinery to read, so a bare literal inferred for a function template's
+    # VALUE parameter — the `isnan` shape (`DType.float32`, `1`) — is admitted
+    # here and published as a boundary symbol by `instantiate_all`, which is
+    # handed the same provenance.  Every other refusal (a literal in a TYPE
+    # parameter's position, arity, bounds) still reads as not-a-demand.
     try:
-        instantiate(module_src, base, tuple(inferred))
+        instantiate(module_src, base, tuple(inferred), bare_inferred=True)
     except MonomorphError:
         return None
     return tuple(inferred)
@@ -2053,6 +2261,20 @@ def own_demands(module_src: str) -> dict:
     return want
 
 
+def own_bare_inferred_demands(module_src: str) -> dict:
+    """`{template: [(arg, …), …]}` — the bare-INFERRED subset of
+    `own_demands(module_src)`: what this module asks of its OWN templates by
+    a bare call whose arguments were inferred from declared types.
+
+    Handed to `instantiate_all` beside `own_demands` (step-22-c round 5) as
+    the provenance under which a bare literal for a function template's
+    value parameter is admitted.  A subset by construction —
+    `bare_inferred_calls` is read off the same walk `demands` merges into
+    `own_demands`, and only ever names this module's own templates.
+    """
+    return bare_inferred_calls(module_src)
+
+
 def demap_from(made) -> dict:
     """`{(base, (type arg, …)): mangled}` from `instantiate_all`'s FIRST list.
 
@@ -2112,7 +2334,7 @@ def publish_source(mangled: str, concrete: str) -> str:
 
 
 def instantiate_all(module_src: str, wanted: dict,
-                    record: bool = False) -> tuple:
+                    record: bool = False, bare_inferred=()) -> tuple:
     """`([(template, mangled, args, path), …], [(name, args, reason), …])`.
 
     The whole of what both callers need, in one place, because the two halves of
@@ -2136,12 +2358,30 @@ def instantiate_all(module_src: str, wanted: dict,
 
     `record` publishes the failures in `_FAILED_DEMANDS`, and only the UNIT's own
     half passes it (`formal/imports.py::_own_instantiations`).
+
+    `bare_inferred` is the subset of `wanted` demanded by a BARE call —
+    `{template: [(arg, …), …]}` (an iterable of `(template, args)` pairs is
+    also accepted) — and a demand in it is handed to `instantiate` with
+    bare-inferred provenance, the only provenance under which a bare literal
+    for a FUNCTION template's value parameter is admitted (step-22-c round
+    5).  `wanted`'s own shape is unchanged, so `demands_key`, the library-free
+    edge rule and every merge over it read the same table they always did;
+    provenance travels beside it because the artifact a bare-inferred and a
+    bracketed demand publish for the same `(name, args)` is the same body
+    under the same mangled name, while ADMITTING it is not.
     """
+    if isinstance(bare_inferred, dict):
+        bare_pairs = {(n, tuple(a)) for n, aa in bare_inferred.items()
+                      for a in aa}
+    else:
+        bare_pairs = {(n, tuple(a)) for n, a in (bare_inferred or ())}
     made, failed = [], []
     for name in sorted(wanted or {}):
         for args in sorted(wanted[name]):
             try:
-                mangled, concrete = instantiate(module_src, name, args)
+                mangled, concrete = instantiate(
+                    module_src, name, args,
+                    bare_inferred=((name, tuple(args)) in bare_pairs))
             except MonomorphError as e:
                 failed.append((name, tuple(args), str(e)))
                 continue

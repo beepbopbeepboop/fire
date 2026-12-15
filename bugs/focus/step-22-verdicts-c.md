@@ -429,3 +429,214 @@ the name-based divergence that threading must not inherit.
 5. Row 33: by-reference frame receivers, then existential
    monomorphisation.
 6. Rows 23, 24, 25, 28, 30, 32: true limits as before.
+
+## 2026-12-15 (round 5): census on base `6cf9a52e0` — ancestry verified, all rows re-measured both architectures, no code change yet
+
+Lane `a20n465-step-22-verdicts-c` (branch
+`work/a20n465-step-22-verdicts-c`, base `6cf9a52e0`). Census before code,
+per lane protocol. Ancestry (`git merge-base --is-ancestor` against HEAD,
+all True): row 26's message collapse `0efcafd25`; row 27's sweep family
+`4befa6276` (the `has no home` rows are still present in
+`tools/formal_sweep.py:1222` and `tools/formal_sweep_causes.py:292`);
+round 2's SIMD/Scalar inference reader `7a6108fff`; round 3's qualified
+bracket promise `6c961424e`; round 4's sqrt/`count_leading_zeros` drop
+`5d4423980` (the name special case from `efe3d942d`, also an ancestor, no
+longer stands in `formal/monomorph.py` — the decision comment is at the
+bare-value refusal and `test_no_sqrt_or_count_leading_zeros_name_exception`
+is registered). Sibling step-22 docs censused on master, not edited:
+a (`8bd16be82` locus 3 and `f6b62cce0` locus 1 are ancestors via
+`dc5c085f8`; a's locus 2, parameter string concat, remains and its lane
+is still running — not duplicated here), b (`116b86409` rows 17/22
+slices are ancestors), d (unchanged since `1863d6031` on this base).
+
+All rows re-measured in ONE `memslot --gb 8` reservation
+(`tools/formal_sweep.py -j1` per file, both `--arch arm64` and
+`--arch x86_64`; rows 23/24 by minimal repros since their sweep files no
+longer exist; row 25 — which the sweep skips under `tools/` — by direct
+`fire.py build --formal --no-prove --backend=<arch>`):
+
+| row | file / repro | arm64 | x86_64 | first refusal (both archs identical unless noted) |
+|---|---|---|---|---|
+| 23 lit | `"a"+"b"` literal | PASS | PASS | folds (1/1) |
+| 23 var | `var a; var b; a+b` | CODEGEN | CODEGEN | `'+' on two strings is refused on this path…` |
+| 24 from | `from os import O_RDWR` | CODEGEN | CODEGEN | `'O_RDWR' is imported from os, and it is a module-level name of another module…` |
+| 24 attr | `os.O_RDWR` | CODEGEN | CODEGEN | `os.O_RDWR reads 'O_RDWR' out of the imported module os…` |
+| 25 | `tools/test_swarm_class_refresh.py` | refused | refused | imports `control` (SKIP_DIRS) and `unittest` (host process) — not a sweep file, direct build on both backends identical |
+| 26 | `unescape_c.py` | PASS | PASS | 1/1 (message fix `0efcafd25` ancestor; file adapted to `sys.stdin_get()`) |
+| 27 | `tile.mojo` | CODEGEN | CODEGEN | `tile: 'tile_size_list' has no home…` (classified family, no LOUD other-refusal) |
+| 28 | `compiler.mojo` | CODEGEN | CODEGEN | `inlined_assembly['', NoneType, 'r,~{memory}', True] is a subscript whose index is a tuple…` |
+| 29 | `quick_bench.mojo` | CODEGEN | CODEGEN | `QuickBench.run: keep is called, imported from .compiler…` + `_generic_inference_tail` with the qualified promise ("will carry the instantiation when the bracket names types") present verbatim in the tail |
+| 30 | `builtin_slice.mojo` | CODEGEN | CODEGEN | `Slice.write_to: FormatStruct is called…` + same qualified tail |
+| 31 | `_format_float.mojo` | CODEGEN | CODEGEN | `_write_float: isnan is called, imported from std.utils.numerics…` + same qualified tail |
+| 32 | `len.mojo` | CODEGEN | CODEGEN | `a ... stands where this path needs instructions to emit…` |
+| 33 | `none.mojo` | CODEGEN | CODEGEN | `writer.write_string() is a method on a Writer — a multi-field struct…` |
+
+No row moved since round 4: 23/24/25/28/30/32 true limits, 26 PASS,
+27/29/31/33 still C. `fault`-class check: every CODEGEN line above is a
+named refusal, no backend-crash class on either architecture.
+
+Open loci carried into this round, in round 4's order:
+
+1. The bare-inferred value-function admission (round 3 design):
+   provenance-threaded `instantiate`/`instantiate_all`; `widen[3]` /
+   `Pair[2]` still not demands; generic caller (`Scalar[dtype]`) still
+   refuses; imported bracketed value form still refused.
+2. Origin inference + function-typed-parameter return reading (row 29).
+3. Row 31's real site: concrete instantiation of `_write_float` itself.
+4. Row 27: comptime-parameter iteration.
+5. Row 33: by-reference frame receivers, then existential
+   monomorphisation.
+6. Rows 23, 24, 25, 28, 30, 32: true limits (string buffer, writable
+   descriptors, sweep premise, MLIR, existential, `...` bodies).
+
+Baselines on master at census (given, to be re-checked at close):
+`test_gimple` 517/0, `test_formal_run` PASS=1451 FAIL=0. No code touched
+this census commit.
+
+## 2026-12-15 (round 5, locus 1): bare-inferred value-function admission landed — imported `probe_nan(x)` builds and runs; bracketed and generic spellings still refuse
+
+Round 3's design, implemented. `formal/monomorph.py::instantiate` gains a
+`bare_inferred` provenance flag (default False = bracketed): the `KIND_FN`
+bare-literal refusal now fires only under bracketed provenance, and a
+bare-INFERRED tuple falls through to the declaration-kind check, which
+admits it only when every bare literal binds a VALUE parameter (a literal
+in a TYPE parameter's position still refuses with that check's sentence).
+Provenance is threaded, not merged away: `_bare_call_demand` asks its
+admission test with `bare_inferred=True`; `_bracketed_calls_pair` derives
+a third map (`bare_inferred_calls`) holding the bare-inferred subset of
+the typed walk; `instantiate_all` takes the subset beside `wanted`
+(`{template: [args]}` or `(template, args)` pairs) and hands each demand
+its own provenance. In `formal/imports.py`, `instantiation_demands` keeps
+its public shape (the wrapper over the new
+`_instantiation_demands_with_provenance`, whose second table is the
+bare-inferred subset per declaring module, intersected with the
+consumer-struct filter's survivors); the three publishing sites ask the
+provenance form — `imported_template_instantiations` (importer's demap),
+`_own_instantiations` (own templates, via
+`monomorph.own_bare_inferred_demands`), and `build_module_dylib` (new
+`demands_bare_inferred` parameter, merged level-by-level in `below` and
+into `mine_bare` beside the importer's set, handed to
+`_instantiated_sources`), with `formal/build.py`'s `_resolve_imports`
+carrying the same pair into its `build_module_dylib` call. `wanted`'s
+shape is unchanged everywhere, so `demands_key` (provenance is not part
+of artifact identity: same `(name, args)` publishes the same body under
+the same mangled name), the library-free edge rule, and every merge read
+the table they always did. `value_demands_for` still asks with the
+default provenance, so bracketed `widen[3]`/`tile[2, 3]` stay
+non-demands.
+
+Measured before/after on this base (both architectures, identical):
+imported bare `probe_nan(x)` with `x: Scalar[DType.float32]` — refused
+before, builds and prints 7 after; same-module bare still prints 7;
+same-module bracketed still refuses (explicit-parameter-list);
+imported bracketed still refuses (tuple-index subscript); generic caller
+`wrap[dtype]`/`Scalar[dtype]` still refuses, its tail carrying the
+qualified bracket promise (round 3's text, grep-verified present and the
+unqualified form absent). Unit level: `sqrt`, `count_leading_zeros`,
+`isnan`, `probe_nan` and a `widen` control all instantiate under
+`bare_inferred=True` and refuse identically under the default;
+`("1", "1")` for `probe_nan` refuses under the flag as a TYPE-parameter
+binding; `instantiate_all` makes the demand beside its provenance and
+fails it without.
+
+Pins (`test_formal_monomorph.py`, both registered, both architectures
+where a build is involved):
+`test_a_bare_inferred_value_function_instantiation_builds_and_runs`
+(CPython differential for the concrete bare shape; bracketed and generic
+neighbours refused) and
+`test_bare_inferred_provenance_admits_a_value_function_uniformly` (unit
+uniformity above). `test_the_bracket_workaround_is_qualified_to_types`
+now reads its refusal off the generic caller (the concrete bare call it
+used to use builds since this locus); `test_no_sqrt_or_count_leading_zeros_name_exception`
+and the bare-SIMD pins keep their default-provenance assertions verbatim.
+
+Verification (all under memslot gb8): `test_formal_monomorph.py`
+PASS=77 FAIL=3 (+2 new pins over round 4's PASS=75; the same three
+pre-existing failures, identity-checked by direct calls: package
+re-export demand, non-conforming-struct refusal wording, constants-only
+module); `test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_imports.py` PASS=84
+FAIL=14 with the identical 14 names reproduced on a disposable clean
+worktree at census base `6cf9a52e0` (removed after) — zero delta. No
+compiled-path (gimple) file was touched — `formal/monomorph.py`,
+`formal/imports.py`, `formal/build.py` are formal-path tooling — so no
+stdlib compile is owed for this locus, as in rounds 2–4.
+
+### Remaining, in order
+
+1. Origin inference + function-typed-parameter return reading for row 29
+   (`keep[T, origin: Origin, //]`; measured next).
+
+## 2026-12-15 (round 5, locus 2): origin inference for owned locals + function-typed-parameter return reading landed — concrete `keep(x)` builds and runs; row 29's file still refuses at its generic site and behind `inlined_assembly`
+
+Row 29 measured in two halves, both landed in `formal/monomorph.py`:
+
+**Origin inference.** `keep`'s `origin: Origin` parameter appears in no
+annotation — it sits in the `ref[origin]` conversion (the parser records
+`param_convs[name] == 'ref'` for the prefix form and drops the bracket's
+name; the suffix form `value: ref[origin] T` records no conversion at
+all, measured) — so `_bind_from_annotations` could never bind it and a
+bare `keep(x)` inferred nothing even with `x: Int` concrete. New reader
+`_origin_params_by_fn_param` maps each fn parameter to its origin
+parameter from the argument-list text (a `ref[...]`/`mut[...]`/
+`inout[...]` bracket in conversion position naming an Origin-annotated
+comptime parameter; `Self.o` brackets map nothing), and the binding loop
+binds that origin to `MutOrigin` — `Origin[mut=True]`, mutable local
+storage — when EVERY fn parameter sharing the origin receives an owned
+local/parameter by name (declared annotation present) that is not itself
+the enclosing function's `ref` parameter (`enclosing_ref_params`, read
+from the enclosing's `param_convs` union its own origin mapping over its
+source text, which covers the suffix form the AST drops). Measured:
+owned local `var x: Int` and owned parameter forward both bind
+`("Int", "MutOrigin")`; a literal binds nothing; `ref`-forwarding in
+either spelling binds nothing (an enclosing origin must never take a
+concrete spelling); the suffix-form callee binds the same as the prefix
+form.
+
+**Function-typed-parameter return reading.** `_declared_types_in_scope`
+now contributes a `name()` return-type key from a function-type
+annotation (`func: def() thin -> T_out`, which the parser normalizes to
+`def ... -> T_out`), for parameters and `var`s alike, stripping a
+conversion prefix on the return. Measured: `var x = func()` now types
+`x` as `T_out` (generic) or `Int` (concrete `-> Int`). The generic case
+then correctly infers NOTHING for `keep(x)` — the binding is the
+enclosing template's own parameter, rejected by the existing guard for
+the right reason — while the concrete case binds
+`("Int", "MutOrigin")` end to end.
+
+End-to-end measured (both architectures, identical): imported bare
+`keep(x)` on an owned `Int` local builds and prints 7 (the instantiated
+body publishes in the defining library under the mangled name, the call
+rewrites to it); the nested row-29 shape with a concrete
+`func: def() thin -> Int` builds and prints 7; the generic `T_out` shape
+and the `ref`-forwarding shape still refuse at the imported template.
+Row 29's file re-swept both architectures after the change: unchanged
+CODEGEN at `QuickBench.run`'s `keep` — its site is the generic one
+(`x = func()` under `run[T_out]`, nested `call_func`), and behind it
+stands row 28's construct in the real `keep` body
+(`inlined_assembly[...]`), so the file closes only with a concrete
+instantiation programme for `run` and the MLIR programme, not with this
+inference. The inference the file was waiting on is the part that
+landed; its concrete-caller half is pinned.
+
+Pins (`test_formal_monomorph.py`, both registered):
+`test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs` (both
+architectures, CPython differential; generic neighbour refused) and
+`test_origin_and_function_type_inference_for_a_bare_ref_call` (unit
+shapes above, including the scope-table key itself).
+
+Verification (memslot gb8): `test_formal_monomorph.py` PASS=79 FAIL=3
+(+2 pins over locus 1's 77; the same three pre-existing failures by
+name); row 29 re-sweep both architectures unchanged CODEGEN, no
+other-refusal shape. No compiled-path file was touched.
+
+### Remaining, in order
+
+1. Row 31's real site: a concrete instantiation of `_write_float` itself
+   before the bare-`isnan` admission reaches the file.
+2. Row 27: comptime-parameter iteration.
+3. Row 33: by-reference frame receivers, then existential
+   monomorphisation.
+4. Rows 23, 24, 25, 28, 30, 32: true limits as before. Row 29's file
+   additionally waits on a concrete `run` instantiation programme and
+   row 28's `inlined_assembly` lowering (its `keep` body).

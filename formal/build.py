@@ -2203,21 +2203,34 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # binds.  Read from `stmts`, so it must be asked BEFORE any rewrite
         # turns `Pair[Int]()` into the concrete `Pair_Int()` — afterwards the
         # brackets are gone and the answer would be empty.
-        from formal.imports import (check_library_free_calls, instantiation_demands,
+        from formal.imports import (check_library_free_calls,
+                                    _instantiation_demands_with_provenance,
                                     library_free_edges, module_source_text,
                                     template_closure)
         # ONE closure walk for all direct imports — the product that §4a measures.
         closure = template_closure(
             [path for _, path in resolved], project_root=source_path)
         demands = {}
+        # The bare-inferred provenance half of the same merge (step-22-c
+        # round 5), carried beside `demands` into `build_module_dylib` so the
+        # defining library publishes a bare-inferred value-function
+        # instantiation the importer's demap binds.  `library_free_edges`
+        # below reads `demands` alone, as it always has.
+        demands_bare = {}
         for mod, path in resolved:
-            for other, wanted in instantiation_demands(
+            dep_demands, dep_bare = _instantiation_demands_with_provenance(
                     path, module_source_text(source_path),
-                    project_root=source_path, closure=closure).items():
+                    project_root=source_path, closure=closure)
+            for other, wanted in dep_demands.items():
                 merged = dict(demands.get(other) or {})
                 for tmpl, args in wanted.items():
                     merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
                 demands[other] = merged
+            for other, wanted in dep_bare.items():
+                merged = dict(demands_bare.get(other) or {})
+                for tmpl, args in wanted.items():
+                    merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
+                demands_bare[other] = merged
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2256,7 +2269,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
                                            project_root=source_path,
                                            _parent=parent, demands=demands,
-                                           closure=closure)
+                                           closure=closure,
+                                           demands_bare_inferred=demands_bare)
             except ImportBuildError as e:
                 # A host module whose source exports nothing (constants only) is
                 # refused by the host-module wording and its advice, not by the
