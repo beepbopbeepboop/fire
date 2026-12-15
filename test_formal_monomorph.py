@@ -1818,6 +1818,47 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
               f"at the fold: {text.strip()[-400:]}")
 
 
+def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus W3a): a `comptime`
+    binding INSIDE a folded `comptime for` whose initializer indexes
+    the list by the loop target (`comptime sec = sec_list[i]`, tile's
+    own shape) folds on both backends. The unroll bound the target as
+    a runtime local only, so the fold bindings never carried it and
+    the nested binding refused as not-a-constant though its value was
+    a literal per iteration; the target now also enters the comptime
+    tables for its iteration (saved/restored around the loop). Imported
+    (the defining-library clone, where `sizes[i]` became `[4, 2][i]`),
+    both architectures, CPython differential: `acc` gains `4*1` then
+    `2*2` over `[4, 2]` from 10, printing 18. The same-module spelling
+    still refuses at the fold sentence: the executable path compiles
+    the original generic body, whose `range(len(sizes))` over the
+    parameter does not fold to a loop at all (W1's executable half,
+    held in the W1 pin above)."""
+    lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for i in range(len(sizes)):\n"
+           "        comptime s = sizes[i]\n"
+           "        acc += s * (i + 1)\n"
+           "    return acc\n")
+    prog = ("from tlib import f\n"
+            "\n"
+            "def main():\n"
+            "    print(f[[4, 2]](10))\n")
+    same = lib + "\n\ndef main():\n    print(f[[4, 2]](10))\n"
+    py = "def main():\n    print(18)\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_nested_sec_imp", lib,
+                            prog, py, libname="tlib.mojo")
+        check(got == "18\n", f"[{arch}] imported printed {got!r}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
+                             same, py, expect_ok=False)
+        check("does not fold to a compile-time constant" in text,
+              f"[{arch}] the same-module neighbour no longer refuses "
+              f"at the fold: {text.strip()[-400:]}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6274,6 +6315,8 @@ TESTS = [
      test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index),
     ("demanded fn template drops original body in defining lib (step-22-c o3)",
      test_a_demanded_function_template_drops_its_body_in_the_defining_library),
+    ("nested comptime binding reads the loop target (step-22-c o3)",
+     test_a_nested_comptime_binding_reads_the_loop_target),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
