@@ -1162,6 +1162,35 @@ def test_inherited_handler_methods_dispatch_through_subclass_getattr():
     assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
 
 
+# Aliased `os.path` calls (the argparse locus: Lib/argparse.py does
+# `import os as _os`, and `_prog_name` reads `_os.path.basename(arg0)`).
+# The VALUE read of `_os.path` already canonicalizes the alias to the
+# `os.path` module marker, but the CALL arm in `_lmc_dotted_receiver`
+# keyed on the bare spelling `os`, so the call fell to a dynamic
+# `_mojo_dispatch_getattr(<marker 0>, "basename")` and raised
+# `AttributeError: basename` at run time.
+OS_PATH_ALIAS_SRC = (
+    'import os as _os\n'
+    '\n'
+    'def main():\n'
+    '    p = "/a/b/c.txt"\n'
+    '    print(_os.path.basename(p))\n'
+    '    print(_os.path.dirname(p))\n'
+    '    print(_os.path.join("/a", "b", "c.txt"))\n'
+    '    print(_os.path.splitext(p)[0])\n'
+    '\n'
+    'main()\n')
+
+
+def test_os_path_calls_through_import_alias_run():
+    out = _run_via_fire(OS_PATH_ALIAS_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    cp = subprocess.run([sys.executable, '-c', OS_PATH_ALIAS_SRC],
+                        capture_output=True, text=True, timeout=60)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
+
+
 def test_gettext_percent_format_identity_runs():
     out = _run_via_fire(
         'from gettext import gettext as _\n'

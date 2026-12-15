@@ -6,6 +6,64 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-14, lane a20n416 round 4 — PARTIAL: `basename` locus (1) fixed + pinned; factory pin advances to the `add_argument_group` locus)
+
+Branch `work/a20n416-compile-fail-tools-scripts-sum`, commit
+`519b2c5ad` on base `84aabc315` (which carries `36937d0cb`).
+
+- **Root cause measured:** the value read and the call read of the
+  same receiver canonicalised differently. `_os.path` (argparse's
+  `import os as _os`) already canonicalised to the `os.path` module
+  marker in `emit_exprs`, but the `os.path.*` CALL block in
+  `emit_methods._lmc_dotted_receiver` keyed on the bare spelling
+  `os`, so `_os.path.basename(arg0)` fell through to a dynamic
+  `_mojo_dispatch_getattr(<marker 0>, "basename")` -- measured
+  verbatim in the argparse TU's generated C at lines 1970/1973/1974
+  (`0 /* os.path module marker */`, then dispatch-getattr on it),
+  raising `AttributeError: basename` at run time.
+- **Fix** (`mojo/backend_gimple/emit_methods.py`,
+  `_lmc_dotted_receiver`): resolve the inner identifier through
+  `imported_symbols[alias]['module']` -- the `_canon_mod` pattern
+  `_lmc_name_receiver` already uses for `import re as _re` -- and
+  gate the whole `os.path.*` block on the canonical name. The bare
+  `os` spelling is unchanged (its canonical name is itself).
+- **Pin:** `test_os_path_calls_through_import_alias_run`
+  (`import os as _os`; basename/dirname/join/splitext[0] calls,
+  CPython-differential). Red pre-fix: `AttributeError: basename`
+  via `_mojo_dispatch_getattr` in the client binary. Green post-fix.
+- **Generated C measured** (argparse TU): all three
+  `_os.path.basename` sites in `_prog_name` now emit real helpers
+  (`int64_t_basename` at 1970/1973, `mojo_os_path_basename_w` at
+  1974); the `"basename"` dispatch string is gone from the function.
+- **Factory pin advanced.** `test_argparse_argumentparser_cross_unit_runs`
+  no longer fails with `AttributeError: basename`: construction now
+  gets past `_prog_name`. First failure is now verbatim
+  `AttributeError: 'ArgumentParser' object has no attribute
+  'add_argument_group'`, frames `argparse_ArgumentParser___init__`
+  <- `mojo_bound_method_call_kw` <- client `main`: a typed
+  `self.<method>` call inside `ArgumentParser.__init__` to a method
+  defined on the (merge-incomplete) `_ActionsContainer` base. Not
+  chased this round (scope was locus (1)). The round-2/3 warnings
+  dyld abort again did not manifest in this round's builds.
+
+Verification (memslot gb8 named jobs; cached builds only, no
+`--no-cache`): new pin PASS; `test_gimple.py` direct **506 passed,
+0 failed**; `tools/suite.py stdlib-syntax` exit 0 (peak 4.4 GB);
+dylib driver rc 0, 253 modules, 0 `skip` lines, export table
+1350/1351 (sole undefined is the pre-existing
+`HelpFormatter._iter_indented_subactions` generator); the driver's
+six generic-instance "not emitted" notes are as at the parent
+commit. No headers changed, so no census, `rt_sigs` regeneration or
+header scan. No gate/bootstrap/native/full-check run (owner's call).
+
+Remaining, in order: (1) the `add_argument_group` inherited
+typed-call locus above; (2) the warnings signature-hash determinism
+locus (latent, order-dependent -- not reproduced in this round's
+builds); (3) factory pin prints `hello`, recording following loci
+(`add_argument` dispatch, `parse_args`, Namespace reads) verbatim;
+(4) this doc's Done-when (real `summarize_stats.py` output ==
+CPython on the fixture, incl. Counter).
+
 ## Status (2026-12-14, lane a20n411 round 3 — PARTIAL: inherited-getattr locus (1) fixed + pinned; factory pin advances to the `basename` locus)
 
 Branch `work/a20n411-compile-fail-tools-scripts-sum`, commit

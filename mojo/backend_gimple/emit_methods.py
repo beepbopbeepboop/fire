@@ -5614,8 +5614,20 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             kwargs=list(getattr(node, 'kwargs', None) or []))
         return gen._lower_method_call(_rewritten)
 
-    # Handle os.path.* calls
-    if isinstance(inner_obj, gimple_ctypes.IdentExpr) and inner_obj.name == 'os' and inner_member == 'path':
+    # Handle os.path.* calls. Keyed on the CANONICAL module behind the
+    # spelling (`import os as _os`): the value read of `_os.path` already
+    # canonicalizes to the os.path module marker (emit_exprs), but this
+    # call arm keyed on the bare `os`, so `_os.path.basename(x)` fell to
+    # `_mojo_dispatch_getattr(<marker 0>, "basename")` and raised
+    # `AttributeError: basename` at run time (Lib/argparse.py's
+    # `_prog_name`, measured in its generated C). Same `_canon_mod`
+    # resolution `_lmc_name_receiver` uses for `import re as _re`.
+    _os_canon = _as_str(inner_obj.name) if isinstance(inner_obj, gimple_ctypes.IdentExpr) else ''
+    if isinstance(inner_obj, gimple_ctypes.IdentExpr):
+        _os_entry = gen.imported_symbols.get(_os_canon) if isinstance(getattr(gen, 'imported_symbols', None), dict) else None
+        if isinstance(_os_entry, dict):
+            _os_canon = _as_str(_os_entry.get('module') or _os_canon) or _os_canon
+    if isinstance(inner_obj, gimple_ctypes.IdentExpr) and _os_canon == 'os' and inner_member == 'path':
         if outer_member == 'basename' and len(node.args) == 1:
             arg_type, arg_val = gen.lower_expr(node.args[0])
             if gimple_ctypes.TypeLattice.is_word_or_bytes(arg_type):
