@@ -39,8 +39,11 @@ after, and `bugs/focus/GIR_selfhost_worklist-part4-part3-part3.md` plus
   `test_mixed_kind_name_representation.py` when the machine is quiet enough that its per-case 60 s
   timeout is not the thing that fires (under load it is: that is a load timeout, not a kinds answer).
 - `python3 tools/dangling_doc_refs.py --ratchet` reports no NEW dangling citation in the deleting
-  commit (the parent hard doc's SPLIT line, `bugs/focus/GIR_selfhost_worklist-part4-part3.md`'s SPLIT
-  line and any doc that cites this one are the places to fix).
+  commit (the parent hard doc's SPLIT line and any doc that cites this one are the places to fix).
+  (GIR self-host worklist part 4 part 3 closed separately on 2026-12-14, a20n414 lane: `strings/19`
+  probed `identical` from a from-tree gb30 build with kinds rows `ipnb`/`n`, its doc deleted in that
+  commit, and this citation rewritten to name the bug — `None`/bool slots losing their `'n'`/`'b'`
+  kind bytes on the self-hosted compiled path — instead of the deleted path.)
 
 ## Done when
 

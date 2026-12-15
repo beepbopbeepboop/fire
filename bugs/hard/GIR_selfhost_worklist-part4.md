@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part1, GIR_selfhost_worklist-part4-part2, GIR_selfhost_worklist-part4-part3, GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
+SPLIT: GIR_selfhost_worklist-part4-part1, GIR_selfhost_worklist-part4-part2, GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
 
 # GIR self-host worklist part 4: repr of containers holding None/bool uses the generic path
 
@@ -242,3 +242,28 @@ Exact remaining plan (integrator, in order):
 Blockers: the 24 GB self-host build (xhard programme above) and its memslot queue
 under fleet load. No code blocker is known on the reference path. This doc must
 not be deleted on the reference-path results above alone.
+
+### 2026-12-14 round (a20n414): part 4 part 3 closed — `strings/19` probe `identical`
+
+- Part 4 part 3 (the `b`/`n` slot-kind bytes and the runtime kinds row —
+  `None`/bool slots losing their `'n'`/`'b'` bytes on the self-hosted compiled
+  path) is deleted in this commit. A sole from-tree fleet-form gb30/240
+  self-host build succeeded (exit 0, peak 20.1 GB; fleet green `3169f082c` is
+  an ancestor of this base, and the owed delegating-defs fix `a700544b9` plus
+  the shared `is_none_literal_expr` predicate are on this tree; no sibling or
+  CAS binary was used), then the part's done-when test printed
+  `19_repr_containers identical; kinds rows include ipnb and n` (exit 0), and
+  a direct probe printed `identical (0 diff lines)`. The self-hosted `.ci`
+  kinds rows are `['ipnb', 'ii', 'il', 'il', 'ii', 'ddd', 'pp', 'n']`,
+  matching the reference row for row, including `'n'` for the inner `[None]`
+  of `{"outer": {"inner": [None]}}` — no `'i'` substituted for a `None`/`bool`
+  slot, and no `_struct_slot_kinds` static row needed. Fresh reference half
+  this round: `tools/pydiff.py` on `strings/19` = `1 programs: OK 1`, the
+  whole-file reference rows above, interpreter byte-identical to CPython, and
+  the part 1/part 2 pins plus the named neighbours green.
+- The SPLIT line above is repaired (part 4 part 3 removed), the hard-index
+  row is removed, and the descendant docs' citations of the deleted doc are
+  rewritten to name the bug instead of the deleted path, all in this commit.
+  This umbrella doc stays open; the descendant part 3 sub-part on raw-name
+  `_bool_valued` lookups stays open on its own Done-when — no verdict for its
+  shapes is claimed here. No production code was touched this round.
