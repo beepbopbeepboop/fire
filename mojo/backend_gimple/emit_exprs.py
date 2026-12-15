@@ -220,6 +220,10 @@ def lower_expr(gen, node) -> tuple[str, str]:
         return gen._lower_UnaryOp(node)
     elif isinstance(node, gimple_ctypes.CallExpr):
         _rt, _rv = gen._lower_call(node)
+        # Cache the return type on the node so that subsequent lower_expr
+        # calls on this node return the cached type (e.g. when a call
+        # expression is used as a callee in another call).
+        node.ctype = _rt
         # The result of calling a mixed-return function is a TAGGED WORD
         # (`module_gen._ret_may_hold_mixed`, filled from the same per-body
         # inference decision that boxed its arms). Mark it so every consumer
