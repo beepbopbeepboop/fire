@@ -614,3 +614,59 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     loader error now additionally has the `.init_array` relocations
     excluded, so paste `readelf -l -d -r --dyn-syms` plus the stderr
     into this Status.
+- 2026-12-14 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  root-cause fix in the produced FILE's exported-symbol section index landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * Follow-on defect found on the Linux loader execution path after the
+    `.init_array` relocation fix above: `build_elf_dylib` wrote every
+    exported symbol's `st_shndx` as `SHN_ABS` (`0xFFF1`) because the emitter
+    writes no section headers. `SHN_ABS` means the symbol's `st_value` is an
+    absolute address the loader must NOT bias: glibc's `SYMBOL_ADDRESS`
+    (`sysdeps/generic/ldsodefs.h`) computes
+    `((ref)->st_shndx == SHN_ABS ? 0 : map->l_addr) + (ref)->st_value`.
+    The exported `st_value` is the link-time 0x400000-based code address, so
+    on a real Linux loader every `GLOB_DAT` binding to a tree-built ELF
+    module export (`call [rip+disp32]` through the importing image's GOT)
+    received the unrelocated address instead of `l_addr + st_value` — under
+    ASLR an unmapped address, faulting before `main` of the importer. The
+    export table readers here never noticed because they return `st_value`
+    raw, and `test_formal_x86_64_dylib.py` only checks that value against the
+    manifest.
+  * Fix, all in `formal/elf.py`: `_SHNDX_ABS = 0xFFF1` is replaced by
+    `_SHNDX_DEFINED = 1` (the index `.text` would have, the same nonzero
+    non-reserved index a stripped object retains), and `build_elf_dylib`
+    writes exports with it. Loaders distinguish only `SHN_UNDEF` (not
+    defined here) and `SHN_ABS` (do not bias); every ordinary nonzero index
+    takes the `l_addr + st_value` path and no loader consults the (absent)
+    section table while resolving a dynamic symbol. The comment that
+    rationalized `SHN_ABS` and the export-site comment now describe the
+    bias mechanism.
+  * Pin, beside the `.dynamic`-metadata/hash-chain/init-array pins in
+    `test_formal_elf_needed_roundtrip.py`:
+    `test_exported_symbol_values_receive_the_load_bias`. Over every ET_DYN
+    shape in `_kernel_images()` (dynamic and with globals) plus a two-export
+    ET_DYN, it asserts each defined export's `st_shndx` is neither
+    `SHN_UNDEF` nor `SHN_ABS`, and applies glibc's own `SYMBOL_ADDRESS`
+    rule at a nonzero load bias (0x7F1234000000): the resolved address must
+    be `bias + st_value` and not the raw link-time `st_value`. Pre-fix on
+    this tree under `tools/memslot.py --gb 8`: `test_formal_elf_needed_roundtrip.py`
+    `200/208` with exactly the eight new failures (4 defined exports x 2
+    checks: `st_shndx 0xfff1` and resolution `0x401000` instead of
+    `0x7f1234401000`, plus `mojo_second` at `0x401040`); post-fix `208/208`
+    exit 0.
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, all exit 0:
+    `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`;
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step is
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above; a further loader error now additionally has
+    the exported symbols' load-bias relocation excluded, so paste
+    `readelf -l -d -r --dyn-syms` plus the stderr into this Status.

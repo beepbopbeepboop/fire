@@ -791,6 +791,62 @@ def test_init_array_entries_carry_relative_relocations():
           [(hex(o), hex(i)) for o, i, _a in pentries])
 
 
+def test_exported_symbol_values_receive_the_load_bias():
+    """An ET_DYN export's `st_shndx` must let the loader add its load bias.
+
+    The `.dynsym` entry of a shared object's exported function carries the
+    link-time virtual address in `st_value`, and the loader turns it into a
+    runtime address as `l_addr + st_value`. It skips `l_addr` for a symbol
+    whose `st_shndx` is `SHN_ABS`: glibc's `SYMBOL_ADDRESS`
+    (`sysdeps/generic/ldsodefs.h`) is
+
+        ((ref)->st_shndx == SHN_ABS ? 0 : map->l_addr) + (ref)->st_value
+
+    so marking an export `SHN_ABS` (what the writer used to do, because it
+    emits no section headers) hands every caller — a GLOB_DAT relocation in
+    an importing image, or `dlsym` — the unrelocated 0x400000-based address
+    instead of the DSO's actual mapping. Under ASLR that address is not
+    mapped. The emitter needs an ordinary nonzero section index (the one
+    `.text` would have) for a defined symbol, not `SHN_ABS`, which has the
+    opposite meaning.
+    """
+    shn_abs = 0xFFF1
+    bias = 0x7F1234000000
+    entry = elf.DYLIB_BASE + 0x1000
+    images = [(what, image) for what, image in _kernel_images()
+              if what.startswith("ET_DYN")]
+    images.append(("ET_DYN with several exports", elf.build_elf_dylib(
+        _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry},
+                 {"symbol": "mojo_second", "entry": entry + 0x40}],
+        soname="libmodule.so", external_syms=["mojo_strlen"],
+        deps=[RUNTIME], runpaths=[CAS_DIR])))
+    for what, image in images:
+        head = elf._read_header(image)
+        dyn = elf._dyn_entries(image, head)
+        strings = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_STRTAB),
+                                elf.dyn_tag(dyn, elf.DT_STRSZ))
+        exports = [
+            (elf._st_name(strings, st_name), shndx, value)
+            for st_name, _info, shndx, value in elf._dynsym_entries(image, head)
+            if shndx != elf._STN_UNDEF
+        ]
+        check(bool(exports),
+              f"{what}: the .dynsym carries a defined export to check",
+              exports)
+        for name, shndx, value in exports:
+            check(shndx not in (elf._STN_UNDEF, shn_abs),
+                  f"{what}: export {name!r} has st_shndx {shndx:#x}, neither "
+                  f"SHN_UNDEF nor SHN_ABS, so the loader adds l_addr to its "
+                  f"st_value {value:#x} instead of using it as an absolute "
+                  f"address", hex(shndx))
+            resolved = value + (0 if shndx == shn_abs else bias)
+            check(resolved == bias + value and resolved != value,
+                  f"{what}: export {name!r} resolves through the loader's own "
+                  f"SYMBOL_ADDRESS rule to l_addr + st_value at a nonzero "
+                  f"load bias ({bias + value:#x})", hex(resolved))
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -811,7 +867,8 @@ def main():
                  test_every_image_is_one_the_kernel_will_load,
                  test_dynamic_table_has_loader_required_entries,
                  test_hash_table_uses_the_loader_chain_layout,
-                 test_init_array_entries_carry_relative_relocations):
+                 test_init_array_entries_carry_relative_relocations,
+                 test_exported_symbol_values_receive_the_load_bias):
         try:
             case()
         except Exception:

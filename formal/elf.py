@@ -161,11 +161,22 @@ _HASH_BUCKETS = 2
 _STN_UNDEF = 0
 # An EXPORTED symbol's `st_shndx`. This emitter writes no section headers
 # (`e_shoff` is 0, as it is for the executable here), so a defined symbol cannot
-# point at a section that does not exist. `SHN_ABS` is the one index the format
-# defines as meaningful with no section table behind it — and it is also what
-# `nm` reports as `A` rather than `T`, so a reader can see the difference
-# between "defined here" and "defined at an address" from the file alone.
-_SHNDX_ABS = 0xFFF1
+# point at a section that actually exists — but it MUST NOT use `SHN_ABS`
+# (0xFFF1) either. `SHN_ABS` means the symbol's `st_value` is an absolute
+# address that is NOT moved by the load bias: glibc's `SYMBOL_ADDRESS` in
+# `sysdeps/generic/ldsodefs.h` is
+#
+#     ((ref)->st_shndx == SHN_ABS ? 0 : map->l_addr) + (ref)->st_value
+#
+# so a link-time (0x400000-based) pointer stored in an `ET_DYN` export under
+# `SHN_ABS` is handed to a relocation or `dlsym` caller unrelocated — the
+# address of the DSO's mapping before ASLR, which is unmapped, rather than
+# `l_addr + st_value`. The loaders only ask whether `st_shndx` is `SHN_UNDEF`
+# (0, not defined here) and whether it is `SHN_ABS` (do not bias); every
+# ordinary nonzero index takes the `l_addr + st_value` path, and no loader
+# consults the section table (there is none) while resolving a dynamic symbol.
+# One is the index `.text` would have, the same value a stripped object keeps.
+_SHNDX_DEFINED = 1
 # One function pointer in `.init_array`. The array is a list of them and nothing
 # else, so its size is a count times this — and a constant rather than a
 # literal `8` at each site, because `_layout` sizes the array from it and
@@ -1337,9 +1348,12 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
     syms = [(sym, 0, STT_NOTYPE, _STN_UNDEF) for sym in external_syms]
     # The export's `entry` is an address in the code emitter's own space, which
     # is this library's `base_addr` plus an offset — so it is written straight
-    # into `st_value` and needs no rebasing. The Mach-O trie subtracts
-    # `TEXT_BASE` because it stores an OFFSET; an ELF `st_value` is an address.
-    syms.extend((e["symbol"], e["entry"], STT_FUNC, _SHNDX_ABS)
+    # into `st_value` and the loader adds its load bias (`l_addr`) when it
+    # resolves the name. The Mach-O trie subtracts `TEXT_BASE` because it
+    # stores an OFFSET; an ELF `st_value` is a link-time address, and the
+    # defining symbol must NOT be `SHN_ABS` or that bias is skipped (see
+    # `_SHNDX_DEFINED`).
+    syms.extend((e["symbol"], e["entry"], STT_FUNC, _SHNDX_DEFINED)
                 for e in exports)
     dynsym_data = _build_dynsym(syms, str_offsets)
     hash_data = _build_hash([s[0] for s in syms])
