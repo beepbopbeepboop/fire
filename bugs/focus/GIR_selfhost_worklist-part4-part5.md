@@ -5,9 +5,7 @@ SPLIT: GIR_selfhost_worklist-part4-part5-part1
 Split from `GIR_selfhost_worklist-part4` (hard). This is the closer part: it lands the
 hard doc's own Done-when test over all three affected programs and writes down where the
 `_RuntimeKinded` tag is set in the reference and where it was dropped in the compiled
-path. It assumes parts 1–4 (the list-literal `_RuntimeKinded` tag fix for
-`strings/17`, the tuple-literal twin for `strings/20`, the `b`/`n` slot-kind part
-for `strings/19`, and the remaining writers/readers audit) have landed;
+path. It assumes parts 1–4 (`GIR_selfhost_worklist-part4-part1` … `-part4`) have landed;
 if one has not, this part reports exactly which program/shape still differs instead of
 re-fixing it.
 
@@ -26,7 +24,7 @@ function) in the hard doc.
 - The generated `.ci` for a list holding `None`/`bool` calls `mojo_repr_list_kinds`, not
   `_mojo_repr_list` (asserted from the probe output for all three programs, the hard
   doc's second bullet).
-- `bugs/focus/GIR_selfhost_worklist-part4.md` carries a dated Status entry recording the
+- `bugs/hard/GIR_selfhost_worklist-part4.md` carries a dated Status entry recording the
   tag-loss sites: where `_RuntimeKinded` is set in the reference (per producer site
   fixed by parts 1, 2 and 4) and where it was dropped compiled (the sentinel lowering
   read by `emit_infra.py::_list_repr_fn`'s `isinstance` branch, and any `b`/`n` byte
@@ -56,7 +54,7 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
 
 ## Status (2026-12-11, replan)
 
-Replanned into `GIR_selfhost_worklist-part4-part5-part1`. The rest of this doc is owned elsewhere: the three-program fix is in the part4 fix docs (the list-literal tag fix for `strings/17`, the tuple tag fix for `strings/20`, and the `b`/`n` slot-kind fix for `strings/19`), and the Done-when test `test_gir_selfhost_worklist_part4.py` already exists. Its built-binary run is the integrator's `tools/selfhost_probe.py build` and `probe`, not a fast-tier test, so no part of it is filed here.
+Replanned into `GIR_selfhost_worklist-part4-part5-part1`. The rest of this doc is owned elsewhere: the three-program fix is in the part4 fix docs (`GIR_selfhost_worklist-part4-part1`, `-part2`, `-part3`), and the Done-when test `test_gir_selfhost_worklist_part4.py` already exists. Its built-binary run is the integrator's `tools/selfhost_probe.py build` and `probe`, not a fast-tier test, so no part of it is filed here.
 
 ## Status (2026-12-13, planning round — lane `a20n12-gir-selfhost-worklist-part4-pa`)
 
@@ -69,7 +67,7 @@ open solely for the built-binary run below. Branch
 that carries it.
 
 Landed this round (Acceptance bullet 3, in substance): the tag-loss census in
-`bugs/focus/GIR_selfhost_worklist-part4.md` is refreshed to master `310193c80` —
+`bugs/hard/GIR_selfhost_worklist-part4.md` is refreshed to master `310193c80` —
 zero unpaired `_RuntimeKinded` writers (4 constructor sites: the
 `emit_infra.mark_runtime_kinded_container` helper body plus the three paired
 open-coded triples in `emit_exprs._lower_tuple_literal`; 17 helper calls
@@ -135,7 +133,7 @@ Exact remaining plan (integrator, in order):
    do not touch `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE` unless the
    runtime row alone cannot carry a shape).
 4. If (2) passes in full: delete THIS doc in the same commit, fix the two
-   citations of it (`bugs/focus/GIR_selfhost_worklist-part4.md` SPLIT line and
+   citations of it (`bugs/hard/GIR_selfhost_worklist-part4.md` SPLIT line and
    `bugs/hard/README.md`) to name the bug/commit instead of the path, and run
    `python3 tools/dangling_doc_refs.py --ratchet` until zero NEW citations
    (the 14 `bugs/xhard/` park-drift files pre-exist and are not to be

@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
+SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -8,6 +8,7 @@ Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/c
 Measured with mojoc77 (HEAD, 2026-12-12): 267 SAME, 25 DIFF, 1 crash of 293 (mojoc76 246/46/1; mojoc75 228/64/1; mojoc51 before master's large merge 232/60/1). The only crash is params/41, which BOTH engines refuse alike (needs the `_mojo_dflt_` cell feature, patches/c4.md) — not a divergence. Second bootstrap (tools/bootstrap_dylib.py): 93/93 dylibs build, stage-A link ~24 min; stage A's python-level exceptions inside the compiled compiler were removed by the typed-read fixes, the remaining stage-A divergences are output diffs (re-measure with `python3 tools/bootstrap_dylib.py use`). [mojoc79: 276 SAME, no regressions vs mojoc77; full self-hosted --dump-full now reaches import compilation and dies in exprtypes._gmi_nested_struct_defs (list read of boxed element) while compiling fire_compiler] [mojoc104 (after upstream churn broke self-host to 0 SAME): 276 SAME of 293; 3 baseline programs strings/32, flow/14, params/33 still DIFF; see /tmp/gcdev/patches/stab.md]
 
 Open crashes:
+- containers/34 segfault (`mojo_set_sorted(NULL)` in typed except; descendant-list fix landed in source, still crashes: re-trace on mojoc31).
 - funcs/28 `object is not subscriptable`: `arg_pairs: list` annotation landed, still crashes; next suspect the one-pair path in `lower_call_args`.
 - params/41: refused by the Python reference too (mutable kw-only default on a generator); not a self-host bug, needs the `_mojo_dflt_` cell design in /tmp/gcdev/patches/c4.md.
 
@@ -17,6 +18,7 @@ Open, untraced (agent notes in /tmp/gcdev/patches/*.md):
 - `!a` conversion dropped on a literal f-string: strings/10.
 - keyword-argument packing for bare-statement calls: funcs/26; `*extra` slot padded with 0: params/30.
 - untyped `acc` parameter gets int64_t: funcs/32, params/21.
+- mojoc intermittently segfaults in gen_module_impl on trivial programs, and always when the program sits in the binary's cwd.
 
 Systemic finding (2026-12-10, do not retry blindly): ~150 GimpleGen attributes are assigned OUTSIDE `__init__` and read as `getattr(gen, '_x', default)`. A direct read `gen._x` after a dynamic store works self-hosted, but `getattr(gen, '_x', default)` on an attribute `__init__` never declares returned the default (this hid `_local_top_level_func_stmt_ids`, fixed by declaring it). Declaring ALL of them as `= None` crashed the compiled compiler at startup (`object is not iterable` in gen_module: readers with a non-None default such as `()` now got the erased None). Do it per attribute, matching each reader's default, with a stdlib compile and a self-host rebuild per small group. Candidates: /tmp/gcdev/attr_plan.json (108 None-only, 24 MIXED, 18 SAME); `_intu_local_copy_structs` is MIXED (readers pass `()` and `None`) and broke compile_stdlib when declared as None.
 
@@ -173,7 +175,7 @@ form here, since scratch is not a bug queue.
 - Untyped `acc`/`items` (funcs/32, params/21) → part 9 family, live in `bugs/hard/` (part9,
   part9-part3; part9-part2 parked in `bugs/xhard/`); proving tests
   `test_gir_selfhost_worklist_part9.py`, `test_gir_selfhost_worklist_part9_first_negative.py`.
-- mojoc cwd segfault → part 10 closed 2026-12-14: ten-run harness green from the program directory and probe `identical` on this tree's binary (compiler fixes in ancestors `86bba5a6d` and `fd911352f`; harness `.ci`-output fix `602ba5e97`).
+- mojoc cwd segfault → part 10, live in `bugs/hard/`.
 
 ### Remaining programmes recorded only in this file (the reason it stays)
 
@@ -270,14 +272,14 @@ used; no gb30 build was duplicated this round.
 - part4-part3-part3-part1 — `8ee031ff6` (a20n224, `is_none_literal_expr` route).
 - part4-part3-part3-part2 — `210674c0d` (a20n218, per-shape kinds rows).
 
-### Still live (36 part files; reference halves green, binary verdicts owed)
+### Still live (37 part files; reference halves green, binary verdicts owed)
 
 Every family root remains live in `bugs/` or `bugs/hard/`: part1
 (containers/34), the part2 tree (funcs/28 add3 leaf part2-part1-part2-part4
 still live, a20n362 round 3; part2-part2-part2 still live, its a20n194 gb30
 attempt recorded gcc-red on the pre-scan-fix tree), part4 + part4-part2 +
 part4-part3 tree, part5, part6, part7 + part7-part1/part7-part2/part7-part3
-(funcs/26 closer still live), part8, part9 + part9-part2/part9-part3.
+(funcs/26 closer still live), part8, part9 + part9-part2/part9-part3, part10.
 The Dec-14 rounds on these docs (lanes a20n259–a20n363, e.g. part8 in
 `e11c0197a`, part7 in `4448f7437`) uniformly record: reference half fresh-green,
 per-module `emit_calls` dump clean where measured, no gb30 run, fleet green
@@ -416,60 +418,3 @@ exit 0, peak 16.5 GB, no sibling/CAS binary. Done-when with that binary:
 `18_repr_string_quotes rc=0 utf8-ok identical (0 diff lines)`, exit 0. No
 production code touched. The part5 pin tests stay as regression pins; their
 doc citations are rewritten above to name the defect, not the deleted doc.
-
-### Status 2026-12-14 (a20n421 lane): part 8 closed — `params/30` probe `identical`
-
-Part 8 (the `*extra` slot padded with 0 on `params/30_kwargs_dict_collect.py`) is
-closed and its doc deleted in this commit: the reference fixes `8cb45b5f2` (a
-concrete `*extra` slot pads an empty tuple-marked `mojo_list_new()`, never 0/NULL;
-slot reserved by `module_gen` writing `_func_vararg_slot[name] = _star_i`, zero-fill
-was the generic pad in `_lnc_pad_args` and its statement twin) and `2e6305b70`
-(`_pop_spread_param` marks the dict-pop result tagged, so a `False` keyword-only
-default under `**` spread is not re-boxed to True) are ancestors of this base. This
-round: fresh reference half green (`tools/pydiff.py` on `params/30` + `params/31` =
-`2 programs: OK 2`; the empty-pack, part2, part3 and spread-fixed pins pass; the
-Done-when test with `SELFHOST_OUT` unset fails exit 1 as designed), then a sole
-from-tree fleet-form gb30/240 self-host build (exit 0, peak 17.3 GB; no sibling or
-CAS binary used) and the Done-when test with `SELFHOST_OUT` set PASS — direct probe
-`30_kwargs_dict_collect ... identical (0 diff lines)` (and `params/31` identical).
-The SPLIT line above drops part 8, the hard-index row is removed, and the citing
-test docstrings are rewritten to name the bug, all in this commit. This umbrella
-stays open for its remaining parts; no verdict for their shapes is claimed here.
-No production code was touched this round.
-
-### Status 2026-12-14 (lane a20n425): part 1 (containers/34) closed — probe `identical` on a from-tree binary
-
-Branch `work/a20n425-gir-selfhost-worklist-part1`, base `22c438aab`
-(= master at measurement time). No production code touched this
-round, so no compiled-path gate is owed beyond the named tests'
-own halves, which ran below.
-
-Reconciled ancestors on this base (all `git merge-base --is-ancestor`
-true): checkpoint `677172e68` (fixes 1–5), superseding rewrite
-`776a762fc` (fix 6 closed by construction), scan fix `b4c7e0669`
-landed via `237042a19`, and fleet green `3169f082c`.
-
-Measured fresh on this tree:
-
-- Reference pins under gb8: `test_gir_selfhost_worklist_part1_part1.py`
-  4/4 OK; `test_gir_selfhost_worklist_part1_part2.py` PASS (no
-  `mojo_set_sorted(` in the reference containers/34 compile);
-  `test_unknown_decl_check.py` ok. The named test without
-  `SELFHOST_OUT` still fails loudly naming the env var (by design).
-- Sole from-tree build: `python3 tools/memslot.py --gb 30
-  --minutes 240` wrapping `python3 tools/selfhost_probe.py build
-  <absolute-out-dir>` (no nested memcap): exit 0, peak 17.6 GB,
-  `mojo_selfhost` produced. No sibling/CAS binary was substituted.
-- `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part1.py`
-  under gb8: exit 0, 1 test OK. Direct probe line:
-  `34_list_copy_independent rc=0 utf8-ok identical (0 diff lines)`.
-  The binary `.ci` is byte-identical to the reference `.ci`
-  (`cmp` clean) and neither contains `mojo_set_sorted(` (0 hits
-  each). The refined `stdlib_path` leaf suspect in
-  `unknown_decl_check` did not fire: no unknown-declaration
-  divergence on this program, so no code fix was made.
-
-The part 1 doc is deleted in closing commit `a9bb69e2e`
-(this lane a20n425); the SPLIT line and the open-crashes bullet
-above are repaired, and its hard-README citation row is dropped.
-This parent doc is not deleted here: it stays for its own lane.

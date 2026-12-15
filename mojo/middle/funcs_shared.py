@@ -3019,6 +3019,51 @@ def _resolve_test_relative_module(gen, module: str) -> str | None:
         d = parent
     return None
 
+def _home_struct_field_table(gen, module: str) -> dict:
+    """`{struct_name: {field_name: 'int64_t'}}` for every StructDef in
+    `module`'s own source. Field NAMES only (the ctype is a dummy):
+    `_infer_param_types`' struct-evidence match reads membership, and the
+    names are the declarations plus every `self.<field>` member the methods
+    touch — the same fields the definer's registration pass mints from those
+    self-assigns — plus in-module bases' fields. This is the definer's
+    `struct_field_types` as its own pre-pass saw it, rebuilt from source so
+    an importer can run the same inference (see `_home_signature_ctypes`)."""
+    _stmts = gen._parsed_import(module)[2] or []
+    _structs: dict = {}
+    _names: list = []
+    for _s in _stmts:
+        if isinstance(_s, StructDef):
+            _sn = _as_str(_s.name)
+            if _sn and _sn not in _structs:
+                _structs[_sn] = _s
+                _names.append(_sn)
+    _out: dict = {}
+    for _sn in _names:
+        _s = _structs[_sn]
+        _fields: dict = {}
+        for _f in (_s.fields or []):
+            if isinstance(_f, VarDecl) and _as_str(_f.name):
+                _fields[_as_str(_f.name)] = 'int64_t'
+            elif isinstance(_f, AssignStmt) and isinstance(_f.target, IdentExpr):
+                _fields[_as_str(_f.target.name)] = 'int64_t'
+        for _m in (_s.methods or []):
+            if isinstance(_m, FunctionDef):
+                for _n in gimple_exprtypes._walk_ast(_m.body or []):
+                    if (isinstance(_n, MemberExpr)
+                            and isinstance(_n.obj, IdentExpr)
+                            and _as_str(_n.obj.name) == 'self'):
+                        _fields[_as_str(_n.member)] = 'int64_t'
+        _out[_sn] = _fields
+    for _sn in _names:
+        for _b in (getattr(_structs[_sn], 'bases', None) or []):
+            _bn = _as_str(_b)
+            if _bn in _out:
+                for _fk in _out[_bn]:
+                    if _fk not in _out[_sn]:
+                        _out[_sn][_fk] = 'int64_t'
+    return _out
+
+
 def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
@@ -3032,11 +3077,75 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     declared in the home module's own source is therefore `struct Name *` here
     (the tag spelling of the definer's `Name *`; `overload_suffix_for` hashes
     them alike, and an importer has no `Name` typedef to spell).
+
+    The same "as the defining unit would type it" duty covers the
+    USAGE-inferred parameters `_param_ctype`'s first tier reads from
+    `gen._inferred_param_types[node.name]`: that table is per-compile, and
+    this (importer) gen never ran the definer's pre-pass, so an unannotated
+    parameter the definer's BODY proves to be a string (`message.format(...)`
+    in `_py_warnings._deprecated`) hashed here as `int64_t` while the
+    definition emitted `char *` — two suffixes for one function
+    (`_py_warnings__deprecated_736984` referenced by warnings.py compiled
+    first-in-process vs `..._ab3516` defined by _py_warnings; compiling the
+    definer first flipped the importer because the tier-0 published/committed
+    stores then answered). Seed the entry from `_infer_param_types(fs)` —
+    the definer body's own usage inference, a pure function of the definer's
+    source available identically on both sides — for the duration of the
+    resolution, restoring any entry this gen already held (its own same-named
+    function's). This gen's own node for the name keeps its pre-pass entry
+    (call-site grounding included), which the seed must not downgrade. The
+    struct-evidence arm of that inference matches field accesses against
+    `gen.struct_field_types`, which on this gen holds this unit's structs,
+    not the definer's — so the home module's structs (rebuilt from its
+    source by `_home_struct_field_table`) are swapped in for the inference,
+    this unit's own structs excluded (the definer's table never had them),
+    and the table is restored after.
     """
     # S4: the solver answers by the DEFINER's file, so name it while the importer resolves the
     # definer's own FunctionDef (see `_solver_param_adoption`).
     gen._tsolve_param_path = _as_str(gen._parsed_import(module)[0] or '')
+    _fname: str = _as_str(getattr(fs, 'name', '') or '')
+    _ipt = getattr(gen, '_inferred_param_types', None)
+    _seeded = False
+    _have_prev = False
+    _prev = None
+    _own_node = (getattr(gen, '_local_def_nodes', None) or {}).get(_fname) is fs
+    if isinstance(_ipt, dict) and _fname and not _own_node:
+        _sft = getattr(gen, 'struct_field_types', None)
+        _swapped_ft = False
+        if isinstance(_sft, dict):
+            try:
+                _home_ft = _home_struct_field_table(gen, module)
+            except Exception:
+                _home_ft = {}
+            if _home_ft:
+                _local_names = getattr(gen, '_local_struct_names', None) or ()
+                _seed_ft: dict = {}
+                for _k in _sft:
+                    if _k not in _local_names:
+                        _seed_ft[_k] = _sft[_k]
+                for _k in _home_ft:
+                    _seed_ft[_k] = _home_ft[_k]
+                gen.struct_field_types = _seed_ft
+                _swapped_ft = True
+        try:
+            _inferred = gen._infer_param_types(fs) or {}
+        except Exception:
+            _inferred = {}
+        if _swapped_ft:
+            gen.struct_field_types = _sft
+        if _inferred:
+            if _fname in _ipt:
+                _have_prev = True
+                _prev = _ipt[_fname]
+            _ipt[_fname] = _inferred
+            _seeded = True
     pts = gen._signature_ctypes(fs.params, fs)
+    if _seeded:
+        if _have_prev:
+            _ipt[_fname] = _prev
+        elif _fname in _ipt:
+            del _ipt[_fname]
     gen._tsolve_param_path = ''
     return _upgrade_home_struct_params(gen, module, fs.params, pts)
 

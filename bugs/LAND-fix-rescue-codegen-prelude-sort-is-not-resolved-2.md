@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-land-gir-selfhost-worklist-part9 land?
+# Land: should finished branch fix-rescue-codegen-prelude-sort-is-not-resolved-2 land?
 
-**Branch:** `work/bug-mid-land-gir-selfhost-worklist-part9` (task `bug-mid-land-gir-selfhost-worklist-part9`; its tip is also saved as `refs/archive/work/bug-mid-land-gir-selfhost-worklist-part9`, so dropping it loses nothing).
-**Age:** last commit 2026-12-14, first unlanded commit 2026-12-14; 8 commit(s) ahead of master, 56 behind it; task started 2026-12-14 17:53:57
-**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-land-gir-selfhost-worklist-part9-par-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:LAND-gir-selfhost-worklist-part9-part2-pa-2
+**Branch:** `work/fix-rescue-codegen-prelude-sort-is-not-resolved-2` (task `fix-rescue-codegen-prelude-sort-is-not-resolved-2`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-prelude-sort-is-not-resolved-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-14, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 4072 behind it; task started 2026-12-14 16:45:57
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-codegen-prelude-sort-is-not-resolved carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-8
+**Original claims:** bug:CODEGEN_prelude_sort_is_not_resolved
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-14 18:50:00: conflicts with master (last commit 2026-12-14, first unlanded commit 2026-12-14; 8 commit(s) ahead of master, 56 behind it; task started 2026-12-14 17:53:57)
-  Branch: work/bug-mid-land-gir-selfhost-worklist-part9
-  Conflicting files: bugs/focus/GIR_selfhost_worklist-part9-part2-part2.md
+- 2026-12-14 17:54:45: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-14, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 4072 behind it; task started 2026-12-14 16:45:57)
+  Branch: work/fix-rescue-codegen-prelude-sort-is-not-resolved-2

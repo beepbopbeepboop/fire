@@ -19074,6 +19074,8 @@ main()
                   'local_generic_struct_in_own_module_keeps_methods_and_plain_overloads')
     _run_isolated(test_method_sig_registration_skips_prototype_only_methods,
                   'method_sig_registration_skips_prototype_only_methods')
+    _run_isolated(test_imported_overload_suffix_is_order_independent,
+                  'imported_overload_suffix_is_order_independent')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19520,6 +19522,93 @@ def test_method_sig_registration_skips_prototype_only_methods():
         _FAIL += 1
     else:
         print(f"PASS  {name}  rows={len(rows)}")
+        _PASS += 1
+
+
+def test_imported_overload_suffix_is_order_independent():
+    """An importer compiled BEFORE its definer in the process hashes the
+    same overload suffix the definition carries.
+
+    `_home_signature_ctypes` resolved the definer's unannotated parameters
+    through the IMPORTER gen's `_inferred_param_types`, which is empty for
+    functions this unit does not define: a parameter only the definer's body
+    types (`message.format(...)` -> `char *`; `rec.title` -> the home struct
+    `a20n427_rec *`) hashed as `int64_t` importer-side while the definition
+    emitted the inferred type — two suffixes for one function, so the
+    importer TU's reference was undefined at load (`dyld: symbol not found
+    '__py_warnings__deprecated_736984'` against the definer's `..._ab3516`;
+    compiling the definer first flipped the importer via the tier-0
+    published store). The resolver now seeds the definer body's own
+    `_infer_param_types` (with the home structs visible for the
+    struct-evidence arm), a pure function of the definer's source.
+
+    Synthetic sibling pair (unique names/paths, so no published-store entry
+    can pre-exist): compile the IMPORTER first, then the definer, then the
+    importer again; all three compilations must name one symbol per helper.
+    Red pre-fix on the first compile (`..._helper_37bd8e` vs the definition's
+    `..._353b20`)."""
+    global _PASS, _FAIL
+    name = "imported_overload_suffix_is_order_independent"
+    import shutil
+    import build_stdlib_dylib
+    def_src = (
+        'class a20n427_rec(object):\n'
+        '    def __init__(self, title, value):\n'
+        '        self.title = title\n'
+        '        self.value = value\n'
+        '\n'
+        '_A20N427_MSG = "{name} gone after {remove}"\n'
+        '\n'
+        'def a20n427_helper(name, message=_A20N427_MSG, *, remove):\n'
+        '    return message.format(name=name, remove=remove)\n'
+        '\n'
+        'def a20n427_format(rec):\n'
+        '    return rec.title\n')
+    imp_src = (
+        'from a20n427def import a20n427_format, a20n427_helper\n'
+        '\n'
+        'TABLE = {"h": a20n427_helper, "f": a20n427_format}\n')
+    problems = []
+    tmpdir = tempfile.mkdtemp(prefix='a20n427pin_')
+    try:
+        def_path = os.path.join(tmpdir, 'a20n427def.py')
+        imp_path = os.path.join(tmpdir, 'a20n427imp.py')
+        with open(def_path, 'w', encoding='utf-8') as f:
+            f.write(def_src)
+        with open(imp_path, 'w', encoding='utf-8') as f:
+            f.write(imp_src)
+        c_imp1 = build_stdlib_dylib.compile_module_to_c(
+            imp_src, imp_path, 'a20n427imp')
+        c_def = build_stdlib_dylib.compile_module_to_c(
+            def_src, def_path, 'a20n427def')
+        c_imp2 = build_stdlib_dylib.compile_module_to_c(
+            imp_src, imp_path, 'a20n427imp')
+    except Exception as e:
+        print(f"FAIL  {name}: compile failed: {type(e).__name__}: {e}")
+        _FAIL += 1
+        return
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    for fn in ('a20n427_helper', 'a20n427_format'):
+        pat = r'a20n427def_' + fn + r'_[0-9a-f]+'
+        s_imp1 = sorted(set(re.findall(pat, c_imp1)))
+        s_def = sorted(set(re.findall(pat, c_def)))
+        s_imp2 = sorted(set(re.findall(pat, c_imp2)))
+        if len(s_def) != 1:
+            problems.append(f'{fn}: definer emitted {s_def}, want one symbol')
+        elif s_imp1 != s_def:
+            problems.append(
+                f'{fn}: importer-first references {s_imp1} but the '
+                f'definition is {s_def} (order-dependent suffix)')
+        elif s_imp2 != s_def:
+            problems.append(
+                f'{fn}: importer-after-definer references {s_imp2} but '
+                f'the definition is {s_def}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
         _PASS += 1
 
 
