@@ -9103,24 +9103,31 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
             _vt_sb = (getattr(gen, 'var_types', {}) or {}).get(_recv_name_sb)
             if _vt_sb:
                 _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
-        if _sn_sb:
-            _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb)
-            if _sst_sb is not None:
-                try:
-                    _classes_sb = ginf._field_store_classes(
-                        gen, _sst_sb, _as_str(_other_node.member), 0)
-                except Exception:
-                    _classes_sb = []
-                for _cls_sb in _classes_sb:
-                    if _cls_sb == 'none':
-                        if ginf.field_value_class(
-                                gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
-                            _maybe_none = True
-                        break
+        _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb) if _sn_sb else None
+        if _sst_sb is not None:
+            # Per-store (emit_infra.struct_member_none_store), not the
+            # `_field_store_classes` aggregate alone: a store of a
+            # parameter declared `=None` (`self.nargs = nargs` in
+            # `Action.__init__`, read back here as `action.nargs` with
+            # `action` inference-typed `Action *` but word-erased)
+            # classifies `unknown` in the aggregate -- its call sites
+            # are a dynamic `action_class(**kwargs)` construction that
+            # leaves no `_pv` observation -- while the word it stores
+            # is the shared None box whenever the caller omits it.
+            try:
+                _has_none_store_sb = ginf.struct_member_none_store(
+                    gen, _sst_sb, _as_str(_other_node.member))
+            except Exception:
+                _has_none_store_sb = False
+            if _has_none_store_sb and ginf.field_value_class(
+                    gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
+                _maybe_none = True
         elif isinstance(_other_node, gimple_ctypes.MemberExpr):
-            # Unknown receiver struct (an untyped word parameter read through
-            # dispatch getattr, e.g. `action.nargs`): no per-struct answer
-            # exists, so ask every known struct's stores for this member
+            # Unresolved receiver struct (an untyped word parameter read
+            # through dispatch getattr, e.g. `action.nargs` -- `_sn_sb` held
+            # the bogus 'int64_t' `_struct_name_of` answer for its word type,
+            # which resolves to no `_pv_structs` entry): no per-struct
+            # answer exists, so ask every known struct's stores for this member
             # name (`member_may_be_none_box`, emit_infra). A field some
             # struct stores None/a mixed value into -- `Action.nargs` from
             # its `nargs` parameter, padded with the shared None box by the
