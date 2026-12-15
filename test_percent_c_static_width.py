@@ -13,8 +13,12 @@ operands silently printed a truncated byte instead of raising.
 The arm now lowers every str-formatting `%c` to the runtime helpers
 (`mojo_percent_c_word` for an int/word operand, `mojo_percent_c_str` for a
 statically-typed str), which encode UTF-8, pad by code point, and raise
-CPython's OverflowError/TypeError. Bytes `%`-formatting keeps its own
-single-byte `%c` path (`b"%c" % 233` is raw E9).
+CPython's OverflowError/TypeError. Bytes `%`-formatting has its own
+byte-oriented helpers (`mojo_percent_c_bytes` for a statically-typed bytes
+operand, `mojo_percent_c_bytes_word` for an int/word): `b"%c" % 233` is raw
+E9, `b"%c" % b"\\xe9"` is that operand's one byte (not the low byte of its
+pointer), an out-of-range int raises OverflowError, and a str or a
+multi-byte bytes operand raises TypeError.
 
 Built on `gimple_codegen.compile_to_gimple(src)` for the shape assertions and
 on compiled-vs-CPython byte comparisons for the runtime checks.
@@ -224,6 +228,21 @@ _BYTES_PERCENT_C_SRC = """\
 def main():
     print(b"[%5c]" % 65)
     print(b"%c" % 233 == b"\\xe9")
+    print(b"%c" % b"\\xe9")
+    print(b"[%5c]" % b"a")
+    print(b"[%-5c]" % b"a")
+    print(b"%c%c" % (65, b"b"))
+    print(b"%c" % True)
+    print(len(b"%c" % 0))
+    print(b"[%c]" % 0)
+    print(b"[%-5c]" % 0)
+    print(b"%5c" % 0)
+    print(b"%c" % b"\\x00" == b"\\x00")
+    print(b"%5.2c" % 65)
+    print(b"%*c" % (5, 65))
+    print(b"%*c" % (5, b"a"))
+    print(b"%-*c" % (5, b"a"))
+    print(b"%*c" % (-5, 65))
 """
 
 
@@ -231,4 +250,117 @@ def test_bytes_percent_c_keeps_single_byte_semantics():
     # The str helper must not change bytes `%`-formatting's raw-byte `%c`.
     want = _cpython_stdout_bytes(_BYTES_PERCENT_C_SRC)
     got = _gimple_stdout_bytes(_BYTES_PERCENT_C_SRC)
+    assert got == want, f"compiled {got!r} != CPython {want!r}"
+
+
+def test_bytes_percent_c_bytes_operand_renders_through_percent_c_bytes():
+    # A statically-typed bytes operand is a `MojoBytes *`: it must reach the
+    # byte-oriented runtime helper (which reads its one byte), never the int
+    # pointer cast + `mojo_char_to_str` that printed the address low byte.
+    lines = _lines(_compile(
+        'def f(x: bytes) -> bytes:\n'
+        '    return b"[%5c]" % x\n'))
+    assert "%5c" in _call_specs(lines, "mojo_percent_c_bytes"), "\n".join(lines)
+    assert not any("mojo_char_to_str" in line for line in lines), "\n".join(lines)
+    assert not any("sprintf (" in line for line in lines), "\n".join(lines)
+
+
+def test_bytes_percent_c_int_operand_renders_through_percent_c_bytes_word():
+    lines = _lines(_compile(
+        'def f(n: int) -> bytes:\n'
+        '    return b"%c" % n\n'))
+    assert "%c" in _call_specs(lines, "mojo_percent_c_bytes_word"), "\n".join(lines)
+    assert not any("mojo_char_to_str" in line for line in lines), "\n".join(lines)
+    assert not any("sprintf (" in line for line in lines), "\n".join(lines)
+
+
+_BYTES_PERCENT_C_ERRORS_SRC = """\
+def _show_str(s: str):
+    return b"%c" % s
+
+
+def main():
+    try:
+        b"%c" % 256
+    except OverflowError as e:
+        print("OverflowError: " + str(e))
+    try:
+        b"%c" % -1
+    except OverflowError as e:
+        print("OverflowError: " + str(e))
+    try:
+        b"%c" % (2 ** 100)
+    except OverflowError as e:
+        print("OverflowError: " + str(e))
+    try:
+        b"%c" % b"ab"
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%c" % b""
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%c" % "a"
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        _show_str("a")
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%c" % 233.5
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%c" % None
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%c" % [65]
+    except TypeError as e:
+        print("TypeError: " + str(e))
+"""
+
+
+def test_bytes_percent_c_error_contract_matches_cpython():
+    want = _cpython_stdout_bytes(_BYTES_PERCENT_C_ERRORS_SRC)
+    got = _gimple_stdout_bytes(_BYTES_PERCENT_C_ERRORS_SRC)
+    assert got == want, f"compiled {got!r} != CPython {want!r}"
+
+
+_BYTES_PERCENT_C_DYN_SRC = """\
+def show(x):
+    try:
+        print(b"[%c]" % x)
+    except OverflowError as e:
+        print("OverflowError: " + str(e))
+    except TypeError as e:
+        print("TypeError: " + str(e))
+
+
+def main():
+    show(65)
+    show(b"a")
+    show(b"ab")
+    show("a")
+    show(256)
+    show(1.5)
+    show(None)
+    show([65])
+    print(b"%c" % bytearray(b"a"))
+    try:
+        b"%c" % bytearray(b"ab")
+    except TypeError as e:
+        print("TypeError: " + str(e))
+"""
+
+
+def test_bytes_percent_c_dyn_word_and_bytearray_match_cpython():
+    # An unannotated parameter travels as a tagged word: the word helper
+    # must dispatch on its runtime kind (bytes/str/float/None/list), and a
+    # bytearray operand is accepted for exactly one byte (and names
+    # "bytearray", not "bytes", in the length error).
+    want = _cpython_stdout_bytes(_BYTES_PERCENT_C_DYN_SRC)
+    got = _gimple_stdout_bytes(_BYTES_PERCENT_C_DYN_SRC)
     assert got == want, f"compiled {got!r} != CPython {want!r}"

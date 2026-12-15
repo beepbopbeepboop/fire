@@ -2120,13 +2120,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     (_gwins, _imp_home, _imp_field, _imp_fields, _imp_pending,
      _global_owner_mod) = bare_global_read_plan(gen, name)
     if _gwins:
-        # Record that THIS function has read `name` through the module-global
-        # route. A later bare-name assignment to the same name in this
-        # function routes its store to the same globals field only when this
-        # set holds the name (BUG-2026-018 read-then-write parity, e.g.
-        # `_passed = _passed + 1`); a write-only local binding stays local.
-        if not getattr(gen, '_in_toplevel_gen', False):
-            gen._func_global_reads.add(_as_str(name))
         return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name)
     ctype = gen._type_of(name)
     # membership + subscript, NOT `gen._c_names.get(name, name)` — on the
@@ -11486,9 +11479,11 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     template into lit/spec parts, one RHS operand per spec, accumulate
     left-to-right) but the accumulator is bytes: literal chunks become
     `mojo_bytes_new_lit` byte-exact constants, `%s`/`%r` of a MojoBytes
-    operand is spliced raw (no decode, embedded-NUL safe), and every
-    other spec is rendered to an ASCII char* via the shared
-    `_format_percent_spec` then wrapped with `mojo_bytes_from_cstr`.
+    operand is spliced raw (no decode, embedded-NUL safe), `%c` renders
+    straight to a MojoBytes through the byte-oriented runtime helpers
+    (below), and every other spec is rendered to an ASCII char* via the
+    shared `_format_percent_spec` then wrapped with
+    `mojo_bytes_from_cstr`.
     A runtime variadic `mojo_bytes_mod` was considered and rejected:
     GIMPLE cannot express the mixed MojoBytes*/int64_t/double vararg
     list, and compile-time splitting reuses the audited str spec parser.
@@ -11522,21 +11517,26 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
             gen.lower_expr(e)
         return 'MojoBytes *', _lit_bytes(fmt_bytes)
 
-    # A `*`-width/`.*`-precision is still not lowered on the bytes side, and the
-    # reason is a representation one, not an oversight. `MojoBytes` is
-    # `{uint8_t *data; int64_t len;}`, so its value is NOT a C string: a
-    # `%s`-of-bytes has to be spliced by LENGTH (the fast path below), while
-    # every width/precision in this emitter is applied by handing `sprintf` a
-    # `char *`, which stops at the first embedded NUL. Padding to a width is
-    # therefore not expressible here at all — `b'a\x00b'` is three bytes and
-    # `%*s` must see all three. Doing it properly needs a
-    # length-aware pad-and-justify helper on `MojoBytes` in the runtime, which
-    # is a separate piece of work; until then a template carrying a dynamic
-    # width degrades to its literal text here exactly as it always has, which
-    # is wrong-but-obvious rather than wrong-and-plausible. The `str` spelling
-    # above has no such problem and lowers these for real.
+    # A `*`-width/`.*`-precision is still not lowered on the bytes side for
+    # every conversion EXCEPT `%c`, and the reason is a representation one,
+    # not an oversight. `MojoBytes` is `{uint8_t *data; int64_t len;}`, so
+    # its value is NOT a C string: a `%s`-of-bytes has to be spliced by
+    # LENGTH (the fast path below), while every width/precision in this
+    # emitter is applied by handing `sprintf` a `char *`, which stops at
+    # the first embedded NUL. Padding to a width is therefore not
+    # expressible here for those conversions — `b'a\x00b'` is three bytes
+    # and `%*s` must see all three. Doing it properly needs a length-aware
+    # pad-and-justify helper on `MojoBytes` in the runtime, which is a
+    # separate piece of work; until then a template carrying a dynamic
+    # width on any other conversion degrades to its literal text here
+    # exactly as it always has, which is wrong-but-obvious rather than
+    # wrong-and-plausible. `%c` does not have that problem: its body is
+    # exactly one byte, and `mojo_percent_c_bytes{,_word}` pad it
+    # length-aware in the runtime and hand back a MojoBytes, so a dynamic
+    # width on `%c` lowers for real below. The `str` spelling above has no
+    # such problem and lowers these for real.
     for _part in parts:
-        if _part.kind == 'spec' and _part.dyn != 0:
+        if _part.kind == 'spec' and _part.dyn != 0 and _part.conv != 'c':
             for e in rhs_exprs:
                 gen.lower_expr(e)
             return 'MojoBytes *', _lit_bytes(fmt_bytes)
@@ -11563,20 +11563,30 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
                 continue
             part_val = _lit_bytes(_part.text)
         else:
-            # `dyn` is 0 for every spec that reaches here (the guard above
-            # returned otherwise), so `arg_i` advances by one per spec exactly
-            # as it always did and no operand can be skipped.
+            # `dyn` is 0 for every spec that reaches here except a `%c`
+            # (the guard above returned otherwise); a `%c`'s `*` operands
+            # are lowered first, exactly as `_lower_percent_format` does,
+            # and `arg_i` advances past them so no operand can be skipped.
             full_spec = _part.text
             conv = _part.conv
+            dyn: int = _part.dyn
+            width_ints = _lower_percent_width_args(gen, rhs_exprs, arg_i, dyn)
+            arg_i += dyn
             _enode = rhs_exprs[arg_i]
             et, ev = gen.lower_expr(_enode)
             arg_i += 1
             if conv in ('s', 'r') and gimple_ctypes.TypeLattice.is_bytes(et):
                 part_val = ev
             else:
-                cstr = gen._format_percent_spec(full_spec, conv, et, ev, _enode,
-                                                None, True)
-                part_val = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [f"{cstr}"])
+                rendered = gen._format_percent_spec(full_spec, conv, et, ev, _enode,
+                                                    width_ints, True)
+                if conv == 'c':
+                    # Already a MojoBytes (one raw, possibly NUL, byte
+                    # padded length-aware): wrapping it in
+                    # `mojo_bytes_from_cstr` would truncate at the NUL.
+                    part_val = rendered
+                else:
+                    part_val = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [f"{rendered}"])
         acc_val = part_val if acc_val is None else gen._rt_call('MojoBytes *', 'mojo_bytes_concat', [f"{acc_val}", f"{part_val}"])
     if acc_val is None:
         acc_val = _lit_bytes('')

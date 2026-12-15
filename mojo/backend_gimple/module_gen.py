@@ -31687,19 +31687,22 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-
-    # For sys.modules accessors: the module's actual name (not C-safe)
-    # These must be defined even if the module has no globals/overflow
-    # because generic struct elaboration can trigger even for empty modules.
     globals_list = []
-    current_mod_str = str(current_mod_name) if current_mod_name else "root"
-    safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
-    _mo_obj_name = current_mod_str
-    _mo_obj_safe = safe_name
     _mo_acc_emitted = False
-
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals). Bound BEFORE the globals block below: the
+    # no-globals arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/
+    # `_mo_obj_safe` unconditionally, and this initialization was deleted
+    # by eaec095e1's module_gen rewrite (213 stdlib modules skipped with
+    # "cannot access local variable '_mo_obj_name'").
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
+        current_mod_str = str(current_mod_name) if current_mod_name else "root"
+        safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
         typedef_name = f"_{safe_name}_toplev"
 
         globals_struct_lines = []
