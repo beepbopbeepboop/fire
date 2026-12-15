@@ -151,8 +151,8 @@ pinned (`ipnb`/`n`/`bb`/`ii`) by `test_gir_selfhost_worklist_part4_part3_part2.p
 `emit_stmts.py::_record_bool_valued` (~523) were fixed by `7477c2c07`
 (name-text keying through `_as_str`/`_as_set`) and are pinned under the
 compiled-path model by `test_gir_slot_kind_compiled_model.py`. The five-shape
-readings on a from-tree binary are closed on lane
-`a20n442-gir-selfhost-worklist-part4-pa` (None/bool slots losing their
+readings on a from-tree binary are closed in closing commit `eeb3582ba`
+(lane `a20n442-gir-selfhost-worklist-part4-pa`; None/bool slots losing their
 `'n'`/`'b'` kind bytes on the self-hosted compiled path); do not re-fix
 it from this doc.
 
@@ -440,8 +440,8 @@ closed.
 ## Status (2026-12-14, a20n442: five-shape self-host binary readings closed — corpus identical)
 
 The five-shape binary half (None/bool slots losing their `'n'`/`'b'` kind
-bytes on the self-hosted compiled path) is deleted in its closing commit on
-lane `a20n442-gir-selfhost-worklist-part4-pa`, together with its parent
+bytes on the self-hosted compiled path) is deleted in closing commit
+`eeb3582ba` (lane `a20n442-gir-selfhost-worklist-part4-pa`), together with its parent
 part doc. Evidence on this tree (base `71962515a`; fleet green `3169f082c`
 and the scan fix `b4c7e0669`, the paren fix `be0babcb7`, the green-build
 measurement `879acb224` and the earlier gcc fix `0df15425b` verified
