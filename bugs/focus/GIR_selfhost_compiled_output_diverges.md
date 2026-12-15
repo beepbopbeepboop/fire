@@ -1454,3 +1454,78 @@ corpus recount) remain blocked on the ec65/a20n446 external block named in the c
 closing sequence unchanged. Still open unchanged: raise path (b), `sorted`/`min`/`max`
 inputs, encode local/member receivers (above), subscript-of-slice remaining shapes beyond
 the list twin landed here, and the whole-document owner gate.
+
+## Status 2026-12-15 (lane a20n463): ec65 landed, encode() remainder landed; fresh build red on a NEW pre-existing block (415 conflicting types)
+
+Base `b8057a713` on `work/a20n463-gir-selfhost-compiled-output-d`. Ancestry re-checked
+(`git merge-base --is-ancestor`): a20n456's loci `cee71dbfe`/`7c3ec7dcb`/`f415debfc` and
+census `fa42d5c47`, plus ec65 lineage `f08ffd1dd` (and its `b563ef100`/`b1931a1a9`), are ALL
+ancestors of HEAD. The ec65 link block is therefore discharged as a20n456 recorded it; the
+fresh build below is red on a different, newer block.
+
+**Landed locus — `encode()` receivers (commit `8cfd34eda`), closing a20n456's recorded
+remainder.** `analyze_returns_fresh` now credits `<recv>.encode()` when recv is:
+(a) a local every binding of which a new sequential whole-body census
+(`ownership_destruct._census_str_locals`) proved string — every other binding form
+poisons: for/comprehension targets (string-form targets included), except-handler and
+with names, walrus, augmented assigns, non-elementwise tuple unpacks, imports, `del`,
+globals, match-pattern captures, and nested-scope names (nested bodies are not walked);
+a string annotation on the binding proves it directly; a rebound parameter is governed
+by the census, not its annotation; and encode-receiver locals join the existing
+definite-assignment gate at the return (including via a bare-returned local's sole
+assignment RHS, and tuple-unpack targets now count as definitely assigned in `_dfa_stmt`);
+or (b) a member `recv.field` whose receiver struct is known (parameter annotation,
+`Struct(...)` prescan bind, or `var x: Struct`) and whose field is proven string-typed
+by the new `infra_infer._build_str_field_table` — EVERY `self.<field>` store in EVERY
+method of the full StructDef method list (not only the analysable subset), no augmented
+store, no `setattr` call; threaded through `_build_fresh_returning`
+(`gimple_codegen._prepare_analysis_funcs`, `emit_infra` re-export). Pin:
+`test_returns_fresh_bytes_credit.py` grown 18 -> 34 cases (the two declined pins flipped
+to credited; 14 new adversarial declines/credits incl. for/walrus/augassign/non-str
+rebinds, maybe-unassigned local, bytes-param alias, rebound parameter, bytes-valued and
+bytes-restored fields; two linked 1000-iteration runtime shapes). Adjacent pins:
+101 passed (transitivity/scalar/bytes-subscript/call-arg/slice batch);
+`test_ownership_destruct.py` 184/184.
+
+**Verification:** `test_gimple.py` 517 passed / 0 failed on this tree -- delta zero vs
+the master 517/0 baseline (no a20n456 numbers re-claimed). `compile_stdlib.py`:
+PASSED 610, `FAILED: 0 (0 expected, 0 unexpected)`, 0 refusals (cold CAS 0/610 hits --
+the fingerprint moved with the analysis change; all 610 regenerated green).
+`MEMLIMIT_GB=8 python3 tools/suite.py stdlib`: exit 0 (stdlib-syntax PASS;
+stdlib-dylib still DISABLED behind `bugs/gate-stdlib-dylib.md`, skip count still owed
+there). No gate/bootstrap/native run (owner's call).
+
+**Self-host build (sole from-tree gb30 fleet-form, this HEAD `8cfd34eda`): exit 1 at
+C COMPILE, peak 15.0 GB, no `mojo_selfhost` produced** (`tools/memslot.py --gb 30
+--minutes 240 -- tools/selfhost_probe.py build <abs out>`, no nested memcap, no
+`--no-cache`, no sibling/CAS binary): 415 `error: conflicting types for ...` in the
+reference-generated `fire.ci` -- the same symbol declared `void(GimpleGen *, ...)` in
+one module's externs and defined `void(void *, ...)` in another's (first instance:
+`mojo_backend_gimple_emit_infra__emit_cf_6b5e66` at `rt_call.py:457` vs declaration
+noted at `emit_resolve.py:84`; the family is emit_infra/emit_methods free-fresh and
+struct helpers). No error names a symbol this round added (`_census_*`,
+`_build_str_field_table`, `_provably_str_expr` compile with warnings only).
+
+**Attribution (second gb30, parent tree):** the identical build on unmodified parent
+`b8057a713` (detached temp worktree, ec65 `f08ffd1dd` verified ancestor there too) is
+red identically: exit 1, peak 17.7 GB, 415 conflicting-types errors, and the 418-symbol
+sets extracted from both logs are byte-identical (`diff` empty). So the block is
+PRE-EXISTING at `b8057a713` -- it appeared in the window after a20n456's C-compile-green
+build (`0ddd286c7` tree): the ec65 landing `f08ffd1dd` (module_gen reflection gate) is
+the prime suspect by elimination, with `aa7fa8040`'s emit_methods change and the formal
+merges in the same window; no lane has recorded a post-`f08ffd1dd` build verdict before
+this round. It is NOT the 67-symbol ec65 link failure a20n456 measured (that failure
+was at link after C compiled; this one stops gcc at compile).
+
+**Disposition: this doc STAYS.** Binary clauses (five pin-shape probes
+`p_hash_int_slice`/`p_len_encode`/`p_mk_encode_len`/`p_bytes_ops`/`p_float_base` --
+recreated in the build temp dir this round, plus local/member variants -- and the
+corpus recount) remain blocked, now on the conflicting-types block above, owned by
+the module_gen/extern-generation lane that landed `f08ffd1dd`. Closing sequence,
+updated: (1) that lane fixes the 415 `void *` vs `GimpleGen *` declaration conflicts
+so the reference-generated `fire.ci` compiles; (2) one fresh sole gb30 fleet-form
+build from that master; (3) the pin-shape probes expecting `identical`, plus a fresh
+corpus count; (4) only then may this doc be deleted (with `dangling_doc_refs.py
+--ratchet` zero-NEW). Still open unchanged: raise path (b), `sorted`/`min`/`max`
+inputs, subscript-of-slice remaining shapes beyond the landed list twin, and the
+whole-document owner gate (`native-dumpfull`/bootstrap byte-identity).
