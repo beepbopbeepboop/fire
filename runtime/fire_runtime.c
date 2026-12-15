@@ -715,7 +715,7 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
  * the runtime raisers store the same shape so the two producers agree.
  * The class name belongs only to the uncaught form ("Unhandled
  * exception: TypeError: x", CPython's traceback last line), which
- * `mojo_raise` rebuilds from the tag through `_mojo_exc_class_name`.
+ * `mojo_raise` rebuilds from the tag through `mojo_exc_class_name`.
  * That mapping lives in this one place so no raiser can pair a message
  * with the wrong class name. A tag with no entry (a user-defined
  * exception class, whose crc32 tag this runtime cannot name) prints
@@ -739,7 +739,34 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
 #define _MOJO_EXC_TAG_RUNTIMEERROR 1631794787
 #define _MOJO_EXC_TAG_CANCELLEDERROR 760980751
 
-static const char *_mojo_exc_class_name(int64_t tag)
+/* Runtime tag -> class name. Builtins the runtime itself raises are in the
+ * switch; compiled exception classes register their own (tag, name) pair in
+ * their module constructor via mojo_exc_class_register, so a program's
+ * `class MyError(Exception)` can be named through the same lookup. */
+typedef struct { int64_t tag; const char *name; } _MojoExcNameRec;
+static _MojoExcNameRec *_mojo_exc_names = NULL;
+static int _mojo_exc_names_n = 0;
+static int _mojo_exc_names_cap = 0;
+
+void mojo_exc_class_register(int64_t tag, const char *name)
+{
+    if (!tag || !name || !*name) return;
+    for (int i = 0; i < _mojo_exc_names_n; i++)
+        if (_mojo_exc_names[i].tag == tag) return;
+    if (_mojo_exc_names_n == _mojo_exc_names_cap) {
+        int ncap = _mojo_exc_names_cap ? _mojo_exc_names_cap * 2 : 64;
+        _MojoExcNameRec *nt = (_MojoExcNameRec *)realloc(
+            _mojo_exc_names, sizeof(*nt) * (size_t)ncap);
+        if (!nt) return;
+        _mojo_exc_names = nt;
+        _mojo_exc_names_cap = ncap;
+    }
+    _mojo_exc_names[_mojo_exc_names_n].tag = tag;
+    _mojo_exc_names[_mojo_exc_names_n].name = name;
+    _mojo_exc_names_n++;
+}
+
+const char *mojo_exc_class_name(int64_t tag)
 {
     switch (tag) {
         case _MOJO_EXC_TAG_EXCEPTION:             return "Exception";
@@ -760,8 +787,20 @@ static const char *_mojo_exc_class_name(int64_t tag)
         case _MOJO_EXC_TAG_RUNTIMEERROR:          return "RuntimeError";
         case _MOJO_EXC_TAG_CANCELLEDERROR:        return "CancelledError";
         case MOJO_STRUCT_ERROR_TAG:               return "struct.error";
-        default:                                  return NULL;
+        default:                                  break;
     }
+    for (int i = _mojo_exc_names_n - 1; i >= 0; i--)
+        if (_mojo_exc_names[i].tag == tag) return _mojo_exc_names[i].name;
+    return NULL;
+}
+
+/* The type-name spelling `type(e).__name__` uses for a handler-bound exception:
+ * the registered/builtin class name for its tag, or "Exception" when the tag
+ * names no class this program knows (a lenient untagged raise). Never NULL. */
+char *mojo_exc_type_name(int64_t tag)
+{
+    const char *n = mojo_exc_class_name(tag);
+    return (char *)(n ? n : "Exception");
 }
 
 static void _raise_runtime_error(const char *msg)
@@ -955,7 +994,7 @@ void mojo_raise(void)
          * (`raise StopIteration`). The stored message is the bare detail
          * (`str(e)`), so the class name is rebuilt from the tag here —
          * the one place the uncaught form is printed. */
-        const char *cls = _mojo_exc_class_name(mojo_exc_type_get());
+        const char *cls = mojo_exc_class_name(mojo_exc_type_get());
         const char *msg = mojo_exc_msg_get();
         if (cls && msg && *msg)
             fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);

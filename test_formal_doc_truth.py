@@ -618,11 +618,11 @@ CITATION_LINES = [
      'void mojo_raise'),
     ('doc/ABI.md', 'runtime/fire_runtime.h:942-944', 'runtime/fire_runtime.h',
      'mojo_exc_type_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1045-1047', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:1050-1052', 'runtime/fire_runtime.h',
      'mojo_exc_pending_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1045-1047', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:1050-1052', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1018-1044', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:1023-1049', 'runtime/fire_runtime.h',
      'mojo_exc_pending_set'),
 ]
 

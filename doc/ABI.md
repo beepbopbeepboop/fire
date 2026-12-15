@@ -602,14 +602,14 @@ silently going undocumented:
 
 **Coroutine boundary.** `extern int _mojo_exc_pending` with
 `mojo_exc_pending_set` / `mojo_exc_pending_get`
-(`runtime/fire_runtime.h:1045-1047`). This is the one entry set a client must not
+(`runtime/fire_runtime.h:1050-1052`). This is the one entry set a client must not
 guess at: the generated C++ generator body calls it at the `extern "C"
 _resume()` boundary, because an ordinary `yield from` delegation loop re-throws
 as a C++ exception and gets unwound for real, while GIMPLE C code calls
 `mojo_raise()` itself. A callee on that boundary that is not a live GIMPLE C
 frame must not have its `longjmp` cross ordinary live C frames — the header's
 own comment on the set explains why in terms of a suspended frame no longer
-existing (`runtime/fire_runtime.h:1018-1044`).
+existing (`runtime/fire_runtime.h:1023-1049`).
 
 ### A `*rest` parameter: a fixed-arity SPECIALIZATION per call site, and no
 ### new calling convention

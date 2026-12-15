@@ -10618,6 +10618,12 @@ ctor_field_value=self._ctor_field_value_for(name),
                     # parameter, a literal) — no construction binds
                     # this name, so no construction door can see it.
                     return True
+                if M.param_template_base(cur, expr.name, self._structs):
+                    # Param-arrived one-field holder (round 27,
+                    # locus 5): the rewritten bare base of a
+                    # parameter annotated with a one-field struct
+                    # whose sole field is declared Template.
+                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -10644,6 +10650,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
+                    return True
+                if M.param_field_template_base(
+                        cur, expr.obj.name, expr.member, self._structs):
+                    # Param-arrived holder field (round 27, locus 5):
+                    # a parameter annotated with a struct whose field
+                    # is declared Template — incl. param-as-entry,
+                    # which has no frame candidate.
                     return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
