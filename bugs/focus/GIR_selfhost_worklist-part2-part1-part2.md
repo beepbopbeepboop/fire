@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1-part2-part4 (part1 closed a20n353, fix `b4c7e0669`; part2 closed a20n349; part3 closed a20n351)
+SPLIT: part1 (a20n353, fix `b4c7e0669`); part2 (a20n349); part3 (a20n351); the runtime-reading part (a20n410 — healthy pair, both probes `identical`, see the a20n410 Status below)
 SPLIT loci closed: the `return self._parse_funcdef([])` /
 `return self._parse_assert()` stage1 gcc locus and the binder_bound
 delegating-wrapper gcc locus split off here are closed: fix `fcd1628a9`,
@@ -337,3 +337,51 @@ elements at `x0`), and on `mojo_raise_type_error`/`mojo_raise_index_error`
    raises, fix at the producer (15159) or consumer (15511-15512) per the
    measured word — not a funcs/28 special case — rebuild, re-run steps 3-4,
    and `python3 tools/suite.py stdlib` if `mojo/backend_gimple/*` is touched.
+
+## Status update (2026-12-14, runtime-reading round a20n410) — runtime half MEASURED healthy; runtime-reading part closes
+
+Branch `work/a20n410-gir-selfhost-worklist-part2-pa`, base `70734214e`
+(the fleet-green master `3169f082c` and the scan fix `b4c7e0669` are both
+ancestors of HEAD, `git merge-base --is-ancestor` verified). One sole
+fleet-form build from this tree
+(`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py build <out-dir>`,
+no nested memcap; no sibling/CAS binary used): exit 0, memcap peak 17.4 GB.
+No production code was touched by this round, so no compiled-path gate is
+triggered.
+
+Reference half fresh (done-when command under an 8 GB memslot, no binary):
+`PASS: reference, add3 matches CPython; generated lldb apparatus holds the
+filtered breakpoints`, then `FAIL: SELFHOST_OUT is unset; ...` (exit 1 by
+design, peak 0.1 GB).
+
+Full done-when on the from-tree binary (`SELFHOST_OUT=<out-dir>`): exit 0,
+peak 1.2 GB:
+
+- `PASS: reference, add3 matches CPython; generated lldb apparatus holds the filtered breakpoints`
+- `PASS: self-hosted probe, add3 and funcs/28 identical, rc=0`
+- `PASS: self-hosted lldb reading, filtered pair read len=2, no raise`
+
+Probe verdicts verbatim (`tools/selfhost_probe.py probe <out-dir> <add3> <funcs/28>`):
+
+- `add3                         rc=0    utf8-ok identical (0 diff lines)`
+- `28_star_double_star_unpack   rc=0    utf8-ok identical (0 diff lines)`
+
+Lldb reading verbatim (filtered hits from
+`_expand_sole_spread_into_fixed_slots`; no `RAISED` line):
+
+- `PAIR-READ sym=mojo_list_get_str_checked x0=0x7762115080 x1=0 caller=mojo_backend_gimple_emit_calls__expand_sole_spread_into_fixed_slots_506675 data=0x7762115098 len=2 cap=2 elem0=0x105ad0f60 elem0_str='int64_t'`
+- `PAIR-READ sym=mojo_list_get_str_checked x0=0x7762115080 x1=1 caller=mojo_backend_gimple_emit_calls__expand_sole_spread_into_fixed_slots_506675 data=0x7762115098 len=2 cap=2 elem0=0x105ad0f60 elem0_str='int64_t'`
+- `PAIR-READ sym=mojo_word_subscript x0=0x7762ff8fc0 x1=0 caller=mojo_backend_gimple_emit_calls__expand_sole_spread_into_fixed_slots_506675 data=0x7762ff8fd8 len=2 cap=2 elem0=0x7762c66310 elem0_str='a'`
+
+Reading: the pair is healthy — slot 0 reads back through
+`mojo_list_get_str_checked` as a len-2/cap-2 pair list whose element 0 is the
+ctype string `'int64_t'`; nothing raises (`w == 0`, a boxed kind other than
+`'l'`, and a bare unregistered word are all ruled out). The runtime fault
+does not reproduce at this HEAD, so no producer/consumer fix is chosen or
+needed from this reading.
+
+Disposition: the runtime-reading part's doc is deleted in the closing
+commit of this round (its test and UNREGISTERED entry stay as the pin, the
+sibling-part precedent); this parent's SPLIT line is repaired in the same
+commit to name this round instead of the deleted stem. The closing commit
+hash is named in a follow-up parent-only commit on this branch.
