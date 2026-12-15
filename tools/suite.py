@@ -6705,6 +6705,11 @@ test('dict-get-none-compare',
      desc=".get()-bound is-None asks both miss conventions (typed NULL "
           "and boxed None); plain int 0 still is not None")
 BUCKETS['check'].append('dict-get-none-compare')
+test('closure-value-ctype-miss',
+     [PY, 'test_closure_value_ctype_miss.py'], mem='tiny',
+     desc="closure value_ctype answers via the str helper ('' on miss), "
+          "never dispatching on the erased ClosureInfo word")
+BUCKETS['check'].append('closure-value-ctype-miss')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
