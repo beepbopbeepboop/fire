@@ -1208,3 +1208,67 @@ No compiled-path (gimple) file was touched — `formal/monomorph.py`,
 `formal/imports.py`, `formal/build.py` are formal-path tooling — so no
 stdlib compile and no `test_gimple` delta are owed.  No
 gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 8): census on base `16d55f176` — a20n492 loci ancestry verified, row-27 overloads 1–4 re-measured both architectures verbatim, overload-3 wall confirmed at both loci
+
+Lane `a20n497-step-22-verdicts-c` (branch
+`work/a20n497-step-22-verdicts-c`, base `16d55f176`, parent's landing of
+a20n492's final Status). Census before code. Ancestry
+(`git merge-base --is-ancestor` against HEAD, all True): locus 1
+existential-witness `0552e3785`; locus 2 executable-path half
+`6f273e44e`; locus 3 variadic slice `66edaddfe`; round-7 final
+verification `955d96a91`. Siblings censused, not edited/duplicated: a is
+DONE (its doc is gone from `bugs/focus/`), b and d docs are present and
+their lanes running (b/d census only this round).
+
+Row 27 overloads re-measured (minimal imported shapes, both
+architectures identical, `memslot --gb 8`):
+
+- **Overload 1** (`tile[[3, 1]]` List comptime param + bracketed
+  existential wg call): builds, prints `300\n303\n` — unchanged from
+  a20n492.
+- **Overload 2** (variadic `*sizes` + trailing existential wg):
+  builds, prints `300\n303\n` — unchanged from a20n492.
+- **Overload 3 minimal** (`tile3[[4, 2], 1](10)`, mixed List-display +
+  Int-literal bracket on an imported FN template, prints 17 when
+  built): REFUSED both architectures, verbatim first refusal:
+  `tile3[ListExpr, 1] is a subscript whose index is a tuple. A value
+  here is one 64-bit word and a list is a flat blob of words, so a
+  tuple index has no representation on this path. …` Unit level:
+  `all_bracketed_calls` reads `{'tile3': [('[4, 2]', '1')]}` correctly;
+  `instantiate` (default provenance) refuses with the KIND_FN
+  bracketed-value sentence; `instantiate(..., bare_inferred=True)`
+  admits and substitutes correctly (`comptime for s in [4, 2]`,
+  `return acc + 1`).
+- **Overload 3 real shape** (List+Int bracket, variadic `*primary`,
+  trailing runtime param, bracketed existential wg call): REFUSED
+  both architectures with the same tuple-index first refusal (the
+  demand never reaches the body walls behind it).
+- **Overload 4 minimal** (`tile2d[[1, 2], [3, 4]](10)`, twin List
+  displays, nested comptime fors): BUILDS both architectures, prints
+  `84\n` — twin displays carry no bare literal, so the KIND_FN rule
+  never fires and the demand already publishes; round 7's "same wall
+  twice" narrows to: overload 4's remaining walls are the real shape's
+  (bracketed existential wg call inside nested fors), measured after
+  the overload-3 loci land.
+- **Standalone `tile.mojo`** (x86_64 sweep, classified family, no
+  other-refusal shape): `tile: 'primary_tile_size_list' has no home:
+  this module declares no module-level name by that spelling, and the
+  reading function declares no local or parameter by it either. …` —
+  unchanged. The arm64 sweep this census was refused by the sweep lock
+  (`~/.gmojo/cas/formal-sweep-arm64.lock`, a sibling lane's live sweep;
+  not overridden, not killed — identify-first says report, not race
+  the shared dylib dir); arm64 is covered by the probes above and the
+  sweep is re-asked at close.
+
+Owned this round, locus-by-locus: (A) mixed-bracket demand admission —
+a bracketed FUNCTION demand carrying at least one list-DISPLAY element
+is not the local specialization machinery's call (`widen[3]` stays a
+non-demand; bare literals still bind only VALUE parameters); (B) the
+multi-index predicate classifying an imported generic callee (today:
+`callee_defs` holds only this image's defs, so the unrewritten bracket
+reads as a tuple index — a false diagnosis of a comptime parameter
+list). Baselines (given; fresh counts owed at close, deltas only):
+`test_formal_run` 1475/0, `test_formal_monomorph` 85/3 same three
+names, `test_formal_imports` 87/14 identical names. No code touched
+this census commit.
