@@ -2452,6 +2452,30 @@ shape as locus (3)'s trap terminal.  No code changed for (2);
 the check and its refusals stand, pinned by the existing
 plan-unit and REFUSED-table pins.
 
+Locus (3) trap terminal proper, straight-line div (a20n494
+r27): NOT attempted past the recorded measurement, deliberately.
+Three prior rounds measured the same wall from three sides
+(r18: gate removed experimentally, walk returns None at the
+recursion arm past the codegen guard; Slice G: halt_only walk
+exiting at the trap falls into the same recursion arm; r26
+locus 3: structure on both disjunction shapes landed, terminal
+proper still needs the guard-premise forced walk).  The
+straight-line shape adds a logical point the arm shapes do not
+face: its halt statement ("the run reaches the div-helper call")
+is FALSE at `n = 0` — the run traps at the guard instead — so
+no relaxation of any guard can state it; the terminal proper is
+a NEW disjunction kind (`reaches halt OR reaches trap stop`),
+with both forced walks conditioned on the codegen-invented
+guard branch, which carries no source-condition fact for
+`_gen_universal_e2e_cfg`'s forced walk to take.  Loci, in order:
+`_gen_universal_e2e_cfg` (a trap terminal beside the existing
+two-path/single-arm terminals, each with its own forced walk
+whose premise is the guard edge), `_two_path_call_terminals`
+(accept the unconditional-trap shape), `_cfg_decomposition_refusal`
+at `generate_arm64_proof` (name the new disjunction instead of
+the generic unsupported).  The div-in-arm weakened form and the
+straight-line verbatim refusal stand (layer 21 pins).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
