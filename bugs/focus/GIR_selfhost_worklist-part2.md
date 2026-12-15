@@ -1116,3 +1116,60 @@ part2-part2, part2-part4-part3, part2-part4 and this umbrella.
 All spawn-named stems accounted for; the a20n513 census is
 superseded by this one (same present/absent picture, refreshed
 against `29736992a`).
+
+### Addendum (2026-12-15, a20n518): reference half fresh PASS; walls re-checked pre-decision and stand; NO gb30 burned
+
+- Reference half, fresh on this tree: `test_gir_selfhost_worklist_part2.py`
+  under memslot gb8 + memcap gb8 (label `a20n518-p2-ref`): `PASS:
+  reference path matches CPython (stdout and exit code)`, then the
+  designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.1 GB). No
+  binary was claimed or probed. No production code touched, so no
+  stdlib/test_gimple delta is owed.
+- Walls re-checked immediately before the build decision (HEAD
+  now census `9fa052fcb`, 1 ahead of master `29736992a` by this
+  doc's census commit; emit_loops commit count since
+  `b44d5772e` still 0; n493 tip still exactly `85bff83a3`, 0
+  beyond; `_mojo_dup` `f08fd5e7d` and `_fwg_children`
+  `1bc63a1c6`/`85bff83a3` still ancestors): the sibling fixed4
+  cc1 is still live read-only (`cc1` pid 69377 elapsed 26:40,
+  was 24:56 at census, 99.9% CPU, RSS 10420304 KB; chain
+  35565 -> 35578 memslot `HOLD 30.0 GB ... job 48282
+  a20n493-build-fixed4` (3095s) -> 48282 -> 48284 -> 69376 ->
+  69377 compiling `fire.ci`; out dir still empty, build log
+  still only the 2 admission lines). This lane did not touch,
+  wait on, or signal any of those pids. The emit_loops wall
+  STANDS and the int-len fixed4 verdict is still owed by the
+  live sibling build, so per spawn this lane burned NO gb30
+  build and used no `--no-cache`. A gb30 build on this base
+  would re-measure the a20n499/a20n513 C-compile red, not a
+  funcs/28 verdict. This doc is NOT deleted: no binary verdict
+  on this tree, and part2-part2 / part4-part3 / part4 remain
+  present and sibling-owned (census above).
+
+### Exact next steps (closing sequence once walls clear)
+
+1. Re-check ancestry against the then-base first: an
+   emit_loops-family fix commit landed (a commit touching
+   `mojo/backend_gimple/emit_loops.py` after `b44d5772e`) AND
+   the n493 lane has recorded its fixed4 verdict (its build no
+   longer live on cc1). Either still missing ⇒ stop, no gb30.
+2. Sole gb30 fleet-form build (no nested memcap, no sibling/CAS
+   binary as proof, no `--no-cache` unless cas.py is PROVEN):
+   `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n518-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n518`. Binary must appear as
+   `<abs-dir>/mojo_selfhost`; same emit_loops int-conversion
+   family ⇒ fix not landed, record verbatim and stop.
+3. Umbrella Done-when probe on that binary:
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+   Ladder sanity first (`print(1)` `--dump-full` rc=0):
+   `_fwg_children` AttributeError ⇒ ancestry claim refuted;
+   `gen_module` int-len `TypeError` ⇒ pending-n493 locus,
+   record verbatim, not a funcs/28 verdict.
+4. Umbrella deletion ONLY when every SPLIT child is also
+   closed and deleted by its lane (part2-part2, and part4
+   incl. part4-part3, all absent) AND step 3 passes on that
+   tree; then delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
