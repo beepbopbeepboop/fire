@@ -2247,6 +2247,159 @@ bare param base); `f"{t}"` with the general f-string programme;
 and the ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
 
+### 2026-12-15 (twenty-seventh round, a20n494 census): ancestry of r26 stack re-verified; remainders (1)–(7) re-measured verbatim, both archs
+
+Census on branch `work/a20n494-formal-pep750-tstring-proof-mo`
+at HEAD `7e1d41ccc` (focus-lane resume; no code changed yet this
+round):
+
+- **Ancestry**: r26 census `19e297b7f`, loci1+2 `1b1141897`,
+  locus3 `2d946920d`, locus4 `503457818`, locus5 `6a1b12d89`,
+  locus6 `246bb3261`, locus7 `226c48e2b`, wrap-up `1e6ee2d94`,
+  land merge `321a49afe`, prior merge `ac3f132e6`, and the r25
+  A–G stack (`500826e17`, `9967ffd17`, `37eb8be43`, `82d74c680`,
+  `d63863920`, `5d7d5547e`, `c7a499050`, `0f05ba6e1`), r24 land
+  `f780077b9` ((a)–(d) `a814adc87`, `89661136d`, `b965df30a`,
+  `87ab3a341`) and r23 `b33100e0d` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted;
+  "generator's own word" = tail after that phrase, verbatim):
+  - **(1) Entry-state transport**: param supply (literal and
+    via-name) and helper-return via-name GENERATE on both archs
+    with `_instantiates_*` + `_discharges_*`, verbatim e.g.
+    `theorem main_discharges_f_t_0 (n : UInt64) (w : UInt64)
+    (mem : Nat → UInt8) (hT : TemplateAt mem w.toNat
+    (main_template_0 n)) : … := by exact
+    main_instantiates_f_t_0 n w mem w.toNat hT rfl` — `w`/`mem`
+    are fresh arbitrary binders; NO theorem states `TemplateAt`
+    at the callee ENTRY state, and no `templatePinned` lemma
+    exists in `lib/` or `formal/` (grep: no hits).  The frame
+    stores of the argument-setup segment change `mem`
+    extensionally, so supplying the chain conclusion at the
+    entry word is the missing transport, exactly as r26 left it.
+  - **(2) Same-callee-twice + halt-behind-conditional**: same
+    callee twice (non-leaf `f` calling `printf`, and leaf
+    control `return a(n) + a(n)`) — arm64 refuses verbatim:
+    "universal theorem: a call into the same image cannot be
+    followed by this walk, and there are 2 calls into the same
+    image (0x10000077c -> 0x100000804, 0x100000790 ->
+    0x100000804) and two of them target the same callee: its
+    blocks would be entered from two call sites, so one return
+    address does not serve them and the block certificates
+    cannot be told apart.  The machine model follows it --
+    every byte is present, and the callee's `ret` returns
+    through `x30` -- and so does the CFG walk, but only where
+    the return address is a constant of the call rather than
+    of the path.  The semantic model for the call is correct
+    and emitted (see the `_go` definitions above); what is
+    missing is the return-address map for the shape named
+    above."  Halt behind a conditional inside the followed
+    callee (`f` prints only under `if n > 0:`, then `main`
+    prints/returns its result — both spellings) — arm64
+    refuses verbatim: "universal theorem: the call at
+    0x10000084c -> 0x100072084 is the halt address, and it is
+    behind a CONDITIONAL, so whether the run reaches it is a
+    fact about the test input rather than about the CFG. The
+    theorem's premise is that it does, and `native_decide`
+    checks it against the concrete entry state: when the run
+    does not get there the premise is false and the proof
+    fails on the generator's own belief about where the
+    machine is. Refused here rather than left to fail that
+    way -- which is what it did, with eleven Lean errors, on
+    `if n > 100: printf("hi")` before this check. The semantic
+    model is emitted and correct; the disjunction over the
+    paths (one terminal per call, closed where the condition
+    selects it) is emitted for the two-arm `if`/`else` shape
+    and for the single-arm shape (all calls selected by one
+    edge, the other arm call-free to the return)
+    (`_two_path_call_terminals`); what is still refused is
+    every other shape -- a call no path reaches, one condition
+    gating several calls in one arm, or a third call.  A
+    second call AFTER an unconditionally-reached first one
+    needs no such disjunction and is proved (the theorem
+    halts at the first)."  x86_64 generates all of (2)
+    (halt-only in the walk sense; the plain controls are not
+    Template shapes).  Distinct-callee non-leaf control
+    generates on arm64 (r26 locus 2).
+  - **(3) Trap terminal proper**: straight-line
+    `printf("%d", 10 // n)` — arm64 refuses verbatim:
+    "universal theorem: CFG decomposition unsupported for this
+    function shape, and every instruction in its own code has
+    a step, so the cause is not an unmodelled word: it is the
+    call at 0x1000007c8 in main's own code, targeting
+    0x100071e4c (OUTSIDE this export's own range [#0x100000714,
+    #0x100000814)). The walk's CFG is the export's OWN range and
+    it refuses any block of kind `bl`; the callee may well be in
+    the image but it is outside the range this walk
+    certificates. The other reasons this walk returns None are
+    a shape with no `RET`, a block whose runs certificate is
+    empty, and a fixed-fuel caller whose budget is below the
+    instruction count."  Div in one arm generates on arm64 with
+    the weakened disjunction and the `trap-stop terminal` NOTE,
+    NO `reaches_trap_at` theorem.  x86_64 generates both.
+  - **(4) Bound direct `.value`**: `x =
+    mk(n).interpolations[0].value` — both archs refuse
+    verbatim: "model: a struct field read has no value in the
+    semantic model (a `UInt64 → UInt64` function over the
+    source's arithmetic); refusing rather than modelling it
+    as 0, which would be a false statement about the source".
+    Return-position `return mk(n)….value` — arm64 refuses
+    identically; x86_64 "generates" only through its
+    placeholder degradation (identity `main_go`, NOTE claiming
+    nothing) — never read as a tie.  Gated printf direct
+    `.value` generates both archs with the call readback
+    (r26 locus 4 control).
+  - **(5) One-field param-holder / param-as-entry**: one-field
+    struct parameter (`get(s: S)` reading `s.t`, construction
+    in caller) — both archs refuse at the emitter:
+    "get: 's.strings' is a field access through 's', and this
+    path has no way to say what 's' holds" (truncated tail:
+    the binding-establishment refusal).  Param-as-entry
+    (`def main(s: S)` reading `s.t.strings[0]`) — both archs
+    refuse: "s.t.strings reads a field of a field through the
+    receiver s and reached a value position, where a frame
+    slot has no second layout to offer".  No-construction
+    store (`s.t = …` with no `s` binding) — both archs refuse:
+    "main: 's' has no home" (full tail as r26).  Multi-field
+    param-holder control generates both archs with
+    `get_template_field_read_s_t_0` (r26 locus 5).
+  - **(6) Bound direct `.value` list element**: `xs =
+    [mk(n)]; x = xs[0].interpolations[0].value` — both archs
+    refuse with (4)'s verbatim struct-field-read word.
+    Name-arrived and literal-element bound `.value` controls
+    generate both archs (r26 locus 6); gated call-element
+    `.value` generates both archs with
+    `main_template_list_read_xs_0_0` + instantiation.
+  - **(7) `f"{t}"`**: both archs refuse at the emitter with
+    the general f-string word ("an f-string literal on line
+    3 is refused on this path: its value is its INTERPOLATED
+    text, and this path has no buffer to compose one in"),
+    identically for the Int control `f"n={n}"`.  Measured
+    only; scope not expanded this round (prompt (7)).
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close): (1) `templatePinned` entry-state transport
+lemma + `_carries_*` companions discharging from the chain
+conclusion at the callee entry word; (2) duplicate-target
+return-address map (same-callee-twice) + conditional-halt
+disjunction inside followed callees; (3) trap terminal proper
+via the guard-premise forced walk + straight-line div;
+(4) bound direct `.value` registration (`_expr_go` call-base
+arm answering the callee's field term, the literal-base twin);
+(5) one-field param-holder / param-as-entry emitter
+classification doors (annotation+param evidence, the
+construction doors' twin); no-construction stores stay refused
+(pinned); (6) bound direct `.value` list-element registration
+(the (4) twin through the list registration); (7) `f"{t}"`
+measured only.  Baselines to delta against (own fresh counts
+this round, to be re-run on the finished tree): `test_formal_run.py`
+t-string FAIL=0 (177 at a20n491), readback layers 1–25,
+`TestCallProofs` + tie 23.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
