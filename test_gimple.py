@@ -19098,6 +19098,10 @@ main()
                   'getattr_fallback_answers_unknown_attrs')
     _run_isolated(test_bound_vararg_method_call_packs_args,
                   'bound_vararg_method_call_packs_args')
+    _run_isolated(test_dict_pop_boxed_default_keeps_none_kind,
+                  'dict_pop_boxed_default_keeps_none_kind')
+    _run_isolated(test_registry_none_key_roundtrips_through_typed_calls,
+                  'registry_none_key_roundtrips_through_typed_calls')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20438,6 +20442,172 @@ def test_bound_vararg_method_call_packs_args():
             return
         c_file = os.path.join(td, 'bv.c')
         exe = os.path.join(td, 'bv.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_dict_pop_boxed_default_keeps_none_kind():
+    """`d.pop(key, default)` with a may-be-boxed default answers the
+    default BOXED, preserving its kind (None stays the None box).
+
+    `kwargs.pop('action', default)` in argparse's `_pop_action_class`
+    (default a `=None` parameter) took the typed pop branch, which ran
+    the default through `_to_int64` — flattening the kind-'n' box to
+    its bits (0) — so the registry lookup for the None action key
+    probed the integer domain and missed (`unknown action 0`). A
+    may-be-box default now rides the tagged pop spelling, whose
+    default is boxed by its own kind; the None-key `.get` through a
+    parameter then hits the keykind-3 domain. Single-TU linked run
+    vs CPython."""
+    global _PASS, _FAIL
+    name = "dict_pop_boxed_default_keeps_none_kind"
+    src = (
+        'class Reg(object):\n'
+        '    def __init__(self):\n'
+        "        self._reg = {'action': {None: 42, 'store': 43}}\n"
+        '\n'
+        '    def getr(self, name, value, default=None):\n'
+        '        return self._reg[name].get(value, default)\n'
+        '\n'
+        '    def pop_action(self, kwargs, default=None):\n'
+        "        a = kwargs.pop('action', default)\n"
+        "        return self.getr('action', a, a)\n"
+        '\n'
+        'def main():\n'
+        '    r = Reg()\n'
+        "    print(r.pop_action({}))\n"
+        "    d = {'x': 1}\n"
+        "    print(d.get(None, 'miss'))\n"
+        '    n = None\n'
+        "    print(d.get(n, 'miss'))\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nk.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'nk.c')
+        exe = os.path.join(td, 'nk.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_registry_none_key_roundtrips_through_typed_calls():
+    """A dict's `None` key stored through a typed method call is found
+    by a later typed `.get` through a parameter.
+
+    `_ActionsContainer.register('action', None, _StoreAction)` then
+    `_registry_get('action', None, ...)` missed: the Pass-2b-bis
+    candidate snapshot typed `value` as `char *` (dict-key usage
+    inference) while the definition — after `_param_box_names` proved
+    it boxed — declared `int64_t`; the caller coerced the None box
+    through `mojo_word_cstr_value` to NULL, storing an integer-0 key
+    the None-domain lookup could never hit. Candidate snapshots (and
+    the `func_param_types`/`_mangled_signature_ctypes` tables callers
+    read) now refresh to the boxed word after box recording.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "registry_none_key_roundtrips_through_typed_calls"
+    src = (
+        'class Reg(object):\n'
+        '    def __init__(self):\n'
+        '        self._registries = {}\n'
+        "        self.register('action', None, 42)\n"
+        "        self.register('action', 'store', 43)\n"
+        '\n'
+        '    def register(self, registry_name, value, object):\n'
+        '        registry = self._registries.setdefault(registry_name, {})\n'
+        '        registry[value] = object\n'
+        '\n'
+        '    def getr(self, registry_name, value, default=None):\n'
+        '        return self._registries[registry_name].get(value, default)\n'
+        '\n'
+        '    def pop_action(self, kwargs, default=None):\n'
+        "        a = kwargs.pop('action', default)\n"
+        "        return self.getr('action', a, a)\n"
+        '\n'
+        'def main():\n'
+        '    r = Reg()\n'
+        "    print(r.pop_action({}))\n"
+        "    print(r.getr('action', None, 0))\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'reg.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'reg.c')
+        exe = os.path.join(td, 'reg.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
