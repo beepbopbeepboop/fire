@@ -2033,6 +2033,277 @@ def test_a_variadic_for_loop_instantiates_same_module_and_imported(tmpdir):
         check(got == "300\n303\n", f"[{arch}] tile1 printed {got!r}")
 
 
+def test_a_mixed_list_display_bracket_on_an_imported_function_builds(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus A): a MIXED bracket —
+    a list DISPLAY beside a bare Int literal — on an imported FUNCTION
+    template (`tile3[[4, 2], 1](…)`) is a boundary demand. The display
+    element is the shape display-only brackets already publish for
+    (overload 1); the bare literal beside it binds a VALUE parameter or
+    refuses in the declaration-kind check, and an all-literal bracket
+    (`widen[3]`) carries no display and stays a non-demand. Unit half
+    pins the admission and both neighbours; the build half prints 17
+    imported and same-module, both architectures (CPython
+    differential)."""
+    import formal.monomorph as MM
+    lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + cleanup\n")
+    mangled, concrete = MM.instantiate(lib, "tile3", ("[4, 2]", "1"))
+    check(mangled.startswith("tile3_")
+          and "comptime for s in [4, 2]:" in concrete
+          and "return acc + 1" in concrete,
+          f"the mixed bracket was not admitted by default provenance: "
+          f"{mangled!r} {concrete!r}")
+    prog = ("from tlib import tile3\n"
+            "\n"
+            "def main():\n"
+            "    print(tile3[[4, 2], 1](10))\n")
+    check(MM.value_demands_for(prog, lib, ["tile3"])
+          == {"tile3": [("[4, 2]", "1")]},
+          f"the mixed bracket is not a value demand: "
+          f"{MM.value_demands_for(prog, lib, ['tile3'])!r}")
+    widen = "def widen[x: Int32](v: Int32) -> Int32:\n    return v * x\n"
+    wprog = ("from wlib import widen\n"
+             "\n"
+             "def main():\n"
+             "    var y = widen[3](5)\n")
+    check(MM.value_demands_for(wprog, widen, ["widen"]) == {},
+          "an all-literal bracket became a demand beside the display rule")
+    bad = ("def bad[sizes: List[Int], dtype: DType](v: Int) -> Int:\n"
+           "    return v\n")
+    try:
+        MM.instantiate(bad, "bad", ("[1]", "2"))
+    except MM.MonomorphError as e:
+        check("TYPE parameter" in str(e),
+              f"a literal in a type position beside a display refused "
+              f"for the wrong reason: {e}")
+    else:
+        raise TestFailure("a bare literal bound a TYPE parameter beside "
+                          "a display element")
+    imp_py = "def main():\n    print(17)\n"
+    same = lib + "\n\ndef main():\n    print(tile3[[4, 2], 1](10))\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile3_mixed_imp", lib,
+                            prog, imp_py, libname="tlib.mojo")
+        check(got == "17\n", f"[{arch}] imported printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile3_mixed_same", None,
+                            same, imp_py)
+        check(got == "17\n", f"[{arch}] same-module printed {got!r}")
+
+
+def test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus B): the multi-index
+    predicate classifies a bare-name bracket carrying a LIST DISPLAY
+    element as a comptime parameter list, whatever the base — an
+    imported generic callee is not in this image's `callee_defs`, so
+    `tile3[[4, 2], 1]` read as a tuple index about a parameter list it
+    never asked about. A display element cannot be a data-index word
+    (dict tuple keys refuse container elements; a 2-D index element is
+    a stride), so the parameter-list reading is the only one left.
+    Unit: the predicate answers True for the mixed bracket with no
+    tables at all, False for a plain `x[i, j]`, and False for a dotted
+    base (bare-name bases only — a dotted display keeps its data
+    reading). Build half: an unrewritten mixed bracket (read as a
+    value, so no demand rewrites it) refuses as an explicit-parameter
+    list on both architectures, never as a tuple index."""
+    import formal.model as M
+    from formal.build import parse_module
+    import fire_compiler as F
+
+    def subs_of(src):
+        return [n for n in M.iter_nodes(parse_module(src))
+                if isinstance(n, F.SubscriptExpr)]
+
+    mixed = subs_of("def main():\n    print(tile3[[4, 2], 1](10))\n")
+    check(len(mixed) == 1
+          and M.subscript_index_is_a_comptime_parameter_list(mixed[0]),
+          "the mixed bracket on an undeclared base did not classify as "
+          "a parameter list")
+    plain = subs_of("def main():\n    var a = x[1, 2]\n")
+    check(len(plain) == 1
+          and not M.subscript_index_is_a_comptime_parameter_list(plain[0]),
+          "a plain data multi-index classified as a parameter list")
+    dotted = subs_of("def main():\n    var a = h.tag[[1, 2], 3]\n")
+    check(len(dotted) == 1
+          and not M.subscript_index_is_a_comptime_parameter_list(dotted[0]),
+          "a dotted base classified by the bare-name display rule")
+    lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + cleanup\n")
+    prog = ("from tlib import tile3\n"
+            "\n"
+            "def main():\n"
+            "    var y = tile3[[4, 2], 1]\n"
+            "    print(y)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_tile3_mixed_value", lib,
+                             prog, "def main():\n    print(17)\n",
+                             expect_ok=False, libname="tlib.mojo")
+        check("explicit-parameter list" in text
+              and "index is a tuple" not in text,
+              f"[{arch}] the unrewritten mixed bracket refused with the "
+              f"wrong sentence: {text.strip()[-400:]}")
+
+
+def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus W1): a FUNCTION
+    template demanded at concrete arguments drops its ORIGINAL body
+    from the defining library's compile — the published instantiation
+    is the only definition carried, and the original compiled
+    uninstantiated refuses constructs the clone folds
+    (`comptime n = len(sizes)` over a bracket parameter: `len([4, 2])`
+    folds, `len(sizes)` in the generic body has no value). The drop is
+    the `_drop_var` rule's twin and rides `mine` in the artifact
+    identity. An own-module bracketed call to the same template is
+    rewritten to the mangled name by the combined demap, so dropping
+    the original strands no call site. The SAME-MODULE spelling still
+    refuses at the fold sentence: the executable path compiles the
+    original template body beside its clone (round 5 locus 3's
+    uninstantiated-body decision, still open there). Both
+    architectures, CPython differential for the building halves."""
+    lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime n = len(sizes)\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + n\n")
+    prog = ("from tlib import f\n"
+            "\n"
+            "def main():\n"
+            "    print(f[[4, 2]](10))\n")
+    lib2 = (lib +
+            "\ndef helper(v: Int) -> Int:\n"
+            "    return f[[1, 2]](v)\n")
+    prog2 = ("from tlib import helper\n"
+             "\n"
+             "def main():\n"
+             "    print(helper(10))\n")
+    same = lib + "\n\ndef main():\n    print(f[[4, 2]](10))\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_imp", lib, prog,
+                            "def main():\n    print(18)\n",
+                            libname="tlib.mojo")
+        check(got == "18\n", f"[{arch}] imported printed {got!r}, "
+              f"expected '18\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_own", lib2, prog2,
+                            "def main():\n    print(15)\n",
+                            libname="tlib.mojo")
+        check(got == "15\n", f"[{arch}] own-call printed {got!r}, "
+              f"expected '15\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
+                             same, "def main():\n    print(18)\n",
+                             expect_ok=False)
+        check("does not fold to a compile-time constant" in text,
+              f"[{arch}] the same-module neighbour no longer refuses "
+              f"at the fold: {text.strip()[-400:]}")
+
+
+def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus W3a): a `comptime`
+    binding INSIDE a folded `comptime for` whose initializer indexes
+    the list by the loop target (`comptime sec = sec_list[i]`, tile's
+    own shape) folds on both backends. The unroll bound the target as
+    a runtime local only, so the fold bindings never carried it and
+    the nested binding refused as not-a-constant though its value was
+    a literal per iteration; the target now also enters the comptime
+    tables for its iteration (saved/restored around the loop). Imported
+    (the defining-library clone, where `sizes[i]` became `[4, 2][i]`),
+    both architectures, CPython differential: `acc` gains `4*1` then
+    `2*2` over `[4, 2]` from 10, printing 18. The same-module spelling
+    still refuses at the fold sentence: the executable path compiles
+    the original generic body, whose `range(len(sizes))` over the
+    parameter does not fold to a loop at all (W1's executable half,
+    held in the W1 pin above)."""
+    lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for i in range(len(sizes)):\n"
+           "        comptime s = sizes[i]\n"
+           "        acc += s * (i + 1)\n"
+           "    return acc\n")
+    prog = ("from tlib import f\n"
+            "\n"
+            "def main():\n"
+            "    print(f[[4, 2]](10))\n")
+    same = lib + "\n\ndef main():\n    print(f[[4, 2]](10))\n"
+    py = "def main():\n    print(18)\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_nested_sec_imp", lib,
+                            prog, py, libname="tlib.mojo")
+        check(got == "18\n", f"[{arch}] imported printed {got!r}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
+                             same, py, expect_ok=False)
+        check("does not fold to a compile-time constant" in text,
+              f"[{arch}] the same-module neighbour no longer refuses "
+              f"at the fold: {text.strip()[-400:]}")
+
+
+def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
+    """Step-22-c round 8, row 27 overload 4 (`tile2d`): twin
+    `List[Int]` bracket parameters, nested `comptime for`s, and a
+    bracketed existential workgroup call
+    (`workgroup_function[tile_size_x, tile_size_y](…)`), imported.
+    Twin displays carry no bare literal, so the demand axis already
+    admitted this shape (census probe printed 84 for the arithmetic
+    miniature); this pins the REAL shape end to end — prints the
+    six (x, y) tile corners both architectures, CPython
+    differential. Overload 3's mixed bracket is locus A above; its
+    variadic composition is the recorded W2 remainder in the doc."""
+    lib = ("comptime W2f = def[tile_x: Int, tile_y: Int](Int, Int) -> None\n"
+           "\n"
+           "def tile2d[tile_sizes_x: List[Int], tile_sizes_y: List[Int]]("
+           "offset_x: Int, offset_y: Int, upperbound_x: Int, "
+           "upperbound_y: Int, workgroup_function: Some[W2f]):\n"
+           "    var current_offset_y: Int = offset_y\n"
+           "    comptime for tile_size_y in tile_sizes_y:\n"
+           "        while current_offset_y <= upperbound_y - tile_size_y:\n"
+           "            var current_offset_x = offset_x\n"
+           "            comptime for tile_size_x in tile_sizes_x:\n"
+           "                while current_offset_x <= upperbound_x - tile_size_x:\n"
+           "                    workgroup_function[tile_size_x, tile_size_y](current_offset_x, current_offset_y)\n"
+           "                    current_offset_x += tile_size_x\n"
+           "            current_offset_y += tile_size_y\n")
+    prog = ("from tlib import tile2d\n"
+            "\n"
+            "def work_on[tile_x: Int, tile_y: Int](off_x: Int, off_y: Int) -> None:\n"
+            "    print(tile_x * 1000 + tile_y * 100 + off_x * 10 + off_y)\n"
+            "\n"
+            "def main():\n"
+            "    tile2d[[3, 1], [2, 4]](0, 0, 6, 6, work_on)\n")
+    py = ("def work_on(off_x, off_y, tile_x, tile_y):\n"
+          "    print(tile_x * 1000 + tile_y * 100 + off_x * 10 + off_y)\n"
+          "\n"
+          "def tile2d(xs, ys, ox, oy, ux, uy, wg):\n"
+          "    coy = oy\n"
+          "    for ty in ys:\n"
+          "        while coy <= uy - ty:\n"
+          "            cox = ox\n"
+          "            for tx in xs:\n"
+          "                while cox <= ux - tx:\n"
+          "                    wg(cox, coy, tx, ty); cox += tx\n"
+          "            coy += ty\n"
+          "\n"
+          "def main():\n"
+          "    tile2d([3,1],[2,4],0,0,6,6,work_on)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile2d_imp", lib, prog, py,
+                            libname="tlib.mojo")
+        check(got == "3200\n3230\n3202\n3232\n3204\n3234\n",
+              f"[{arch}] tile2d printed {got!r}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6495,6 +6766,16 @@ TESTS = [
      test_a_function_valued_forwarding_bracket_still_refuses),
     ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
      test_a_variadic_for_loop_instantiates_same_module_and_imported),
+    ("mixed list-display bracket on an imported function (step-22-c row 27 o3)",
+     test_a_mixed_list_display_bracket_on_an_imported_function_builds),
+    ("mixed bracket on an imported generic is not a tuple index (step-22-c o3)",
+     test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index),
+    ("demanded fn template drops original body in defining lib (step-22-c o3)",
+     test_a_demanded_function_template_drops_its_body_in_the_defining_library),
+    ("nested comptime binding reads the loop target (step-22-c o3)",
+     test_a_nested_comptime_binding_reads_the_loop_target),
+    ("twin list-bracket tile2d shape builds and runs (step-22-c row 27 o4)",
+     test_a_twin_list_bracket_tile2d_shape_builds_and_runs),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

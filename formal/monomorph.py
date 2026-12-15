@@ -818,6 +818,24 @@ def _bracket_annotation_bases(template_src: str) -> list:
     return out
 
 
+
+def _arg_is_list_display(text: str) -> bool:
+    """True when `text` is a list DISPLAY spelling (`[4, 2]`), as
+    `_display_text` produces for a `ListExpr` bracket argument.
+
+    A display is never a type spelling and never a bare literal, and a
+    display-only bracket (`tile[[3, 1]](…)`, overload 1) has always been
+    admitted as a boundary demand — the local specialization machinery
+    answers a bracket it can bind in place, and a display argument is
+    the shape it does not answer across a module boundary. A MIXED
+    bracket (`tile3[[4, 2], 1](…)`, overload 3) is that same shape with
+    one more element: the bare literal beside the display binds a value
+    parameter or refuses in the declaration-kind check below, exactly
+    as it does under bare-inferred provenance."""
+    t = str(text).strip()
+    return len(t) >= 2 and t.startswith("[") and t.endswith("]")
+
+
 def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
@@ -840,6 +858,15 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
     is the one that needs a boundary symbol. Admission turns on provenance
     alone, uniformly for every name (round 4's decision: no
     `sqrt`/`count_leading_zeros` list).
+
+    One bracketed shape is admitted under the default provenance too
+    (step-22-c round 8, tile overload 3): a bracket carrying a LIST
+    DISPLAY element (`tile3[[4, 2], 1](…)`). A display-only bracket is
+    already a boundary demand today (overload 1), so the mixed bracket
+    is the same shape; the bare literal beside the display still binds
+    only a value parameter, by the same declaration-kind check. An
+    all-literal bracket (`widen[3]`) carries no display and keeps the
+    refusal.
 
     **A VARIADIC parameter is exempt from the exact count, and only it.**
     `split_variadic_params` is the one reader of the distinction; this function
@@ -1035,7 +1062,8 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
         bare = [(i, a) for i, a in enumerate(args) if i < len(fixed)
                 and _arg_is_bare_value(a)]
     if bare:
-        if kind == KIND_FN and not bare_inferred:
+        if (kind == KIND_FN and not bare_inferred
+                and not any(_arg_is_list_display(a) for a in args)):
             # NO per-name exception here -- decided 2026-12-14 (step-22
             # verdicts-c round 4).  A `sqrt`/`count_leading_zeros` special
             # case stood here (commit efe3d942d): it raised byte-identical
@@ -2441,7 +2469,12 @@ def value_demands_for(consumer_src: str, module_src: str, templates,
         the local machinery already answers, so `instantiate` refuses to
         publish a second boundary symbol for it.
 
-    and where `Tagged[Int, 0]` (a STRUCT with `origin: Int`) is admitted.  The
+    and where `Tagged[Int, 0]` (a STRUCT with `origin: Int`) is admitted.
+    A MIXED bracket on a function template (`tile3[[4, 2], 1]`, round 8)
+    is admitted beside it: it carries a list display, the shape a
+    display-only bracket already publishes for (tile overload 1), and
+    its bare literal still binds only a value parameter, by the same
+    declaration-kind check inside `instantiate`.  The
     check lives here rather than in the walk because only the DECLARATION knows
     a parameter's kind, and this function is the one place a consumer's
     permissive set meets the module that owns the template.

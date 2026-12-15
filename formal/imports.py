@@ -5763,12 +5763,33 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                          if n in _var_arities_here
                          and any(a and str(a[0]).startswith("__variadic_")
                                  for a in aa)}
-            if _exist_made or mine_exist or _drop_var:
+            # A FUNCTION template demanded at concrete arguments drops its
+            # original body here on the same rule (step-22-c round 8, tile
+            # overload 3): the published instantiations are the only
+            # definitions this library carries for it, and the original body
+            # compiled UNINSTANTIATED refuses constructs the instantiation
+            # folds — `comptime n = len(sec_list)` over a bracket parameter
+            # has no value in the generic body, though `len([4, 2])` folds
+            # in the clone. Own-module calls are rewritten to the mangled
+            # names by the combined demap (`mine` carries every own demand),
+            # so no call site in this compile still names the original.
+            # Part of the artifact identity via `mine`/`dkey`, as `_drop_var`.
+            _drop_fn = set()
+            if mine:
+                _src_for_kind = module_source_text(source_path)
+                for _n in mine:
+                    try:
+                        if MM.template_kind(_src_for_kind, _n) == MM.KIND_FN:
+                            _drop_fn.add(_n)
+                    except MM.MonomorphError:
+                        continue
+            if _exist_made or mine_exist or _drop_var or _drop_fn:
                 from formal.build import parse_module as _pm
                 _src_text_here = module_source_text(source_path)
                 _drop = {n for n in mine_exist
                          if n in MM.existential_definitions(_src_text_here)}
                 _drop |= _drop_var
+                _drop |= _drop_fn
                 _drop_meth = {n for n in mine_exist
                               if "." in n and n in {
                                   f"{s}.{m}" for s, m in
