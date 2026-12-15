@@ -19094,6 +19094,10 @@ main()
                   'field_none_store_is_none_test_answers_by_box_kind')
     _run_isolated(test_nested_class_constructible_via_self_member,
                   'nested_class_constructible_via_self_member')
+    _run_isolated(test_getattr_fallback_answers_unknown_attrs,
+                  'getattr_fallback_answers_unknown_attrs')
+    _run_isolated(test_bound_vararg_method_call_packs_args,
+                  'bound_vararg_method_call_packs_args')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19687,7 +19691,18 @@ def test_method_double_star_forward_binds_kwargs_slot_whole():
             print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
             _FAIL += 1
             return
-        if '"**kwargs"' in c_src:
+        # Slit-aware: the literal text "**kwargs" legitimately appears in
+        # the method-signature registration names array; the bad shape was
+        # a dict_contains/get on the forwarded dict KEYED BY that literal
+        # (through its pooled slit variable).
+        _bad_lookup = False
+        for _m in re.finditer(r'static char \* (_slit_\d+) = "\*\*kwargs";', c_src):
+            _sv = _m.group(1)
+            if (f'mojo_dict_contains (kwargs, {_sv})' in c_src
+                    or f'mojo_dict_get_int (kwargs, {_sv})' in c_src
+                    or f'mojo_dict_get_boxed (kwargs, {_sv})' in c_src):
+                _bad_lookup = True
+        if _bad_lookup:
             problems.append(
                 'generated C still looks the "**kwargs" key up in the '
                 'forwarded dict instead of binding it whole')
@@ -20263,6 +20278,161 @@ def test_nested_class_constructible_via_self_member():
                             'class was not hoisted/registered')
         c_file = os.path.join(td, 'nest.c')
         exe = os.path.join(td, 'nest.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_getattr_fallback_answers_unknown_attrs():
+    """A typed getattr table falls back to the struct's own
+    `__getattr__` on a miss, and `hasattr` catches its AttributeError.
+
+    `_ColorlessTheme.__getattr__` returns "" for any non-underscore
+    name (argparse's no-color theme: `t.reset` must answer ""), but
+    the typed table's tail went straight to `mojo_obj_getattr`, which
+    raised despite the method existing one arm above. The tail now
+    bound-calls `__getattr__` under a checkpoint: AttributeError under
+    the nothrow probe (`hasattr`) becomes a miss; anything else
+    re-raises. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "getattr_fallback_answers_unknown_attrs"
+    src = (
+        'class C(object):\n'
+        '    def __getattr__(self, name):\n'
+        "        if name.startswith('_'):\n"
+        '            raise AttributeError(name)\n'
+        "        return 'dyn:' + name\n"
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    print(c.foo)\n'
+        '    print(c.bar)\n'
+        "    print(hasattr(c, 'baz'))\n"
+        "    print(hasattr(c, '_hidden'))\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'ga.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'ga.c')
+        exe = os.path.join(td, 'ga.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_bound_vararg_method_call_packs_args():
+    """A bound-value call into a vararg method packs surplus
+    positionals into the `*args` list and passes the kwargs dict whole.
+
+    `_gmp_method_sig_row` declined every method with a named
+    `*args`/`**kwargs`, so `mojo_bound_method_call_kw` had no row and
+    called positionally-only: the first positional bound raw into the
+    MojoList* pack slot (a string pointer read as a list) and the rest
+    were dropped/misbound — `f = c.add; f("inp", mode="x")` reached
+    `add(self, *args, **kwargs)` with args=&quot;inp&quot;. Vararg methods now
+    register with `*`/`**` marker names (the core derives the
+    pack/kwslot slots from them and packs itself). Single-TU linked
+    run vs CPython, both the pure-variadic and fixed+variadic shapes
+    (the argparse `add_argument("inp")` factory-pin shape)."""
+    global _PASS, _FAIL
+    name = "bound_vararg_method_call_packs_args"
+    src = (
+        'class C(object):\n'
+        '    def add(self, *args, **kwargs):\n'
+        '        print(len(args))\n'
+        '        print(args[0])\n'
+        "        print(kwargs.get('mode'))\n"
+        '        return len(args)\n'
+        '\n'
+        '    def add2(self, first, *args, **kwargs):\n'
+        '        print(first)\n'
+        '        print(len(args))\n'
+        "        print(kwargs.get('mode'))\n"
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    f = c.add\n'
+        '    print(f("inp", mode="x"))\n'
+        '    g = c.add2\n'
+        '    g("a", "b", "c", mode="y")\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'bv.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'bv.c')
+        exe = os.path.join(td, 'bv.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
