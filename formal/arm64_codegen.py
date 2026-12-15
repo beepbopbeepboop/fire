@@ -311,7 +311,15 @@ def _collect_var_names(f: F.FunctionDef) -> list:
     # for does not consume a depth. Returns (saw_for_in, max_depth).
     def walk_for_temps(stmts, depth: int, acc: list) -> None:
         for s in stmts or []:
-            if isinstance(s, F.ForStmt):
+            # A ComptimeForStmt whose iterable does not fold is emitted as
+            # the ordinary runtime ForStmt (`_emit_stmt`'s comptime-for arm
+            # converts it), so it consumes the same temps at the same depth
+            # — reserving only ForStmt left the fallback's `_fb0` homeless:
+            # "the register allocator collected no home for it" in a body
+            # whose comptime-for over a List parameter could not fold
+            # (step-22-c round 6, locus 4). When it DOES fold the reserved
+            # temps are simply unused, as a range loop's are.
+            if isinstance(s, (F.ForStmt, F.ComptimeForStmt)):
                 if _range_args(s.iterable) is None:
                     acc[0] = True
                     acc[1] = max(acc[1], depth)
@@ -319,7 +327,7 @@ def _collect_var_names(f: F.FunctionDef) -> list:
                 else:
                     body_d = depth
                 walk_for_temps(s.body, body_d, acc)
-                walk_for_temps(s.else_body, body_d, acc)
+                walk_for_temps(getattr(s, "else_body", None), body_d, acc)
             elif isinstance(s, F.IfStmt):
                 walk_for_temps(s.then_body, depth, acc)
                 for _c, body in (s.elifs or []):

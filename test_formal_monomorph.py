@@ -995,19 +995,20 @@ def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
           f"the function-typed return read produced {declared!r}")
 
 
-def test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call(tmpdir):
-    """Step-22-c round 5, locus 3 measured wall (row 31's real site). The
-    outer template `wf[W, dtype]` IS concretely instantiated here (`W=Int`
-    from the writer argument, `dtype=DType.float32` from the value), and
-    locus 1 admits its inner bare `probe_nan(value)` shape — but the inner
-    demand is read from `wf`'s ORIGINAL generic source, where `value:
-    Scalar[dtype]` correctly infers nothing, and `wflib`'s own build
-    refuses at the uninstantiated template body (`wf: probe_nan is
-    called...`) before any instantiated text is walked. Closing row 31
-    needs demands read from INSTANTIATED concrete bodies (and a decision
-    on checking uninstantiated template bodies at all) — a programme, not
-    this pin's fix. The pin holds the measured refusal on both
-    architectures so the programme's landing flips it deliberately."""
+def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
+    """Step-22-c round 6, locus 3 (row 31's real site; round 5 held this as
+    the measured refusal). The outer template `wf[W, dtype]` IS concretely
+    instantiated here (`W=Int` from the writer argument,
+    `dtype=DType.float32` from the value), and its inner bare
+    `probe_nan(value)` now DEMANDS: `build_module_dylib` walks the
+    instantiated concrete body (`value: Scalar[DType.float32]`) for demands
+    on its imports before those libraries are built, so `nanlib` publishes
+    `probe_nan[DType.float32, 1]` under bare-inferred provenance, the edge
+    is kept (no library-free refusal in the generic body, which is in no
+    image), and the instantiated body's call rewrites to the mangled name.
+    Builds and prints 9 on both architectures (CPython differential); the
+    generic-caller neighbour (no concrete instantiation anywhere) still
+    refuses at the imported template."""
     nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
               "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     wflib = ("from nanlib import probe_nan\n"
@@ -1031,28 +1032,47 @@ def test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call(tmpdi
                "\n"
                "def main():\n"
                "    print(wf(0, 1.0))\n")
+    generic_prog = ("from wflib import wf\n"
+                    "\n"
+                    "def wrap[dtype: DType](value: Scalar[dtype]) -> Int:\n"
+                    "    var w: Int = 0\n"
+                    "    return wf(w, value)\n"
+                    "\n"
+                    "def main():\n"
+                    "    var v: Scalar[DType.float32] = 1.0\n"
+                    "    print(wrap(v))\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(
+        got = run_pair_case(
             tmpdir, arch, "mm_nested_wf", wflib, prog, cpython,
+            libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
+        check(got == "9\n", f"[{arch}] printed {got!r}, expected '9\\n'")
+        fresh_cas()
+        text = run_pair_case(
+            tmpdir, arch, "mm_nested_wf_generic", wflib, generic_prog, cpython,
             expect_ok=False, libname="wflib.mojo",
             extra={"nanlib.mojo": nanlib})
-        check("probe_nan" in text and "does not export it" in text,
-              f"[{arch}] the nested concrete instantiation refused "
-              f"differently than measured: {text.strip()[-400:]}")
+        check("`wf` is called" in text and "does not export it" in text,
+              f"[{arch}] the generic-caller neighbour no longer refuses "
+              f"at the imported outer template: {text.strip()[-400:]}")
 
 
-def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
-    """Step-22-c round 5, locus 4 measured wall (row 27's `tile`). The
-    minimal shape — `comptime for s in sizes` over a `sizes: List[Int]`
-    comptime parameter, called bracketed in the SAME module — refuses at
-    the bracket itself (the explicit-parameter-list sentence): no
-    binding for a comptime List parameter exists on this path to
-    substitute into the body, so the `comptime for` never reaches a
-    lowering question. `tile.mojo` stacks more behind it (an existential
-    `Some[Static1DTileUnitFunc]` workgroup function called bracketed);
-    binding comptime List parameters + unrolling `comptime for` over
-    them is the programme. Pinned on both architectures."""
+def test_a_comptime_for_over_a_list_parameter_builds_and_runs(tmpdir):
+    """Step-22-c round 6, locus 4 (row 27's `tile`; round 5 held this as
+    the refusal). A comptime `List[Int]` parameter binds its list DISPLAY
+    as one bracket argument: `bracket_items` no longer expands a `ListExpr`
+    index into its elements (that read three arguments for a
+    one-parameter declaration, so no demand ever matched), the demand
+    publishes the instantiated body with the display substituted
+    (`comptime for s in [1, 2, 3]`), and the loop-temp allocation walk in
+    both backends reserves `_fi`/`_fb` homes for a `ComptimeForStmt` whose
+    iterable does not fold (its runtime-loop fallback used temps the walk
+    never collected). Same-module and IMPORTED spellings build and print
+    16 both architectures (CPython differential); a display with a
+    scope-bound element (`[x, 2]`, `x` a local) still refuses at the
+    bracket — there is no closed spelling to substitute. `tile.mojo`
+    itself still stacks the existential workgroup function behind this
+    shape, which is locus 4's remainder, not this pin's."""
     prog = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
             "    var acc: Int = 0\n"
             "    comptime for s in sizes:\n"
@@ -1063,13 +1083,174 @@ def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
             "    print(f[[1, 2, 3]](10))\n")
     cpython = ("def main():\n"
                "    print(16)\n")
+    dyn = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = 0\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + v\n"
+           "\n"
+           "def main():\n"
+           "    var x: Int = 1\n"
+           "    print(f[[x, 2]](10))\n")
+    imp_prog = ("from listlib import g\n"
+                "\n"
+                "def main():\n"
+                "    print(g[[4, 5]](10))\n")
+    imp_lib = ("def g[sizes: List[Int]](v: Int) -> Int:\n"
+               "    var acc: Int = 0\n"
+               "    comptime for s in sizes:\n"
+               "        acc += s\n"
+               "    return acc + v\n")
+    imp_cpython = ("def main():\n"
+                   "    print(19)\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
-                             prog, cpython, expect_ok=False)
+        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
+                            prog, cpython)
+        check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list_imp",
+                            imp_lib, imp_prog, imp_cpython,
+                            libname="listlib.mojo")
+        check(got == "19\n", f"[{arch}] printed {got!r}, expected '19\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list_dyn", None,
+                             dyn, cpython, expect_ok=False)
         check("explicit-parameter list" in text,
-              f"[{arch}] the comptime-for-over-List shape refused "
-              f"differently than measured: {text.strip()[-400:]}")
+              f"[{arch}] the dynamic-element neighbour no longer refuses "
+              f"at the bracket: {text.strip()[-400:]}")
+
+
+def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
+    """Step-22-c round 6, locus 5 measured split (row 33's `none.mojo`).
+    The by-reference half is NOT the wall any more: a multi-field struct
+    passed `mut` into a function, its mutating method called through the
+    by-reference receiver, builds and the writeback lands (16/16). And an
+    existential `Some[WriterLike]` receiver dispatches when the concrete
+    writer is bound in the SAME image (a struct method
+    `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
+    prints the mutated total, 11). What still refuses is the cross-module
+    spelling — row 33's stack: the existential sink compiled into its own
+    dylib (`sinklib`) has no concrete writer bound at its build, and is
+    refused by the writer-method table ("a multi-field struct"). Closing
+    that is existential monomorphisation (instantiate the sink per
+    concrete writer type across the boundary), the programme this pin's
+    refusal half holds. Both architectures, CPython differential for the
+    building halves."""
+    concrete = ("struct W:\n"
+                "    var a: Int\n"
+                "    var b: Int\n"
+                "    def bump(mut self, x: Int):\n"
+                "        self.a += x\n"
+                "    def total(self) -> Int:\n"
+                "        return self.a + self.b\n"
+                "\n"
+                "def use_it(mut w: W) -> Int:\n"
+                "    w.bump(5)\n"
+                "    return w.total()\n"
+                "\n"
+                "def main():\n"
+                "    var w = W(10, 1)\n"
+                "    print(use_it(w))\n"
+                "    print(w.total())\n")
+    concrete_py = ("class W:\n"
+                   "    def __init__(self, a, b):\n"
+                   "        self.a = a\n"
+                   "        self.b = b\n"
+                   "    def bump(self, x):\n"
+                   "        self.a += x\n"
+                   "    def total(self):\n"
+                   "        return self.a + self.b\n"
+                   "\n"
+                   "def use_it(w):\n"
+                   "    w.bump(5)\n"
+                   "    return w.total()\n"
+                   "\n"
+                   "def main():\n"
+                   "    w = W(10, 1)\n"
+                   "    print(use_it(w))\n"
+                   "    print(w.total())\n")
+    exist = ("trait WriterLike:\n"
+             "    def write_string(mut self, s: String):\n"
+             "        ...\n"
+             "\n"
+             "struct W(WriterLike):\n"
+             "    var a: Int\n"
+             "    var b: Int\n"
+             "    def write_string(mut self, s: String):\n"
+             "        self.a += 1\n"
+             "    def total(self) -> Int:\n"
+             "        return self.a + self.b\n"
+             "\n"
+             "struct Holder:\n"
+             "    var z: Int\n"
+             "    def write_to(self, mut writer: Some[WriterLike]):\n"
+             "        writer.write_string(\"None\")\n"
+             "\n"
+             "def main():\n"
+             "    var w = W(10, 0)\n"
+             "    var h = Holder(0)\n"
+             "    h.write_to(w)\n"
+             "    var n: Int = w.total()\n"
+             "    print(n)\n")
+    exist_py = ("class W:\n"
+                "    def __init__(self, a, b):\n"
+                "        self.a = a\n"
+                "        self.b = b\n"
+                "    def write_string(self, s):\n"
+                "        self.a += 1\n"
+                "    def total(self):\n"
+                "        return self.a + self.b\n"
+                "\n"
+                "class Holder:\n"
+                "    def __init__(self, z):\n"
+                "        self.z = z\n"
+                "    def write_to(self, writer):\n"
+                "        writer.write_string('None')\n"
+                "\n"
+                "def main():\n"
+                "    w = W(10, 0)\n"
+                "    h = Holder(0)\n"
+                "    h.write_to(w)\n"
+                "    print(w.total())\n")
+    sinklib = ("trait WriterLike:\n"
+               "    def write_string(mut self, s: String):\n"
+               "        ...\n"
+               "\n"
+               "def sink(mut writer: Some[WriterLike]) -> Int:\n"
+               "    writer.write_string(\"x\")\n"
+               "    return 1\n")
+    xmod_prog = ("from sinklib import WriterLike, sink\n"
+                 "\n"
+                 "struct W(WriterLike):\n"
+                 "    var a: Int\n"
+                 "    var b: Int\n"
+                 "    def write_string(mut self, s: String):\n"
+                 "        self.a += 1\n"
+                 "    def total(self) -> Int:\n"
+                 "        return self.a + self.b\n"
+                 "\n"
+                 "def main():\n"
+                 "    var w = W(10, 0)\n"
+                 "    var r: Int = sink(w)\n"
+                 "    var n: Int = w.total()\n"
+                 "    print(n + r)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_byref_concrete", None,
+                            concrete, concrete_py)
+        check(got == "16\n16\n", f"[{arch}] printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_exist_same_module", None,
+                            exist, exist_py)
+        check(got == "11\n", f"[{arch}] printed {got!r}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_cross_module",
+                             sinklib, xmod_prog, "", expect_ok=False,
+                             libname="sinklib.mojo")
+        check("multi-field struct" in text and "write_string" in text,
+              f"[{arch}] the cross-module existential no longer refuses "
+              f"at the writer-method table: {text.strip()[-400:]}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
@@ -5499,10 +5680,12 @@ TESTS = [
      test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs),
     ("origin and function-type inference for a bare ref call (step-22-c locus 2)",
      test_origin_and_function_type_inference_for_a_bare_ref_call),
-    ("a concrete outer instantiation demands no inner bare call (step-22-c locus 3)",
-     test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call),
-    ("comptime for over a List parameter refuses at the bracket (step-22-c locus 4)",
-     test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket),
+    ("a concrete outer instantiation demands an inner bare call (step-22-c locus 3)",
+     test_a_concrete_outer_instantiation_demands_an_inner_bare_call),
+    ("comptime for over a List parameter builds and runs (step-22-c locus 4)",
+     test_a_comptime_for_over_a_list_parameter_builds_and_runs),
+    ("by-reference receiver + same-module existential writer (step-22-c locus 5)",
+     test_a_by_reference_receiver_and_same_module_existential_writer),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

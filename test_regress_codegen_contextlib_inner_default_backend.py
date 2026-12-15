@@ -61,6 +61,15 @@ stack-switch; cross-scheduler parking staying loudly refused
 (bounded alternation measured insufficient -- duplicate-runtime
 scheduler state, see doc Status).
 
+Continuation (2026-12-15, a20n483): Option B step 1 shared the SS
+scheduler tables across runtime copies (one MojoSchedState via
+dlsym; test_coro_sched_shared_state.py proves the cross-copy wakeup
+with a baseline negative control). The parking pin flips to the
+composed expectation; on today's stdlib closures it still dies
+pre-boundary with `No module named '_warnings'` (baseline-identical,
+both 3.14/3.15 closures measured), and under cpp it is generation-
+refused by name (separate locus).
+
 Continuation round 4 (2026-12-13) cases, same file: the C++->SS leg
 landed (A3 dyn-ops registration at the trampolines + DynAwaiter
 stack-switch mode), so the method-nested closure composes on BOTH
@@ -854,6 +863,22 @@ def test_cross_scheduler_parking_stays_loud():
     # setter lands in its copy is invisible to the SS copy's drive.
     # True interleaving needs a scheduler merge; until then this
     # shape MUST fail loudly by name, never return a wrong value.
+    #
+    # (a20n483, 2026-12-15) Option B step 1 LANDED: fire_async_sched.c's
+    # tables are one MojoSchedState published via dlsym (see
+    # test_coro_sched_shared_state.py -- two-image harness proves the
+    # cross-copy wakeup; baseline negative control fails it). This pin
+    # therefore flips to the composed expectation `7` == CPython.
+    # MEASURED on current trees (both 3.15 and 3.14 stdlib closures,
+    # pre- and post-Option-B, baseline-identical): the shape currently
+    # dies BEFORE the parking boundary engages, with
+    # `No module named '_warnings'` from the compiled stdlib closure
+    # (runtime artifact, not a compiler refusal -- generation succeeds;
+    # the trivial asyncio control prints 7 on both backends). So this
+    # check stays red on today's hosts for that recorded reason only,
+    # and goes green when the _warnings closure gap closes. Under cpp
+    # the shape is refused at GENERATION by name (compiler refusal,
+    # separate locus, pinned below).
     src = '''
 import asyncio
 async def setter(fut, cb):
@@ -879,8 +904,12 @@ def main():
     asyncio.run(main_async())
 '''
     brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
-    check('cross-scheduler parking refused loudly under stack-switch',
-          brc == 0 and rrc != 0 and out == '' and 'did not complete' in err,
+    check('cross-scheduler parking composes under stack-switch (Option B)',
+          brc == 0 and rrc == 0 and out == '7\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    brc, rrc, out, err = _fire_build_run(src, 'cpp')
+    check('cross-scheduler parking refused loudly at generation under cpp',
+          brc != 0 and 'Unsupported shape' in err,
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
