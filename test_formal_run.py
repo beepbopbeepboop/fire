@@ -3406,6 +3406,28 @@ CASES = [
      "    s.t = t\"m={n}\"\n"
      "    printf(\"%d\", s.t.interpolations[0].value)\n"
      "    return 0\n", 0, "10"),
+    # A one-field holder ARRIVED as a parameter (round 27, locus 5):
+    # the rewritten bare base classifies from the parameter's declared
+    # struct type (`param_template_base`), on both backends.  Before:
+    # refused "field access through 's'".
+    ("tstring_onefield_param_holder_builds_and_evaluates",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def get(s: S) -> Int:\n"
+     "    printf(\"[%s]\", s.t.strings[0])\n"
+     "    return 0\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    return get(s)\n", 0, "[n=]"),
+    ("tstring_onefield_param_holder_value_builds_and_evaluates",
+     "struct S:\n"
+     "    var t: Template\n"
+     "def get(s: S) -> Int:\n"
+     "    printf(\"%d\", s.t.interpolations[0].value)\n"
+     "    return 0\n"
+     "def main(n):\n"
+     "    s = S(t\"n={n}\")\n"
+     "    return get(s)\n", 0, "10"),
     # The door's other half: a non-Template nearest store establishes
     # nothing, so the read refuses by name exactly as it did before the
     # door existed -- the store does not become evidence by being near.
@@ -28878,6 +28900,10 @@ def main():
                          "tstring_onefield_store_then_read_builds_and_"
                          "evaluates",
                          "tstring_onefield_store_then_value_builds_and_"
+                         "evaluates",
+                         "tstring_onefield_param_holder_builds_and_"
+                         "evaluates",
+                         "tstring_onefield_param_holder_value_builds_and_"
                          "evaluates",
                          "tstring_field_return_free_builds_and_"
                          "evaluates",

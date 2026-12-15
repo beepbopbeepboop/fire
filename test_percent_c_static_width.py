@@ -124,7 +124,6 @@ def test_runtime_static_width_percent_c_matches_cpython():
 # ---------------------------------------------------------------------------
 
 def _cpython_stdout_bytes(src):
-    import subprocess
     import tempfile
     from exec_budget import run_captured
     with tempfile.TemporaryDirectory(prefix="pct_c_py_") as d:

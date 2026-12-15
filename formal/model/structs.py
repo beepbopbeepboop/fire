@@ -3942,6 +3942,73 @@ def one_word_local_template_base(fn, name, decls, value_kind) -> bool:
         return False
 
 
+def _fn_binds_name(fn, name) -> bool:
+    """True when `fn` binds `name` anywhere (an Assign/VarDecl target) —
+    the rebinding tombstone the param-evidence doors below share: a
+    rebound parameter no longer holds the value it arrived with."""
+    for node in _walk_body_nodes(getattr(fn, "body", None)):
+        if isinstance(node, (F.AssignStmt, F.VarDecl)):
+            tgt = getattr(node, "target", None)
+            tname = tgt if isinstance(tgt, str) \
+                else getattr(tgt, "name", None)
+            if tname == name:
+                return True
+    return False
+
+
+def param_template_base(fn, name, decls) -> bool:
+    """True when `name` is a PARAMETER of `fn` annotated with a
+    one-field struct whose sole field is declared `Template` — the
+    bare-name door for a rewritten `s.t` read of a param-arrived
+    one-field holder (round 27, locus 5).
+
+    The evidence is the parameter's declared struct type: the holder
+    ARRIVED as that struct, the same evidence class the multi-field
+    param-holder door already classifies from (frame candidates off
+    the annotation).  No construction in this function is claimed or
+    needed, and the VALUE gate's exit-139 measurement (annotation
+    alone classifying an UNINITIALIZED framed slot) does not transfer:
+    a parameter's slot is the caller's word, not this function's
+    uninitialized frame.  A name the function also binds answers
+    False (the arrived value is gone)."""
+    if fn is None or not name:
+        return False
+    ann = param_annotation(fn, name)
+    if not ann:
+        return False
+    base = annotation_base_name(ann)
+    st = (decls or {}).get(base) if base \
+        and isinstance(decls, dict) else None
+    if st is None or not struct_is_one_field(st):
+        return False
+    sole = struct_sole_field_name(st)
+    if not sole or struct_field_declared_type(st, sole)[0] != "Template":
+        return False
+    return not _fn_binds_name(fn, name)
+
+
+def param_field_template_base(fn, root, field, decls) -> bool:
+    """True when `root` is a PARAMETER of `fn` annotated with struct
+    `S` and `S.field` is declared `Template` — the MemberExpr twin of
+    `param_template_base`, covering the param-as-entry holder
+    (`def main(s: S)` reading `s.t…`) whose base has no frame
+    candidate and no construction in the image (round 27, locus 5).
+    Same evidence and same rebinding tombstone as the bare twin."""
+    if fn is None or not root or not field:
+        return False
+    ann = param_annotation(fn, root)
+    if not ann:
+        return False
+    base = annotation_base_name(ann)
+    st = (decls or {}).get(base) if base \
+        and isinstance(decls, dict) else None
+    if st is None:
+        return False
+    if struct_field_declared_type(st, field)[0] != "Template":
+        return False
+    return not _fn_binds_name(fn, root)
+
+
 def one_word_local_template_store_base(fn, name, read_node, decls,
                                        value_kind) -> bool:
     """Store-site evidence for a REWRITTEN bare one-field Template base.

@@ -5400,7 +5400,8 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                      _elem_name(gen.var_types.get(node.func.obj.name))))):
         _callee_t, _callee_v = gen.lower_expr(node.func)
         if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
-            return gen._lower_bound_method_call_value(_callee_v, node)
+            _ret_type = gen._bound_method_ret_types.get(_callee_v, 'int64_t')
+            return gen._lower_bound_method_call_value(_callee_v, node, _ret_type)
         if gimple_ctypes.TypeLattice.is_voidp(_callee_t) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_callee_t):
             # A dict's own value type is a single slot, so what the
             # callables stored in it were recorded as is usable only when
@@ -9300,6 +9301,14 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # boxed-word + dynamic `_mojo_dispatch_getattr` model.
             _stat_t = gen._rt_call('gs_stat_result *', 'stat_8_PathLike_6_String', [_stat_rv])
             return 'gs_stat_result *', _stat_t
+
+    # Check if the callee expression evaluates to a bound method value.
+    # This handles cases like `self.method(...)(args)` where the callee
+    # is a call that returns a bound method value.
+    _callee_t, _callee_v = gen.lower_expr(node.func)
+    if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
+        _ret_type = gen._bound_method_ret_types.get(_callee_v, 'int64_t')
+        return gen._lower_bound_method_call_value(_callee_v, node, _ret_type)
 
     return gen._lower_named_call(fname_raw, node)
 

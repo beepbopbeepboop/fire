@@ -7966,10 +7966,18 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    bool await_ready() const {')
             cpp_parts.append('        if (!handle) return true;')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
+            # A future handle has no dyn-ops record: ready exactly
+            # when resolved (else await_suspend parks this coroutine
+            # on the future's waiter list -- see below).
+            cpp_parts.append('        if (!ops && __mojo_future_is_handle((int64_t)(intptr_t)handle)) return __mojo_future_done((int64_t)(intptr_t)handle) != 0;')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
             cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
+            # Future handle: park the caller on the future's waiter
+            # list; `future_resolve` (fire_coro_gen.c) schedules it
+            # back on this queue when the future resolves.
+            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) { __mojo_future_park_waiter((int64_t)(intptr_t)handle, (int64_t)(intptr_t)caller_h.address()); return std::noop_coroutine(); }')
             cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
             # Stack-switch handle: NEVER schedule it on this queue
             # (resuming a MojoGenerator * as a coroutine_handle is
@@ -7992,6 +8000,17 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
+            # Future handle (no dyn-ops record, future magic): read
+            # the resolved result/exc straight off the future -- the
+            # runtime helper reports a cancelled/failed future as a
+            # staged exc, mirroring the SS `__mojo_async_await_future`
+            # re-raise on the awaiting coroutine's own stack.
+            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) {')
+            cpp_parts.append('            int64_t _ftid = 0; char *_fmsg = nullptr;')
+            cpp_parts.append('            int64_t _fv = __mojo_future_wait_result((int64_t)(intptr_t)handle, &_ftid, &_fmsg);')
+            cpp_parts.append('            if (_ftid) throw _MojoCppExc{ _ftid, _fmsg, nullptr };')
+            cpp_parts.append('            return _fv;')
+            cpp_parts.append('        }')
             # A word with no registered record is not a compiled async
             # handle: CPython refuses the value, so it is a catchable
             # TypeError (the call that produced it has already run).
@@ -18675,6 +18694,13 @@ def _gmp_seed_own_global_bools(self, _stmts) -> None:
     if _rec is None or _stmts is None:
         return
     from mojo.backend_gimple import emit_exprs as _gex_ogb
+    # Pre-bind the function VALUE before the nested walker, mirroring
+    # `_gmp_seed_global_dict_read_records` above: a direct
+    # `_gex_ogb._fwg_children(...)` call inside `_walk_b` reaches the
+    # function-scoped alias as a captured word in the compiled compiler
+    # and lowers to dynamic getattr (`AttributeError: _fwg_children` on
+    # every module -- 418c53a7e broke the self-hosted binary this way).
+    _gex_ogb_children = _gex_ogb._fwg_children
     # Last verdict per name, in source order; only the final one seeds.
     _last: dict = {}
 
@@ -18705,7 +18731,7 @@ def _gmp_seed_own_global_bools(self, _stmts) -> None:
                 if not _nn or ',' in _nn:
                     continue
                 _last[_nn] = _is_bool
-        for _child in _gex_ogb._fwg_children(_node):
+        for _child in _gex_ogb_children(_node):
             _walk_b(_child, _depth + 1)
 
     _walk_b(_stmts, 0)
@@ -22052,6 +22078,14 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
                 if _msym in self._prototype_only_syms:
                     continue   # refused body, prototype only in this TU (see the fallback above)
                 parts.append(f'    mojo_class_setattr({_sdtag}LL, "{_c_escape(_mname_s)}", (int64_t)(intptr_t){_msym});')
+        # Exception tag -> class name, so `type(e).__name__` on a handler-bound
+        # exception can name a user-defined class (`class MyError(Exception)`)
+        # through the same runtime lookup that holds the builtin names.
+        _exc_names = getattr(self, '_exc_type_ids', None) or {}
+        for _en in sorted(_exc_names):
+            _en_s = _as_str(_en)
+            _etag = _exc_names[_en]
+            parts.append(f'    mojo_exc_class_register({_etag}LL, "{_c_escape(_en_s)}");')
         parts.append('}')
         parts.append('')
 
@@ -30903,6 +30937,7 @@ def gen_module_impl(self, stmts: list):
             'extern void    __mojo_future_add_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_future_remove_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_async_await_future (int64_t, int64_t);',
+            'extern int64_t __mojo_async_await_held (int64_t, int64_t);',
             'extern int64_t __mojo_event_new (void);',
             'extern void    __mojo_event_set (int64_t);',
             'extern int64_t __mojo_event_is_set (int64_t);',

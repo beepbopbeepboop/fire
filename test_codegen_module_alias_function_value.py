@@ -256,6 +256,55 @@ CASES = {
                        '    return 42\n'),
          'main.py': 'from helper import f\nprint(f("abc"))\n'},
         'main', '42\n', False),
+    # A DIRECT call through a function-scoped `from PKG import submodule`
+    # alias inside a NESTED closure. The nested body is emitted (lifted)
+    # before the enclosing body, so the alias registration the body pass
+    # performs (`_gen_stmt_FromImportStmt`'s submodule branch) has not run
+    # yet when the nested call lowers: the call fell through to dynamic
+    # getattr on the captured alias word and raised
+    # `AttributeError: _fwg_children` at run time. This is the exact shape
+    # `module_gen._gmp_seed_own_global_bools`'s `_walk_b` had (418c53a7e),
+    # which made the self-hosted binary fail every compile; the plain
+    # `import` spelling already worked because the import pre-scan
+    # registers that alias before any body is emitted. The deferee is
+    # unannotated like `_fwg_children` itself (`node: object`, no return
+    # annotation).
+    'call_from_import_submodule_alias_in_nested_closure': (
+        {'pkg/__init__.py': '',
+         'pkg/helper.py': ('def _fwg_children(node: object):\n'
+                           '    return [node, node]\n'),
+         'main.py': ('class Gen:\n'
+                     '    def seed(self, stmts):\n'
+                     '        from pkg import helper as _gex\n'
+                     '        def walk(n):\n'
+                     '            total = 0\n'
+                     '            for c in _gex._fwg_children(n):\n'
+                     '                total += 1\n'
+                     '            return total\n'
+                     '        return walk(stmts)\n'
+                     '\n'
+                     'print(Gen().seed(21))\n')},
+        'main', '2\n', False),
+    # The same direct call in a nested closure with the alias bound at
+    # MODULE scope (the spelling that already worked): the guard that the
+    # nested-closure fix above does not regress the module-scope registration.
+    'call_from_import_submodule_alias_module_scope_in_nested_closure': (
+        {'pkg/__init__.py': '',
+         'pkg/helper.py': ('def _fwg_children(node: object):\n'
+                           '    return [node, node]\n'),
+         'main.py': ('from pkg import helper as _gex\n'
+                     '\n'
+                     'class Gen:\n'
+                     '    def seed(self, stmts):\n'
+                     '        def walk(n):\n'
+                     '            total = 0\n'
+                     '            for c in _gex._fwg_children(n):\n'
+                     '                total += 1\n'
+                     '            return total\n'
+                     '        return walk(stmts)\n'
+                     '\n'
+                     'print(Gen().seed(21))\n')},
+        'main', '2\n', False),
 }
 
 

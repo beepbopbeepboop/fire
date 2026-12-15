@@ -231,8 +231,12 @@ extern int64_t __mojo_coro_yield_i(int64_t, int64_t);
  * calloc'd `MojoGen`s: `coro`/`body` are real pointers, which a heap
  * word that is not a handle (a list/string header) does not satisfy
  * at both fields at once in practice. */
-int64_t
-__mojo_async_run_ss_value(int64_t cvar, int64_t h, int64_t *out)
+/* The membership proof above, factored for the task-schedule helper
+ * below (`__mojo_async_task_schedule_maybe_ss`): the recorded kind
+ * for `h`, or 0 when this copy cannot prove `h` is a stack-switch
+ * handle. */
+static int64_t
+ss_handle_kind_proven(int64_t h)
 {
     int64_t kind = __mojo_gen_registered_kind(h);
     MojoGen *g = (MojoGen *)(uintptr_t)h;
@@ -245,6 +249,14 @@ __mojo_async_run_ss_value(int64_t cvar, int64_t h, int64_t *out)
                 && kind != 'w' && kind != 'g')
             return 0;
     }
+    return kind;
+}
+
+int64_t
+__mojo_async_run_ss_value(int64_t cvar, int64_t h, int64_t *out)
+{
+    int64_t kind = ss_handle_kind_proven(h);
+    if (!kind) return 0;
     if (kind == 'g') {
         __mojo_gen_destroy(h);
         mojo_raise_type_error(
@@ -1203,6 +1215,7 @@ __mojo_async_task_schedule(int64_t genHandle)
     __mojo_async_task_register(g->coro, genHandle);
 }
 
+
 /* Called by the scheduler (mojo_async_sched.c finalize_task) when a
    registered task coroutine runs off the end: publish its result onto the
    MojoGen handle so a subsequent __mojo_async_await_task / __mojo_gen_retval
@@ -1408,7 +1421,21 @@ typedef struct MojoFuture {
     int64_t      exc_type;       /* _exc_type_id tag, when has_exc */
     char        *exc_msg;
     MojoFutureCB *callbacks;     /* done-callback list, LIFO; fired on resolve */
+    /* C++-side waiters (`await fut` in a cpp body parks the awaiting
+     * coroutine_handle here via `__mojo_future_park_waiter`; resolve
+     * schedules each back on the cpp ready queue). The SS side parks
+     * via WD_FUTURE + the shared futwait table instead and never
+     * touches this list. `magic` stamps every allocation from
+     * `__mojo_future_new` so the cpp DynAwaiter can tell a future
+     * handle word from a coroutine handle word (the two word
+     * families share the int64_t channel at `await <value>` sites). */
+    int64_t     *waiters;
+    int          nwaiters;
+    int          waiters_cap;
+    uint32_t     magic;
 } MojoFuture;
+
+#define MOJO_FUTURE_MAGIC 0x4D4F4646u /* 'MOJO' */
 
 /* Invoke one recorded done-callback, dispatching on the handle-kind `tag`
    the codegen emitted alongside it (gimple_gen_coro._done_callback_tag /
@@ -1454,11 +1481,31 @@ future_fire_callbacks(int64_t h, MojoFuture *f)
 
 /* Common resolution path for set_result / set_exception / cancel: wake
    every parked awaiter first (so it is on the ready queue), then run the
-   done-callbacks. */
+   done-callbacks. SS waiters wake through the shared futwait table
+   (`__mojo_async_notify_future`); cpp waiters (coroutine_handle
+   addresses parked by the cpp DynAwaiter) are scheduled back on the
+   cpp ready queue through the same dlsym-resolved
+   `mojo_async_schedule_ready` the SS-side drivers use -- the copy
+   that matters is the awaiting coroutine's own, which the
+   RTLD_DEFAULT order returns first. */
 static void
 future_resolve(int64_t h, MojoFuture *f)
 {
     __mojo_async_notify_future(h);
+    if (f->nwaiters > 0) {
+        int64_t *waiters = f->waiters;
+        int n = f->nwaiters;
+        f->waiters = NULL;
+        f->nwaiters = 0;
+        f->waiters_cap = 0;
+        mojo_dyn_resolve();
+        if (p_mojo_sched_ready) {
+            int i;
+            for (i = 0; i < n; i++)
+                p_mojo_sched_ready((void *)(uintptr_t)waiters[i]);
+        }
+        free(waiters);
+    }
     future_fire_callbacks(h, f);
 }
 
@@ -1466,7 +1513,65 @@ int64_t
 __mojo_future_new(void)
 {
     MojoFuture *f = (MojoFuture *)calloc(1, sizeof *f);
+    if (f) f->magic = MOJO_FUTURE_MAGIC;
     return (int64_t)(uintptr_t)f;
+}
+
+/* Is `h` a future handle word? Alignment + size floor first (the
+ * usual small-int/string-word guards), then the allocation magic.
+ * Reading the magic through a foreign-but-mapped word is the same
+ * accepted risk as the SS handle shape proof in
+ * `__mojo_async_run_ss_value` (documented there); a word that is
+ * not a future simply fails the magic check. */
+int64_t
+__mojo_future_is_handle(int64_t h)
+{
+    MojoFuture *f;
+    if (h < 65536 || (h & 7)) return 0;
+    f = (MojoFuture *)(uintptr_t)h;
+    return f->magic == MOJO_FUTURE_MAGIC;
+}
+
+/* Park a cpp coroutine (its coroutine_handle address) on this future:
+ * `future_resolve` schedules it back when the future resolves. */
+void
+__mojo_future_park_waiter(int64_t h, int64_t waiter)
+{
+    MojoFuture *f = (MojoFuture *)(uintptr_t)h;
+    if (!f || f->done || !waiter) return;
+    if (f->nwaiters >= f->waiters_cap) {
+        int cap = f->waiters_cap ? f->waiters_cap * 2 : 4;
+        int64_t *nw = (int64_t *)realloc(f->waiters, (size_t)cap * sizeof(int64_t));
+        if (!nw) return;
+        f->waiters = nw;
+        f->waiters_cap = cap;
+    }
+    f->waiters[f->nwaiters++] = waiter;
+}
+
+/* The cpp awaiter's read side (see `__mojo_async_await_future` for the
+ * SS twin): on a resolved future, hand back the result word and
+ * report a pending exception through the out-params (exc_type 0 =
+ * none; a cancelled future reports the CancelledError tag with an
+ * empty message, exactly as the SS await re-raises it). */
+int64_t
+__mojo_future_wait_result(int64_t h, int64_t *exc_type, char **exc_msg)
+{
+    MojoFuture *f = (MojoFuture *)(uintptr_t)h;
+    *exc_type = 0;
+    *exc_msg = NULL;
+    if (!f) return 0;
+    if (f->cancelled) {
+        *exc_type = _MOJO_EXC_TAG_CANCELLEDERROR;
+        *exc_msg = (char *)"";
+        return 0;
+    }
+    if (f->has_exc) {
+        *exc_type = f->exc_type;
+        *exc_msg = f->exc_msg;
+        return 0;
+    }
+    return f->result;
 }
 
 int64_t
@@ -1637,4 +1742,28 @@ void    __mojo_event_clear(int64_t h)
 int64_t __mojo_async_await_event_wait(int64_t coro, int64_t h)
 {
     return __mojo_async_await_future(coro, h);
+}
+
+/* Runtime dispatch for `await <held handle>` in a stack-switch body
+ * (coro.py's future/task arms): the static choice between
+ * `__mojo_async_await_future` and `__mojo_async_await_task` keys on
+ * whether the name was bound by a literal `create_task(...)` in the
+ * same body, so a task handle bound any other way (returned from a
+ * cpp closure factory, stored in a field) was misread as a
+ * MojoFuture -- garbage `cancelled` bits raising a spurious
+ * CancelledError (measured a20n490 cross-task SS shape). Positive
+ * proofs only, in order: the future allocation magic, then the SS
+ * handle proof `__mojo_async_run_ss_value` drives under; anything
+ * else is the loud TypeError CPython answers for a non-awaitable,
+ * never a guessed read of the word's bytes. */
+int64_t
+__mojo_async_await_held(int64_t coro, int64_t h)
+{
+    if (__mojo_future_is_handle(h))
+        return __mojo_async_await_future(coro, h);
+    if (ss_handle_kind_proven(h))
+        return __mojo_async_await_task(coro, h);
+    mojo_raise_type_error(
+        (char *)"object is not awaitable: held handle is neither a future nor a task");
+    return 0;
 }

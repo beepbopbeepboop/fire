@@ -8942,6 +8942,9 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     restore_c_name = None
     was_except_as_char = False
     added_except_as = False
+    bound_except_tag = False
+    had_except_tag = False
+    restore_except_tag = None
     had_var_type = False
     restore_var_type = None
     # `_as_str`, not the bare call result: `_handler_bind_name` has
@@ -9008,6 +9011,16 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             if not was_except_as_char:
                 gen._except_as_names.add(bind_name)
                 added_except_as = True
+            # Snapshot the caught exception's type tag while it is the live
+            # exception: `type(e).__name__` reads it (the bound value is the
+            # message `char *`, which would otherwise classify as "str"), and
+            # a nested handler in this body can overwrite `_mojo_exc_type`.
+            had_except_tag = bind_name in gen._except_as_name_tags
+            restore_except_tag = gen._except_as_name_tags.get(bind_name)
+            _etag_tmp = gen._new_temp('int64_t')
+            gen._rt_into(_etag_tmp, 'mojo_exc_type_get', [])
+            gen._except_as_name_tags[bind_name] = _etag_tmp
+            bound_except_tag = True
 
         # Bind through a fresh, guaranteed-unique C temp rather than
         # declaring `handler.name` itself as a plain local: GCC's raw
@@ -9183,6 +9196,11 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             del gen.var_types[bind_name]
         if added_except_as:
             gen._except_as_names.discard(bind_name)
+        if bound_except_tag:
+            if had_except_tag:
+                gen._except_as_name_tags[bind_name] = restore_except_tag
+            else:
+                gen._except_as_name_tags.pop(bind_name, None)
     if _exc_obj_bound:
         gen._exc_obj_names.discard(bind_name)
 

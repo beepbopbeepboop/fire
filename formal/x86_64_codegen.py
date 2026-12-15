@@ -5197,6 +5197,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     # arm64's twin arm: bound once from a call whose
                     # callee unanimously returns a Template.
                     return True
+                if M.param_template_base(cur, expr.name, self._structs):
+                    # arm64's twin arm (round 27, locus 5):
+                    # param-arrived one-field holder.
+                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -5219,6 +5223,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
+                    return True
+                if M.param_field_template_base(
+                        cur, expr.obj.name, expr.member, self._structs):
+                    # arm64's twin arm (round 27, locus 5):
+                    # param-arrived holder field, incl. param-as-entry.
                     return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))

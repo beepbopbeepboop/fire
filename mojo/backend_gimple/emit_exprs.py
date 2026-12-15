@@ -220,6 +220,10 @@ def lower_expr(gen, node) -> tuple[str, str]:
         return gen._lower_UnaryOp(node)
     elif isinstance(node, gimple_ctypes.CallExpr):
         _rt, _rv = gen._lower_call(node)
+        # Cache the return type on the node so that subsequent lower_expr
+        # calls on this node return the cached type (e.g. when a call
+        # expression is used as a callee in another call).
+        node.ctype = _rt
         # The result of calling a mixed-return function is a TAGGED WORD
         # (`module_gen._ret_may_hold_mixed`, filled from the same per-body
         # inference decision that boxed its arms). Mark it so every consumer
@@ -3289,6 +3293,16 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
 
     Answers None for anything it cannot classify (so the caller keeps the
     existing tag-only path)."""
+    # `type(e).__name__` where `e` is an `except ... as e` binding: the bound
+    # value is the exception's message text (a `char *`), whose static type
+    # would classify as "str". The caught class is the tag snapshotted at
+    # handler entry (see `_emit_except_handler`), named through the runtime's
+    # tag registry (builtins there, compiled user classes registered by their
+    # module constructor).
+    if (isinstance(arg, gimple_ctypes.IdentExpr)
+            and _as_str(arg.name) in (getattr(gen, '_except_as_name_tags', None) or {})):
+        _etag = _as_str(gen._except_as_name_tags[_as_str(arg.name)])
+        return 'char *', gen._rt_call('char *', 'mojo_exc_type_name', [f"{_etag}"])
     # A LITERAL's Python type is certain whatever its C spelling is, and it has
     # no side effects, so it is answered without lowering: `True` is an
     # `int64_t` 1, whose word classifies as "int" — `type(True).__name__`
