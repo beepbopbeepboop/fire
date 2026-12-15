@@ -382,3 +382,26 @@ Blockers: a20n320's unlanded fleet confirmation (above). No code
 blocker is known on the reference path. This doc must not be deleted
 on the reference-path results above alone. No production code changed
 this round (doc only), so no stdlib/test-gimple baseline run is owed.
+
+## Status (2026-12-14, a20n428: part1 list-literal tag closed on a from-tree binary)
+
+The list-literal part (strings/17: `str([True, None, False])` routing through
+`mojo_repr_list_kinds` instead of the generic `_mojo_repr_list`) is deleted in
+closing commit `71dac765a` (lane a20n428-gir-selfhost-worklist-part4-pa).
+Evidence on this tree (base `289ef1ea6`; fleet green `3169f082c` and the
+`fire.py` link form `9cca6c7ca` verified ancestors): sole from-tree fleet-form
+build (`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`, no nested memcap, no sibling/CAS
+binary) exit 0, peak 16.9 GB; `SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4_part1.py` exit 0 (pins 3/3 plus probe
+`identical`); direct probe `17_str_repr_bool_none identical (0 diff lines)`,
+self-hosted `.ci` byte-identical to the reference (`cmp`), 1x
+`mojo_repr_list_kinds (`, 0x `_mojo_repr_list`. Fresh reference half: the
+part1 pins and the named neighbours green, the reference dump 1x kinds /
+0 generic. No production code was touched this round (the tag writers landed
+earlier through `mark_runtime_kinded_container`), so no
+stdlib/test_gimple baseline run is owed. The SPLIT line above is repaired
+(part1 removed), the part5 descendant's citations of the deleted doc are
+rewritten to name the shapes, and the hard-index row is removed, all in the
+closing commit; `--ratchet` exit 0 zero-NEW. This umbrella and the remaining
+parts stay open for their own Done-when.
