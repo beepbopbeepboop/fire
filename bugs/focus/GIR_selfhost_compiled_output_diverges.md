@@ -1375,3 +1375,82 @@ dedup is kept; (2) one fresh sole gb30 fleet-form build from that master (`tools
 no `--no-cache`); (3) probes at step 1 above expecting `identical`, plus a fresh corpus count;
 (4) only then may this doc be deleted (with `dangling_doc_refs.py --ratchet` zero-NEW). Reference
 loci in item 3 are worked locus-by-locus below this entry as they land.
+
+## Status 2026-12-15b (lane a20n456): census + two design-(1) loci landed; binary clauses still blocked on ec65
+
+Commits on `work/a20n456-gir-selfhost-compiled-output-d`: `fa42d5c47` (census above),
+`cee71dbfe` + `7c3ec7dcb` (transitivity + chain-threading fix), `f415debfc` (list slice receiver).
+Reference-path verified only; the self-host build clause is recorded below.
+
+**Landed locus 1 — `analyze_returns_fresh` transitivity.** `_is_fresh_returning_call`
+(`ownership_destruct.py`) recurses into the full analysis for a plain identifier callee in
+`funcs` (presence + indexed read): a wrapper `return mk(s)` or `b = mk(s); return b` is now
+credited when `mk` is, at both the direct-return site and the single-assignment-local fact.
+Every existing refusal carries across the hop (identity/parameter callee, decorated/async/
+generator, non-fresh return path, closure capture); cycles decline. Measured leak before:
+direct/local/two-hop transitive shapes all declined, `len(wrapper(...))` leaked per call.
+Two bounds learned the hard way this round: (a) the accumulated chain must thread through
+`_summarize_params` too (its sub-facts reset `fresh_chain`, and an analyze<->summarize
+ping-pong then recursed 80 levels into `RecursionError` compiling `fire_compiler.py` -- the
+one-case `test_gimple` delta (`499/19 -> 498/20`) that caught it, fixed in `7c3ec7dcb`);
+(b) the cap is 4 names (3-hop credits, 6-hop declines). The shadowed-`bytes` pin in
+`test_returns_fresh_bytes_credit` was strengthened, not weakened: a user `bytes` returning
+its parameter still declines, while one provably returning `b"z"` now credits through its
+own proof. Pin: `test_fresh_return_transitivity.py` (registered `fresh-return-transitivity`,
+check bucket), RED before (6 credited shapes) / GREEN after incl. a linked 1000-iteration
+runtime where the identity-list shape stays alive.
+
+**Landed locus 2 — a fresh LIST receiver of a slice is freed behind the copy.** The char*/
+bytes arms of `_lower_slice` already freed their receivers (2026-12-10c); the list arm did
+not: `[1,2,3,4,5][1:4][1:2]` leaked the inner slice temp and `g(1)[::2]` the call result
+(measured 0 frees). `mojo_list_slice`/`_step` copy element words into a new list and never
+alias the receiver, so the list arm now frees a fresh receiver via
+`free_fresh_read_operand` -- plain `mojo_list_free` only, declining receivers in
+`_owned_str_elem_vals` (`s.split(",")[1:3]`), whose strings the outer slice borrows. Pins in
+`test_slice_frees_fresh_receiver.py` (RED 4 list shapes / GREEN after; stepped arm frees the
+call-result temp behind its materialized copy).
+
+**flagged_re_compile locus (census item 2): does not reproduce at this HEAD.** The exact
+test body replicated at base `7347a4eaa` (pre-edit build): `fire.py build` (inline fallback
+after the link-mode stdlib-dylib ld failure) prints `a\na`, rc=0 -- PASS. It is also absent
+from both full `test_gimple` failure lists below.
+
+**Investigated, not landed — `encode()` on a proven-str local/member receiver.** Sound
+extension needs a binding-form census `_scan_stmt` does not have: locals are rebound by
+`for` targets, except-handler names and comprehension targets outside the `note_assign`
+site, so "every assignment was provably-str" cannot be stated from the current facts; a
+member receiver additionally needs a field-type table the ownership facts do not carry
+(`structs` holds methods only). Next step for its own lane: add an `all_str_assign` fact
+recorded at every binding form (for/except/comprehension/walrus included) plus a
+definitely-assigned check at the encode site, then flip the two declined pins in
+`test_returns_fresh_bytes_credit` (`..._of_local_alias_...`, `..._of_member_...`).
+
+**Verification (this tree vs a detached baseline worktree at `7347a4eaa`, both fresh):**
+- `test_gimple.py` full runs: baseline 499 passed / 19 failed; after (all three code commits)
+  499 passed / 19 failed with IDENTICAL failure-name sets (set diff empty both ways).
+- `compile_stdlib.py`: PASSED 610, `FAILED: 0 (0 expected, 0 unexpected)`; GCC CAS 610/610
+  hits, i.e. generated C byte-identical for every stdlib module (neither new free shape
+  fires there).
+- `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`: exit 0 (stdlib-syntax PASS; stdlib-dylib
+  DISABLED behind `bugs/gate-stdlib-dylib.md`, skip count still owed there).
+- Pins: pytest batch over transitivity/returns-fresh-bytes/call-arg/slice/subscript neighbours
+  97 passed; `test_ownership_destruct.py` 184/184 fixture cases. Runtime-linked halves run
+  under memslot gb16 throughout.
+
+**Self-host build (sole from-tree gb30, this HEAD): exit 1 at LINK, peak 18.1 GB, no
+`mojo_selfhost` produced** (`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py
+build <abs out>`, no nested memcap, no `--no-cache`, no sibling/CAS binary). Every one of the
+67 undefined symbols is the ec65 family (`__mojo_dispatch_asdict/fields/getattr/is_dataclass/
+repr_owned/setattr/shallow_copy`, `__mojo_elem_repr_<Struct>` per struct,
+`__mojo_generic_elem_repr`, `__mojo_repr_dict/list/set`, all referenced from `fire.o`) --
+identical in kind to a20n452's fresh build at `fbce96c0a`. The load-bearing half for this
+round: codegen and C compilation of the touched files COMPLETED (`ownership_destruct` and
+`emit_calls` symbols are in `fire.o`; no undefined symbol names `_is_fresh_returning_call`
+or any slice-free helper), so both loci compile self-hosted; only the link is blocked, by
+the a20n446-owned gate. No probe verdict is claimed on this base.
+
+**Disposition:** this doc STAYS. Binary clauses (fresh gb30 build + pin-shape probes +
+corpus recount) remain blocked on the ec65/a20n446 external block named in the census;
+closing sequence unchanged. Still open unchanged: raise path (b), `sorted`/`min`/`max`
+inputs, encode local/member receivers (above), subscript-of-slice remaining shapes beyond
+the list twin landed here, and the whole-document owner gate.
