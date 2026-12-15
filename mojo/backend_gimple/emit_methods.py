@@ -12339,8 +12339,12 @@ def _repack_method_call_spread_args(gen, mangled: str, struct_name: str,
             break
     if not has_spread:
         return arg_pairs
-    has_vararg = gen._func_kwargs_has_vararg.get(
-        mangled, gen._func_kwargs_has_vararg.get(f"{struct_name}_{method}", True))
+    # Through `_callee_has_vararg` (typed-local presence tests, bool read
+    # back by `== True` comparison): an untyped `.get()` chain here read a
+    # stored `False` back as a truthy box word, the same defect that file
+    # documents for `_pack_kwargs_slot_call`'s readers.
+    has_vararg = ggc._callee_has_vararg(
+        gen, mangled, f"{struct_name}_{method}", True)
     # kw_i counts `self` at index 0 and the vararg (`*args`, collapsed
     # to one MojoList* slot) immediately before it -- so the real
     # number of ordinary fixed params AFTER self is kw_i - 2 (or

@@ -152,9 +152,10 @@ form here, since scratch is not a bug queue.
 ### Line-by-line disposition (where each line above now lives)
 
 - containers/34 segfault → part 1, parked in `bugs/xhard/`. Not live work for this queue.
-- funcs/28 `object is not subscriptable` → part 2 and subparts, parked in `bugs/xhard/`, except
-  the live leaf `bugs/focus/GIR_selfhost_worklist-part2-part2-part2.md` (add3 spread shapes; reference
-  pin landed there, binary verdict owed).
+- funcs/28 `object is not subscriptable` → part 2 and subparts, parked in `bugs/xhard/`; the
+  add3 spread leaf (the two list-literal spread shapes) is closed by probe-identical in the
+  a20n437 round, closing commit `5415aa2cf`, its doc deleted; the reference pin test
+  `test_gir_selfhost_worklist_part2_part2_part2.py` stays.
 - params/41 refusal half → part 3, closed and deleted on master (commit `273c9e9e8`), pinned by
   `test_params41_reference_refusal.py`. The compile half (`_mojo_dflt_` cell) was explicitly
   left open in this file by that commit — see programme A below. It is recorded nowhere else.

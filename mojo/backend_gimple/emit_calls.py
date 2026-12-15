@@ -271,7 +271,18 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     Presence tests into typed locals instead of nested `.get(a, .get(b, d))`:
     an untyped `.get()` result is a boxed word in the compiled compiler, which
     lost the stored `True` and made every `*args, **kwargs` callee look
-    vararg-less (the `*extra` pack was never built, params/30)."""
+    vararg-less (the `*extra` pack was never built, params/30).
+
+    The stored bool is read back with an explicit `== True` comparison, never
+    as a plain assignment/return of the subscript: a bool-valued dict
+    subscript lowers to a boxed-word slot re-read cast straight to `_Bool`,
+    and a box word is nonzero even for a stored `False` — so every
+    `**kwargs`-only callee (`has_vararg` recorded `False`) read back `True`
+    and got a phantom empty `*args` tuple packed ahead of its dict
+    (funcs/26's statement `describe(...)` calls emitted two arguments, the
+    first an empty tuple cast to `MojoDict *`). The comparison unboxes by
+    slot kind; a miniature of this exact read shape is WRONG under the
+    reference compiler in the plain form and OK in the `== True` form."""
     _tbl: dict = gen._func_kwargs_has_vararg
     # Same-module `str` view for both candidate names: the imported
     # `_as_str`'s `-> str` does not resolve at a call site in this file
@@ -283,10 +294,11 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     _b: str = _ggc_as_str(secondary)
     out: bool = default
     if _a in _tbl:
-        out = _tbl[_a]
-    elif _b in _tbl:
-        out = _tbl[_b]
-    return out
+        return _tbl[_a] == True
+    _b: str = _ggc_as_str(secondary)
+    if _b in _tbl:
+        return _tbl[_b] == True
+    return default
 
 
 def _sole_local_def_params(gen, fname_raw: str):
