@@ -11260,8 +11260,10 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _pset = gimple_ctypes.presence_set_stmt(
                 gen._struct_name_owner.get(gen._cpp_gen_self_struct),
                 s.target.member, 'self', '->')
-            return [_cpp_assign_line(f"self->{gimple_ctypes._safe_field(s.target.member)}", val, indent)
-                    + (f" {_pset}" if _pset else '')]
+            _ln = _cpp_assign_line(f"self->{gimple_ctypes._safe_field(s.target.member)}", val, indent)
+            if _pset:
+                _ln.note = f" {_pset}"
+            return [_ln]
         # `cls.<attr> = val` / `ClassName.<attr> = val` — the write-side
         # analogue of the class-level-attribute READ support just above
         # (`_cpp_expr`'s `cls.<attr>`/`ClassName.<attr>` MemberExpr

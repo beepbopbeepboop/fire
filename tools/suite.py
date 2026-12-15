@@ -6685,6 +6685,12 @@ test('set-copy-none-sentinel',
           '(mojo_set_copy dispatch), and a None-sentinel parameter '
           'tri-state resolves (omitted/explicit) against CPython')
 BUCKETS['check'].append('set-copy-none-sentinel')
+test('cpp-minted-field-presence-assign',
+     [PY, 'test_cpp_minted_field_presence_assign.py'], mem='tiny',
+     desc='a self.<minted>=v store in a cpp-backend generator/async '
+          'method carries its presence-set suffix (Instr.note form); '
+          'the Instr+str form crashed asyncio.base_events standalone')
+BUCKETS['check'].append('cpp-minted-field-presence-assign')
 test('fw-walker-scalar-entries', [PY, 'test_fw_walker_scalar_entries.py'],
      mem='tiny',
      desc='the fw census walkers stop at scalar list/tuple entries and '
