@@ -7821,11 +7821,34 @@ def _erase_isinstance_literal_answers(node, fn, module_shadow):
     is replaced whole — sound because the predicate only accepts PURE
     literal receivers, whose evaluation has no effects to drop.
     """
+    return _erase_call_rewrites(node, fn, module_shadow,
+                                _isinstance_literal_replacement)
+
+
+def _isinstance_literal_replacement(call, fn, module_shadow):
+    answer = M.isinstance_literal_answer(call, fn, module_shadow)
+    if answer is None:
+        return None
+    return F.BoolLiteral(value=answer,
+                         line=getattr(call, "line", 0),
+                         col=getattr(call, "col", 0))
+
+
+def _erase_call_rewrites(node, fn, module_shadow, replace):
+    """`node` with every call `replace` answers replaced by its answer.
+
+    The one traversal behind both erasures above and below (`isinstance`
+    literals and GPU introspection answers): functional over lists, in
+    place over dataclass fields, children first. `replace(call, fn,
+    module_shadow)` returns the replacement node or None; a replaced call
+    is substituted whole, which is sound for both predicates — a pure
+    literal receiver has no effects to drop, and an introspection call
+    takes no arguments at all.
+    """
     if isinstance(node, (list, tuple)):
         moved = None
         for i, x in enumerate(node):
-            replacement = _erase_isinstance_literal_answers(x, fn,
-                                                            module_shadow)
+            replacement = _erase_call_rewrites(x, fn, module_shadow, replace)
             if replacement is x:
                 continue
             if moved is None:
@@ -7840,17 +7863,51 @@ def _erase_isinstance_literal_answers(node, fn, module_shadow):
         value = getattr(node, fname, None)
         if value is None or isinstance(value, (int, float, str, bool)):
             continue
-        replacement = _erase_isinstance_literal_answers(value, fn,
-                                                        module_shadow)
+        replacement = _erase_call_rewrites(value, fn, module_shadow, replace)
         if replacement is not value:
             setattr(node, fname, replacement)
     if isinstance(node, F.CallExpr):
-        answer = M.isinstance_literal_answer(node, fn, module_shadow)
-        if answer is not None:
-            return F.BoolLiteral(value=answer,
-                                 line=getattr(node, "line", 0),
-                                 col=getattr(node, "col", 0))
+        replacement = replace(node, fn, module_shadow)
+        if replacement is not None:
+            return replacement
     return node
+
+
+def _rewrite_gpu_introspection_answers(functions, stmts) -> None:
+    """`_mojo_gpu_kernel_count()` and its three siblings → 0.
+
+    Beside the `isinstance` rewrite, in the same place, for the companion
+    measured reason: these four calls name the gimple path's device
+    runtime, which the formal path does not compile at all — there are no
+    registered kernels, no device and no dispatches in a formal image, so
+    the honest answer to "did anything go to the GPU?" is 0, which is
+    exactly what the gimple empty sidecar says
+    (`device_glue_common.empty_sidecar`). Left in the tree, the calls
+    reached the link audit as symbols nothing provides
+    (`test_llm/dumb_gemm.mojo`, measured: three undefined `_mojo_gpu_*`
+    symbols after the Float32 conversion slice). Gated per name by
+    `model.gpu_introspection_answer`: a module definition/import or a
+    function-local binding of the name keeps the call untouched.
+    """
+    from formal.imports import imported_bound_names
+    module_shadow = {getattr(st, "name", None)
+                     for st in (stmts or [])
+                     if isinstance(st, (F.FunctionDef, F.StructDef))}
+    module_shadow.discard(None)
+    module_shadow |= set(imported_bound_names(stmts))
+    for fn in functions:
+        _erase_call_rewrites(getattr(fn, "body", None),
+                             fn, module_shadow,
+                             _gpu_introspection_replacement)
+
+
+def _gpu_introspection_replacement(call, fn, module_shadow):
+    answer = M.gpu_introspection_answer(call, fn, module_shadow)
+    if answer is None:
+        return None
+    return F.IntLiteral(value=int(answer), raw="0",
+                        line=getattr(call, "line", 0),
+                        col=getattr(call, "col", 0))
 
 
 def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
@@ -20197,6 +20254,11 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # module not defining or importing `isinstance`, and on the type name
     # not being bound by the enclosing function or module.
     _rewrite_isinstance_literal_answers(functions, stmts)
+    # …and the GPU introspection entry points → 0, beside it: this path
+    # compiles no device code, so "did anything go to the GPU?" is answered
+    # 0 in the text (the gimple empty sidecar's semantics) rather than at
+    # the link audit as symbols nothing provides.
+    _rewrite_gpu_introspection_answers(functions, stmts)
     # …and a target query IN a body, which the constant substitution cannot
     # reach: `__mlir_attr[...]` is an expression, not a name, and a function
     # that asks the build what it is compiling for has to get the answer

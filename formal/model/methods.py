@@ -966,6 +966,8 @@ VALUE_METHOD_RECEIVERS = {
                                   "the C library's open(2)"),
     "close": ("a file descriptor", "open(...) on this path, which lowers to "
                                    "the C library's open(2)"),
+    "read": ("a file descriptor", "open(...) on this path, which lowers to "
+                                  "the C library's open(2)"),
 }
 
 
@@ -1000,10 +1002,13 @@ VALUE_METHOD_RECEIVERS = {
 #     measurement), and `.field` off the result reads the frame slot.  This is
 #     the same shape as the string decision's "the length is a computation" —
 #     the representation supplies the answer and no instruction is spent.
-#   * a FLOAT pointee is refused.  A formal value has no float kind distinct
-#     from an int (the same absence as `__mlir_bool__`), so a 4-byte float load
-#     would put float bits in a register the program then treats as an integer.
-#     That is a wrong answer, not an approximation.
+#   * a FLOAT pointee narrower than binary64 is refused.  A `Float32` VALUE
+#     widens to a double on this path, but a `Float32` POINTEE is four bytes
+#     in MEMORY: widening is a conversion of a value in a register, and a
+#     load has no register to convert in — an eight-byte load would take the
+#     next four bytes of memory in as significand, and a four-byte load
+#     would put binary32 bits in a word every consumer reads as binary64.
+#     Either is a wrong answer, not an approximation.
 #   * a BLOB pointee (a list's frame, whose first word is its count) is refused:
 #     a `List` is not named by a pointee type anywhere, and reading its first
 #     word as a pointee value would answer with the length.
@@ -1223,10 +1228,13 @@ FLOAT_POINTEE_WIDTHS = {"Float64": 8}
 POINTEES_REFUSED = {
     "Float16": "a Float16 is two bytes of IEEE binary16 and this path has no "
                "float kind to hold them",
-    "Float32": "a Float32 is four bytes of IEEE binary32 and this path has no "
-               "float kind distinct from an int, so the load would put float "
-               "bits in a register the program then treats as an integer — a "
-               "wrong answer, not an approximation",
+    "Float32": "a Float32 is four bytes of IEEE binary32 in memory, and "
+               "this path's float kind is an eight-byte double: a Float32 "
+               "VALUE widens to that double in a register, but a load has no "
+               "register to widen in — an eight-byte load would read the "
+               "next four bytes of memory in as significand, and a four-byte "
+               "load would put binary32 bits in a word every consumer reads "
+               "as binary64 — a wrong answer, not an approximation",
     # **`Float64` USED TO BE HERE, and it is now LOADED** rather than refused:
     # the width of the load is `dereference_lowering`'s `("float", 8, False)`
     # answer, and the KIND its loaded word carries is `pointer_deref_kind`'s,
@@ -1264,7 +1272,15 @@ POINTEES_REFUSED = {
 # than a read of the exponent field.  A name here is therefore a LOAD this path
 # answers and a STORE it still refuses (`pointer_store_lowering`), because a
 # store needs the RHS's kind and this path checks none there.
-POINTEE_FLOAT_NAMES = frozenset(FLOAT_TYPE_NAMES)
+# Spelled out, NOT derived from `FLOAT_TYPE_NAMES` any more: that vocabulary
+# now also carries `Float32`, whose VALUE widens to a double on this path
+# (see `formal/type_vocab.py`) but whose POINTEE is four bytes in memory —
+# a `Pointer[Float32]` load through an eight-byte read would take padding
+# in as significand, and stays refused by name in `POINTEES_REFUSED` above.
+# Deriving this set from the annotation vocabulary would have let exactly
+# that load through. A pointee float is a spelling that MEANS binary64 in
+# memory, and only those two do.
+POINTEE_FLOAT_NAMES = frozenset({"Float64", "float64"})
 
 
 def pointee_args(text: str) -> list:

@@ -533,3 +533,44 @@ driven formal builds).
 Rows 12-16, 18, 19, 20, 21 unchanged: honestly classified refusals,
 out of sweep scope since `e66a345f1`.
 
+## 2026-12-15 round 9: census at `95fcf54a0` — ancestry verified, all 11 rows re-measured both architectures in one gb8 (census before code)
+
+Branch `work/a20n476-step-22-verdicts-b` at `95fcf54a0`. Ancestry
+re-checked this round: round 1–8 prerequisite commits named above
+(`afe54a437`, `96ab5174c`, `2201eacd9`, `4c8bc9e7f`, `eb82935c5`,
+`260c9cc8e`, `1af3867c5`/`3dc64904d`, original rows `3484a6f6e`/
+`2c0f32aaf`, sweep-scope `e66a345f1`) are all ancestors. Sibling
+chunk a is FULL-closed: `655220dd7` (landing `6593ffd46`) is an
+ancestor and the chunk-a doc was DELETED with its full close — not
+duplicated here. Siblings c/d partials are landed ancestors and
+their docs stay open on their own programmes: c `a0176c67f`
+(loci 1-2 landed, loci 3-5 measured), d `062b36fa2`/`f1ae5b196`
+(loci 1/2/5-classification landed); neither is a prerequisite of
+rows 17/22 below. The round-7 external block commits `b563ef100`
++ `b1931a1a9` are now ancestors; the ec65 merge commit is an
+ancestor too. No locus below needs a self-host binary.
+
+Re-measured today (all 11 rows x arm64+x86_64 =
+`fire.py build --formal --no-prove --backend=<arch>` in ONE
+`tools/memslot.py --gb 8` reservation, peak 0.3 GB, no
+`--no-cache`): every row still refuses (exit 1) on both
+architectures, T=11 M=0 S=0 C=0 unchanged at the table's
+first-100 level except row 17's known architectural divergence
+(round 8): arm64 refuses at the `Float32(...) * FloatLiteral -
+FloatLiteral` mixing refusal (table row 17's current message),
+x86_64 refuses at the frame blob budget — now worded "a list
+repetition does not fit in the frame: it needs 16 bytes and this
+function has 0 left for containers" (the 16-byte element-blob
+ask against an already-exhausted shared budget in that body).
+Rows 12-16, 18-22 measure byte-identical first lines on both
+architectures to round 8's captured texts (row 22 still carries
+the literal-fold caveat sentence). No new false sentence found.
+
+Remaining loci, in round 8's recorded order, attacked this round
+as far as closable with a pin per locus: row 17 (i) `Float32`
+explicit conversion, (ii) x86_64 dynamic frame slots, (iii)
+`List[Float32]`/`_mojo_gpu_*` walls behind those; row 22
+(i) function-local imports declaring homes, (ii) tree-valued
+`ast`, (iii) member-type `isinstance`. Rows 12-16, 18, 19, 20, 21
+stand as rounds 1-4 left them.
+
