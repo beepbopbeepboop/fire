@@ -2355,7 +2355,7 @@ def test_a_variadic_clone_renders_comptime_statements(tmpdir):
         check(got == "38\n", f"[{arch}] comptime variadic printed {got!r}")
 
 
-def test_a_joint_bracket_and_variadic_instantiation_composes(_tmpdir):
+def test_a_joint_bracket_and_variadic_instantiation_composes(tmpdir):
     """Step-22-c round 9, row 27 overload 3 (locus W2-b, unit half):
     `instantiate` composes the bracket and variadic axes for a joint
     demand `(bracket…, __variadic_<extras>_<fixed>_<trailing>__)`.
@@ -2414,6 +2414,83 @@ def test_a_joint_bracket_and_variadic_instantiation_composes(_tmpdir):
     else:
         raise TestFailure("a joint tag published a clone of a "
                           "non-variadic template")
+    # Build half (locus W2-c): the joint demand forms at the bracketed
+    # call, the plain bracket demand is subsumed, and both the
+    # arithmetic miniature and the real workgroup shape build imported
+    # on both architectures (CPython differential).  Before W2 the
+    # bracket clone published still-variadic and the defining library
+    # refused `'primary' has no home`.
+    arith_lib = ("def tile3[sec: List[Int], cleanup: Int]("
+                 "offset: Int, upperbound: Int, *primary: Int, "
+                 "primary_cleanup: Int) -> Int:\n"
+                 "    var acc: Int = offset\n"
+                 "    comptime n = len(sec)\n"
+                 "    comptime for i in range(n):\n"
+                 "        acc += primary[i] + sec[i] + cleanup\n"
+                 "    return acc\n")
+    arith_prog = ("from tlib import tile3\n"
+                  "\n"
+                  "def main():\n"
+                  "    print(tile3[[4, 2], 1](10, 99, 3, 5, 7))\n")
+    check(MM.joint_variadic_demands(arith_prog, arith_lib, ["tile3"])
+          == {"tile3": [("[4, 2]", "1", "__variadic_2_2_1__")]},
+          f"the joint demand was not formed: "
+          f"{MM.joint_variadic_demands(arith_prog, arith_lib, ['tile3'])!r}")
+    check(MM.variadic_demands(arith_prog,
+                              MM.variadic_arities(arith_lib)) == {},
+          "the bare variadic reader claimed a bracketed call")
+    wg_lib = ("comptime Bf = def[width: Int](Int, Int) -> None\n"
+              "\n"
+              "def tile3[sec: List[Int], cleanup: Int]("
+              "offset: Int, upperbound: Int, *primary: Int, "
+              "primary_cleanup: Int, wg: Some[Bf]):\n"
+              "    var work_idx: Int = offset\n"
+              "    comptime num_tiles = len(sec)\n"
+              "    comptime for i in range(num_tiles):\n"
+              "        comptime s = sec[i]\n"
+              "        var prim = primary[i]\n"
+              "        while work_idx <= upperbound - prim:\n"
+              "            wg[s](work_idx, prim)\n"
+              "            work_idx += prim\n"
+              "    if work_idx < upperbound:\n"
+              "        wg[cleanup](work_idx, primary_cleanup)\n")
+    wg_prog = ("from tlib import tile3\n"
+               "\n"
+               "def work_on[width: Int](off: Int, prim: Int) -> None:\n"
+               "    print(width * 1000 + prim * 100 + off)\n"
+               "\n"
+               "def main():\n"
+               "    tile3[[4, 2], 1](0, 6, 3, 1, 9, wg=work_on)\n")
+    wg_py = ("def work_on(off, prim, width):\n"
+             "    print(width * 1000 + prim * 100 + off)\n"
+             "\n"
+             "def tile3(sec, cleanup, offset, upperbound, *primary, "
+             "primary_cleanup, wg):\n"
+             "    work_idx = offset\n"
+             "    for i in range(len(sec)):\n"
+             "        s = sec[i]\n"
+             "        prim = primary[i]\n"
+             "        while work_idx <= upperbound - prim:\n"
+             "            wg(work_idx, prim, s)\n"
+             "            work_idx += prim\n"
+             "    if work_idx < upperbound:\n"
+             "        wg(work_idx, primary_cleanup, cleanup)\n"
+             "\n"
+             "def main():\n"
+             "    tile3([4, 2], 1, 0, 6, 3, 1, primary_cleanup=9, "
+             "wg=work_on)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3real_arith_imp",
+                            arith_lib, arith_prog,
+                            "def main():\n    print(26)\n",
+                            libname="tlib.mojo")
+        check(got == "26\n", f"[{arch}] o3-real arith printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3real_wg_imp", wg_lib,
+                            wg_prog, wg_py, libname="tlib.mojo")
+        check(got == "4300\n4303\n",
+              f"[{arch}] o3-real wg printed {got!r}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
