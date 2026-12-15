@@ -2696,6 +2696,55 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+        # ── 28. Bound call-element `.value` (round 27, locus 6) ──
+        # `xs = [mk(n)]; x = xs[0].interpolations[0].value` and the
+        # returned twin term as the element call's field over its
+        # arguments (locus 4's list twin), both archs, with the
+        # generic list readback + instantiation + discharge + carry.
+        _src_ble = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                    '    x = xs[0].interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        _src_rle = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                    '    return xs[0].interpolations[0].value\n')
+        for _tag, _src_e2 in (("bound", _src_ble), ("return", _src_rle)):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_e2,
+                                       f"tstring_listval28_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(
+                        "theorem main_template_list_read_xs_0_0",
+                        text, _tag)
+                    self.assertIn(
+                        "theorem main_instantiates_mk_list_xs_0_0",
+                        text, _tag)
+                    self.assertIn(
+                        "theorem main_discharges_mk_list_xs_0_0",
+                        text, _tag)
+                    self.assertIn(
+                        "theorem main_carries_mk_list_xs_0_0",
+                        text, _tag)
+                    if _tag == "return":
+                        self.assertIn(
+                            "def main_go (n : UInt64) : UInt64 :=\n  n",
+                            text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_ble, "tstring_listval28_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the list-value text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

@@ -2521,6 +2521,23 @@ struct-param entry shape — the walk family, recorded, not the
 emitter.  No-construction stores keep their pinned `has no
 home` refusal both archs (unchanged).
 
+Locus (6) bound call-element `.value` landed (a20n494 r27):
+`xs = [mk(n)]; x = xs[0].interpolations[0].value` (and the
+returned twin) term on both archs as the element call's field
+rendered over its arguments — locus (4)'s mechanism through the
+list registration (`tstring_list_call_bases` keyed
+`(typed, list, index)`; `_tstring_list_call_value_term` in both
+fold arms; the shared `_registered_field_term` rendering).
+`_tstring_list_call_sites` records value-position sites, so the
+shape carries the generic list readback + instantiation +
+discharge + carry companions.  The element-binding rule is
+factored into ONE `_list_call_element_map` both the gated scan
+and the registration read (record() refactored to parts; no
+synthetic nodes).  Measured: bound + return generate both archs
+(return `main_go` is the field term); name-arrived control
+unchanged; layer 28 pins + bound full file Lean-checked 0
+sorries.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
