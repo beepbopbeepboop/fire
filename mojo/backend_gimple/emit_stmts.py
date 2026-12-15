@@ -6667,6 +6667,38 @@ def _match_mapping_dict(gen, subj_ref, subj_type, pattern, fail_bb,
                              bindings, seen, top_pattern, match_case)
 
 
+def _match_capture_decl_type(gen, name, src_type):
+    """The C type a match capture's FIRST declaration takes.
+
+    The capture's own lowered type (`src_type`) alone truncates a later
+    rebind to a wider or different kind -- the capture is final at its
+    declaration (`match 7: case v: v = 3000000000` declared `int v`).
+    A plain local instead declares the function-wide joined type from
+    `_infer_local_var_types` (which now joins the capture binding and
+    the arm bodies' rebinds the same way), so the capture declares that
+    hint when there is one. A name bound to more than one kind has no
+    single C type at all: it declares the `int64_t` box, and its capture
+    store is boxed by kind (`_match_capture_store`), exactly like a
+    plain mixed local's stores."""
+    if ginf.mixed_box_name(gen, name):
+        return 'int64_t'
+    _inferred = getattr(gen, '_inferred_var_types', None) or {}
+    _hint = (_inferred.get(gen.current_func_name, {}) or {}).get(name)
+    if _hint:
+        return _as_str(_hint)
+    return src_type
+
+
+def _match_capture_store(gen, name, value_node, src_type, src_v):
+    """`(src_type, src_v)` ready to store into capture `name`: boxed by
+    kind when the name is a box-holding (mixed-kind) local, unchanged
+    otherwise. Mirrors the assignment arm's `box_mixed_store` call."""
+    if ginf.mixed_box_name(gen, name):
+        _bv, _bt = ginf.box_mixed_store(gen, value_node, src_type, src_v, name)
+        return _bt, _bv
+    return src_type, src_v
+
+
 def _match_bound_names(gen):
     """The names a bare pattern name reads as a VALUE rather than a
     capture: locals declared so far, globals, parameters, and the
@@ -6915,8 +6947,10 @@ def _gen_stmt_MatchStmt(gen, node):
                             _attr_node = gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name)
                             at, av = gen.lower_expr(_attr_node)
                             if cname not in gen.var_types:
-                                gen._declare_var(cname, at)
-                            gen._safe_coerce_emit(at, _elem_name(gen.var_types.get(cname, at)), av,
+                                gen._declare_var(_as_str(cname),
+                                                 _match_capture_decl_type(gen, cname, at))
+                            _cat, _cav = _match_capture_store(gen, cname, _attr_node, at, av)
+                            gen._safe_coerce_emit(_cat, _elem_name(gen.var_types.get(cname, _cat)), _cav,
                                                   gen._cname(cname))
                             # A positional capture REBINDS the name to a
                             # lowered value that is never a copy of a
@@ -6956,7 +6990,8 @@ def _gen_stmt_MatchStmt(gen, node):
                                     match_case)
                 for _cname, _cat, _cav in _mbindings:
                     if _cname not in gen.var_types:
-                        gen._declare_var(_cname, _cat)
+                        gen._declare_var(_cname,
+                                         _match_capture_decl_type(gen, _cname, _cat))
                     gen._safe_coerce_emit(
                         _cat, _elem_name(gen.var_types.get(_cname, _cat)),
                         _cav, _cname)
@@ -6987,8 +7022,13 @@ def _gen_stmt_MatchStmt(gen, node):
                 # subject's recorded read describes instead of testing the
                 # box's address.
                 if pattern.name not in gen.var_types:
-                    gen._declare_var(pattern.name, subj_type)
-                gen._copy(gen._cname(pattern.name), subj_v)
+                    gen._declare_var(pattern.name,
+                                     _match_capture_decl_type(gen, pattern.name, subj_type))
+                _cst, _csv = _match_capture_store(gen, pattern.name, node.subject,
+                                                  subj_type, subj_v)
+                gen._safe_coerce_emit(
+                    _cst, _elem_name(gen.var_types.get(pattern.name, _cst)),
+                    _csv, gen._cname(pattern.name))
                 _note_dict_read_src(gen, pattern.name, subj_v)
                 # The bool-evidence record every other name binding takes
                 # (the assignment/VarDecl/augassign stores all call

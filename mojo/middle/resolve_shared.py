@@ -2652,6 +2652,122 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                     collect_assigned_types(node.finally_body)
             elif isinstance(node, gimple_ctypes.WithStmt):
                 collect_assigned_types(node.body)
+            elif isinstance(node, gimple_ctypes.MatchStmt):
+                # A match CAPTURE binds its name exactly like an assignment
+                # of the subject (`case v:` binds `v = subject`), and the
+                # case bodies hold ordinary rebinds of that name. Neither
+                # was scanned, so a capture was declared at emission with
+                # the subject's lowered type alone and a later rebind to a
+                # wider/different kind truncated into it
+                # (`match 7: case v: v = 3000000000` printed the 32-bit
+                # truncation; a bool-local subject declared the capture
+                # `_Bool`). Join the capture binding on the same terms as
+                # any assignment (bool seeding / confident scalars / alias
+                # edges included) and walk the bodies so the rebinds join.
+                _bound_names = set()
+                for _bk in (getattr(gen, '_global_var_types', None) or {}):
+                    _bound_names.add(_as_str(_bk))
+                for _bk in (getattr(gen, '_own_global_var_types', None) or {}):
+                    _bound_names.add(_as_str(_bk))
+                for _bk in ('Int', 'UInt', 'Int8', 'UInt8', 'Int16', 'UInt16',
+                            'Int32', 'UInt32', 'Int64', 'UInt64', 'Float16',
+                            'Float32', 'Float64', 'Bool', 'String',
+                            'NoneType', 'type'):
+                    _bound_names.add(_bk)
+                _subj_type = _local_value_type(gen, node.subject)
+                for _mc in (node.cases or []):
+                    _pats: list = []
+                    _pstack = list(getattr(_mc, 'patterns', None) or [])
+                    while _pstack:
+                        _p0 = _pstack.pop(0)
+                        if (isinstance(_p0, gimple_ctypes.BinaryOp)
+                                and _as_str(getattr(_p0, 'op', '')) == '|'):
+                            _pstack.insert(0, _p0.right)
+                            _pstack.insert(0, _p0.left)
+                        else:
+                            _pats.append(_p0)
+                    for _pat in _pats:
+                        _cap_name = ''
+                        _cap_type = ''
+                        if isinstance(_pat, gimple_ctypes.IdentExpr):
+                            _pn = _as_str(_pat.name)
+                            # A bare name already bound (a local/parameter
+                            # seeded in the scratch table, a global, an
+                            # earlier assignment or capture in this scan, a
+                            # builtin type spelling) is a VALUE pattern,
+                            # not a capture -- the same classification the
+                            # emitter's `_match_bound_names` makes.
+                            if (_pn == '_' or _pn in _bound_names
+                                    or _pn in inferred
+                                    or _pn in gen.var_types):
+                                continue
+                            _cap_name = _pn
+                            _cap_type = _subj_type
+                        elif isinstance(_pat, gimple_ctypes.CallExpr):
+                            # Class pattern: each positional sub-pattern is
+                            # a capture of the matched attribute. The
+                            # attribute's type is read from the class's
+                            # field table when the capture name IS a field
+                            # (the common `case Op(n)` over field `n`);
+                            # otherwise only the body's rebinds speak, and
+                            # the emission arm's own lowered attribute type
+                            # covers the un-rebound case.
+                            _cls = ''
+                            if isinstance(_pat.func, gimple_ctypes.IdentExpr):
+                                _cls = _as_str(_pat.func.name)
+                            elif isinstance(_pat.func, gimple_ctypes.MemberExpr):
+                                _cls = _as_str(getattr(_pat.func, 'member', '') or '')
+                            _fields = {}
+                            _sft = getattr(gen, 'struct_field_types', None) or {}
+                            if _cls and _cls in _sft:
+                                _fields = _sft[_cls] or {}
+                            for _sub in (getattr(_pat, 'args', None) or []):
+                                _sn = _as_str(getattr(_sub, 'name', '') or '')
+                                if not _sn or _sn == '_':
+                                    continue
+                                if not isinstance(_sub, gimple_ctypes.IdentExpr):
+                                    continue
+                                _cap_name = _sn
+                                _cap_type = _as_str(_fields.get(_sn, '') or '')
+                                if _cap_type:
+                                    if _cap_name not in inferred:
+                                        inferred[_cap_name] = []
+                                    inferred[_cap_name].append(_cap_type)
+                                    if gimple_ctypes.TypeLattice.is_bool(_cap_type):
+                                        if (_cap_name not in gen.var_types
+                                                and _cap_name not in _nonbool_bindings):
+                                            _var_put(gen, _cap_name, '_Bool')
+                                            _seeded_bools.add(_cap_name)
+                                    elif _cap_name in _seeded_bools:
+                                        _seeded_bools.discard(_cap_name)
+                                        _nonbool_bindings.add(_cap_name)
+                                        gen.var_types.pop(_cap_name, None)
+                                _cap_name = ''
+                            continue
+                        else:
+                            continue
+                        if not _cap_name:
+                            continue
+                        if _cap_name not in inferred:
+                            inferred[_cap_name] = []
+                        inferred[_cap_name].append(_cap_type)
+                        if gimple_ctypes.TypeLattice.is_bool(_cap_type):
+                            if (_cap_name not in gen.var_types
+                                    and _cap_name not in _nonbool_bindings):
+                                _var_put(gen, _cap_name, '_Bool')
+                                _seeded_bools.add(_cap_name)
+                        elif _cap_name in _seeded_bools:
+                            _seeded_bools.discard(_cap_name)
+                            _nonbool_bindings.add(_cap_name)
+                            gen.var_types.pop(_cap_name, None)
+                        if _is_confident_scalar(gen, node.subject):
+                            confident_scalars.add(_cap_name)
+                        if isinstance(node.subject, gimple_ctypes.IdentExpr):
+                            _alias_src.setdefault(_cap_name, set()).add(
+                                _as_str(node.subject.name))
+                        elif _is_confident_scalar(gen, node.subject):
+                            _direct_scalar.add(_cap_name)
+                    collect_assigned_types(getattr(_mc, 'body', None) or [])
             elif isinstance(node, gimple_ctypes.ExprStmt):
                 if isinstance(node.value, gimple_ctypes.WalrusExpr):
                     # `name := expr` used as a bare statement (e.g. `r :=
