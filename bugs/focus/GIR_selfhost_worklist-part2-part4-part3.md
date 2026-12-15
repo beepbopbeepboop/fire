@@ -664,3 +664,91 @@ Branch `work/a20n461-gir-selfhost-worklist-part2-pa`, base
   still link-red with the a20n448 signature, this doc records it
   verbatim and stays; no `identical` claim is made from a sibling
   binary.
+
+## Status (2026-12-15, lane a20n461 final: compiler half 28/28; sole gb30 build gcc-red on a NEW external signature — doc stays)
+
+Steps 1-2 of the closing sequence are green (interim entry
+above). Steps 3-5 cannot complete: the sole from-tree build
+produced no binary, at the gcc compile stage (not the link stage
+a20n448 measured). Recorded verbatim; no shape is claimed
+`identical` on a binary from this base, and no sibling/CAS binary
+was probed.
+
+- **Step 3 build (measured):** fleet form
+  (`python3 tools/memslot.py --gb 30 --minutes 240 --label
+  a20n461-part3-build -- python3 tools/selfhost_probe.py build
+  /Users/mrs/net/chatgpt/claude/a20-a20n461-gir-selfhost-worklist-part2-pa/build/selfhost-a20n461`,
+  no nested memcap, no `--no-cache`): **exit 1, peak 17.8 GB**
+  (ceiling 30.0), no `mojo_selfhost` produced (out dir empty),
+  log `build/selfhost-a20n461-build.log` in this worktree
+  (610,630 lines). First gcc errors verbatim:
+
+      mojo/middle/rt_call.py:457:13: error: conflicting types for
+      'mojo_backend_gimple_emit_infra__emit_cf_6b5e66'; have
+      'void(void *, char *, char *, char *, int64_t)'
+      note (emit_resolve.py:84): previous declaration ... with
+      type 'void(GimpleGen *, char *, char *, char *, int64_t)'
+
+  Counted from the log: **415 gcc error lines, all 415
+  `conflicting types`, 233 distinct symbols** (top files:
+  `emit_infra.py` 73, `valueinfo.py` 61, `funcs_shared.py` 42,
+  `summarize.py` 33, `ownership_destruct.py` 30). Zero lines
+  starting `ld:`, zero `collect2:` — the build died at gcc
+  compile, before any link; the a20n448 undefined
+  `__mojo_dispatch_*` link family appears only inside source
+  comments in the log. Spread helpers are merely among the 233
+  (`_expand_sole_spread_into_fixed_slots_62e585`,
+  `_try_lower_call_with_dict_spreads_8ab138`,
+  `_spread_default_value_a39f3a`, ...). No cas.py anomaly is
+  claimed: the real gcc stage ran on generated C and `--no-cache`
+  was not used.
+
+- **Discriminated as external to this locus:**
+  - Base includes the fix: `git merge-base --is-ancestor
+    f08ffd1dd HEAD` re-verified TRUE at final HEAD. Code diff vs
+    spawn base `dc5c085f8` is doc-only (this lane's interim
+    commit), so the build input is master code.
+  - Since `f08ffd1dd`, the compiler diff in
+    `mojo/backend_gimple/` + `mojo/middle/` is exactly two small
+    hunks (`emit_calls.py` slice-receiver free +11,
+    `emit_methods.py` `d.pop` same-domain default +14) — measured
+    by `git diff`; neither touches cross-TU signature spelling.
+    (Inference beyond that diff is labelled as such.)
+  - The pattern is the importer-vs-home spelling class:
+    importer declarations spell the first parameter `void *`,
+    home declarations spell it `GimpleGen *`, for the same
+    mangled name. The upgrade machinery is
+    `funcs_shared._upgrade_home_struct_params`
+    (`mojo/middle/funcs_shared.py:3184`), which rewrites a
+    word/`void *` importer slot only when the parameter
+    annotation is a string naming a struct declared in the home
+    module. The 2026-12-14 gir-hr entry in
+    `GIR_selfhost_compiled_output_diverges` fixed two symbols of
+    this class (`push_emit_frame`/`restore_func_state`) through
+    that same function; the remaining 233 are that family's
+    residue, owned by the self-host-build machinery, not by the
+    `_kwp` decline read in `emit_calls.py`.
+
+- **Step 4 halves that can run (gb8 memslot unless stated):**
+  - Named test, `SELFHOST_OUT` unset: `PASS: reference, 6 shapes`
+    and **`PASS: compiler, 28 shapes match CPython`** (peak
+    1.0 GB; exit 1 only at the by-design unset probe half).
+    a20n448's sole compiler failure (`dict_literal_only` raw
+    address) is cleared, consistent with the step-2 control.
+  - Part1 classification: PASS 28 shapes (BINDER=9, DECLINE=17,
+    NEITHER=2, none AMBIG), peak 0.1 GB.
+  - Part3-part2 pin: PASS (`_kwp` scalar capture source pin and
+    all seven fake-probe selfhost-half cases), peak 0.0 GB.
+
+- **Exact remaining steps:** when the self-host whole-program
+  `conflicting types` family lands on master (re-check ancestry
+  first), re-run step 2's control, the sole gb30 fleet-form
+  build, then the Done-when test verbatim with `SELFHOST_OUT`
+  (expect reference 6/6, compiler 28/28, self-hosted 28 shapes
+  `identical` rc=0, binary .ci classes = part1 EXPECTED). On
+  exit 0 only: DELETE this doc in the same commit, fix the three
+  live citers (parent part2-part4 SPLIT line, `bugs/hard/README.md`
+  row, LAND doc line 36 — re-check existence then), and run
+  `tools/dangling_doc_refs.py --ratchet` to zero-NEW. If any
+  shape diverges on the binary, fix at the first divergence in
+  `emit_calls.py` (`_decline_spread_dict_pair` / `_kwp` read).
