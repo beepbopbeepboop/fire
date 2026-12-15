@@ -7081,6 +7081,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_file_write(e)
         elif how == "file_close":
             self._emit_file_close(e)
+        elif how == "file_read":
+            self._emit_file_read(e)
         elif how == "str_lstrip":
             self._emit_str_lstrip(e, accept=accept)
         elif how == "str_strip":
@@ -8320,6 +8322,104 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
         self._emit_mov_imm(Reg.RAX, 0)
         self._emit_extern_call("close")
+
+    def _emit_file_read(self, e) -> None:
+        """`f.read()` — the whole remaining contents, as text.
+
+        The arm64 twin's shape, in this backend's idiom: `read(2)` in a loop
+        into a doubling buffer (`malloc`/`realloc`), NUL-terminated and
+        handed back as the `char *` a string is here. A short read is not
+        end-of-file (a pipe may deliver less than asked), so the loop runs
+        until `read` answers 0 or a negative — an unreadable descriptor
+        therefore answers what has accumulated (the empty string when
+        nothing has), never a raise this path cannot make, exactly as
+        `_emit_open` answers -1 for a failed open. A `malloc` failure
+        answers the interned empty string; a `realloc` failure keeps the
+        old buffer and stops. The descriptor guard is
+        `VALUE_METHOD_RECEIVERS`'s, asked before this arm is reached.
+
+        Four slots are pushed once and addressed from RSP throughout —
+        [rsp] capacity, [rsp+16] total, [rsp+32] buffer, [rsp+48] descriptor
+        (16-byte slots, `_SLOT` — `_push_slot` reserves sixteen bytes a
+        push, as `_emit_file_write`'s three slots already rely on; deepest
+        first as pushed) — so the loop's state survives every call
+        in caller-saved registers. The invariant the buffer rests on:
+        allocation is always at least `capacity + 1`, so the terminating
+        NUL at `buf[total]` with `total == capacity` is in bounds.
+        """
+        if e.args or e.kwargs:
+            raise CodegenError(
+                f"file.read() takes no arguments on this path — the whole "
+                f"remaining contents or nothing (got {len(e.args)} "
+                f"argument(s)); ask for a byte count by reading the "
+                f"descriptor with the C library's read(2) through an "
+                f"external call instead")
+        self._if_counter += 1
+        rid = self._if_counter
+        loop_label = f"{self.func_name}_fileread{rid}_loop"
+        chunk_label = f"{self.func_name}_fileread{rid}_chunk"
+        done_label = f"{self.func_name}_fileread{rid}_done"
+        empty_label = f"{self.func_name}_fileread{rid}_empty"
+        self._emit_expr(e.func.obj)                # RAX = fd
+        self._push_slot(Reg.RAX)                   # deepest: descriptor
+        self._emit_mov_imm(Reg.RAX, 0)
+        self._push_slot(Reg.RAX)                   # buffer (placeholder)
+        self._push_slot(Reg.RAX)                   # total = 0
+        self._emit_mov_imm(Reg.RAX, 256)
+        self._push_slot(Reg.RAX)                   # capacity
+        # [rsp] cap, [rsp+16] total, [rsp+32] buf, [rsp+48] fd.
+        self._emit_mov_imm(Reg.RDI, 257)
+        self._emit_mov_imm(Reg.RAX, 0)
+        self._emit_extern_call("malloc")           # RAX = buf
+        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
+        self._emit_jcc(COND_E, empty_label)
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))
+        self.asm.label(loop_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))   # total
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 0))    # cap
+        self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.R11))
+        self._emit_jcc(COND_NE, chunk_label)
+        # Grow: realloc(buf, 2*cap + 1).
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 32))   # buf
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))    # cap
+        self.asm.emit(encode_add_r64_r64(Reg.RSI, Reg.RSI))        # 2*cap
+        self.asm.emit(encode_add_r64_imm32(Reg.RSI, 1))            # +1
+        self._emit_mov_imm(Reg.RAX, 0)
+        self._emit_extern_call("realloc")
+        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
+        self._emit_jcc(COND_E, done_label)
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))   # buf
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))    # cap
+        self.asm.emit(encode_add_r64_r64(Reg.R10, Reg.R10))        # cap *= 2
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 0, Reg.R10))
+        self.asm.label(chunk_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 48))   # fd
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 32))   # buf
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))   # total
+        self.asm.emit(encode_add_r64_r64(Reg.RSI, Reg.R10))        # buf+total
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RSP, 0))    # cap
+        self.asm.emit(encode_sub_r64_r64(Reg.RDX, Reg.R10))        # cap-total
+        self._emit_mov_imm(Reg.RAX, 0)
+        self._emit_extern_call("read")                             # RAX = n
+        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
+        self._emit_jcc(COND_LE, done_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))   # total
+        self.asm.emit(encode_add_r64_r64(Reg.R10, Reg.RAX))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 16, Reg.R10))
+        self._emit_jmp(loop_label)
+        self.asm.label(empty_label)
+        self._emit_expr(F.StringLiteral(value=""))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))   # buf = ""
+        self.asm.label(done_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))   # buf
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 16))   # total
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.emit(encode_mov_rm8_r8_idx(Reg.RAX, Reg.RCX, Reg.R11))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))   # result
+        self._pop_slot(Reg.R11)
+        self._pop_slot(Reg.R11)
+        self._pop_slot(Reg.R11)
+        self._pop_slot(Reg.R11)
 
     def _emit_open(self, e) -> None:
         """`open(path, mode)` — the C library's `open(2)`.

@@ -966,6 +966,8 @@ VALUE_METHOD_RECEIVERS = {
                                   "the C library's open(2)"),
     "close": ("a file descriptor", "open(...) on this path, which lowers to "
                                    "the C library's open(2)"),
+    "read": ("a file descriptor", "open(...) on this path, which lowers to "
+                                  "the C library's open(2)"),
 }
 
 

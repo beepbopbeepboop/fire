@@ -4217,6 +4217,63 @@ FD_CASES = [
   "    b.fd.write(\"x\")\n"
   "    return 0\n",
   "refuse:frame slot classified as 'int'", None),
+ # `read()` — the whole remaining contents as text, `read(2)` in a loop into
+ # a doubling buffer. Before this row the method refused by name ("'read' is
+ # not one of those methods of those receivers") while its sibling `write`
+ # on the same descriptor lowered — `open(p, "r").read()` is the shape every
+ # file-reading program writes first (step-22b row 22's file reads
+ # `test_gimple.py` exactly this way). The roundtrip returns the LENGTH the
+ # read produced, so a read lowering to a no-op (answering the descriptor or
+ # an empty buffer) fails on the exit status rather than passing on a build.
+ ("fd_read_roundtrip",
+  "def main(n):\n"
+  "    f = open(\"/tmp/fd_read_roundtrip.txt\", \"w\")\n"
+  "    f.write(\"hello read world\")\n"
+  "    f.close()\n"
+  "    g = open(\"/tmp/fd_read_roundtrip.txt\", \"r\")\n"
+  "    s = g.read()\n"
+  "    g.close()\n"
+  "    printf(\"%s\\n\", s)\n"
+  "    return len(s)\n",
+   16, None),
+ # Across the first buffer's capacity (256 bytes): the grow arm, not just
+ # the steady arm, has to produce the whole contents.
+ ("fd_read_grows_past_the_first_buffer",
+  "def main(n):\n"
+  "    f = open(\"/tmp/fd_read_grows.txt\", \"w\")\n"
+  "    var i = 0\n"
+  "    while i < 40:\n"
+  "        f.write(\"0123456789\")\n"
+  "        i = i + 1\n"
+  "    f.close()\n"
+  "    g = open(\"/tmp/fd_read_grows.txt\", \"r\")\n"
+  "    s = g.read()\n"
+  "    g.close()\n"
+  "    return len(s) - 256\n",
+   144, None),
+ # The receiver as a call result, as `write`'s own row above: `open` handed
+ # back a word no name ever bound, and the descriptor fact has to come from
+ # the call shape.
+ ("fd_read_on_an_open_result",
+  "def main(n):\n"
+  "    open(\"/tmp/fd_read_chain.txt\", \"w\").write(\"chained\")\n"
+  "    s = open(\"/tmp/fd_read_chain.txt\", \"r\").read()\n"
+  "    return len(s)\n",
+   7, None),
+ # The guard's other half, for the new method: a string is not a descriptor
+ # merely because `read` is a string-shaped word in other languages.
+ ("fd_read_on_string_refused",
+  "def main(n):\n"
+  "    s = \"hello\"\n"
+  "    t = s.read()\n"
+  "    return 0\n",
+  "refuse:has to be a file descriptor", None),
+ ("fd_read_on_int_refused",
+  "def main(n):\n"
+  "    k = 7\n"
+  "    t = k.read()\n"
+  "    return 0\n",
+  "refuse:has to be a file descriptor", None),
 ]
 
 # ── a multi-field receiver, BY REFERENCE ───────────────────────────────────
@@ -28699,7 +28756,10 @@ def main():
                       # address 0 inside the dylib (the row is host-only and no
                       # gate ran it on x86).  It is checked on BOTH backends so
                       # the pin is on the machine the defect was measured on.
-                      | {"fd_write_on_an_open_result_writes"}
+                      | {"fd_write_on_an_open_result_writes",
+                         "fd_read_roundtrip",
+                         "fd_read_grows_past_the_first_buffer",
+                         "fd_read_on_an_open_result"}
                       # `comptime_binding_reading_a_variadic_parameter_
                       # answers_the_true_count` used to be a `refuse:` row (the
                       # tuple-index refusal that stood in front of the

@@ -8932,6 +8932,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_file_write(e)
         elif how == "file_close":
             self._emit_file_close(e)
+        elif how == "file_read":
+            self._emit_file_read(e)
         elif how == "str_lstrip":
             self._emit_str_lstrip(e, accept=accept)
         elif how == "str_strip":
@@ -10091,6 +10093,110 @@ ctor_field_value=self._ctor_field_value_for(name),
                 f"(got {len(e.args)})")
         self._emit_expr(e.func.obj)
         self._emit_extern_call("close")
+
+    def _emit_file_read(self, e: F.CallExpr) -> None:
+        """`f.read()` — the whole remaining contents, as text.
+
+        `read(2)` in a loop into a doubling buffer (`malloc`/`realloc`), the
+        buffer NUL-terminated and handed back as the `char *` a string is on
+        this path. A short read is not end-of-file (a pipe may deliver less
+        than asked), so the loop runs until `read` answers 0 or a negative —
+        an unreadable descriptor or a failing `read` therefore answers the
+        empty string rather than raising: this path has no way to raise from
+        inside a call, and `open`'s own failure already answers -1 the same
+        way (`_emit_open`). A `malloc` failure answers the interned empty
+        string likewise. The receiver's descriptor-ness is the guard's job
+        (`VALUE_METHOD_RECEIVERS`), asked before this arm is reached.
+
+        Four words survive every call in a 48-byte window below SP (still
+        16-byte aligned at each `BL`): [sp+0] fd, [sp+8] buffer, [sp+16]
+        total read, [sp+24] capacity.
+        """
+        if e.args or e.kwargs:
+            raise CodegenError(
+                f"file.read() takes no arguments on this path — the whole "
+                f"remaining contents or nothing (got {len(e.args)} "
+                f"argument(s)); ask for a byte count by reading the "
+                f"descriptor with the C library's read(2) through an "
+                f"external call instead")
+        self._if_counter += 1
+        rid = self._if_counter
+        loop_label = f"{self.func_name}_fileread{rid}_loop"
+        grow_label = f"{self.func_name}_fileread{rid}_grow"
+        done_label = f"{self.func_name}_fileread{rid}_done"
+        empty_label = f"{self.func_name}_fileread{rid}_empty"
+        _emit_sub_imm(self.asm, 31, 31, 48)
+        self._emit_expr(e.func.obj)               # X0 = fd
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
+        self._emit_mov_imm("X0", 256)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 24))     # cap = 256
+        self._emit_mov_imm("X0", 257)
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit_label_rel(empty_label, here_offset=-4)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # buf
+        self._emit_mov_imm("X0", 0)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 16))     # total = 0
+        self.asm.label(loop_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 16))     # total
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 24))     # cap
+        self.asm.emit(encode_cmp_xn_xm(0, 1))
+        self._emit_b_cond_to("eq", grow_label)
+        self._emit_file_read_chunk(done_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))     # total (preserved)
+        self.asm.emit(encode_add_xd_xn_xm(1, 1, 0))
+        self.asm.emit(encode_str_xt_xn_imm(1, 31, 16))
+        self._emit_b_to(loop_label)
+        self.asm.label(grow_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))      # buf
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 24))     # cap
+        self.asm.emit(encode_add_xd_xn_xm(1, 1, 1))        # 2*cap
+        self.asm.emit(encode_add_xd_xn_imm(1, 1, 1))       # +1 for the NUL
+        self._emit_extern_call("realloc")
+        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit_label_rel(done_label, here_offset=-4)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # grown buf
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 24))
+        self.asm.emit(encode_add_xd_xn_xm(0, 0, 0))        # cap *= 2
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 24))
+        self._emit_file_read_chunk(done_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))
+        self.asm.emit(encode_add_xd_xn_xm(1, 1, 0))
+        self.asm.emit(encode_str_xt_xn_imm(1, 31, 16))
+        self._emit_b_to(loop_label)
+        self.asm.label(empty_label)
+        self._emit_expr(F.StringLiteral(value=""))
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+        self._emit_mov_imm("X0", 0)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 16))     # total = 0
+        self.asm.label(done_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))      # buf
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))     # total
+        self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))        # &buf[total]
+        self._emit_mov_imm("X2", 0)
+        self.asm.emit(encode_strb_wd_wn(2, 0, 0))          # buf[total] = 0
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))      # result = buf
+        _emit_add_imm(self.asm, 31, 31, 48)
+
+    def _emit_file_read_chunk(self, done_label: str) -> None:
+        """One `read(fd, buf+total, cap-total)`; X0 = the answer (> 0 on the
+        fall-through), or the done branch taken when it is not positive —
+        0 is end-of-file and a negative is a failed read, both of which hand
+        back what has been accumulated so far.
+
+        Factored because the grow arm and the steady arm issue the identical
+        call.
+        """
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))      # fd
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 8))      # buf
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 31, 16))     # total
+        self.asm.emit(encode_add_xd_xn_xm(1, 1, 2))        # buf + total
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 31, 24))     # cap
+        self.asm.emit(encode_ldr_xt_xn_imm(3, 31, 16))     # total
+        self.asm.emit(encode_sub_xd_xn_xm(2, 2, 3))        # cap - total
+        self._emit_extern_call("read")
+        self.asm.emit(encode_cmp_xn_imm(0, 0))
+        self._emit_b_cond_to("le", done_label)
 
     def _emit_open(self, e: F.CallExpr) -> None:
         """`open(path, mode)` — the C library's `open(2)`.

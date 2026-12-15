@@ -4045,6 +4045,10 @@ BUILTIN_VALUE_METHODS = {
     "write": "file_write",
     # `f.close()`: the C library's `close` on the same descriptor.
     "close": "file_close",
+    # `f.read()`: the whole remaining contents of the same descriptor, as
+    # text — `read(2)` in a loop into a grown buffer, NUL-terminated. The
+    # guard is `VALUE_METHOD_RECEIVERS`'s fd fact, exactly as `write`'s is.
+    "read": "file_read",
 }
 
 #: The receiver kind a `BUILTIN_VALUE_METHODS` entry REQUIRES, for the ones

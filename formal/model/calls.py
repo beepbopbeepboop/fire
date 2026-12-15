@@ -2415,6 +2415,22 @@ class ValueKinds:
                 if ctor in BYTE_BLOB_CTORS:
                     return byte_blob_kind()
                 return LIST_PREFIX
+            # A FILE read: `f.read()` yields TEXT (a `char *` the backends
+            # build by looping `read(2)`), gated on the receiver being a
+            # descriptor the way the emitter's guard gates it — an `open(...)`
+            # call result, or a name classified integer. The emitter refuses
+            # every non-descriptor receiver by name
+            # (`VALUE_METHOD_RECEIVERS`), so this classification only ever
+            # describes a value a built program actually holds. Asked BEFORE
+            # the `callee is None` return below: for the chained spelling
+            # `open(p, "r").read()` the callee has no flat name (its receiver
+            # is itself a call), and that return would answer None — binding
+            # the result to the integer default, so `len(s)` refused a
+            # string it plainly holds. Measured on both architectures.
+            if isinstance(e.func, F.MemberExpr) and e.func.member == "read" \
+                    and (is_open_call(e.func.obj)
+                         or self.kind_of(e.func.obj) == INT_KIND):
+                return STR_KIND
             if callee is None:
                 return None
             # A call that hands one of its arguments straight back keeps that
