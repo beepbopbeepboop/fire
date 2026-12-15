@@ -2275,13 +2275,20 @@ CASES = [
     # rather than "attribute" where the initializer is a `__mlir_type`, which
     # this one is (`!lit.origin<…>`), and which the old fixed word got wrong
     # about every `__mlir_type` binding it was ever printed for.
+    # (Round 10, step-22 rows 34/37: the name this pin used to spell,
+    # `OriginSet`, is one of the four builtin concrete bindings now
+    # admitted as OPAQUE tokens -- `OPAQUE_MLIR_TOKEN_BINDINGS` in
+    # `formal/model/layout.py` -- so the refusal pin spells a
+    # NON-builtin name with the identical initializer shape. The walk
+    # refuses every concrete MLIR binding that is not a declared
+    # builtin token, by name, on both architectures.)
     ("limit_module_level_comptime_mlir_template",
-     "comptime OriginSet = __mlir_type[\n"
+     "comptime WidgetSet = __mlir_type[\n"
      "    `!lit.origin<`, 1, `>`\n"
      "]\n"
      "def main(n: Int) -> Int:\n"
      "    return n\n",
-     "refuse:module-level comptime binding 'OriginSet' is initialized from an "
+     "refuse:module-level comptime binding 'WidgetSet' is initialized from an "
      "MLIR type template", None),
     # The walk RECURSES, so a template nested two levels down inside a call's
     # keyword argument is caught too — which is where `type_aliases.mojo` keeps
@@ -2337,6 +2344,34 @@ CASES = [
       "])\n"
       "def main(n: Int) -> Int:\n"
       "    var x = Alias\n"
+      "    return 0\n",
+      "refuse:is a `comptime` binding declared at module level, and it "
+      "does not fold to a compile-time constant on this path", None),
+     # …and the four BUILTIN concrete bindings are admitted as OPAQUE
+     # tokens (step-22 rows 34/37, round 10): `Never`/`EllipsisType`
+     # (`std/builtin/type_aliases.mojo`) and `OriginSet`/
+     # `ImmStaticOrigin` (`std/origin/__init__.mojo`) are the closed
+     # `OPAQUE_MLIR_TOKEN_BINDINGS` table -- measured live, both files
+     # BUILD on both architectures with the exemption. A token binds
+     # no word: recorded as a `comptime` site with no literal, so a
+     # bare read still refuses for not folding (third case) and
+     # nothing fabricates a register for it.
+     ("opaque_mlir_token_type_binding_builds_as_a_token",
+      "comptime Never = __mlir_type.`!kgen.never`\n"
+      "def main(n: Int) -> Int:\n"
+      "    return 0\n", 0, None),
+     ("opaque_mlir_token_attribute_binding_builds_as_a_token",
+      "struct W:\n"
+      "    var a: Int\n"
+      "comptime ImmStaticOrigin = W(_mlir_origin=__mlir_attr[\n"
+      "    `#lit.static.origin : !lit.origin<false>`\n"
+      "])\n"
+      "def main(n: Int) -> Int:\n"
+      "    return 0\n", 0, None),
+     ("opaque_mlir_token_read_bare_still_refuses",
+      "comptime Never = __mlir_type.`!kgen.never`\n"
+      "def main(n: Int) -> Int:\n"
+      "    var x = Never\n"
       "    return 0\n",
       "refuse:is a `comptime` binding declared at module level, and it "
       "does not fold to a compile-time constant on this path", None),
@@ -14961,7 +14996,8 @@ SUBSCRIPT_CASES = [
      "    return 0\n",
      "refuse:element 1 `ImmOrigin` is a builtin origin alias "
      "(`std/origin/__init__.mojo` binds `ImmOrigin` to `Origin[mut=False]`)"
-     ", a compile-time origin token this image has no binding for; "
+     ", an opaque compile-time origin token (admitted as a token; it "
+     "binds no word); "
      "element 2 `ImmStaticOrigin` is a builtin origin alias", None),
     # …and that row's sentence now carries the SAME clause the mixed case does,
     # which is the point of the row: two unresolved names leave the reader with
@@ -15075,10 +15111,11 @@ SUBSCRIPT_CASES = [
      # `Span[StaticString, ImmStaticOrigin]` (`std/sys/arg.mojo:51`) is not an
      # unresolvable bare name at all -- it is a builtin origin alias
      # `std/origin/__init__.mojo` binds to
-     # `Origin[_mlir_origin=__mlir_attr[...]]()`, in a module that does not
-     # build here because its concrete `ImmStaticOrigin` binding is an MLIR
-     # template (row 37; the parametric `AnyOrigin[*, mut]` template is
-     # exempt at the binding walk). The sentence used to call it a bare name with two
+     # `Origin[_mlir_origin=__mlir_attr[...]]()` (round 10: admitted as an
+     # opaque token, that module builds, and the `Span[...]` bracket
+     # itself binds through instantiate completion -- this pin's own
+     # function-template bracket still refuses, now for the bracketed
+     # parameter list, which is what the narrowed gap clause names). The sentence used to call it a bare name with two
      # possible shapes, "cannot tell them apart", and then in the same breath
      # told the reader it was exactly the second shape -- and appended that
      # `arg.mojo` example to every bare-name refusal in the corpus. It is now
@@ -15094,9 +15131,10 @@ SUBSCRIPT_CASES = [
       "    return 0\n",
       "refuse_without:element 2 `ImmStaticOrigin` is a builtin origin alias "
       "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-      "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
-      "token this image has no binding for. That is where the missing word "
-      "is. That is the builtin-origin gap (step-22 rows 37/40):"
+      "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
+      "origin token (admitted as a token; it binds no word). That is where "
+      "the missing word is. That is the builtin-origin gap (step-22 rows "
+      "37/40), narrowed in round 10:"
       "is a bare name this image cannot resolve|has two shapes here",
       None),
     # A bracket list NESTED INSIDE another subscript's index, where the outer

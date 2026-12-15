@@ -24736,6 +24736,37 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             containers=_namespace_containers(reexports, linked),
             traits=traits)
 
+    if not ordered:
+        # Every function this module declared was DROPPED under a demand
+        # (existential-witness / template-instantiation / variadic-arity
+        # drops in `build_module_dylib`): the definitions live as clones
+        # in consumer images, and what remains of this module is its
+        # declared TYPES, whose layout consumers read from its source.
+        # The library it needs is the symbol-less one (empty trie) the
+        # branches above emit for the source-declares-nothing shapes --
+        # not the backend's "no function definitions to compile", which
+        # reads like a codegen gap in a file whose remaining API is
+        # types (step-22 row 36 locus (iii): a sole existential method
+        # cloned per witness emptied its defining library).
+        if prove:
+            raise FormalBuildError(
+                f"{os.path.basename(source_paths[0])} has no function "
+                f"definitions left to compile -- every declared function "
+                f"was dropped under an instantiation demand and lives "
+                f"as a clone in its consumers -- so it compiles to a "
+                f"library with no code, and there is nothing to prove.")
+        return _namespace_library(
+            output, install_name, arch, {}, dylib_syms, dep_install,
+            linked, fmt=fmt,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            constants={n: constants[n]
+                       for n in _publishable_constant_names(constants)},
+            variables=library_variables,
+            containers=library_containers,
+            traits=traits)
+
     # Transform cross-module variable accesses to accessors in library code too.
     try:
         _apply_imported_variable_accessors(ordered, linked, {})

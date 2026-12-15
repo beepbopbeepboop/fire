@@ -882,6 +882,112 @@ def test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters(tmpdir
               f"expected '7\\n'")
 
 
+def test_instantiate_completes_a_deduced_prefix_and_trailing_defaults(_tmpdir):
+    """Step-22 row 40, locus (ii): a source bracket names only the
+    parameters after `//` (`Span[StaticString, ImmStaticOrigin]` for
+    `Span[mut: Bool, //, T, origin: Origin[mut=mut], *,
+    address_space: AddressSpace = .GENERIC]`), and trailing defaulted
+    parameters may be omitted. Measured: EVERY `Span[...]` construction
+    demand failed instantiate's exact-arity check (2 supplied, 4
+    declared), `MutOrigin` included, so no Span instantiation ever
+    published. `instantiate` now completes through elaborate's own
+    readers -- deduced prefix pinned by the origin alias's fixed `mut`
+    (the builtin alias table now carrying `ImmStaticOrigin` -> False,
+    measured from `std/origin/__init__.mojo`), trailing defaults from
+    provable defaults -- and a short bracket whose prefix cannot be
+    read keeps the arity refusal rather than a positional guess."""
+    import formal.monomorph as MM
+    box = ("struct Box[mut: Bool, //, T: AnyType, "
+           "origin: Origin[mut=mut], *, n: Int = 3]:\n"
+           "    var v: T\n"
+           "    def __init__(out self, value: T):\n"
+           "        self.v = value\n")
+    mangled, concrete = MM.instantiate(box, "Box", ("Int", "MutOrigin"))
+    check("mut_4_True" in mangled and "_n_1_3" in mangled,
+          f"MutOrigin neither deduced mut=True nor filled n=3: {mangled!r}")
+    mangled, concrete = MM.instantiate(box, "Box", ("Int", "ImmStaticOrigin"))
+    check("mut_5_False" in mangled and "_n_1_3" in mangled,
+          f"ImmStaticOrigin neither deduced mut=False nor filled n=3: "
+          f"{mangled!r}")
+    mangled, _c = MM.instantiate(box, "Box", ("Int", "ImmOrigin"))
+    check("mut_5_False" in mangled, f"ImmOrigin deduced wrong: {mangled!r}")
+    # A fully-spelled bracket (the deduced prefix written) binds as
+    # written, exactly as before.
+    mangled, _c = MM.instantiate(
+        box, "Box", ("True", "Int", "MutOrigin", "3"))
+    check("mut_4_True" in mangled, f"full spelling changed: {mangled!r}")
+    # An origin argument that pins nothing (the caller's own generic
+    # parameter name) cannot complete a deduced prefix with no
+    # default: the arity refusal stands, no positional guess.
+    try:
+        MM.instantiate(box, "Box", ("Int", "origin"))
+    except MM.MonomorphError as e:
+        check("supplies 2 type arguments" in str(e),
+              f"an unreadable deduced prefix refused for the wrong "
+              f"reason: {e}")
+    else:
+        raise TestFailure("an unpinned deduced prefix was guessed at")
+    # Trailing defaults alone (no `//`): a short bracket fills them.
+    plain = ("struct Duo[T: AnyType, n: Int = 3]:\n"
+             "    var v: T\n")
+    mangled, _c = MM.instantiate(plain, "Duo", ("Int",))
+    check("_n_1_3" in mangled, f"trailing default not filled: {mangled!r}")
+
+
+def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
+    """Step-22 row 40, locus (ii) second arm: `Span.__init__`'s
+    `self._data = Self._PointerType.unsafe_dangling()` -- the wall
+    `std/sys/arg.mojo`'s `Span[StaticString, ImmStaticOrigin]()`
+    reached once Span instantiation published (`is a call to a
+    user-defined __init__ whose body this path does not inline: a
+    read of 'Self'`). The construction inline now expands a DECLARED
+    `Self.<comptime alias>` to the alias's own expression
+    (`_expand_self_comptime_aliases`): the expression needs no scope
+    the construction site lacks, and a type-rooted member callee is
+    type position for the free-name walk. Measured live on
+    `arg.mojo` (both architectures): construction inlines and the
+    build advances to the entry-frame return convention. The
+    same-module shape still refuses at the class-constant read walk
+    in the __init__'s own compile -- a different locus, recorded in
+    the chunk-d doc, not this pin."""
+    import fire_compiler as F
+    from fire_compiler import Parser, py_tokenize
+    import formal.model as M
+    import formal.model.init as MI
+    src = ("struct Holder:\n"
+           "    var p: Pointer[Int]\n"
+           "    comptime _Ptr = Pointer[Int]\n"
+           "    def __init__(out self):\n"
+           "        self.p = Self._Ptr.unsafe_dangling()\n")
+    stmts = Parser(py_tokenize(src)).parse_module()
+    holder = next(s for s in stmts if isinstance(s, F.StructDef))
+    init = next(m for m in holder.methods if m.name == "__init__")
+    assign = init.body[0]
+    rhs = assign.value
+    check(MI._init_free_names(holder, rhs) is not None,
+          "control: the unexpanded Self._Ptr read is a free name")
+    expanded = MI._expand_self_comptime_aliases(holder, rhs)
+    spelled = M.expr_spelling(expanded)
+    check("Self._Ptr" not in spelled and "unsafe_dangling" in spelled
+          and isinstance(expanded, F.CallExpr)
+          and isinstance(expanded.func, F.MemberExpr)
+          and isinstance(expanded.func.obj, F.SubscriptExpr)
+          and isinstance(expanded.func.obj.obj, F.IdentExpr)
+          and expanded.func.obj.obj.name == "Pointer",
+          f"the alias did not expand to Pointer[Int]: {spelled!r}")
+    check(MI._init_free_names(holder, expanded) is None,
+          f"the expanded type-rooted callee still reads free names: "
+          f"{MI._init_free_names(holder, expanded)!r}")
+    # A Self.<name> that is no declared alias is left untouched.
+    other = Parser(py_tokenize(
+        "def f():\n    return Self.nope()\n")).parse_module()
+    call = other[0].body[0].value
+    check(MI._expand_self_comptime_aliases(holder, call) is call
+          or "Self.nope" in M.expr_spelling(
+              MI._expand_self_comptime_aliases(holder, call)),
+          "an undeclared Self.<name> was rewritten")
+
+
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -1488,6 +1594,188 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
         got = run_pair_case(tmpdir, arch, "mm_exist_cross_method",
                             ntlib, nt_prog, nt_py, libname="ntlib.mojo")
         check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
+
+
+def test_an_existential_method_constructing_a_format_struct(tmpdir):
+    """Step-22-d locus (iii), row 36/39-next shape: an existential
+    method (`write_to(mut writer: Some[WriterLike])`) whose body
+    CONSTRUCTS a FormatStruct-shaped generic struct, called with a
+    concrete witness across the module boundary. Measured this round
+    (both architectures): the witness clone publishes in the caller
+    image, the defining library -- emptied of its sole method by the
+    witness drop -- now builds as a symbol-less library (the divert
+    in `compile_formal_dylib`), and the build then stops at the
+    FormatStruct CONSTRUCTION INLINE: its `__init__` body is a call
+    (`writer.write_string(name)`) plus a store, not a straight line
+    of stores, so `init_body_stores` refuses it by name. That refusal
+    is the pin: the empty-library wall (`no function definitions to
+    compile`) must not come back, and the inline wall must name the
+    call. Closing sequence: effectful statements in inlined
+    `__init__` bodies (both backends' construction emit), recorded
+    in the chunk-d doc."""
+    lib = ("trait WriterLike:\n"
+           "    def write_string(mut self, s: String):\n"
+           "        ...\n"
+           "\n"
+           "struct FormatStruct[T: WriterLike, o: MutOrigin](Movable):\n"
+           "    var _dummy: Int\n"
+           "    def __init__(out self, ref[o] writer: Self.T, "
+           "name: StaticString):\n"
+           "        writer.write_string(name)\n"
+           "        self._dummy = 0\n"
+           "\n"
+           "struct Holder:\n"
+           "    var z: Int\n"
+           "    def write_to(self, mut writer: Some[WriterLike]):\n"
+           "        var fs = FormatStruct(writer, \"Holder\")\n"
+           "        self.z = fs._dummy\n")
+    prog = ("from holderlib import Holder, WriterLike\n"
+            "\n"
+            "struct W(WriterLike):\n"
+            "    var a: Int\n"
+            "    var b: Int\n"
+            "    def write_string(mut self, s: String):\n"
+            "        self.a += 1\n"
+            "    def total(self) -> Int:\n"
+            "        return self.a + self.b\n"
+            "\n"
+            "def main():\n"
+            "    var w = W(10, 0)\n"
+            "    var h = Holder(0)\n"
+            "    h.write_to(w)\n"
+            "    print(w.total())\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_formatstruct", lib,
+                             prog, "", expect_ok=False,
+                             libname="holderlib.mojo")
+        check("no function definitions to compile" not in text,
+              f"[{arch}] the demand-emptied library refuses empty "
+              f"again: {text.strip()[-400:]}")
+        check("whose body this path does not inline" in text
+              and "write_string" in text,
+              f"[{arch}] the FormatStruct construction no longer "
+              f"refuses at the __init__ inline wall: "
+              f"{text.strip()[-400:]}")
+
+
+def test_a_trait_bound_generic_receiver_refuses_in_the_defining_library(tmpdir):
+    """Step-22-d locus (iii), row 35 (`std/format/repr.mojo`'s
+    `value.write_repr_to(string)` on `repr[T: Writable]`): a bare call
+    to an imported trait-bound generic whose body dispatches a trait
+    method on the RECEIVER. Measured this round (both architectures,
+    bare and bracketed spellings alike): the defining library refuses
+    at the generic body itself, naming the trait-bound parameter --
+    the instantiated clone cannot be published there either, because
+    the concrete receiver type (`W`) exists only in the consumer
+    image, where the clone would have to live (the existential
+    witness rule). The bounded first slice when it resumes is
+    consumer-image publication for trait-bound generic instantiations
+    whose bodies dispatch on the bound receiver; the refusal held
+    here flips then."""
+    lib = ("trait ReprLike:\n"
+           "    def bump_repr(self, counter: Counter):\n"
+           "        ...\n"
+           "\n"
+           "struct Counter:\n"
+           "    var n: Int\n"
+           "    def bump(mut self):\n"
+           "        self.n += 1\n"
+           "\n"
+           "def show[T: ReprLike](value: T, counter: Counter) -> None:\n"
+           "    value.bump_repr(counter)\n")
+    prog = ("from reprlib import Counter, ReprLike, show\n"
+            "\n"
+            "struct W(ReprLike):\n"
+            "    def bump_repr(self, counter: Counter):\n"
+            "        counter.bump()\n"
+            "\n"
+            "def main():\n"
+            "    var w = W()\n"
+            "    var c = Counter(10)\n"
+            "    show(w, c)\n"
+            "    print(c.n)\n")
+    bracketed = prog.replace("show(w, c)", "show[W](w, c)")
+    for arch in ARCHES:
+        for tag, text_prog in (("bare", prog), ("bracket", bracketed)):
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_traitbound_{tag}",
+                                 lib, text_prog, "", expect_ok=False,
+                                 libname="reprlib.mojo")
+            check("trait-bound generic parameter" in text
+                  and "bump_repr" in text,
+                  f"[{arch}/{tag}] the trait-bound receiver no longer "
+                  f"refuses by name in the defining library: "
+                  f"{text.strip()[-400:]}")
+
+
+def test_a_function_valued_forwarding_bracket_still_refuses(tmpdir):
+    """Step-22-d locus (iii), row 41 (`_serialize_elements[
+    serialize_fn=serialize_fn, compact=True]` in `_serialize`):
+    forwarding a function-valued comptime parameter through a
+    bracketed specialization. Measured this round (both
+    architectures): the IMPORTED bracketed form (`outer[cb=sink](v)`,
+    row 41's real caller shape in `tensor.mojo`) refuses at the call
+    site -- a bracketed value specialization of an imported function
+    template is the local machinery's, and no boundary symbol is
+    demanded for it; the SAME-MODULE form refuses inside the generic
+    forwarder's own body at the forwarded bracket, classifying `cb`
+    as the function-valued parameter it is (round 3's classification,
+    still the true one). Closing sequence: admit a bracketed demand
+    whose function-valued element names a declared concrete function
+    (provenance: the element is a name of a function this unit
+    declares, never a value-parameter placeholder), publish the
+    forwarded clone, and flip both halves."""
+    lib = ("trait Writable:\n"
+           "    def write_to(mut self):\n"
+           "        ...\n"
+           "\n"
+           "def inner[cb: def[T: Writable](elem: T) capturing[_] -> None, "
+           "compact: Bool = False](v: Int) -> None:\n"
+           "    cb(v)\n"
+           "\n"
+           "def outer[cb: def[T: Writable](elem: T) capturing[_] -> None]"
+           "(v: Int) -> None:\n"
+           "    inner[cb=cb, compact=True](v)\n")
+    prog = ("from serlib import outer\n"
+            "\n"
+            "def sink[T](elem: T) -> None:\n"
+            "    print(7)\n"
+            "\n"
+            "def main():\n"
+            "    outer[cb=sink](1)\n")
+    same_module = ("trait Writable:\n"
+                   "    def write_to(mut self):\n"
+                   "        ...\n"
+                   "\n"
+                   "def inner[cb: def[T: Writable](elem: T) capturing[_] "
+                   "-> None, compact: Bool = False](v: Int) -> None:\n"
+                   "    cb(v)\n"
+                   "\n"
+                   "def outer[cb: def[T: Writable](elem: T) capturing[_] "
+                   "-> None](v: Int) -> None:\n"
+                   "    inner[cb=cb, compact=True](v)\n"
+                   "\n"
+                   "def sink[T](elem: T) -> None:\n"
+                   "    print(7)\n"
+                   "\n"
+                   "def main():\n"
+                   "    outer[cb=sink](1)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_fnval_imported", lib,
+                             prog, "", expect_ok=False,
+                             libname="serlib.mojo")
+        check("calls a name this unit does not compile" in text,
+              f"[{arch}] the imported forwarded bracket no longer "
+              f"refuses at the call site: {text.strip()[-400:]}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_fnval_same", None,
+                             same_module, "", expect_ok=False)
+        check("function-valued comptime parameter" in text,
+              f"[{arch}] the same-module forwarded bracket no longer "
+              f"classifies the function parameter: "
+              f"{text.strip()[-400:]}")
 
 
 def test_existential_witness_demands_and_instantiation(_tmpdir):
@@ -6181,6 +6469,10 @@ TESTS = [
      test_a_bare_inferred_value_function_instantiation_builds_and_runs),
     ("a bare call in a struct method infers from its parameters (step-22-d locus i-b)",
      test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters),
+    ("instantiate completes a deduced prefix and defaults (step-22-d locus ii)",
+     test_instantiate_completes_a_deduced_prefix_and_trailing_defaults),
+    ("a Self comptime alias expands in an init RHS (step-22-d locus ii)",
+     test_self_comptime_alias_expands_in_an_init_right_hand_side),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
@@ -6195,6 +6487,12 @@ TESTS = [
      test_a_by_reference_receiver_and_same_module_existential_writer),
     ("existential-witness demands and instantiation (step-22-c locus 5)",
      test_existential_witness_demands_and_instantiation),
+    ("existential method constructing a FormatStruct (step-22-d locus iii)",
+     test_an_existential_method_constructing_a_format_struct),
+    ("trait-bound generic receiver in defining library (step-22-d locus iii)",
+     test_a_trait_bound_generic_receiver_refuses_in_the_defining_library),
+    ("function-valued forwarding bracket (step-22-d locus iii)",
+     test_a_function_valued_forwarding_bracket_still_refuses),
     ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
      test_a_variadic_for_loop_instantiates_same_module_and_imported),
     ("a bare call binds a bounded parameter to a conforming struct",
