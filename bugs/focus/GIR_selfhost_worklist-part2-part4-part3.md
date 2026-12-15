@@ -484,3 +484,75 @@ The part3-part2 child doc is deleted in this commit (the closing
 commit; this lane a20n413) and the SPLIT line above is repaired. This
 parent doc is not deleted here: it stays for its own lane to close,
 now with its binary measurement recorded.
+
+## Status (2026-12-15, lane a20n448: reference/part1/part2 green; compiler half blocked by external ec65 string regression, discriminated)
+
+Branch `work/a20n448-gir-selfhost-worklist-part2-pa`, base `788a8e2d0`
+(= master at census, which includes the a20n442 part4-part3-part3-part3
+closure `eeb3582ba`/`80470b92a`). No production code changed this round
+yet. Ancestry re-verified with `git merge-base --is-ancestor` against
+this base — ALL true: decline fix `d50b295e2`, 7-slot sig `648986aea`,
+part3-part1 closure `f78847ec6`, fleet green `3169f082c`,
+`full_arg_pairs` `fda5753e9`, bounded-scan `237042a19`, gcc-failures
+`0df15425b`, sibling closures `3a995d725`/`71383b634`, a20n413 base
+`459602f07` and its closing commit `a1de23823`, part3-part2 rounds 8/9
+(`86ea2bbbd`, `a794b22d8`, `1e3bbaaa5`), a20n442 closure `eeb3582ba`,
+and the post-a20n413 spread touches `190721e73` (method `**kwargs` slot
+binds whole), `2f08bbda1`, `dbfd70abd`. Changes to
+`emit_calls.py`/`gimple_codegen.py` since the a20n413 measurement base
+`459602f07` are exactly those rounds plus the a20n427 interim landings
+in the `459602f07..HEAD` log — which is why the binary verdict is
+re-measured from this tree rather than inherited.
+
+Measured fresh on this tree (gb8 memslot unless stated):
+
+- Named test, `SELFHOST_OUT` unset: reference PASS 6/6 shapes match
+  CPython. Compiler half FAIL with exactly ONE shape (1 of 28):
+  `dict_literal_only` compiled gave `4378896192\n` rc=0 for CPython's
+  `x\n` — the string printed as a raw address. The other 27 shapes,
+  including every DECLINE shape and the other string shapes, match.
+- **Discriminated as external, not this locus** (7-shape control
+  battery, `fire.py build` + run vs CPython, gb8): `print(1 + 2)`,
+  `print("x")` and positional/concat string call `label("x")` are
+  SAME; `spread_int` (`add3(**{...})`) SAME; the DECLINE string shape
+  `label(*parts, **{"tail": "!"})` SAME (`n-!`). But the WRITTEN-KWARG
+  control with no spread at all, `label(name="x")`, prints a raw
+  address (`4304807552`) exactly like `dict_literal_only` — so neither
+  the binder spread path nor the `_kwp` decline read is the failing
+  locus. This is verbatim the ec65f01d9 merge-resolution regression
+  class recorded at `788a8e2d0` ("string values printed as raw
+  addresses", 19 failures in `test_gimple.py` baseline 499 passed /
+  19 failed at this base, locus `module_gen.py` vs parent2
+  `b051cb759`), owned by lane a20n446
+  (`CODEGEN_python_stdlib_closure_compilation`). Precise external
+  block for the compiler-half locus only; the loci below do not
+  depend on it.
+- Part1 classification test: PASS 28 shapes (BINDER=9, DECLINE=17,
+  NEITHER=2, none AMBIG) — same table as the 2026-12-14 entry.
+- Part3-part2 pin test: PASS — `_kwp` scalar capture source pin
+  (no local tuple-pair subscript in the compiled expander, decline
+  helper returns value alone, no arg_pairs destructure) and all
+  seven fake-probe selfhost-half cases behave as pinned.
+
+Still open at this interim commit:
+
+1. **Binary verdict on this tree** — sole gb30 fleet-form build
+   (`tools/memslot.py --gb 30 --minutes 240 -- python3
+   tools/selfhost_probe.py build <abs-dir>`, no nested memcap)
+   admitted and running at this writing; no `identical` claim is
+   made for this base until it finishes and the probe half runs
+   (item: the a20n413 `identical` evidence above is for base
+   `459602f07`, before rounds 8/9 and the a20n427 touches).
+2. **Compiler half blocked externally** — after a20n446's ec65 fix
+   lands, re-run the named test verbatim: the compiler half must go
+   28/28 (sole failure today is `dict_literal_only`, exonerated
+   above) and the probe half must then be reached in-file.
+3. Close-out unchanged: when the Done-when test passes end-to-end
+   (`SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part4_part3.py` exit 0, 28 shapes
+   `identical` rc=0 with binary classes as expected), DELETE this
+   doc in the same commit, rewrite the four citers (parent SPLIT
+   line, `bugs/hard/README.md` row,
+   `LAND-codegen-stdlib-dylib-typing-literal.md` path citation,
+   sibling part1 doc's citation-only line) and run
+   `tools/dangling_doc_refs.py --ratchet` to exit 0 zero-NEW.
