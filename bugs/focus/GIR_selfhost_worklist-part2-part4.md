@@ -831,3 +831,44 @@ verdict, bound-by-name reading, or `_kwp` value is claimed.
 4. Only then delete this doc (from `bugs/hard/`) in the same commit
    and run `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW
    citations. `cap_param` stays dispositioned out above regardless.
+
+## Status (2026-12-15, lane a20n479 census-interim: descendants census + reference/compiler halves fresh PASS; sole gb30 build next)
+
+Branch `work/a20n479-gir-selfhost-worklist-part2-pa`, base
+`f6c620b76`. Census-first entry; this umbrella doc is NOT deleted
+(part4-part3 is still present, below, and the Done-when self-hosted
+half has no binary yet on this base).
+
+- **Descendant census (fresh, this worktree):**
+  `GIR_selfhost_worklist-part2-part4-part1.md` **ABSENT** — closed
+  by a20n439, deletion `ccde47e27`, `git merge-base
+  --is-ancestor ccde47e27 HEAD` TRUE.
+  `GIR_selfhost_worklist-part2-part4-part2.md` **ABSENT** — closed
+  by a20n438, deletion `51467edc4`, ancestor TRUE.
+  `GIR_selfhost_worklist-part2-part4-part3.md` **PRESENT** —
+  partial-blocked per its a20n472 Status (read here, not edited by
+  this lane): sole gb30 build gcc-red pre-probe on 7 external
+  `_is_instance` int-conversion errors.
+  This umbrella `GIR_selfhost_worklist-part2-part4.md` **PRESENT**.
+- **Ctor locus ancestry (re-verified this round):** a20n470's fix
+  `ac0b60267` ("mojo_set_copy dispatches on runtime kind; GimpleGen
+  None-sentinel params unannotated", 2026-12-15 05:48) IS an
+  ancestor of HEAD (`git merge-base --is-ancestor` TRUE; contained
+  in `master` and this branch). At a20n472's round it was not yet
+  an ancestor, so that wall's ancestry blocker is cleared; its
+  build/probe effect is measured by the build below, not claimed
+  here. The `_is_instance` gcc wall (owned by lane a20n470) is the
+  expected pre-probe blocker — measured or cleared by that build.
+- **Reference-half verification (fresh, gb8 memslot):**
+  `python3 tools/memslot.py --gb 8 --minutes 60 --label
+  a20n479-ref-half -- python3
+  test_gir_selfhost_worklist_part2_part4.py`: `PASS: reference,
+  6 shapes match CPython`, `PASS: compiler, 49 shapes match
+  CPython`, exit 1 only at the by-design `SELFHOST_OUT` unset
+  self-hosted half; peak 1.0 GB, ceiling 8.0 GB.
+
+Next in this lane: the sole gb30 fleet-form build MEASURE
+(absolute out dir, no nested memcap, no `--no-cache`, no
+sibling/CAS binary probed), then the build result recorded
+verbatim in a dated Status below and, only if part4-part3 closes
+AND this doc's Done-when is met, deletion of this doc.
