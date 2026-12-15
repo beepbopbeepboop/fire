@@ -171,11 +171,6 @@ REFUSED = {
         "    var s = getenv(\"HOME\")\n"
         "    return len(s)\n",
         "model: len(<name>) of a string whose bytes are not in this image"),
-    "same_callee_twice": ("fn a(n):\n    return n + 1\n"
-                          "fn main(n):\n    return a(n) + a(n)\n",
-                          "two calls into the same image to the SAME callee: its "
-                          "blocks would be entered from two call sites, so the "
-                          "block certificates cannot be told apart"),
 }
 
 
@@ -245,13 +240,15 @@ SAME_IMAGE_CALL = {
         "are walked, and the return address is still a constant of the call"),
 }
 
-# Programs with TWO calls into the SAME image, to DISTINCT leaf callees.  The
+# Programs with TWO calls into the SAME image.  The
 # return-address map is one entry PER CALL SITE, and the walk is already keyed by
 # call site (`_gen_universal_e2e_cfg`'s `bl` arm reads `_intra_returns[bl_pc]`),
 # so two calls that each enter their OWN callee's blocks are followable and each
-# callee's certificates are emitted once.  Two calls to the SAME callee are NOT
-# (`REFUSED['same_callee_twice']`): its blocks would be entered twice and the
-# block certificates are named by block index.
+# callee's certificates are emitted once.  Two calls to the SAME callee are
+# followable since round 29 by return-address-keyed visits
+# (`same_callee_twice`): the second entry's per-visit hypotheses take a
+# return-address suffix, so they neither die as a back-edge nor shadow the
+# first entry's.
 #
 # `two_leaf_callees` is `main(n) = a(n) + b(n)` — two distinct leaves on ONE
 # path.  Generation is pinned here; the typecheck is deliberately NOT run in this
@@ -269,6 +266,11 @@ MULTI_SAME_IMAGE_CALL = {
         "    return x\n",
         "two calls to DISTINCT leaf callees: one return address per call site, "
         "each callee's blocks entered once"),
+    "same_callee_twice": ("fn a(n):\n    return n + 1\n"
+                          "fn main(n):\n    return a(n) + a(n)\n",
+                          "two calls into the same image to the SAME callee: "
+                          "return-address-keyed visits tell the two entries "
+                          "apart"),
 }
 
 
@@ -2224,8 +2226,8 @@ class TestGeneratorSource(unittest.TestCase):
         # ── 20. Multi-site non-leaf follow + halt-after-leaf (round 26, locus 2) ──
         # Two DISTINCT callees that call out of the image are both
         # followed on arm64 (execution-order halt in the first
-        # callee; the same callee twice keeps its duplicate-target
-        # refusal — plan-unit pins above).  A halt AFTER a followed
+        # callee; the same callee twice is followed since round 29 —
+        # return-address-keyed visits, plan-unit pins above).  A halt AFTER a followed
         # leaf call (`printf("%d", f(n))`) generates: the composed
         # caller-extent post-dominance legs exclude the callee RET
         # bypass the whole-range question read.  Two Template-param
@@ -2990,6 +2992,47 @@ class TestGeneratorSource(unittest.TestCase):
             ok, detail, n = got
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
+
+    def test_a_halt_behind_a_conditional_inside_a_followed_callee(self):
+        """Round 29, locus 2b: `f` prints only under `if n > 0:` and
+        `main` returns `f(n)` — arm64 states the single-arm
+        disjunction (reach the callee's call, or return the model on
+        the other arm) instead of the behind-a-CONDITIONAL refusal.
+        The selecting edge is asked relative to the callee entry and
+        its proposition rendered over this theorem's binder (every
+        call site passes the entry parameter itself).  x86_64
+        generates as before.  The arm64 file Lean-checks with the
+        one standard walk-terminal leaf in the return terminal."""
+        src = ('def f(n: Int) -> Int:\n'
+               '    if n > 0:\n'
+               '        printf("%d", n)\n'
+               '        return n\n'
+               '    return 0\n'
+               'def main(n: Int) -> Int:\n'
+               '    return f(n)\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src,
+                                   f"tstring_cond_halt_callee_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, f"{arch}: {err}")
+                if arch == "arm64":
+                    text = open(p).read()
+                    self.assertIn("theorem main_call_or_return", text)
+                    self.assertIn("main_returns_on_other_arm", text)
+                    self.assertNotIn("behind a CONDITIONAL", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_cond_halt_callee_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the conditional-halt text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 1, detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
@@ -7778,14 +7821,14 @@ class TestCallProofs(unittest.TestCase):
                               f"per-function walk: {self.errors[name]}")
 
     def test_two_distinct_leaf_callees_are_followed(self):
-        """Two call sites, to two DIFFERENT leaves, are two return addresses.
+        """Two call sites are two return addresses — distinct or shared.
 
         The map is one entry per call site, so a program whose entry calls two
         distinct leaf callees is followable even though it has more than one
-        `BL` into the image: each callee's blocks are entered once, so the block
-        certificates are still named by block index without collision.  What is
-        NOT followable is two calls to the SAME callee (its blocks would be
-        entered twice) or a callee that calls at all — both are in `REFUSED`,
+        `BL` into the image: each callee's blocks are entered once.  The same
+        callee twice (`same_callee_twice`, now in this table) is followable
+        since round 29 by return-address-keyed visits.  What is NOT followable
+        is a callee that calls back into the image (recursion, in `REFUSED`),
         and the plan test below asks the boundary directly.
         """
         for name in MULTI_SAME_IMAGE_CALL:
@@ -7966,25 +8009,27 @@ class TestCallProofs(unittest.TestCase):
                       f"callee_chain: and it must say what is missing — the "
                       f"callee's own return address: {err}")
 
-    def test_two_calls_to_the_same_callee_are_still_refused(self):
-        """The other half of the boundary, and it is a boundary of the BLOCKS.
+    def test_two_calls_to_the_same_callee_are_followed(self):
+        """Round 29: the shared callee is entered twice, told apart.
 
-        Two calls to the SAME callee would enter its blocks from two call sites,
-        and the block certificates are named by block index — the second entry
-        would emit a duplicate declaration rather than a second certificate.  So
-        the plan declines it, and says which of the two reasons it is: not the
-        leaf check (`same_callee_twice`'s `a` is a leaf) but the shared callee.
-        """
+        Before the return-address keying this was refused by name (the
+        block certificates are named by block index, so the second
+        entry would shadow the first's); lifting the check alone
+        measured both failure shapes — the leaf died as a back-edge
+        and the non-leaf generated a FALSE proof.  Now the plan
+        accepts, the walk keys visits by (block, return address),
+        and the second entry's hypotheses carry the return-address
+        suffix.  The Lean acceptance of both shapes is pinned in
+        `TestSameImageCallLean`."""
         err = self.errors["same_callee_twice"]
-        self.assertIsNotNone(err, "same_callee_twice: expected a refusal, got a "
-                                  "proof")
-        self.assertNotIn("recursion argument bound", err)
-        self.assertIn("same callee", err,
-                      f"same_callee_twice: the refusal must name the shared "
-                      f"callee rather than blame the leaf: {err}")
-        self.assertIn("return address", err,
-                      f"same_callee_twice: and it must say what is missing: "
-                      f"{err}")
+        self.assertIsNone(err, f"same_callee_twice: expected a proof, got "
+                               f"{err}")
+        p = self.proofs["same_callee_twice"]
+        self.assertIsNotNone(p)
+        text = open(p).read()
+        self.assertRegex(text, r"have h\w+_\d+_r[0-9a-f]+",
+                         "the second entry's per-visit hypotheses must "
+                         "carry the return-address suffix")
 
     def test_a_two_argument_callee_is_refused_by_the_bridge(self):
         """`REFUSED['two_args']` keeps its own reason, and states it.
@@ -8060,11 +8105,18 @@ class TestCallProofs(unittest.TestCase):
                              "each `BL`'s return address is the instruction "
                              "after it")
 
-        # ... but two calls to the SAME callee are not: its blocks would be
-        # entered from two call sites, and the certificates are named by block.
-        got, why = plan(REFUSED["same_callee_twice"][0])
-        self.assertIsNone(got, "the same callee twice is not one return address")
-        self.assertIn("same callee", why)
+        # ... and two calls to the SAME callee are too (round 29):
+        # two return addresses, one per call site, and the walk's
+        # visits are keyed by return address so the shared callee's
+        # second entry is a fresh visit, not a back-edge.
+        got, why = plan(MULTI_SAME_IMAGE_CALL["same_callee_twice"][0])
+        self.assertEqual(len(got or {}), 2,
+                         f"the same callee twice is two return addresses: "
+                         f"{why}")
+        for call_pc, ret_pc in (got or {}).items():
+            self.assertEqual(ret_pc, call_pc + 4,
+                             "each `BL`'s return address is the instruction "
+                             "after it")
 
         # A callee that calls BACK INTO THE ENTRY is recursion the plan cannot
         # see as a second call site — `_unfollowable_calls` skips a target equal
@@ -8698,6 +8750,47 @@ class TestSameImageCallLean(unittest.TestCase):
         self.assertEqual(n, 0,
                          f"the proof admits {n} `sorry`, so what the walk "
                          f"closed was a goal and not the return value")
+
+    def test_the_same_callee_twice_proves_both_shapes(self):
+        """Round 29, locus 2: leaf and non-leaf duplicates Lean-check.
+
+        The leaf died as a back-edge and the non-leaf generated a
+        FALSE proof (`… = mojo 10 is false`) when the duplicate check
+        was merely lifted; with return-address-keyed visits both
+        files elaborate at 0 sorries.  The non-leaf's post-extern
+        continuation theorem is omitted with a NOTE instead (its
+        continuation re-executes the halt call), pinned by text."""
+        shapes = {
+            "dup_leaf": ('def a(n: Int) -> Int:\n    return n + 1\n'
+                         'def main(n: Int) -> Int:\n'
+                         '    return a(n) + a(n)\n'),
+            "dup_nonleaf": ('def f(n: Int) -> Int:\n'
+                            '    printf("%d", n)\n    return n + 1\n'
+                            'def main(n: Int) -> Int:\n'
+                            '    return f(n) + f(n)\n'),
+        }
+        for tag, src in shapes.items():
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src, tag)
+                self.assertIsNone(err, f"{tag}: {err}")
+                if tag == "dup_nonleaf":
+                    text = open(p).read()
+                    self.assertIn("NO GIVEN-CALLEE-RETURNS THEOREM", text,
+                                  "the continuation re-executes the halt "
+                                  "call, so that theorem must be omitted "
+                                  "by name, not stated falsely")
+                    self.assertNotIn(
+                        "theorem main_post_extern_given_callee_returns",
+                        text)
+                got = _check_proof(p)
+                if got is None:
+                    self.skipTest(
+                        "Lean library not built: duplicate text checks "
+                        "ran, but the files were not typechecked")
+                ok, detail, n = got
+                self.assertTrue(ok, f"{tag}: {detail[-1200:]}")
+                self.assertEqual(n, 0, f"{tag}: {detail[-400:]}")
 
 
 class TestEntryArity(unittest.TestCase):

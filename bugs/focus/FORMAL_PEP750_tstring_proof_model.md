@@ -2962,6 +2962,52 @@ statement and its discharge path are proved; the unproved
 premise stays a hypothesis in the companions' signatures, the
 same discipline `_pins_*` already used.
 
+Locus (2) return-address-keyed duplicate-target follow +
+conditional halt in a followed callee landed (a20n501 r29):
+`emit_block` visits are keyed by `(block, ret_to)` (a sequential
+re-entry under its own site's constant return address is a fresh
+visit, not a back-edge; a genuine back-edge within one entry
+keeps its key and still dies; recursion is still refused first
+by the plan, so no key can nest), and a repeat entry's
+per-visit hypotheses (`hpc_{bi}`, `s_{bi}`, `hsid_{bi}`, the
+cbz/bl/trap-closure names, `s_pc_facts` keys) take a
+`_r<ret_to>` suffix so the two entries cannot shadow/conflate
+each other — first entries are byte-identical to before.  The
+plan's duplicate-target check is gone.  Measured: leaf
+duplicate (`a(n) + a(n)`) generates with suffixed names and
+Lean-checks at 0 sorries; non-leaf duplicate (`f` prints,
+called twice) generates the halt theorem but its
+`_post_extern_given_callee_returns` continuation re-executes
+the halt call (classical `… = mojo 10 is false`, re-measured
+this round) — now omitted by name via a continuation
+re-entry scan in `_gen_extern_test` (CFG reachability from
+past the halt call over intra-image edges, bounded-stop calls
+excluded) with a NO-GIVEN-CALLEE-RETURNS NOTE, and the file
+Lean-checks at 0 sorries.  Conditional halt inside a followed
+callee (`f` prints only under `if n > 0:`, `main` returns
+`f(n)`) lands as the single-arm disjunction: selection asked
+relative to the callee entry, the selecting proposition
+rendered from the callee's own conditions over the entry
+binder (explicit-`src` forced edges; every call site must pass
+the entry parameter itself, recorded in
+`_callee_two_path_src`), call/return terminals forced-walked
+through the followed call — generates on arm64, Lean-checks
+with the one standard walk-terminal leaf in the return
+terminal; the `hprior` proof for a bl-entered block now
+unfolds the caller's chain (the argument register's value
+lives there).  Tests: flipped duplicate pins (plan unit,
+generation + suffix pin), `TestSameImageCallLean` duplicate
+test (both shapes Lean 0 sorries + omission NOTE pin),
+conditional-halt test (both archs generation, arm64 Lean) —
+PASS (one gb8 run, 6 tests, peak 5.1 GB).  Recorded
+limitations: a duplicate callee containing a source
+conditional whose `hprior` facts are emitted on the repeat
+entry still uses plain prior-block names (`hprior_{pb}`) —
+generation there fails Lean rather than stating falsely;
+range-loop contracts inside a twice-entered callee are
+likewise unkeyed (`_emit_range_back_edge_tail` references
+plain names).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
