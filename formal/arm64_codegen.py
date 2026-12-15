@@ -8667,6 +8667,19 @@ ctor_field_value=self._ctor_field_value_for(name),
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if self._template_field_kind(obj) is not None:
+            # A Template field read (`t.strings[0]`,
+            # `t.interpolations[0].conversion`) is a `char *` VALUE the
+            # emitter itself loads, so a method on it is a value method
+            # exactly as on the name bound from the same read: measured,
+            # `t.interpolations[0].conversion.upper()` answered False here
+            # (the MemberExpr has no frame-slot key), fell to the extern
+            # path, and the bind audit refused a phantom symbol
+            # `conversion.upper` that nothing provides — while the
+            # via-name spelling built and ran. Asked by the field kind
+            # rather than by node shape, so `strings[i]` (a SubscriptExpr
+            # receiver) takes the same arm.
+            return True
         if isinstance(obj, F.MemberExpr):
             key = _member_slot_key(obj)
             if key is None:

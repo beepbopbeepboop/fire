@@ -3157,6 +3157,34 @@ CASES = [
      "    printf(\"[%s]\", c)\n"
      "    return 0\n",
      "refuse:Template", None),
+    # A string method on a Template field read, DIRECT and via a marked
+    # name. The via-name spelling always lowered; the direct one fell to
+    # the extern path (the MemberExpr receiver has no frame-slot key, so
+    # `_is_value_receiver` answered False) and the bind audit refused a
+    # phantom `conversion.upper` symbol. A field read is a `char *` value
+    # the emitter loads, so both spellings are value methods now; the
+    # four rows ride `both_arch_names`.
+    ("tstring_conversion_method_via_name_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"[%s]\", c.upper())\n"
+     "    return 0\n", 0, "[R]"),
+    ("tstring_conversion_method_direct_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].conversion.upper())\n"
+     "    return 0\n", 0, "[R]"),
+    ("tstring_expression_method_direct_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].expression.upper())\n"
+     "    return 0\n", 0, "[N]"),
+    ("tstring_strings_method_direct_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.strings[0].upper())\n"
+     "    return 0\n", 0, "[N=]"),
     # `print(t)` renders through the runtime repr walk
     # (`mojo_template_repr`, the helper the compiled path prints a
     # Template with): the spelling below is this runtime's, trailing
@@ -28241,6 +28269,14 @@ def main():
                          "tstring_conversion_via_name_builds_and_"
                          "evaluate",
                          "tstring_conversion_equals_its_char_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_method_via_name_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_method_direct_builds_and_"
+                         "evaluate",
+                         "tstring_expression_method_direct_builds_and_"
+                         "evaluate",
+                         "tstring_strings_method_direct_builds_and_"
                          "evaluate",
                          "tstring_print_template_builds_and_evaluate",
                          "tstring_print_template_char_and_spec_builds_and_"

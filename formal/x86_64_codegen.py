@@ -6973,6 +6973,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if self._template_field_kind(obj) is not None:
+            # arm64's twin arm: a Template field read is a `char *` value
+            # the emitter loads, so a method on it is a value method as on
+            # the name bound from the same read. Without it the direct
+            # spelling `t.interpolations[0].conversion.upper()` fell to the
+            # extern path and the bind audit refused a phantom
+            # `conversion.upper` symbol, while the via-name spelling
+            # built and ran on both architectures.
+            return True
         if isinstance(obj, F.MemberExpr):
             key = _member_slot_key(obj)
             if key is None:

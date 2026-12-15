@@ -1611,6 +1611,21 @@ build refusals instead.  Four refusal rows
 is_refused`) added beside round 8's set; the full 39-row
 t-string set re-runs PASS=159 FAIL=0 (gb8, peak 1.0 GB).
 
+Locus (b) landed same round: a string method on a DIRECT
+Template field read (`t.interpolations[0].conversion.upper()`,
+`.expression.upper()`, `t.strings[0].upper()`) is a value method
+now — `_is_value_receiver` in both emitters answers True when
+`_template_field_kind` classifies the receiver, instead of
+falling to the extern path and refusing a phantom
+`conversion.upper` symbol at the bind audit.  Four answered
+rows (direct conversion/expression/strings + the via-name
+control, `both_arch_names`); measured `[R]`/`[N]`/`[N=]` on
+both backends, and a direct `.format_spec.upper()` / conversion
+`startswith` agree.  The text answer for the no-conversion case
+is the landed round-8 policy's (methods transform the same text
+`%s`/`print` render); the None-sensitive questions stay refused
+by locus (a) and round 8.  T-string set PASS=163 FAIL=0.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
