@@ -148,3 +148,79 @@ hits only this file; the umbrella `GIR_selfhost_worklist.md` prose names
 the part7-part1 family generically, not this leaf). Reference-half
 re-measurement (gb8) and the sole gb30 fleet-form build follow in this
 lane; no binary verdict is claimed by this census commit.
+
+## Status — 2026-12-15 (a20n480 final: reference half fresh-green; sole gb30 build gcc-red pre-probe on the known `_is_instance` wall — doc stays)
+
+Branch `work/a20n480-gir-selfhost-worklist-part7-pa`, base `7d6befe37`
+plus the census commit above. No production code changed.
+
+Reference half, re-measured fresh under gb8 memslot on this tree:
+
+- `test_gir_selfhost_worklist_part7_part1.py`: 14/14 PASS, exit 0,
+  peak 0.4 GB (checks 1-3 of the original three parts plus check 4, every
+  part-4 site pinning a `_ggc_as_str`-viewed kwarg_dict key/lookup pair in
+  `emit_calls.py`/`emit_methods.py`).
+- `test_gir_selfhost_worklist_part7_part1_part2.py`: structural checks
+  PASS (defaults-dict build unpacks pairs keyed by the plain name from
+  `ggc._pdefs_for`, lookup by `_as_str`; funcs/43 registered and matching
+  CPython under the reference), exit 1 only at the by-design unset
+  `SELFHOST_OUT` probe line, peak 0.3 GB.
+- `tools/pydiff.py` over funcs/26, funcs/41, funcs/42, funcs/43,
+  params/30, params/31: `6 programs: OK 6`, exit 0, peak 1.3 GB.
+- `test_gimple.py` fresh (gb8): `Results: 529 passed, 0 failed`, exit 0,
+  peak 1.9 GB — delta zero versus the isolated-verified 529/0 baseline at
+  `27deb359c`.
+
+Binary half — sole gb30 fleet-form build, MEASURED, red before any probe:
+
+    python3 tools/memslot.py --gb 30 --minutes 240 --label a20n480-build -- python3 tools/selfhost_probe.py build /Users/mrs/net/chatgpt/claude/a20-a20n480-gir-selfhost-worklist-part7-pa/build/selfhost-a20n480
+
+(no nested memcap, no `--no-cache`, no sibling/CAS binary; the launching
+shell was interrupted by a server restart while the job queued, the
+admitted memslot job survived, and this lane waited on its exact wrapper
+pid to completion — one build only). **Exit 1, peak 17.2 GB** (ceiling
+30.0), no `mojo_selfhost` produced (out dir empty), log
+`build/selfhost-a20n480-build.log` in this worktree (608,966 lines).
+Counted from the log: exactly **7 real `error:` diagnostics, 1 distinct
+message**, first verbatim:
+`myinterpreter.py:4706:58: error: passing argument 3 of
+'myinterpreter_Interpreter__is_instance' makes pointer from integer
+without a cast [-Wint-conversion]` (sites 4706:58, 4706:60, 4752:65,
+4775:61 x2, 4775:65, 6061:61 — identical sites to a20n472's measurement in
+`b01420602`). No real `ld:`/`collect2:` line (every such grep hit is a
+source-context line in the gcc dump); the build died at C compile, before
+link and before any probe. This is the known wall in the lane brief,
+owned by lane a20n470 (in flight; its `ac0b60267` ctor fix is an ancestor
+per the census above, but the `_is_instance` family is not cleared on
+this base). No error names any `emit_calls.py`/`emit_methods.py`
+keyword-name site pinned by check 4; the wall is external to this locus
+and not fixed here (doc-only quick-close lane).
+
+Disposition: **doc STAYS; citers untouched** (the census found no live
+citation of this doc's path outside the doc itself; the umbrella prose
+names the part7-part1 family generically). No shape is claimed
+`identical` on a binary from this base.
+
+Exact closing sequence (re-check ancestry first):
+
+1. Lane a20n470's `_is_instance` gcc-error family lands on master
+   (`ac0b60267` or its landed successor an ancestor of the then-base).
+2. Re-run the reference half (part1 test 14/14; part2 structural PASS;
+   pydiff 6/6; `test_gimple` 529/0 delta-zero) to confirm it is unchanged.
+3. Sole gb30 fleet-form build exactly as above; the binary must appear
+   at `<abs-dir>/mojo_selfhost`.
+4. Probes per Acceptance, each requiring `identical` from that same
+   binary: `SELFHOST_OUT=<dir> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part7.py` (funcs/26 and funcs/41,
+   the regression pair), the part1_part2 probe (funcs/43), and the
+   extended shapes named under Acceptance (lifted closure with
+   out-of-order keywords plus a `**kw` extra; generator binding
+   `step=`/`start=` by name;
+   `cfg(name, retries=3, *extra, verbose=False, **opts)` by keyword out
+   of order and by spread; `*a, **k` lambda through a variable; the
+   three binding-error shapes caught as `TypeError`). If any shape is
+   `DIFFERENT`, record the `.ci` diff and the still-missing lookup shape
+   here and do not change the viewed sites to pass by symmetry.
+5. Only on all-`identical`: `git rm` this doc in the same commit,
+   re-check citers (none found at census), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
