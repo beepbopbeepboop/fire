@@ -22,7 +22,11 @@ below as negatives:
     and on a user struct it is the struct's own method, which may return
     stored storage -- a caller's free of either would be a use-after-free.
   - `bytes()`/`bytearray()` are credited only when the module defines no
-    function of that name (`funcs`), where the call may be the user's.
+    function of that name (`funcs`), where the call may be the user's -- or,
+    since `analyze_returns_fresh` went transitive, when that user function
+    itself provably returns fresh (the call is then credited through the
+    callee's own proof, never through the builtin arm). A user `bytes`
+    returning its parameter/field still declines below.
   - a bytes literal is credited because its one lowering allocates
     `mojo_bytes_new_lit` per evaluation (a plain string literal is pooled
     and is never credited).
@@ -218,8 +222,28 @@ def test_return_encode_of_local_alias_is_not_credited():
 
 
 def test_shadowed_bytes_definition_is_not_credited():
-    # The module defines its own `bytes`: the call inside `mk` may be it.
+    # The module defines its own `bytes` returning its PARAMETER: the call
+    # inside `mk` is that function, so crediting `mk` would let
+    # `len(mk(b))` free the caller's `b`. The builtin arm declines (name in
+    # `funcs`) and the transitive arm declines (the callee returns its
+    # parameter, so it is not fresh-returning).
     _assert_not_credited(
+        'def bytes(x: bytes) -> bytes:\n'
+        '    return x\n'
+        '\n'
+        'def mk(b: bytes) -> bytes:\n'
+        '    return bytes(b)\n'
+        '\n'
+        'def f(b: bytes) -> int:\n'
+        '    return len(mk(b))\n')
+
+
+def test_shadowed_bytes_proven_fresh_is_credited_transitively():
+    # The module's own `bytes` returns a fresh literal on every path, so it
+    # IS fresh-returning under the full analysis and `mk` inherits that
+    # proof transitively (a20n456). Before transitivity this shape declined
+    # purely on the name shadow, leaking per call.
+    _assert_credited(
         'def bytes(x: str) -> bytes:\n'
         '    return b"z"\n'
         '\n'
