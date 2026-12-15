@@ -22,7 +22,9 @@ Three parts, all cheap:
      recorded pairs — probe `identical` in value position against the same binary.
      A miniature of the exact shape (loop-built pairs + indexing comprehension + a
      runtime-string slot lookup) is WRONG/CRASH under the reference compiler and OK
-     when the comprehension unpacks.
+     when the comprehension unpacks. The same guard covers `_callee_has_vararg`'s
+     bool read (`== True` returns only; a plain bool-subscript return measured as
+     always-True in funcs/26) and emit_methods' reader of that table.
   3. The reference corpus program `funcs/41_kwargs_statement_fixed_param.py` is registered in
      `tools/pydiff_ok.txt` and matches CPython under `tools/pydiff.py`, and a funcs/41-shaped
      synthetic (omitted middle parameter) compiles and runs identically to CPython. The
@@ -38,6 +40,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_stmts.py')
+SRC_CALLS = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_calls.py')
+SRC_METHODS = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_methods.py')
 PYDIFF = os.path.join(HERE, 'tools', 'pydiff.py')
 PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', 'funcs', '41_kwargs_statement_fixed_param.py')
 OK_LIST = os.path.join(HERE, 'tools', 'pydiff_ok.txt')
@@ -153,6 +157,49 @@ def check_defaults_build_unpacking() -> int:
     return 0
 
 
+def check_has_vararg_read() -> int:
+    # `_callee_has_vararg` (emit_calls.py) reads a bool-valued dict. A plain
+    # assignment/`return` of that subscript mislowers in the compiled
+    # compiler (boxed-word slot re-read cast to _Bool: a stored False reads
+    # True), so every `**kwargs`-only callee packed a phantom empty `*args`
+    # tuple (funcs/26). Require every return to be the default or an
+    # explicit `== True` comparison, and require emit_methods.py's reader
+    # of the same table to go through the helper, not its own `.get` chain.
+    with open(SRC_CALLS, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=SRC_CALLS)
+    fn = next((n for n in tree.body
+               if isinstance(n, ast.FunctionDef) and n.name == '_callee_has_vararg'), None)
+    if fn is None:
+        print('FAIL: _callee_has_vararg not found in emit_calls.py')
+        return 1
+    returns = [n for n in ast.walk(fn) if isinstance(n, ast.Return)]
+    if not returns:
+        print('FAIL: _callee_has_vararg has no returns')
+        return 1
+    for r in returns:
+        v = r.value
+        if isinstance(v, ast.Name) and v.id == 'default':
+            continue
+        ok = (isinstance(v, ast.Compare) and len(v.ops) == 1
+              and isinstance(v.ops[0], ast.Eq) and len(v.comparators) == 1
+              and isinstance(v.comparators[0], ast.Constant)
+              and v.comparators[0].value is True)
+        if not ok:
+            print('FAIL: _callee_has_vararg line %d returns `%s`; a bool dict-subscript '
+                  'must be returned by `== True` comparison, not plain'
+                  % (r.lineno, ast.unparse(v) if v is not None else 'None'))
+            return 1
+    with open(SRC_METHODS, encoding='utf-8') as f:
+        msrc = f.read()
+    if '_func_kwargs_has_vararg.get(' in msrc or '_func_kwargs_has_vararg[' in msrc:
+        print('FAIL: emit_methods.py reads _func_kwargs_has_vararg directly; use '
+              'ggc._callee_has_vararg so the bool reads back by comparison')
+        return 1
+    print('PASS: _callee_has_vararg returns only `default` or `== True` comparisons; '
+          'emit_methods routes through it')
+    return 0
+
+
 SYNTHETIC = (
     'def show(a, b=10, c=100):\n'
     '    print(a, b, c)\n'
@@ -209,6 +256,7 @@ def check_corpus_registered() -> int:
 def main() -> int:
     rc = check_lookup_view()
     rc = rc or check_defaults_build_unpacking()
+    rc = rc or check_has_vararg_read()
     rc = rc or check_synthetic_compiled()
     return rc or check_corpus_registered()
 
