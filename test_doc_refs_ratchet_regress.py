@@ -1656,16 +1656,13 @@ def test_gate_doc_refs_b11f1eed_gains_are_retargeted():
     assert 'bugs/' + closure + '.md' in dylib_text, \
         'build_stdlib_dylib lost its pointer to the closure doc at the root'
     part9p3 = 'GIR_selfhost_worklist-part9-part3'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', part9p3 + '.md')), \
-        f'{part9p3} left bugs/hard/; retarget the citer, do not delete it'
-    with open(os.path.join(HERE, 'bugs',
-                           'GIR_selfhost_worklist-part9-part2-part2.md'),
-              encoding='utf-8') as f:
-        part9_text = f.read()
-    assert 'bugs/' + part9p3 + '.md' not in part9_text, \
-        'the part9 part-2-part2 doc cites its part-3 sibling at the root again'
-    assert 'bugs/hard/' + part9p3 + '.md' in part9_text, \
-        'the part9 part-2-part2 doc lost its pointer to the part-3 doc'
+    assert os.path.exists(os.path.join(HERE, 'bugs', 'focus', part9p3 + '.md')), \
+        f'{part9p3} left bugs/focus/; retarget the citer, do not delete it'
+    part9p2p2 = 'GIR_selfhost_worklist-part9-part2-part2'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'focus', part9p2p2 + '.md')), \
+        f'the {part9p2p2} doc is back in the queue after its funcs/32 ' \
+        'identical closure (a20n435); a re-filed occurrence takes a new name'
     # The four deleted-doc citations now name the bug and its fix commit.
     # The QA postcheckin part doc is superseded differently: it was itself
     # deleted when the formal-doc-truth peak-row refresh it existed solely

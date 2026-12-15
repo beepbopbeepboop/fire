@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-14 18:50:00: conflicts with master (last commit 2026-12-14, first unlanded commit 2026-12-14; 8 commit(s) ahead of master, 56 behind it; task started 2026-12-14 17:53:57)
   Branch: work/bug-mid-land-gir-selfhost-worklist-part9
-  Conflicting files: bugs/focus/GIR_selfhost_worklist-part9-part2-part2.md
+  Conflicting files: the part9 part2-part2 focus doc (funcs/32 digits:acc identical closure, a20n435)
