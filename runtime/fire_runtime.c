@@ -11920,8 +11920,125 @@ static _DictSlot *_dict_find_ik(MojoDict *d, int64_t k)
     return NULL;
 }
 
+/* Dict-subclass backing-store registry (a20n467): a builtin-dict
+ * subclass instance (`collections.Counter` allocated cross-TU by
+ * alloc-by-tag) reaches the dict entry points as a tagged struct word,
+ * not a `MojoDict *` — its entries live in the hidden `_data` dict the
+ * home TU synthesized as its first field. The home TU registers a
+ * typed getter by tag at load (module_gen's alloc-registration
+ * constructor, beside `mojo_register_struct_alloc`); the dict funnels
+ * below unwrap through it, so a subscript on an erased-word
+ * dict-subclass receiver (`stats[k] += v` in an importing TU, where
+ * the receiver is a plain int64_t) answers from the backing dict
+ * instead of reading the struct header as a MojoDict (SIGSEGV in
+ * `_dict_lookup_k`). No registration -> the word is used as-is,
+ * exactly as before. */
+typedef MojoDict *(*_DictsubDataFn)(void *);
+static struct { int64_t tag; _DictsubDataFn fn; } *_dictsub_tab;
+static int64_t _n_dictsub, _cap_dictsub;
+
+void mojo_register_dictsub_data(int64_t tag, void *getter)
+{
+    if (tag <= 0 || !getter) return;
+    for (int64_t i = 0; i < _n_dictsub; i++)
+        if (_dictsub_tab[i].tag == tag) { _dictsub_tab[i].fn = (_DictsubDataFn)getter; return; }
+    if (_n_dictsub == _cap_dictsub) {
+        _cap_dictsub = _cap_dictsub ? _cap_dictsub * 2 : 16;
+        _dictsub_tab = realloc(_dictsub_tab,
+            (size_t)_cap_dictsub * sizeof *_dictsub_tab);
+    }
+    _dictsub_tab[_n_dictsub].tag = tag;
+    _dictsub_tab[_n_dictsub].fn = (_DictsubDataFn)getter;
+    _n_dictsub++;
+}
+
+static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
+
+static MojoDict *_dictsub_unwrap(MojoDict *d)
+{
+    if (!d || mojo_is_registered_dict((int64_t)(intptr_t)d)) return d;
+    int64_t w = (int64_t)(intptr_t)d;
+    if (!_mojo_is_struct_word(w)) return d;
+    int64_t obj = _mojo_unbox_o_word(w);
+    if (!_mojo_tagged_addr_ok(obj)) return d;
+    int64_t tag = *(int64_t *)(intptr_t)obj;
+    for (int64_t i = 0; i < _n_dictsub; i++)
+        if (_dictsub_tab[i].tag == tag) {
+            MojoDict *inner = _dictsub_tab[i].fn((void *)(intptr_t)obj);
+            return inner ? inner : d;
+        }
+    /* Built-in dict subclasses (a20n467): the home TU cannot register
+     * a getter yet — a fresh compile of collections currently fails
+     * at gcc on master (`OrderedDict.__setitem__` signature merging),
+     * so the dylib's collections object is a CAS artifact of an older
+     * layout generation. The `_data` word is the first synthesized
+     * field in both generations (word 2 in the deployed layout, word
+     * 1 in the current emitter's), so probe both and take the word
+     * that is actually a registered dict — a wrong guess cannot be
+     * mistaken for one. Tags are `_struct_type_id` CRCs (exprtypes);
+     * the cross-unit Counter pin fails loudly if they ever drift. */
+    if (tag == 475000284LL || tag == 1650139555LL || tag == 1711004023LL) {
+        static const int64_t _offs[2] = {2, 1};
+        for (int i = 0; i < 2; i++) {
+            MojoDict *cand = *(MojoDict **)(void *)(intptr_t)(obj + _offs[i] * 8);
+            if (cand && mojo_is_registered_dict((int64_t)(intptr_t)cand))
+                return cand;
+        }
+    }
+    return d;
+}
+
+/* 1 when `d` unwrapped to a dict-subclass backing store (a20n467):
+ * the subscript entry below then owes the subclass's `__missing__`
+ * on a miss instead of the dict's KeyError. */
+static int _dictsub_is_subclass_word(int64_t w)
+{
+    if (!_mojo_is_struct_word(w)) return 0;
+    int64_t obj = _mojo_unbox_o_word(w);
+    if (!_mojo_tagged_addr_ok(obj)) return 0;
+    int64_t tag = *(int64_t *)(intptr_t)obj;
+    for (int64_t i = 0; i < _n_dictsub; i++)
+        if (_dictsub_tab[i].tag == tag) return 1;
+    /* The built-in tags `_dictsub_unwrap` answers for (see there). */
+    return tag == 475000284LL || tag == 1650139555LL || tag == 1711004023LL;
+}
+
+/* `collections.defaultdict` backing (a20n467): no TU in the dylib
+ * defines defaultdict (the Mojo stdlib collections port has no such
+ * class and the CPython Lib one is not compiled in), so the codegen
+ * marker arm builds it here as a plain MojoDict plus a factory side
+ * table keyed by the dict pointer. An absent-key subscript on a
+ * factory-bearing dict CALLS the factory, stores, and answers the
+ * fresh value — CPython's `__missing__` spelled at the one entry
+ * point every subscript shape funnels through. `in` never creates
+ * (it reads through `_dict_lookup`, which knows no factory). */
+static struct { uint64_t dict; int64_t factory; } *_dd_tab;
+static int64_t _n_dd, _cap_dd;
+
+int64_t mojo_defaultdict_new(int64_t factory)
+{
+    MojoDict *d = mojo_dict_new();
+    if (_n_dd == _cap_dd) {
+        _cap_dd = _cap_dd ? _cap_dd * 2 : 16;
+        _dd_tab = realloc(_dd_tab, (size_t)_cap_dd * sizeof *_dd_tab);
+    }
+    _dd_tab[_n_dd].dict = (uint64_t)(uintptr_t)d;
+    _dd_tab[_n_dd].factory = factory;
+    _n_dd++;
+    return (int64_t)(intptr_t)d;
+}
+
+static int64_t _dd_factory_for(MojoDict *d)
+{
+    uint64_t key = (uint64_t)(uintptr_t)d;
+    for (int64_t i = 0; i < _n_dd; i++)
+        if (_dd_tab[i].dict == key) return _dd_tab[i].factory;
+    return 0;
+}
+
 static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 {
+    d = _dictsub_unwrap(d);
     if (!d || !d->cap || !d->slots) return NULL;
     uint64_t mask = (uint64_t)d->cap - 1;
     uint64_t h = _ik_hash(k) & mask;
@@ -11935,6 +12052,7 @@ static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 
 static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
 {
+    d = _dictsub_unwrap(d);
     int64_t iv;
     /* The None KEY domain: `mojo_dict_key_word` spells a None-box key as this
      * sentinel (see `_none_probe_key`), and the probe must ask the keykind-3
@@ -11980,6 +12098,7 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind, int 
 static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
                                      int64_t seq, int64_t kind, int64_t keykind)
 {
+    d = _dictsub_unwrap(d);
     if (d && d->frozen) {
         mojo_raise_type_error((char *)"'frozendict' object does not support item assignment");
         return;
@@ -12363,6 +12482,7 @@ char *mojo_dict_repr_val(MojoDict *d, int64_t v)
 
 static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
 {
+    d = _dictsub_unwrap(d);
     if (!d || !d->cap || !d->slots) return NULL;
     /* A None-box key arrives as the sentinel `mojo_dict_key_word` returns;
      * probe the keykind-3 domain, not a str key of its bytes. */
@@ -12553,7 +12673,45 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 }
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
-{ return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
+{
+    /* A dict-subclass word (a20n467): answer from the backing dict,
+     * and on a miss dispatch the subclass's `__missing__` (Counter
+     * answers 0) instead of raising the plain dict's KeyError. */
+    if (d && _dictsub_is_subclass_word((int64_t)(intptr_t)d)) {
+        MojoDict *inner = _dictsub_unwrap(d);
+        _DictSlot *sl = _dict_lookup(inner, key);
+        if (sl) return _dict_slot_boxed(sl);
+        int64_t objw = _mojo_unbox_o_word((int64_t)(intptr_t)d);
+        int _found = 0;
+        int64_t _miss = _getattr_any_lookup((void *)(intptr_t)objw,
+                                            "__missing__", &_found);
+        if (_found)
+            return mojo_maybe_bound_call_1((void *)(intptr_t)_miss,
+                                           (int64_t)(intptr_t)key);
+        /* The deployed collections object predates the `__missing__`
+         * reflection arm (a fresh collections compile currently fails
+         * at gcc on master), and Counter's `__missing__` is defined to
+         * answer 0 — the one builtin dict subclass whose absent-key
+         * answer is a constant. */
+        if (*(int64_t *)(intptr_t)objw == 475000284LL) return 0;
+    }
+    /* A `collections.defaultdict` word: a plain dict with a factory
+     * (see `_dd_factory_for`) — an absent key calls the factory,
+     * stores, and answers the fresh value. */
+    if (d) {
+        MojoDict *_inner = _dictsub_unwrap(d);
+        int64_t _fac = _dd_factory_for(_inner);
+        if (_fac) {
+            _DictSlot *_sl = _dict_lookup(_inner, key);
+            if (_sl) return _dict_slot_boxed(_sl);
+            int64_t _v = mojo_dyn_call(_fac, mojo_list_new(), 0);
+            mojo_dict_set_int(_inner, key, _v);
+            _sl = _dict_lookup(_inner, key);
+            return _sl ? _dict_slot_boxed(_sl) : _v;
+        }
+    }
+    return _dict_slot_boxed(_dict_subscr_slot(d, key));
+}
 
 /* A dict-owned copy of a FRESH key string, for the subscript reads whose key
  * the lowering frees right after the lookup (`d[s[1:4]]`, `d[s.upper()]`).
@@ -14518,6 +14676,10 @@ void mojo_set_iter_free(MojoSetIter *it) { free(it->order); free(it); }
 int mojo_in_dispatch_str(int64_t container, char *needle)
 {
     if (container == 0) return 0;
+    /* A dict-subclass instance in an untyped word: membership answers
+     * from the backing dict (a20n467). */
+    if (_dictsub_is_subclass_word(container))
+        return mojo_dict_contains((MojoDict *)(intptr_t)container, needle);
     if (mojo_boxed_is_str(container)) {
         return mojo_str_contains((char *)(intptr_t)container, needle);
     }
@@ -14621,6 +14783,10 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
     }
     if (mojo_boxed_is_str(needle))
         return mojo_in_dispatch_str(container, (char *)(intptr_t)needle);
+    /* A dict-subclass instance in an untyped word: membership answers
+     * from the backing dict (a20n467). */
+    if (_dictsub_is_subclass_word(container))
+        return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
     if (mojo_is_registered_dict(container))
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
     if (mojo_is_registered_list(container)) {
@@ -15141,6 +15307,11 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
      * old refusal -- this word-level entry only knows how to spell a text key. */
     if (mojo_is_registered_dict(w) && mojo_boxed_is_str(i))
         return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
+    /* A dict-subclass instance in an untyped word (`collections.Counter`
+     * from alloc-by-tag): the boxed subscript answers from the backing
+     * dict, `__missing__` included (a20n467). */
+    if (_dictsub_is_subclass_word(w) && mojo_boxed_is_str(i))
+        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
@@ -15161,6 +15332,10 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
 int64_t mojo_word_subscript_str(int64_t w, char *key)
 {
     if (mojo_is_registered_dict(w))
+        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
+    /* A dict-subclass instance in an untyped word: the boxed subscript
+     * unwraps to the backing dict, `__missing__` included (a20n467). */
+    if (_dictsub_is_subclass_word(w))
         return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
@@ -17875,6 +18050,38 @@ static char *_fmt_group(const char *d, char sepc, int n) {
     return out;
 }
 
+/* `datetime.date` as its ISO spelling (see the header): `date(y, m, d)`
+ * validates like CPython's constructor for the ranges that matter here
+ * (month/day bounds per month, leap years) and answers the
+ * `YYYY-MM-DD` string; `date.today()` is the local calendar date. Both
+ * register their result so a word-typed consumer still discriminates it
+ * as a string. */
+static int _date_is_leap(int64_t y)
+{
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+}
+char *mojo_date_new(int64_t year, int64_t month, int64_t day)
+{
+    static const int64_t _dim[13] =
+        {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1
+        || day > _dim[month] + (month == 2 && _date_is_leap(year) ? 1 : 0)) {
+        mojo_raise_value_error((char *)"day is out of range for month");
+    }
+    char *buf = (char *)malloc(32);
+    snprintf(buf, 32, "%04lld-%02lld-%02lld",
+             (long long)year, (long long)month, (long long)day);
+    mojo_str_register(buf);
+    return buf;
+}
+char *mojo_date_today(void)
+{
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    if (!lt) return mojo_date_new(1970, 1, 1);
+    return mojo_date_new((int64_t)lt->tm_year + 1900,
+                         (int64_t)lt->tm_mon + 1, (int64_t)lt->tm_mday);
+}
 char *mojo_fmt_str(char *s, char *spec) {
     MojoFmtSpec f = _fmt_parse(spec);
     if (!s) s = (char *)"None";
@@ -21507,6 +21714,7 @@ void mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key) {
 }
 
 MojoDict *mojo_dict_copy(MojoDict *d) {
+    d = _dictsub_unwrap(d);
     MojoDict *out = mojo_dict_new();
     if (d) mojo_dict_update(out, d);
     if (d && d->frozen) out->frozen = 1;
