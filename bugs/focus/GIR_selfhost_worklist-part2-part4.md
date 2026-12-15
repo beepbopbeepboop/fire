@@ -13,7 +13,9 @@ a `**dict` spread is bound by parameter NAME in `_try_lower_call_with_dict_sprea
 The `*` arms are separate parts and must not be touched here:
 `GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
 `GIR_selfhost_worklist-part2-part2.md` (list-literal spreads, `emit_calls.py:13184-13193`), and
-`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`).
+the tuple-slot spreads (part 3, closed by probe-identical on a
+from-tree binary; its pin test `test_gir_selfhost_worklist_part2_part3.py`
+stays).
 
 ## Goal
 

@@ -13,7 +13,9 @@ the pass-through pair `out.append((_st, _sv))` at
 
 The other arms are separate parts and must not be touched here:
 `GIR_selfhost_worklist-part2-part2.md` (list-LITERAL spreads, `emit_calls.py:13184-13193`),
-`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`) and
+the tuple-slot spreads (part 3, closed by probe-identical on a
+from-tree binary; its pin test `test_gir_selfhost_worklist_part2_part3.py`
+stays) and
 `GIR_selfhost_worklist-part2-part4.md` (the `**dict` binder, `emit_calls.py:331`).
 
 ## Goal

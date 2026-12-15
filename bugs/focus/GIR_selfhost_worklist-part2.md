@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1, GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part3, GIR_selfhost_worklist-part2-part4
+SPLIT: GIR_selfhost_worklist-part2-part1, GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part4
 
 # GIR self-host worklist part 2: funcs/28 "object is not subscriptable" in lower_call_args
 
@@ -480,3 +480,35 @@ the root worklist citation rewritten to name the shapes, all in the
 closing commit; `dangling_doc_refs.py --ratchet` exit 0 zero-NEW.
 This umbrella stays open: the part1 probe DIFFERENTs and the part4
 neighbour recorded above remain for their owning lanes.
+
+## Status (2026-12-14, a20n443: tuple-slot spread part closed on a from-tree binary)
+
+The tuple-slot spread shapes — `add3(*(1, 2), 3)`, the in-function tuple
+variable spread `t = (1, 2, 3); print(add3(*t))`, and the call-returned
+tuple spread `add3(*pair(), 3)` with `pair() -> tuple[Int, Int]` — are
+probe-identical on a binary built from this tree, so that part's doc is
+deleted in closing commit `0fc68eebc` (lane
+`a20n443-gir-selfhost-worklist-part2-pa`). Evidence on this tree (base
+`908efc772`; fleet green `3169f082c` verified ancestor with
+`git merge-base --is-ancestor`): sole from-tree fleet-form build
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`, no nested memcap, no
+sibling/CAS binary) exit 0, peak 19.9 GB. Direct probe: a trivial
+control, all three shapes, and `funcs/28_star_double_star_unpack` all
+rc=0, `identical` (0 diff lines). Fresh reference half:
+`test_reference_matches_cpython_on_each_shape` PASS, then the full
+named test with `SELFHOST_OUT` at that build PASS (2 tests).
+Call-shape reading measured on the binary's `.ci` (byte-identical to
+the reference `.ref`): `MojoList * pair(void)`, the result read with
+`mojo_list_get_int(_t1, ...)` — a plain list-pointer read, NOT the
+boxed `int64_t` handle; the literal shape likewise reads
+`mojo_list_get_int` off the `mojo_mark_as_tuple` list and the variable
+shape reads `mojo_list_get_int(t, ...)`. No production code was touched
+this round (the tuple-slot arm is not the crash site for these
+shapes), so no stdlib/test_gimple run is owed; the pin test
+`test_gir_selfhost_worklist_part2_part3.py` stays. The SPLIT line above
+is repaired (part3 removed), the hard-index row is removed, the sibling
+part1/part2/part4 citations and the `test_suite.py` tuple-spread
+comment are rewritten to name the shapes, all in the closing commit;
+`tools/dangling_doc_refs.py --ratchet` exit 0 zero-NEW. This umbrella
+stays open: the part1 and part4 lanes recorded above remain.
