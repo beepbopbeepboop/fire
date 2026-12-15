@@ -6699,6 +6699,11 @@ test('mkrf-cache-presence',
      desc="module_gen _mkrf_round reads its memo by presence, not "
           ".get-is-None (compiled miss sentinel reached len())")
 BUCKETS['check'].append('mkrf-cache-presence')
+test('dict-get-none-compare',
+     [PY, 'test_dict_get_none_compare.py'], mem='tiny',
+     desc=".get()-bound is-None asks both miss conventions (typed NULL "
+          "and boxed None); plain int 0 still is not None")
+BUCKETS['check'].append('dict-get-none-compare')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
