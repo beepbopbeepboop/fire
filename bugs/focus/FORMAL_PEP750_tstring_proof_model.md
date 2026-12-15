@@ -2400,6 +2400,33 @@ this round, to be re-run on the finished tree): `test_formal_run.py`
 t-string FAIL=0 (177 at a20n491), readback layers 1–25,
 `TestCallProofs` + tie 23.
 
+Locus (1) entry-state transport landed (a20n494 r27):
+`lib/Extern.lean` gains the `TemplatePinned` predicate (byte
+agreement of two memories on every byte `TemplateAt` reads — the
+24 struct bytes, each slot word, each run through `mem`'s own
+pointer words, and each record's 32 bytes + runs), the
+`InterpolationPinned` twin, and the `templatePinned` transport
+lemma (proved, no `sorry`: struct/slot reads transport by
+`mem_read_u64_eq_of_agree`, runs by `cstringBytes_at_of_agree`,
+records by `interpolationAt_of_interpolationPinned`).  Every
+`_discharges_*` companion gains a `_carries_*` companion
+(`_template_carry_text`, shared chunks, both archs, all four
+supply shapes): GIVEN the chain-conclusion `TemplateAt` at the
+returned memory and `TemplatePinned` to the callee ENTRY memory,
+THEN the readback conclusion over the ENTRY memory — the
+callee-entry `TemplateAt` is now STATED (as the transport's
+intermediate `hT'`).  NOT claimed: discharging `TemplatePinned`
+itself from a walked argument-setup segment (the call-step
+composition's remaining half — the frame stores preserving the
+pinned bytes is the hypothesis).  The arrival-conclusion helper
+is generalised over its memory binder so both states share one
+spelling.  Tests: readback layer 26 (all four shapes both archs
++ param full file Lean-checked 0 sorries); library builds.
+Docs: `_template_discharge_text`/`_template_instantiation_text`
+docstrings still describe the pre-carry state for the DISCHARGE
+theorem itself (true of that theorem); the carry docstring
+states the transport honestly.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

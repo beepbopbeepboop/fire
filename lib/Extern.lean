@@ -493,6 +493,157 @@ theorem template_interpolation_read {mem : Nat → UInt8} {addr : Nat} {t : Temp
   obtain ⟨_, ⟨ia, hia, hrec⟩, _⟩ := h
   exact ⟨ia, mem_read_u64 mem (ia.toNat + 8 * i), hia, rfl, hrec i hi⟩
 
+/-! ## Entry-state transport: `TemplatePinned` and the `templatePinned` lemma
+
+The constructor chain concludes `TemplateAt` at the memory of the state the
+constructor RETURNED to.  A callee, however, reads the Template at its ENTRY
+state — after the caller's argument-setup segment (register moves and frame
+stores) has run, and that segment changes memory extensionally (the callee's
+frame slots are written).  What the entry state needs is not the chain's
+memory but the same pinned BYTES in its own: the struct words, the array slot
+words, and every run the pointers name.  `TemplatePinned mem mem'` states
+exactly that byte agreement (over the addresses `TemplateAt` reads, named
+through `mem`'s own pointer words, so the two memories cannot disagree about
+WHICH addresses are pinned), and `templatePinned` transports a `TemplateAt`
+fact across it — the entry-state form of the chain's conclusion.  Whether a
+given argument-setup segment preserves the pinned bytes is a hypothesis
+(`TemplatePinned` itself, stated in the generated theorem's signature), never
+an axiom: this lemma is the transport, and discharging the agreement from a
+walked segment is the call-step composition's remaining half. -/
+
+/-- Two memories whose 8 bytes at `a` agree read the same word there. -/
+theorem mem_read_u64_eq_of_agree {mem mem' : Nat → UInt8} {a : Nat}
+    (h : ∀ k, k < 8 → mem' (a + k) = mem (a + k)) :
+    mem_read_u64 mem' a = mem_read_u64 mem a := by
+  unfold mem_read_u64
+  have e0 := h 0 (by omega)
+  simp only [Nat.add_zero] at e0
+  rw [e0, h 1 (by omega), h 2 (by omega), h 3 (by omega),
+      h 4 (by omega), h 5 (by omega), h 6 (by omega), h 7 (by omega)]
+
+/-- Byte agreement on `[addr, addr + n)` transports a byte-pinning run fact:
+the non-NUL prefix, the terminator, and every pinned byte are read at offsets
+`≤ bs.length`, which is exactly the agreed range. -/
+theorem cstringBytes_at_of_agree {mem mem' : Nat → UInt8} {addr : Nat}
+    {bs : List UInt8}
+    (h : ∀ k, k ≤ bs.length → mem' (addr + k) = mem (addr + k))
+    (hc : cstringBytes_at mem addr bs) : cstringBytes_at mem' addr bs :=
+  ⟨⟨fun i hi => by rw [h i (by omega)]; exact hc.1.1 i hi,
+    by rw [h bs.length (by omega)]; exact hc.1.2⟩,
+   fun k hk => by rw [h k (by omega)]; exact hc.2 k hk⟩
+
+/-- `mem'` agrees with `mem` on every byte `InterpolationAt` reads for this
+record: the 32 struct bytes, and both runs (through `mem`'s own pointer
+words, terminators included). -/
+def InterpolationPinned (mem mem' : Nat → UInt8) (addr : Nat)
+    (i : Interpolation) : Prop :=
+  (∀ k, k < 32 → mem' (addr + k) = mem (addr + k)) ∧
+  (∀ k, k ≤ (utf8Bytes i.expression).length →
+    mem' ((mem_read_u64 mem (addr + 8)).toNat + k)
+      = mem ((mem_read_u64 mem (addr + 8)).toNat + k)) ∧
+  (∀ k, k ≤ (utf8Bytes i.format_spec).length →
+    mem' ((mem_read_u64 mem (addr + 24)).toNat + k)
+      = mem ((mem_read_u64 mem (addr + 24)).toNat + k))
+
+/-- `mem'` agrees with `mem` on every byte `TemplateAt` reads for this
+Template: the 24 struct bytes (strings/interpolations/count words), each
+strings slot word and its run, and each interpolations slot word together
+with its record's pinned bytes (`InterpolationPinned`).  All pointer
+addresses are named through `mem`'s reads, so the pinned set is one set of
+addresses, not two readings that could drift. -/
+def TemplatePinned (mem mem' : Nat → UInt8) (addr : Nat) (t : Template) : Prop :=
+  (∀ k, k < 24 → mem' (addr + k) = mem (addr + k)) ∧
+  (∀ i ≤ t.interpolations.length,
+    (∀ k, k < 8 → mem' ((mem_read_u64 mem addr).toNat + 8 * i + k)
+                = mem ((mem_read_u64 mem addr).toNat + 8 * i + k)) ∧
+    (∀ k, k ≤ (utf8Bytes (t.strings.getD i "")).length →
+      mem' ((mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i)).toNat + k)
+        = mem ((mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i)).toNat + k))) ∧
+  (∀ i < t.interpolations.length,
+    (∀ k, k < 8 → mem' ((mem_read_u64 mem (addr + 8)).toNat + 8 * i + k)
+                = mem ((mem_read_u64 mem (addr + 8)).toNat + 8 * i + k)) ∧
+    InterpolationPinned mem mem'
+      (mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)).toNat
+      (t.interpolations.getD i (mojo_interpolation_new 0 "" Conversion.none "")))
+
+/-- Shifted byte agreement: agreement on `[a, a + n)` restricts to any
+8-byte window inside it.  The window form `mem_read_u64` transport needs. -/
+theorem agree_window {mem mem' : Nat → UInt8} {a n off : Nat}
+    (h : ∀ k, k < n → mem' (a + k) = mem (a + k)) (ho : off + 8 ≤ n) :
+    ∀ k, k < 8 → mem' ((a + off) + k) = mem ((a + off) + k) := by
+  intro k hk
+  have hh := h (off + k) (by omega)
+  rwa [show a + (off + k) = a + off + k by omega] at hh
+
+/-- An `InterpolationAt` fact transports across pinned agreement: the value
+word, both pointer words and the conversion byte are reads inside the agreed
+32 struct bytes, and both runs transport by `cstringBytes_at_of_agree`. -/
+theorem interpolationAt_of_interpolationPinned {mem mem' : Nat → UInt8}
+    {addr : Nat} {i : Interpolation}
+    (hP : InterpolationPinned mem mem' addr i)
+    (h : InterpolationAt mem addr i) : InterpolationAt mem' addr i := by
+  obtain ⟨hv, ⟨e, he, ce⟩, hc, ⟨s, hs, cs⟩⟩ := h
+  obtain ⟨hrec, hexpr, hspec⟩ := hP
+  rw [he] at hexpr
+  rw [hs] at hspec
+  refine ⟨?_, ⟨e, ?_, cstringBytes_at_of_agree hexpr ce⟩, ?_,
+          ⟨s, ?_, cstringBytes_at_of_agree hspec cs⟩⟩
+  · rw [mem_read_u64_eq_of_agree (fun k hk => hrec k (by omega))]
+    exact hv
+  · rw [mem_read_u64_eq_of_agree (agree_window hrec (by omega : 8 + 8 ≤ 32))]
+    exact he
+  · have hh := hrec 16 (by omega)
+    rw [show addr + 16 = addr + 16 from rfl] at hh
+    rw [hh]; exact hc
+  · rw [mem_read_u64_eq_of_agree (agree_window hrec (by omega : 24 + 8 ≤ 32))]
+    exact hs
+
+/-- THE `templatePinned` LEMMA (entry-state transport): a `TemplateAt` fact
+at `mem` is a `TemplateAt` fact at `mem'` whenever `mem'` agrees with `mem`
+on every byte the fact reads (`TemplatePinned`).  The struct words transport
+by the 24-byte agreement, each slot word by its 8-byte agreement, each run by
+`cstringBytes_at_of_agree`, and each record by
+`interpolationAt_of_interpolationPinned` — at the SAME addresses, because the
+pointer words the addresses are read through agree.  Instantiated with
+`mem'` the callee entry state's memory, this is the entry-state form of a
+constructor chain's conclusion; the pinned agreement itself remains the
+caller's hypothesis to supply (the argument-setup segment's stores are
+outside the pinned set or they are not — the lemma does not pretend). -/
+theorem templatePinned {mem mem' : Nat → UInt8} {addr : Nat} {t : Template}
+    (hP : TemplatePinned mem mem' addr t)
+    (h : TemplateAt mem addr t) : TemplateAt mem' addr t := by
+  obtain ⟨⟨sa, hsa, hstr⟩, ⟨ia, hia, hrec⟩, hcount⟩ := h
+  obtain ⟨hstruct, hstrings, hinterps⟩ := hP
+  have hsa' : mem_read_u64 mem' addr = sa := by
+    rw [mem_read_u64_eq_of_agree (fun k hk => hstruct k (by omega))]
+    exact hsa
+  have hia' : mem_read_u64 mem' (addr + 8) = ia := by
+    rw [mem_read_u64_eq_of_agree (agree_window hstruct (by omega : 8 + 8 ≤ 24))]
+    exact hia
+  refine ⟨⟨sa, hsa', ?_⟩, ⟨ia, hia', ?_⟩, ?_⟩
+  · intro i hi
+    obtain ⟨hslot, hrun⟩ := hstrings i hi
+    rw [hsa] at hslot hrun
+    obtain ⟨p, hp, cp⟩ := hstr i hi
+    rw [hp] at hrun
+    refine ⟨p, ?_, cstringBytes_at_of_agree hrun cp⟩
+    rw [mem_read_u64_eq_of_agree hslot]
+    exact hp
+  · intro i hi
+    obtain ⟨hslot, hpin⟩ := hinterps i hi
+    rw [hia] at hslot hpin
+    have hrecmem : InterpolationAt mem
+        (mem_read_u64 mem (ia.toNat + 8 * i)).toNat
+        (t.interpolations.getD i (mojo_interpolation_new 0 "" Conversion.none "")) :=
+      hrec i hi
+    have hslot' : mem_read_u64 mem' (ia.toNat + 8 * i)
+        = mem_read_u64 mem (ia.toNat + 8 * i) :=
+      mem_read_u64_eq_of_agree hslot
+    rw [hslot']
+    exact interpolationAt_of_interpolationPinned hpin hrecmem
+  · rw [mem_read_u64_eq_of_agree (agree_window hstruct (by omega : 16 + 8 ≤ 24))]
+    exact hcount
+
 /-- The register-level view a constructor contract reads, for one architecture:
     the memory, the `i`-th integer ARGUMENT word (in the ABI's order: AAPCS64
     `x0..x3`, System V `rdi, rsi, rdx, rcx`), and the integer RESULT word

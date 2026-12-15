@@ -2538,6 +2538,74 @@ class TestGeneratorSource(unittest.TestCase):
                     self.assertIn("an f-string literal on line", err)
                     self.assertIn("INTERPOLATED text", err)
 
+        # ── 26. Entry-state transport companions (round 27, locus 1) ──
+        # Every `_discharges_*` gains a `_carries_*` companion: GIVEN
+        # the chain-conclusion `TemplateAt` and `TemplatePinned`
+        # agreement to the callee ENTRY memory, THEN the readback's
+        # conclusion at the ENTRY memory (lib/Extern.lean's
+        # `templatePinned` lemma feeding the discharge).  Pinned at
+        # all four supply shapes (param literal, helper return,
+        # forwarding, direct call, list element), both archs; the
+        # param full file Lean-checks at 0 sorries (arm64).
+        _src_c1 = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_c1,
+                                   f"tstring_carry_param_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_carries_f_t_0", text)
+                self.assertIn("(hPin : TemplatePinned mem memEntry "
+                              "w.toNat (main_template_0 n))", text)
+                self.assertIn("mem_read_u64 memEntry w.toNat = sa", text)
+                _seg = text.split("theorem main_carries_f_t_0", 1)[1]
+                _seg = _seg.split("\ntheorem ", 1)[0].split("\ndef ", 1)[0]
+                self.assertIn("templatePinned hPin hT", _seg)
+                self.assertIn("exact main_discharges_f_t_0", _seg)
+        _src_c2 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n    u = mk(n)\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_c3 = ('def fwd(t: Template) -> Template:\n    return t\n'
+                   'def main(n) -> Int:\n    u = fwd(t"n={n}")\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_c4 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n'
+                   '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_c5 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                   '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src_c, _want in (
+                ("ret", _src_c2, "theorem main_carries_mk_return_u_0"),
+                ("fwd", _src_c3, "theorem main_carries_fwd_return_u_0"),
+                ("fwdparam", _src_c3, "theorem main_carries_fwd_t_0"),
+                ("direct", _src_c4, "theorem main_carries_mk_call_0"),
+                ("list", _src_c5,
+                 "theorem main_carries_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_c,
+                                       f"tstring_carry_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    self.assertIn("TemplatePinned mem memEntry", text, _tag)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_c1, "tstring_carry_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the carry text checks ran, "
+                    "but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

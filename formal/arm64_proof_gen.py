@@ -2579,37 +2579,40 @@ def _tstring_field_arrivals(fn, structs_by_name):
     return out
 
 
-def _template_arrival_conclusion(tmpl, addr, kind, i):
+def _template_arrival_conclusion(tmpl, addr, kind, i, mem="mem"):
     """The conclusion text of one ARRIVAL readback (and of its
     instantiation compositions, which specialise `tmpl` to a concrete
     term): the loaded words and the projection they name, over memory
-    `mem` (bound by every caller of this helper).  One spelling for
-    both, so they cannot disagree about what a read states."""
+    `mem` (bound by every caller of this helper; the entry-state
+    transport companions pass the ENTRY memory's binder here, so the
+    conclusion is stated at the callee's entry state, not the
+    constructor's returned state).  One spelling for both, so they
+    cannot disagree about what a read states."""
     default = '(mojo_interpolation_new 0 "" Conversion.none "")'
     getd = f"({tmpl}.interpolations.getD {i} {default})"
     if kind in ("print", "return"):
-        return f"TemplateAt mem {addr} {tmpl}"
+        return f"TemplateAt {mem} {addr} {tmpl}"
     if kind == "strings":
-        return (f"∃ sa p : UInt64, mem_read_u64 mem {addr} = sa ∧\n"
-                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
-                f"      cstringBytes_at mem p.toNat "
+        return (f"∃ sa p : UInt64, mem_read_u64 {mem} {addr} = sa ∧\n"
+                f"      mem_read_u64 {mem} (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at {mem} p.toNat "
                 f"(utf8Bytes ({tmpl}.strings.getD {i} \"\"))")
-    tail = (f"∃ ia rec : UInt64, mem_read_u64 mem ({addr} + 8) = ia ∧\n"
-            f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    tail = (f"∃ ia rec : UInt64, mem_read_u64 {mem} ({addr} + 8) = ia ∧\n"
+            f"      mem_read_u64 {mem} (ia.toNat + 8 * {i}) = rec ∧\n")
     if kind == "value":
-        return tail + f"      mem_read_u64 mem rec.toNat = {getd}.value"
+        return tail + f"      mem_read_u64 {mem} rec.toNat = {getd}.value"
     if kind in ("expression", "format_spec"):
         off = 8 if kind == "expression" else 24
         field = "expression" if kind == "expression" else "format_spec"
         return (f"∃ ia rec e : UInt64, "
-                f"mem_read_u64 mem ({addr} + 8) = ia ∧\n"
-                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
-                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
-                f"      cstringBytes_at mem e.toNat "
+                f"mem_read_u64 {mem} ({addr} + 8) = ia ∧\n"
+                f"      mem_read_u64 {mem} (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 {mem} (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at {mem} e.toNat "
                 f"(utf8Bytes {getd}.{field})")
     # conversion: the struct byte, through the arrival's own projection.
     return (tail +
-            f"      mem (rec.toNat + 16) = conversionByte {getd}.conversion")
+            f"      {mem} (rec.toNat + 16) = conversionByte {getd}.conversion")
 
 
 def _template_param_readback_text(fname, pname, r, params, read,
@@ -2843,6 +2846,68 @@ def _template_discharge_text(inst_name, caller_params, sig_callee_params,
         f"  exact {inst_name} {' '.join(apply_args)}")
 
 
+def _template_carry_text(inst_name, caller_params, sig_callee_params,
+                         read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_carries_*` companion to an `_instantiates_*`
+    theorem (round 27, locus 1): the discharge transported to the
+    callee ENTRY state.  GIVEN `TemplateAt` for the concrete term at
+    the constructor chain's returned memory (`mem`, the chain
+    conclusion's form) AND `TemplatePinned mem memEntry w.toNat <term>`
+    (the two memories agree on every byte `TemplateAt` reads — the
+    argument-setup segment's frame stores lie outside the pinned set,
+    or they do not, and the hypothesis is where that fact sits), THEN
+    the readback's conclusion over `memEntry` — the ENTRY state's
+    memory, instantiated with the callee-entry state's `mem` (and
+    `mem` with the chain theorem's returned state's).  Proved by
+    `templatePinned` (lib/Extern.lean: pinned byte agreement
+    transports `TemplateAt`) feeding the `_discharges_*` companion —
+    no `sorry`, and no claim beyond its hypotheses: discharging
+    `TemplatePinned` itself from a walked argument-setup segment is
+    the call-step composition's remaining half, stated in the doc
+    Status, not smuggled here."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_carries_", 1)
+    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
+    h_pin = _fresh_binder("hPin", taken + [w, mem, mem_entry])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
+                                         mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [w, mem_entry, "hT'"]
+    return (
+        f"/-- Entry-state transport for {subject}: GIVEN `TemplateAt` "
+        f"for the concrete term at the constructor chain's returned "
+        f"memory and `TemplatePinned` agreement between that memory "
+        f"and the callee ENTRY state's memory, THEN the readback's "
+        f"conclusion at the ENTRY memory — proved by `templatePinned` "
+        f"feeding the `_discharges_*` companion, no `sorry`.  The "
+        f"pinned agreement is the hypothesis: discharging it from the "
+        f"walked argument-setup segment is the call-step composition's "
+        f"remaining half (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
+        f"({mem_entry} : Nat → UInt8)\n"
+        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
+        f"    ({h_pin} : TemplatePinned {mem} {mem_entry} "
+        f"{w}.toNat {tmpl_app}) :\n"
+        f"    {concl} := by\n"
+        f"  have hT' : TemplateAt {mem_entry} {w}.toNat {tmpl_app} :=\n"
+        f"    templatePinned {h_pin} hT\n"
+        f"  exact {disch_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -2957,6 +3022,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_discharge_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_carry_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3039,6 +3107,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_discharge_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_carry_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3066,6 +3137,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 f"{fn.name}_template_call_read_{callee_name}_{r}",
                 "return", bound_decl, _subj_c))
             out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_carry_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3097,6 +3171,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 f"{fn.name}_template_list_read_{_lname}_{_k}_{r}",
                 "return", bound_decl, _subj_l))
             out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_carry_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out
@@ -25048,6 +25125,9 @@ def generate_arm64_proof(prog, code, info) -> str:
                        or "_template_field_read_" in go_defs
                        or "_template_return_read_" in go_defs
                        or "_template_call_read_" in go_defs
+                       or "_discharges_" in go_defs
+                       or "_carries_" in go_defs
+                       or "TemplatePinned" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}
