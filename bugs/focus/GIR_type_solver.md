@@ -1343,3 +1343,47 @@ S4-S6 unchanged.
   build probe — is next on this lane). (2) The 9 deliberate REFINED param rows
   (nullable bit / promotion provenance for the double case). (3) Tuple-unpack
   loop targets. (4) The S3 deletion decision (A vs B).
+
+### 2026-12-15 (lane a20n451: S4/S5/S6 defaults FLIPPED ON; fleet probe pending at commit time)
+- **What flipped.** `_tsolve_flag` is now "on unless exactly `0`" (was "on only
+  at exactly `1`"), so S4/S5/S6 adoption is the default wherever a solver exists
+  (link mode / `do_imports`); `FIRE_TSOLVE_PARAMS=0` / `_FIELDS=0` / `_LOCALS=0`
+  still turn each off (the corpus harness's off arm). `cas._tsolve_params_key`
+  folds the markers unless the switch is `0`, so a default-on compile never
+  collides with a pre-flip cache entry (no `--no-cache` needed or used).
+  Test helper `_with_flag`'s `''` now sets explicit `0` (every caller is a
+  tsolve switch); `AdoptParameters._generate(False)` sets `0`;
+  `test_flag_off_is_the_measured_type` pins unset≡on.
+- **Evidence at flip time.** Corpus runtime harness (previous entry): 0
+  regressions over 297 programs at flags-on, 1 improvement. Corpus reports
+  flags-on: returns CONFLICT 0 / REFINED 0 / ERASED 0; params CONFLICT 0 /
+  REFINED 9 (all deliberate exclusions); fields REFINED 0; locals CONFLICT 0 /
+  REFINED 2. Self-host closure reports against a fresh reference dump of
+  `fire.py` (generated this lane under `memslot --gb 30`, peak 14.7 GB):
+  returns MATCH 1,849 / CONFLICT 3 (three host-`contextlib` dunders:
+  solver `void` vs backend `_Bool`/`int64_t`) / REFINED 4 / ERASED 17;
+  params MATCH 3,107 / CONFLICT 13 / REFINED 821 / ERASED 219; fields MATCH
+  1,022 / CONFLICT 1 (`Scope.nonlocals`) / REFINED 49 / ERASED 98; locals MATCH
+  18,976 / CONFLICT 39 / REFINED 2,115 / ERASED 1,920. Every CONFLICT row is
+  both-concrete by construction, so no adoption touches it (adoptions refine
+  only a measured `int64_t`); the REFINED rows are the flip's closure effect
+  and are exactly what the fleet build + probe below must prove sound at
+  closure scale.
+- **Checked.** `AdoptParameters` + `AdoptFieldsAndLocals` + `AdoptCrossModule` +
+  `AdoptLoopLocals` 24/24 (one test needed PARAMS pinned off: with S4 on by
+  default, `cur = n` infers `Node *` from the adopted parameter before S6 is
+  consulted). `compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected).
+  `test_import_cycle_sigs.py` PASS.
+- **Fleet probe: PENDING at this commit** (from-tree `selfhost_probe build`
+  under `memslot --gb 30`, then `probe` identical verdicts; recorded in the
+  follow-up entry — if the probe diverges, this flip is reverted by a
+  follow-up commit with the divergence named, not defended).
+- **Still open.** (1) The 9 deliberate REFINED param rows + closure CONFLICT
+  rows (13 params / 39 locals / 3 returns / 1 field) — solver precision, not
+  adoption wiring. (2) Tuple-unpack loop targets (`group key`) and the other
+  loop families. (3) The S3 `_gmp_infer_return_types` deletion decision
+  (A vs B) and the `_gmp_infer_return_types_late` measurement that remains on
+  the no-solver path. (4) The two `--locals` CAPTURED rows and the MISSING
+  rows. This doc is NOT deleted: S3's deletion decision and S6's remaining
+  loop families are still open, and S6 "lands" by default only once the fleet
+  probe below reads identical.

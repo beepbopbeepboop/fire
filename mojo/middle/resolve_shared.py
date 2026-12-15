@@ -2323,7 +2323,7 @@ def _infer_local_var_types(gen, func: gimple_ctypes.FunctionDef) -> dict[str, st
         _saved_lif = getattr(gen, '_local_inference_func', None)
         gen._local_inference_func = _as_str(func.name)
         try:
-            # S6 (FIRE_TSOLVE_LOCALS=1, default off): a local boxed to `int64_t` takes the solver's pointer type.
+            # S6 (unless FIRE_TSOLVE_LOCALS=0, default on): a local boxed to `int64_t` takes the solver's pointer type.
             # QUALIFIED local import, reached at the use site: funcs_shared
             # imports this module (`_aug_assign_value_type`, at its own use
             # site), so a module-level edge either way is a cycle; and a
