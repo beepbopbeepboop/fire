@@ -3795,22 +3795,44 @@ def string_concat_refusal(op: str, left_kind, right_kind) -> str | None:
     and prints a plausible wrong STRING, and this one prints a plausible wrong
     STRING on one architecture and crashes on the other, so the two backends
     do not even agree on whether the program works.
+
+    That measurement is why the binary `+` is refused BY SHAPE rather than
+    by need: the runtime string buffer now exists (`STRING_BUFFER_ALLOCATOR`
+    is `strdup`, under `upper`/`lower`/`strip`/`rstrip`), and the binary
+    `+` on two non-pointer strings is LOWERED onto it (`strdup` + `strcat`)
+    in both `_emit_binop`s — so this function answers None for exactly that
+    shape and keeps refusing the spellings with no lowering: `-`/`-=` (no
+    CPython meaning on strings at all), `+=` (the augmented emitters are a
+    separate code path), and `+` with a `POINTER_KIND` operand (C pointer
+    arithmetic, not concatenation). The transcript above is kept because it
+    is the measurement those refusals still stand on.
     """
     if op not in STRING_TWO_STRING_ARITHMETIC_OPS:
         return None
     if not (string_operand_is_string(left_kind)
             and string_operand_is_string(right_kind)):
         return None
+    if op == "+" and is_non_pointer_string(left_kind) \
+            and is_non_pointer_string(right_kind):
+        return None                   # lowered onto the runtime buffer
+    if op in ("-", "-="):
+        why = ("CPython defines no subtraction on strings at all")
+    elif op == "+=":
+        why = ("the augmented emitter has no string arm yet — write the "
+               "binary form, `s = s + t`, which is lowered")
+    else:
+        why = ("an operand is a C pointer here, whose `+` is pointer "
+               "arithmetic rather than concatenation")
     return (
         f"{op!r} on two strings is refused on this path. A string here is a "
         f"bare `char *`, so `{op}` is integer arithmetic on two addresses, and "
         f"what it produced was measured: `print(\"ab\" + \"cd\")` printed `[]` "
-        f"on arm64 and segfaulted on x86-64. Concatenation needs a buffer whose "
-        f"size is a function of both operands, and this path has no heap to "
-        f"allocate one in and no writable copy of the receiver's bytes to lay it "
-        f"down in — a string literal is interned into __TEXT,__text, which is "
-        f"mapped read+execute. This is the same missing buffer that keeps "
-        f"`upper`, `replace` and `join` refused; see LENGTH_DEPENDENT_METHODS")
+        f"on arm64 and segfaulted on x86-64. The runtime string buffer exists "
+        f"(`{STRING_BUFFER_ALLOCATOR}` + `strcat`) and the binary `+` on two "
+        f"strings is lowered onto it by both backends; this spelling is not "
+        f"lowered, because {why}. Refused rather than emitting the address "
+        f"arithmetic, which builds, runs, and returns a number — or a "
+        f"crash — the source never wrote")
 
 
 # `+`/`+=` and `-`/`-=`: the operators whose refusal is about TWO strings and

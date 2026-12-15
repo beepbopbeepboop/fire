@@ -7608,6 +7608,32 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._pop_slot(Reg.R11)
         self.asm.label(end)
 
+    def _emit_str_concat(self, e) -> None:
+        """`a + b` on two strings via strdup + strcat — the runtime buffer.
+
+        `_emit_binop` asks the lowered shape's admission
+        (`is_non_pointer_string` on both operands; `model.
+        string_concat_refusal` answers None for exactly it) before this
+        is reached, so a `char *` here is a string's bytes and never a C
+        pointer. The buffer is a `strdup` of the LEFT operand — a literal
+        is interned read+execute and cannot be appended to in place —
+        extended by `strcat`, and lives for the program
+        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
+        live under. Byte-wise by construction, so it is correct on
+        non-ASCII text in a way a cased method is not: UTF-8 concatenation
+        is byte concatenation. One slot holds the buffer while the right
+        operand evaluates; `strcat`'s return (its dest) is left in RAX.
+        """
+        self._emit_expr(e.left)
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_extern_call("strdup")
+        self._push_slot(Reg.RAX)                        # buffer
+        self._emit_expr(e.right)
+        self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))   # src
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # dest
+        self._emit_extern_call("strcat")
+        self._pop_slot(Reg.R11)                         # release the slot
+
     def _emit_str_case(self, e, libc_fn: str) -> None:
         """`s.upper()` / `s.lower()` via strdup + toupper/tolower."""
         self._while_counter += 1
@@ -9742,16 +9768,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # is asked here as well as there so the two architectures cannot keep
         # disagreeing about `in`.  A SCALAR needle is a linear scan and is
         # answered below, which is why the question is about the needle alone.
-        reason = M.container_membership_refusal(
+        # ONE shape is admitted around the refusal: a dict haystack whose
+        # every key is established a container (`model.
+        # container_dict_membership_admitted` — the same census the dict
+        # lookup scan asks), compared element-wise by the dyn loop below.
+        # The dict question is asked here for the same reason the `for`-in
+        # walk asks it and for the same reason `model.walk_stride` exists:
+        # a dict is a PAIR blob, so at the element stride this scan compares
+        # half the VALUES against the needle and can only see half the
+        # keys. arm64 asks the same predicate (`_is_dict_subscript`) at the
+        # same point.
+        is_dict = self._is_dict_subscript(right)
+        dict_needle = (is_dict and M.container_dict_membership_admitted(
+            self._vkinds, left, right))
+        reason = None if dict_needle else M.container_membership_refusal(
             M.spelled(left), M.spelled(right), self._expr_str_kind(left))
         if reason is not None:
             raise CodegenError(reason)
-        # The dict question, asked here for the same reason the `for`-in walk
-        # asks it and for the same reason `model.walk_stride` exists: a dict is
-        # a PAIR blob, so at the element stride this scan compares half the
-        # VALUES against the needle and can only see half the keys. arm64 asks
-        # the same predicate (`_is_dict_subscript`) at the same point.
-        is_dict = self._is_dict_subscript(right)
         self._emit_expr(left)
         self._push_slot(Reg.RAX)                   # needle
         self._emit_expr(right)
@@ -9795,12 +9828,44 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # every iteration rather than held in registers, because the body
         # clobbers every register there is") applied to the one register the
         # body must not clobber.
-        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
-        self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
-        self._emit_setcc_bool(Reg.R11, "sete")
-        # Equal -> found. (Jumping to `found` on NOT-equal is the same
-        # inverted-polarity trap as the loop exit above.)
-        self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
+        if dict_needle:
+            # Element-wise at run time against the materialised needle
+            # in its stack slot — the dict lookup scan's dyn form.
+            # RAX/RSI are the candidate/needle cursors, R11 the
+            # remaining count (its setcc-bool use at the loop head is
+            # spent by the time the candidate loads), RCX/RDX the
+            # element temps (dead in this scan: live state is the
+            # haystack in R9, the count in R10, the index in R8, the
+            # candidate in RDI and the needle in its slot).
+            dyn_loop = f"{fn}_in{mid}_dyn"
+            next_label = f"{fn}_in{mid}_next"
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RDI, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSI, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R11))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.RDI))
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
+            self.asm.label(dyn_loop)
+            self.asm.emit(encode_cmp_r64_imm8(Reg.R11, 0))
+            self._emit_jcc(COND_E, found_label)
+            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RAX, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RSI, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.RCX, Reg.RDX))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
+            self.asm.emit(encode_sub_r64_imm8(Reg.R11, 1))
+            self._emit_jmp(dyn_loop)
+            self.asm.label(next_label)
+        else:
+            self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
+            self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
+            self._emit_setcc_bool(Reg.R11, "sete")
+            # Equal -> found. (Jumping to `found` on NOT-equal is the same
+            # inverted-polarity trap as the loop exit above.)
+            self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
         self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
         self._emit_jmp(loop_label)
         self.asm.label(found_label)
@@ -10232,6 +10297,33 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.RAX, Reg.R9, M.element_offset(j)))
                 self.asm.emit(encode_mov_r64_rm64(
                     Reg.R8, Reg.RDI, M.element_offset(j)))
+                if M.is_non_pointer_string(
+                        self._expr_str_kind(key_elems[j])) \
+                        and M.dict_key_element_string_compare_safe(
+                            self._vkinds, e.obj, j):
+                    # CONTENT compare at this position (arm64
+                    # `_emit_key_blob_eq`'s string arm): a computed
+                    # string element is not interned, so its word
+                    # differs from an equal literal's while its bytes
+                    # do not. RCX/RDX are the cursors (dead in this
+                    # scan — see the dyn arm above); RDI keeps the
+                    # needle pointer the insert arm writes.
+                    sloop = f"{fn}_dks{wid}_{j}_loop"
+                    sdone = f"{fn}_dks{wid}_{j}_done"
+                    self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.RAX))
+                    self.asm.emit(encode_mov_r64_r64(Reg.RDX, Reg.R8))
+                    self.asm.label(sloop)
+                    self.asm.emit(encode_movzx_r64_rm8(Reg.RAX, Reg.RCX, 0))
+                    self.asm.emit(encode_movzx_r64_rm8(Reg.R8, Reg.RDX, 0))
+                    self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
+                    self._emit_jcc(COND_NE, next_label)
+                    self.asm.emit(encode_cmp_r64_imm8(Reg.RAX, 0))
+                    self._emit_jcc(COND_E, sdone)
+                    self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
+                    self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
+                    self._emit_jmp(sloop)
+                    self.asm.label(sdone)
+                    continue
                 self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R8))
                 self._emit_jcc(COND_NE, next_label)
             self._emit_jmp(hit_label)
@@ -10935,6 +11027,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two strings is LOWERED onto the runtime string buffer —
+        # the gate above answers None for exactly this shape
+        # (`model.string_concat_refusal`), and asking it here, after the
+        # gate, keeps one admission rule in the model rather than two in
+        # the backends. A pointer operand never reaches this arm (the
+        # gate still refuses it); the augmented form keeps its own
+        # refusal in its own emitter.
+        if op == "+" and M.is_non_pointer_string(
+                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
+                self._expr_str_kind(e.right)):
+            self._emit_str_concat(e)
+            return
         # `|` on a container is a SET UNION only between two SETS, and it has
         # to be asked HERE rather than at the concat branch below: that branch
         # recognises a container by `_is_container_expr`, which on this backend
@@ -12685,6 +12789,28 @@ preference.
                     Reg.RAX, Reg.R9, M.element_offset(j)))
                 self.asm.emit(encode_mov_r64_rm64(
                     Reg.RSI, Reg.R10, M.element_offset(j)))
+                if M.is_non_pointer_string(
+                        self._expr_str_kind(_del_elems[j])) \
+                        and M.dict_key_element_string_compare_safe(
+                            self._vkinds, target.obj, j):
+                    # CONTENT compare at this position (see the lookup
+                    # scan's string arm): RAX/RSI become the cursors,
+                    # R9/R8 the byte temps (R9 is reloaded per
+                    # candidate; R10 keeps the needle).
+                    sloop = f"{fn}_ddks{iid}_{j}_loop"
+                    sdone = f"{fn}_ddks{iid}_{j}_done"
+                    self.asm.label(sloop)
+                    self.asm.emit(encode_movzx_r64_rm8(Reg.R9, Reg.RAX, 0))
+                    self.asm.emit(encode_movzx_r64_rm8(Reg.R8, Reg.RSI, 0))
+                    self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R8))
+                    self._emit_jcc(COND_NE, next_label)
+                    self.asm.emit(encode_cmp_r64_imm8(Reg.R9, 0))
+                    self._emit_jcc(COND_E, sdone)
+                    self.asm.emit(encode_add_r64_imm8(Reg.RAX, 1))
+                    self.asm.emit(encode_add_r64_imm8(Reg.RSI, 1))
+                    self._emit_jmp(sloop)
+                    self.asm.label(sdone)
+                    continue
                 self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RSI))
                 self._emit_jcc(COND_NE, next_label)
             self._emit_jmp(found_label)

@@ -1243,6 +1243,17 @@ def container_membership_refusal(spelled_needle: str, spelled_haystack: str,
     touched here; `d[(1, 2)]` is refused too, by the pre-existing
     `multi_index_refusal_for`, which is a fact about this tree rather than
     something this change took away.
+
+    **One shape is admitted around this refusal** (`container_dict_
+    membership_admitted`, asked by both membership emitters before this
+    function): a DICT haystack whose every key is established to be a
+    container blob by the writer census (`dict_scan_keys_are_
+    containers` — the same evidence the dict lookup scan asks), with a
+    container-literal or name-bound needle. There the scan compares
+    element-wise at run time (the lookup scan's dyn compare), so every
+    candidate it dereferences is a blob this build established. A LIST
+    haystack keeps the refusal: its elements carry no key census, and a
+    scalar element would be dereferenced as a blob by the same loop.
     """
     if not container_operand_is_blob(needle_kind):
         return None

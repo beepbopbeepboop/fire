@@ -2697,6 +2697,39 @@ CASES = [
      "    printf(\"%d %s\\n\", len(xs), xs[2])\n"
      "    return 0\n", 0, "3 c"),
 
+    # ── binary `+` on two strings IS lowered (strdup + strcat) ─────────────
+    #
+    # The runtime string buffer exists under `upper`/`strip`, so the binary
+    # form composes onto it in both `_emit_binop`s; the AUGMENTED form below
+    # keeps its refusal (a separate emitter, no string arm yet). Measured:
+    # name+literal, a nested helper's parameter concat, len/== over the
+    # result, and a nested `(s + "b") + "c"` all answer CPython's value on
+    # both architectures. Literal+literal folds before emission and is not
+    # this lowering's case.
+    ("str_concat_name_literal",
+     "def main(n):\n"
+     "    s = \"ab\"\n"
+     "    printf(\"[%s]\\n\", s + \"cd\")\n"
+     "    return 0\n", 0, "[abcd]"),
+    ("str_concat_param_nested",
+     "def main(n):\n"
+     "    def k(s):\n"
+     "        return s + \"!\"\n"
+     "    printf(\"[%s]\\n\", k(\"a\"))\n"
+     "    return 0\n", 0, "[a!]"),
+    ("str_concat_len_and_eq",
+     "def main(n):\n"
+     "    s = \"ab\"\n"
+     "    t = s + \"cd\"\n"
+     "    printf(\"%d %d\\n\", len(t), 1 if t == \"abcd\" else 0)\n"
+     "    return 0\n", 0, "4 1"),
+    ("str_concat_nested_expr",
+     "def main(n):\n"
+     "    s = \"a\"\n"
+     "    u = (s + \"b\") + \"c\"\n"
+     "    printf(\"[%s]\\n\", u)\n"
+     "    return 0\n", 0, "[abc]"),
+
     # ── the named item 2: `+=` on a string ─────────────────────────────────
     #
     # Observed on the pre-change tree, on BOTH backends, for this source:
@@ -2708,8 +2741,11 @@ CASES = [
     #
     # It is a REFUSAL and not a lowering, and the reason is D3's: a string is
     # a bare `char *` into `__TEXT,__text` with no write bit, so there is
-    # nowhere to put the result. Implementing concatenation is a new value
-    # representation, which is a decided question and not this one's to reopen.
+    # nowhere to put the result. (The binary `+` above IS lowered now, onto
+    # the runtime buffer step 11a built — `strdup` + `strcat` — because that
+    # buffer answered D3's "nowhere to put it". The augmented emitter is a
+    # separate code path with no string arm, so `+=` keeps its refusal
+    # until it grows one; `s = s + t` is the spelling that answers.)
     ("str_augmented_concat_refused",
      "def main(n):\n"
      "    s = \"ab\"\n"

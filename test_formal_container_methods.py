@@ -884,6 +884,65 @@ TUPLE_CASES = [
      "is vacuous, the scan runs over zero candidates and misses, so the "
      "program STOPS with the KeyError diagnostic where CPython raises — "
      "the third outcome, not a refusal"),
+    ("t_key_concat_insert_read",
+     ["d = {}", "def k(s):", "    return s + \"!\"", "d[(k(\"a\"),)] = 7"],
+     'd[("a!",)]',
+     "a COMPUTED STRING element INSERTED under a nested helper's "
+     "concatenation, read back through the LITERAL spelling: the element "
+     "compares by CONTENT (the concat buffer is not interned, so the "
+     "word compare missed it — row 9's file), both architectures. The "
+     "nested call also sits in a STORE target's bracket, which the "
+     "closure rewrite now walks"),
+    ("t_key_concat_needle_hit",
+     ['d = {("a!",): 7}', "def k(s):", "    return s + \"!\""],
+     'd[(k("a"),)]',
+     "the reverse spelling: a literal-inserted pair read through a "
+     "COMPUTED needle element (the helper's concatenation) — content "
+     "compare meets it where the word compare stopped, both "
+     "architectures"),
+    ("t_key_concat_mixed_pos_stop",
+     ['d = {(1,): 1, ("a",): 2}', "def k(s):", "    return s + \"!\"",
+      'v = d[(k("a"),)]'], NO_ANSWER,
+     "a computed string needle on a dict whose writers DISAGREE at "
+     "position 0 (an int-keyed tuple and a string-keyed one): the "
+     "content census declines the position because a candidate there "
+     "may not be a string, so the word compare stands and the read "
+     "STOPS with the KeyError diagnostic where CPython answers 2 — a "
+     "pinned stop, not a dereference"),
+    ("t_in_dict_literal",
+     ["d = {(1, 2): 7}"], "1 if (1, 2) in d else 0",
+     "container membership on a DICT haystack whose keys are all "
+     "containers: the needle compares element-wise at run time and "
+     "MEETS the key, both architectures (admitted around "
+     "`container_membership_refusal` by the all-containers census — "
+     "the same evidence as the lookup scan)"),
+    ("t_in_dict_miss",
+     ["d = {(1, 2): 7}"], "1 if (3, 4) in d else 0",
+     "the miss side of the same admission: a needle no key equals "
+     "answers 0 by exhausting the scan, not by dereferencing past a "
+     "candidate"),
+    ("t_in_dict_name",
+     ["d = {(1, 2): 7}", "t = (1, 2)"], "1 if t in d else 0",
+     "a NAME-bound needle in a container-keyed dict: the run-time-"
+     "count compare meets the literal-inserted key (and `t not in d` "
+     "inverts it), both architectures"),
+    ("t_in_dict_computed",
+     ["d = {}", "x = 1", "d[(x, 2)] = 7"], "1 if (1, 2) in d else 0",
+     "a computed-element STORE read back by membership under the "
+     "literal spelling: the store's key blob is a candidate the "
+     "membership compare reads element-wise, both architectures"),
+    ("t_in_dict_scalar_r",
+     ["d = {1: 7}", "v = 1 if (1, 2) in d else 0"], None,
+     "a container needle on a SCALAR-keyed dict keeps the named "
+     "membership refusal: the census declines, and a compare that "
+     "dereferenced the integer key as a blob would fault (locus 1's "
+     "shape at the membership site)"),
+    ("t_in_list_r",
+     ["a = [(1, 2)]", "v = 1 if (1, 2) in a else 0"], None,
+     "a container needle on a LIST haystack keeps the named refusal "
+     "even though the list holds a tuple: list elements carry no key "
+     "census, and a scalar element would be dereferenced as a blob by "
+     "the same loop — the admission is dict-only by construction"),
 ]
 
 ALIAS_CASES = [
@@ -1009,8 +1068,12 @@ OPERATOR_CASES = [
      "`in` with a CONTAINER needle: answered 1 on arm64 and 0 on x86-64 where "
      "CPython answers 1, and 0 on BOTH once the needle is a NAME"),
     ("o_in_dict_container_needle",
-     ["d = {(1, 2): 7}", "v = 1 if (1, 2) in d else 0"], None,
-     "the same through a dict, where the scan is over KEYS at stride 16"),
+     ["d = {(1, 2): 7}"], "1 if (1, 2) in d else 0",
+     "the same through a dict, where the scan is over KEYS at stride 16 — "
+     "ANSWERED now behind the all-containers census (every key here is a "
+     "tuple blob, so the dyn compare may dereference each candidate). "
+     "This pin was the refusal row for this shape before the dict "
+     "admission landed; the list-haystack row above keeps its refusal"),
     ("o_int_or", ["a = 6", "b = 3"], "a | b",
      "the operator `|` on two INTEGERS is a bitwise or and answers 7 on both "
      "backends: the row that a `|` gate keyed on the operator rather than on "

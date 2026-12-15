@@ -450,8 +450,18 @@ def _rewrite_closures_in_stmt(stmt, visible_keys, closures):
 
 
 def _rewrite_closures_in_exprs_on_stmt(stmt, visible_keys, closures):
-    # Assign-like: value, target (target won't have calls usually)
-    for attr in ("value", "iterable", "condition", "subject", "test"):
+    # Assign-like: value, target. The target DOES have calls when it is a
+    # subscript store — `d[k(1)] = v` calls the nested `k` from inside the
+    # target's bracket, and AugAssign's target is the same shape — so the
+    # target was walked here after measuring the alternative: a store
+    # through a nested-def call in index position kept the UNLIFTED callee
+    # name, the emitter bound it as an extern symbol nothing provides, and
+    # the image refused at link ("would bind 1 symbol(s): k") where the
+    # same call in a value position (`print(k(1))`, a read subscript)
+    # rewrote to the lifted `main_k__def1` and answered. A bare-name
+    # target is a no-op in the walker, so walking it changes nothing else.
+    for attr in ("value", "iterable", "condition", "subject", "test",
+                 "target"):
         e = getattr(stmt, attr, None)
         if e is not None and not isinstance(e, list):
             _rewrite_closures_in_expr(e, visible_keys, closures)
