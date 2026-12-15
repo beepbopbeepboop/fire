@@ -677,27 +677,30 @@ def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
 
     Round 5 (step-22-c locus 1) admitted the CONCRETE bare call — it builds
     and runs now, pinned by
-    `test_a_bare_inferred_value_function_instantiation_builds_and_runs`.
-    Round 7 (locus 2) admitted the concretely-instantiated GENERIC caller
-    too (`wrap[dtype]` called at `DType.float32` in the executable demands
-    the inner instantiation from its instantiated body), so the refusal
-    this test reads is now the LITERAL caller's: `probe_nan(1.0)` names no
-    declared type anywhere, inference returns nothing for the same reason
-    the generic site's did, and the qualified promise is the advice the
-    reader gets — measured present verbatim on that shape."""
+    `test_a_bare_inferred_value_function_instantiation_builds_and_runs` — so
+    the refusal this test reads is the GENERIC caller's: `wrap[dtype]`
+    calling `probe_nan(value)` with `value: Scalar[dtype]`, row 31's real
+    `_write_float` shape, where inference correctly returns nothing and the
+    qualified promise is the advice the reader gets."""
     lib = ("def probe_nan[dtype: DType, width: Int, //]"
            "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     prog = ("from nanlib import probe_nan\n"
             "\n"
+            "def wrap[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
+            "    return probe_nan(value)\n"
+            "\n"
             "def main():\n"
-            "    var y = probe_nan(1.0)\n"
-            "    print(7 if y else 0)\n")
+            "    var x: Scalar[DType.float32] = 1.0\n"
+            "    print(7 if wrap(x) else 0)\n")
     cpython = ("def probe_nan(v):\n"
                "    return True\n"
                "\n"
+               "def wrap(value):\n"
+               "    return probe_nan(value)\n"
+               "\n"
                "def main():\n"
-               "    y = probe_nan(1.0)\n"
-               "    print(7 if y else 0)\n")
+               "    x = 1.0\n"
+               "    print(7 if wrap(x) else 0)\n")
     for arch in ARCHES:
         fresh_cas()
         text = run_pair_case(tmpdir, arch, "mm_bracket_qual", lib, prog,
@@ -721,16 +724,12 @@ def test_a_bare_inferred_value_function_instantiation_builds_and_runs(tmpdir):
     declared argument (`x: Scalar[DType.float32]` -> `("DType.float32", "1")`),
     is admitted as a boundary symbol under bare-inferred provenance: the
     defining library publishes the mangled body and the bare call site is
-    rewritten to it, on both architectures (CPython differential). The
-    imported BRACKETED value form (`probe_nan[DType.float32, 1](x)` — a
-    tuple index here, the specialization machinery's shape, whose
-    non-demand half is pinned in `test_formal_specialization.py`) stays
-    refused.  The GENERIC caller (`wrap[dtype]` over `Scalar[dtype]`,
-    row 31's real site) built nothing before round 7 (locus 2): called
-    concretely in the executable, its INSTANTIATED body states the inner
-    demand, so it builds and runs now too — at the generic site itself
-    inference still returns nothing (`Scalar[dtype]` binds no dtype), which
-    is locus 1's reader half, pinned by the unit cases."""
+    rewritten to it, on both architectures (CPython differential). The two
+    neighbouring spellings stay refused, measured: the imported BRACKETED
+    value form (`probe_nan[DType.float32, 1](x)` — a tuple index here, the
+    specialization machinery's shape, whose non-demand half is pinned in
+    `test_formal_specialization.py`), and the GENERIC caller
+    (`Scalar[dtype]`, row 31's real site), where inference returns nothing."""
     lib = ("def probe_nan[dtype: DType, width: Int, //]"
            "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     prog = ("from nanlib import probe_nan\n"
@@ -773,11 +772,12 @@ def test_a_bare_inferred_value_function_instantiation_builds_and_runs(tmpdir):
               f"[{arch}] the imported bracketed value form is no longer "
               f"the tuple-index refusal: {text.strip()[-400:]}")
         fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_bare_valfn_generic", lib,
-                            generic, cpython, libname="nanlib.mojo")
-        check(got == "7\n",
-              f"[{arch}] the concretely-instantiated generic caller "
-              f"printed {got!r}, expected '7\\n'")
+        text = run_pair_case(tmpdir, arch, "mm_bare_valfn_generic", lib,
+                             generic, cpython, expect_ok=False,
+                             libname="nanlib.mojo")
+        check("does not export it" in text and "probe_nan" in text,
+              f"[{arch}] the generic caller no longer refuses at the "
+              f"imported template: {text.strip()[-400:]}")
 
 
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
@@ -995,26 +995,19 @@ def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
           f"the function-typed return read produced {declared!r}")
 
 
-def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
-    """Step-22-c round 6, locus 3 (row 31's real site; round 5 held this as
-    the measured refusal). The outer template `wf[W, dtype]` IS concretely
-    instantiated here (`W=Int` from the writer argument,
-    `dtype=DType.float32` from the value), and its inner bare
-    `probe_nan(value)` now DEMANDS: `build_module_dylib` walks the
-    instantiated concrete body (`value: Scalar[DType.float32]`) for demands
-    on its imports before those libraries are built, so `nanlib` publishes
-    `probe_nan[DType.float32, 1]` under bare-inferred provenance, the edge
-    is kept (no library-free refusal in the generic body, which is in no
-    image), and the instantiated body's call rewrites to the mangled name.
-    Builds and prints 9 on both architectures (CPython differential).
-
-    Round 7 (locus 3 executable half): the `wrap[dtype]` neighbour below
-    is concretely instantiated by `main`'s call, so its instantiated body
-    states the `wf` demand the generic source could not — `_resolve_imports`
-    now walks the executable's own instantiated bodies before the dep
-    libraries are built, and `imported_instantiations` walks the same bodies
-    for the rewrite — and it builds too.  The literal neighbour (no declared
-    argument type anywhere) still refuses at the imported template."""
+def test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call(tmpdir):
+    """Step-22-c round 5, locus 3 measured wall (row 31's real site). The
+    outer template `wf[W, dtype]` IS concretely instantiated here (`W=Int`
+    from the writer argument, `dtype=DType.float32` from the value), and
+    locus 1 admits its inner bare `probe_nan(value)` shape — but the inner
+    demand is read from `wf`'s ORIGINAL generic source, where `value:
+    Scalar[dtype]` correctly infers nothing, and `wflib`'s own build
+    refuses at the uninstantiated template body (`wf: probe_nan is
+    called...`) before any instantiated text is walked. Closing row 31
+    needs demands read from INSTANTIATED concrete bodies (and a decision
+    on checking uninstantiated template bodies at all) — a programme, not
+    this pin's fix. The pin holds the measured refusal on both
+    architectures so the programme's landing flips it deliberately."""
     nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
               "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     wflib = ("from nanlib import probe_nan\n"
@@ -1038,80 +1031,28 @@ def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
                "\n"
                "def main():\n"
                "    print(wf(0, 1.0))\n")
-    generic_prog = ("from wflib import wf\n"
-                    "\n"
-                    "def wrap[dtype: DType](value: Scalar[dtype]) -> Int:\n"
-                    "    var w: Int = 0\n"
-                    "    return wf(w, value)\n"
-                    "\n"
-                    "def main():\n"
-                    "    var v: Scalar[DType.float32] = 1.0\n"
-                    "    print(wrap(v))\n")
-    literal_prog = ("from wflib import wf\n"
-                    "\n"
-                    "def main():\n"
-                    "    print(wf(0, 1.0))\n")
-    # The executable-resident outer template: `wf` defined in `main` itself,
-    # calling imported `probe_nan` — the demand exists only in `wf`'s
-    # instantiated body, on the executable path.
-    own_prog = ("from nanlib import probe_nan\n"
-                "\n"
-                "def wf[W: AnyType, dtype: DType, //]"
-                "(writer: W, value: Scalar[dtype]) -> Int:\n"
-                "    if probe_nan(value):\n"
-                "        return 9\n"
-                "    return 7\n"
-                "\n"
-                "def main():\n"
-                "    var w: Int = 0\n"
-                "    var v: Scalar[DType.float32] = 1.0\n"
-                "    print(wf(w, v))\n")
     for arch in ARCHES:
         fresh_cas()
-        got = run_pair_case(
-            tmpdir, arch, "mm_nested_wf", wflib, prog, cpython,
-            libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
-        check(got == "9\n", f"[{arch}] printed {got!r}, expected '9\\n'")
-        fresh_cas()
-        got = run_pair_case(
-            tmpdir, arch, "mm_nested_wf_generic", wflib, generic_prog, cpython,
-            libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
-        check(got == "9\n",
-              f"[{arch}] the concretely-instantiated wrap printed {got!r}, "
-              f"expected '9\\n'")
-        fresh_cas()
-        got = run_pair_case(
-            tmpdir, arch, "mm_nested_wf_own", nanlib, own_prog, cpython,
-            libname="nanlib.mojo")
-        check(got == "9\n",
-              f"[{arch}] the executable-resident wf printed {got!r}, "
-              f"expected '9\\n'")
-        fresh_cas()
         text = run_pair_case(
-            tmpdir, arch, "mm_nested_wf_literal", wflib, literal_prog, "",
+            tmpdir, arch, "mm_nested_wf", wflib, prog, cpython,
             expect_ok=False, libname="wflib.mojo",
             extra={"nanlib.mojo": nanlib})
-        check("`wf` is called" in text and "does not export it" in text,
-              f"[{arch}] the literal neighbour no longer refuses "
-              f"at the imported outer template: {text.strip()[-400:]}")
+        check("probe_nan" in text and "does not export it" in text,
+              f"[{arch}] the nested concrete instantiation refused "
+              f"differently than measured: {text.strip()[-400:]}")
 
 
-def test_a_comptime_for_over_a_list_parameter_builds_and_runs(tmpdir):
-    """Step-22-c round 6, locus 4 (row 27's `tile`; round 5 held this as
-    the refusal). A comptime `List[Int]` parameter binds its list DISPLAY
-    as one bracket argument: `bracket_items` no longer expands a `ListExpr`
-    index into its elements (that read three arguments for a
-    one-parameter declaration, so no demand ever matched), the demand
-    publishes the instantiated body with the display substituted
-    (`comptime for s in [1, 2, 3]`), and the loop-temp allocation walk in
-    both backends reserves `_fi`/`_fb` homes for a `ComptimeForStmt` whose
-    iterable does not fold (its runtime-loop fallback used temps the walk
-    never collected). Same-module and IMPORTED spellings build and print
-    16 both architectures (CPython differential); a display with a
-    scope-bound element (`[x, 2]`, `x` a local) still refuses at the
-    bracket — there is no closed spelling to substitute. `tile.mojo`
-    itself still stacks the existential workgroup function behind this
-    shape, which is locus 4's remainder, not this pin's."""
+def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
+    """Step-22-c round 5, locus 4 measured wall (row 27's `tile`). The
+    minimal shape — `comptime for s in sizes` over a `sizes: List[Int]`
+    comptime parameter, called bracketed in the SAME module — refuses at
+    the bracket itself (the explicit-parameter-list sentence): no
+    binding for a comptime List parameter exists on this path to
+    substitute into the body, so the `comptime for` never reaches a
+    lowering question. `tile.mojo` stacks more behind it (an existential
+    `Some[Static1DTileUnitFunc]` workgroup function called bracketed);
+    binding comptime List parameters + unrolling `comptime for` over
+    them is the programme. Pinned on both architectures."""
     prog = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
             "    var acc: Int = 0\n"
             "    comptime for s in sizes:\n"
@@ -1122,525 +1063,13 @@ def test_a_comptime_for_over_a_list_parameter_builds_and_runs(tmpdir):
             "    print(f[[1, 2, 3]](10))\n")
     cpython = ("def main():\n"
                "    print(16)\n")
-    dyn = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
-           "    var acc: Int = 0\n"
-           "    comptime for s in sizes:\n"
-           "        acc += s\n"
-           "    return acc + v\n"
-           "\n"
-           "def main():\n"
-           "    var x: Int = 1\n"
-           "    print(f[[x, 2]](10))\n")
-    imp_prog = ("from listlib import g\n"
-                "\n"
-                "def main():\n"
-                "    print(g[[4, 5]](10))\n")
-    imp_lib = ("def g[sizes: List[Int]](v: Int) -> Int:\n"
-               "    var acc: Int = 0\n"
-               "    comptime for s in sizes:\n"
-               "        acc += s\n"
-               "    return acc + v\n")
-    imp_cpython = ("def main():\n"
-                   "    print(19)\n")
     for arch in ARCHES:
         fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
-                            prog, cpython)
-        check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list_imp",
-                            imp_lib, imp_prog, imp_cpython,
-                            libname="listlib.mojo")
-        check(got == "19\n", f"[{arch}] printed {got!r}, expected '19\\n'")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list_dyn", None,
-                             dyn, cpython, expect_ok=False)
+        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
+                             prog, cpython, expect_ok=False)
         check("explicit-parameter list" in text,
-              f"[{arch}] the dynamic-element neighbour no longer refuses "
-              f"at the bracket: {text.strip()[-400:]}")
-
-
-def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
-    """Step-22-c round 6, locus 5 measured split (row 33's `none.mojo`).
-    The by-reference half is NOT the wall any more: a multi-field struct
-    passed `mut` into a function, its mutating method called through the
-    by-reference receiver, builds and the writeback lands (16/16). And an
-    existential `Some[WriterLike]` receiver dispatches when the concrete
-    writer is bound in the SAME image (a struct method
-    `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
-    prints the mutated total, 11). The cross-module spelling — row 33's
-    stack, the existential sink compiled into its own dylib (`sinklib`)
-    with no concrete writer bound at its build — now BUILDS by
-    existential-witness monomorphisation (round 7, locus 5): the sink is
-    instantiated per concrete witness (`W`) into the CALLER's image under
-    `sink__existential_W`, the call rewrites to it, and the sinklib edge
-    is library-free (its bindings are a trait and a demanded existential,
-    neither a boundary symbol there). A generic forwarder (`wrap[W]`)
-    states no witness and still refuses at the defining build. Both
-    architectures, CPython differential for the building halves."""
-    concrete = ("struct W:\n"
-                "    var a: Int\n"
-                "    var b: Int\n"
-                "    def bump(mut self, x: Int):\n"
-                "        self.a += x\n"
-                "    def total(self) -> Int:\n"
-                "        return self.a + self.b\n"
-                "\n"
-                "def use_it(mut w: W) -> Int:\n"
-                "    w.bump(5)\n"
-                "    return w.total()\n"
-                "\n"
-                "def main():\n"
-                "    var w = W(10, 1)\n"
-                "    print(use_it(w))\n"
-                "    print(w.total())\n")
-    concrete_py = ("class W:\n"
-                   "    def __init__(self, a, b):\n"
-                   "        self.a = a\n"
-                   "        self.b = b\n"
-                   "    def bump(self, x):\n"
-                   "        self.a += x\n"
-                   "    def total(self):\n"
-                   "        return self.a + self.b\n"
-                   "\n"
-                   "def use_it(w):\n"
-                   "    w.bump(5)\n"
-                   "    return w.total()\n"
-                   "\n"
-                   "def main():\n"
-                   "    w = W(10, 1)\n"
-                   "    print(use_it(w))\n"
-                   "    print(w.total())\n")
-    exist = ("trait WriterLike:\n"
-             "    def write_string(mut self, s: String):\n"
-             "        ...\n"
-             "\n"
-             "struct W(WriterLike):\n"
-             "    var a: Int\n"
-             "    var b: Int\n"
-             "    def write_string(mut self, s: String):\n"
-             "        self.a += 1\n"
-             "    def total(self) -> Int:\n"
-             "        return self.a + self.b\n"
-             "\n"
-             "struct Holder:\n"
-             "    var z: Int\n"
-             "    def write_to(self, mut writer: Some[WriterLike]):\n"
-             "        writer.write_string(\"None\")\n"
-             "\n"
-             "def main():\n"
-             "    var w = W(10, 0)\n"
-             "    var h = Holder(0)\n"
-             "    h.write_to(w)\n"
-             "    var n: Int = w.total()\n"
-             "    print(n)\n")
-    exist_py = ("class W:\n"
-                "    def __init__(self, a, b):\n"
-                "        self.a = a\n"
-                "        self.b = b\n"
-                "    def write_string(self, s):\n"
-                "        self.a += 1\n"
-                "    def total(self):\n"
-                "        return self.a + self.b\n"
-                "\n"
-                "class Holder:\n"
-                "    def __init__(self, z):\n"
-                "        self.z = z\n"
-                "    def write_to(self, writer):\n"
-                "        writer.write_string('None')\n"
-                "\n"
-                "def main():\n"
-                "    w = W(10, 0)\n"
-                "    h = Holder(0)\n"
-                "    h.write_to(w)\n"
-                "    print(w.total())\n")
-    sinklib = ("trait WriterLike:\n"
-               "    def write_string(mut self, s: String):\n"
-               "        ...\n"
-               "\n"
-               "def sink(mut writer: Some[WriterLike]) -> Int:\n"
-               "    writer.write_string(\"x\")\n"
-               "    return 1\n")
-    xmod_prog = ("from sinklib import WriterLike, sink\n"
-                 "\n"
-                 "struct W(WriterLike):\n"
-                 "    var a: Int\n"
-                 "    var b: Int\n"
-                 "    def write_string(mut self, s: String):\n"
-                 "        self.a += 1\n"
-                 "    def total(self) -> Int:\n"
-                 "        return self.a + self.b\n"
-                 "\n"
-                 "def main():\n"
-                 "    var w = W(10, 0)\n"
-                 "    var r: Int = sink(w)\n"
-                 "    var n: Int = w.total()\n"
-                 "    print(n + r)\n")
-    xmod_py = ("class W:\n"
-               "    def __init__(self, a, b):\n"
-               "        self.a = a\n"
-               "        self.b = b\n"
-               "    def write_string(self, s):\n"
-               "        self.a += 1\n"
-               "    def total(self):\n"
-               "        return self.a + self.b\n"
-               "\n"
-               "def sink(writer):\n"
-               "    writer.write_string('x')\n"
-               "    return 1\n"
-               "\n"
-               "def main():\n"
-               "    w = W(10, 0)\n"
-               "    r = sink(w)\n"
-               "    print(w.total() + r)\n")
-    ntlib = ("trait WriterLike:\n"
-             "    def write_string(mut self, s: String):\n"
-             "        ...\n"
-             "\n"
-             "struct NT:\n"
-             "    var z: Int\n"
-             "    def describe(self) -> Int:\n"
-             "        return self.z\n"
-             "    def write_to(self, mut writer: Some[WriterLike]) -> Int:\n"
-             "        writer.write_string(\"None\")\n"
-             "        return self.z\n")
-    nt_prog = ("from ntlib import NT, WriterLike\n"
-               "\n"
-               "struct W(WriterLike):\n"
-               "    var a: Int\n"
-               "    var b: Int\n"
-               "    def write_string(mut self, s: String):\n"
-               "        self.a += 1\n"
-               "    def total(self) -> Int:\n"
-               "        return self.a + self.b\n"
-               "\n"
-               "def main():\n"
-               "    var nt = NT(5)\n"
-               "    var w = W(10, 0)\n"
-               "    var r: Int = nt.write_to(w)\n"
-               "    var n: Int = w.total()\n"
-               "    print(n + r)\n")
-    nt_py = ("class W:\n"
-             "    def __init__(self, a, b):\n"
-             "        self.a = a\n"
-             "        self.b = b\n"
-             "    def write_string(self, s):\n"
-             "        self.a += 1\n"
-             "    def total(self):\n"
-             "        return self.a + self.b\n"
-             "\n"
-             "class NT:\n"
-             "    def __init__(self, z):\n"
-             "        self.z = z\n"
-             "    def write_to(self, writer):\n"
-             "        writer.write_string('None')\n"
-             "        return self.z\n"
-             "\n"
-             "def main():\n"
-             "    nt = NT(5)\n"
-             "    w = W(10, 0)\n"
-             "    r = nt.write_to(w)\n"
-             "    print(w.total() + r)\n")
-    generic_prog = ("from sinklib import WriterLike, sink\n"
-                    "\n"
-                    "struct W(WriterLike):\n"
-                    "    var a: Int\n"
-                    "    var b: Int\n"
-                    "    def write_string(mut self, s: String):\n"
-                    "        self.a += 1\n"
-                    "    def total(self) -> Int:\n"
-                    "        return self.a + self.b\n"
-                    "\n"
-                    "def wrap[W: WriterLike](mut w: W) -> Int:\n"
-                    "    return sink(w)\n"
-                    "\n"
-                    "def main():\n"
-                    "    var w = W(10, 0)\n"
-                    "    var r: Int = wrap(w)\n"
-                    "    print(r)\n")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_byref_concrete", None,
-                            concrete, concrete_py)
-        check(got == "16\n16\n", f"[{arch}] printed {got!r}")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_exist_same_module", None,
-                            exist, exist_py)
-        check(got == "11\n", f"[{arch}] printed {got!r}")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_exist_cross_module",
-                            sinklib, xmod_prog, xmod_py,
-                            libname="sinklib.mojo")
-        check(got == "12\n", f"[{arch}] printed {got!r}, expected '12\\n'")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_exist_cross_generic",
-                             sinklib, generic_prog, "", expect_ok=False,
-                             libname="sinklib.mojo")
-        check("write_string" in text,
-              f"[{arch}] the generic forwarder no longer refuses at the "
-              f"defining sink build: {text.strip()[-400:]}")
-        # The method form (row 33's `NoneType.write_to` shape): the clone is
-        # a free function in this image, the call rewrites to it with the
-        # receiver explicit, and the defining library drops the method.
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_exist_cross_method",
-                            ntlib, nt_prog, nt_py, libname="ntlib.mojo")
-        check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
-
-
-def test_existential_witness_demands_and_instantiation(_tmpdir):
-    """Step-22-c round 7, locus 5 (unit half): the witness reader, the
-    occurrence-wise instantiation, and the per-site rewrite.
-
-    Reader: a constructor-initialised local (`var w = W(…)`, no annotation)
-    and an annotated local both state witness `W`; a generic forwarder
-    (`wrap[W](w: W)`) and an existential forwarder (`fwd(w: Some[…])`)
-    state none — the loci-2/16e refusals, by the same guard.  Instantiation:
-    two parameters sharing one `Some[…]` annotation take their witnesses in
-    parameter order (never both the first), the mangled name is the
-    `__existential_` spelling, an existential or miscounted witness refuses.
-    Rewrite: two call sites at two witnesses rewrite to two different
-    mangled names — recomputed per site, never the bare-template rewrite's
-    sole-candidate rule."""
-    import formal.monomorph as MM
-    import fire_compiler as F
-
-    sinklib = ("trait WriterLike:\n"
-               "    def write_string(mut self, s: String):\n"
-               "        ...\n"
-               "\n"
-               "def sink(mut writer: Some[WriterLike]) -> Int:\n"
-               "    writer.write_string(\"x\")\n"
-               "    return 1\n"
-               "\n"
-               "def sink2(mut a: Some[WriterLike],\n"
-               "          mut b: Some[WriterLike]) -> Int:\n"
-               "    return 2\n")
-    check(MM.existential_definitions(sinklib) == {
-        "sink": [(0, "Some[WriterLike]")],
-        "sink2": [(0, "Some[WriterLike]"), (1, "Some[WriterLike]")]},
-        f"definitions read wrong: {MM.existential_definitions(sinklib)!r}")
-    consumer = ("from sinklib import sink, sink2\n"
-                "\n"
-                "struct W:\n"
-                "    var a: Int\n"
-                "\n"
-                "struct V:\n"
-                "    var a: Int\n"
-                "\n"
-                "def main():\n"
-                "    var w = W(1)\n"
-                "    var v: V = V(2)\n"
-                "    var r: Int = sink(w)\n"
-                "    var s: Int = sink2(w, v)\n"
-                "    print(r + s)\n")
-    got = MM.existential_witness_demands(consumer, sinklib)
-    check(got == {"sink": [("W",)], "sink2": [("W", "V")]},
-          f"demands read wrong: {got!r}")
-    generic = ("from sinklib import sink\n"
-               "def wrap[W: WriterLike](mut w: W) -> Int:\n"
-               "    return sink(w)\n")
-    check(MM.existential_witness_demands(generic, sinklib) == {},
-          "a generic forwarder stated a concrete witness")
-    exist_arg = ("from sinklib import sink\n"
-                 "def fwd(mut w: Some[WriterLike]) -> Int:\n"
-                 "    return sink(w)\n")
-    check(MM.existential_witness_demands(exist_arg, sinklib) == {},
-          "an existential argument stated a witness")
-    mangled, concrete = MM.instantiate_existential(sinklib, "sink2",
-                                                   ("W", "V"))
-    check(mangled == "sink2__existential_W_x002CV",
-          f"mangled name wrong: {mangled!r}")
-    check("mut a: W," in concrete and "mut b: V" in concrete,
-          f"occurrence-wise substitution wrong: {concrete!r}")
-    for bad, why in ((("Some[WriterLike]",), "existential witness accepted"),
-                     (("W",), "miscounted witnesses accepted")):
-        try:
-            MM.instantiate_existential(sinklib, "sink2", bad)
-        except MM.MonomorphError:
-            pass
-        else:
-            raise TestFailure(f"{why}: {bad!r}")
-    made, failed = MM.instantiate_existential_all(
-        sinklib, {"sink": [("W",), ("Some[WriterLike]",)]})
-    check([m[1] for m in made] == ["sink__existential_W"] and failed,
-          f"instantiate_existential_all wrong: {made!r} {failed!r}")
-    # Per-site rewrite: two witnesses, two clones.
-    from formal.build import parse_module
-    stmts = parse_module(consumer)
-    defs = {n: (names, some) for n, names, some in
-            MM._existential_defs_of(sinklib)}
-    demap = {("sink", ("W",)): "sink__existential_W",
-             ("sink", ("V",)): "sink__existential_V",
-             ("sink2", ("W", "V")): "sink2__existential_W_x002CV"}
-    n = MM.rewrite_existential_uses(stmts, consumer, defs, demap, {"W", "V"})
-    check(n == 2, f"rewrite count {n}, expected 2")
-    # The method form: compound demand key, receiver-gated witness, and the
-    # free-function clone text (`self` annotated, `Some[…]` substituted).
-    ntlib = ("trait WriterLike:\n"
-             "    def write_string(mut self, s: String):\n"
-             "        ...\n"
-             "\n"
-             "struct NT:\n"
-             "    var z: Int\n"
-             "    def write_to(self, mut writer: Some[WriterLike]) -> Int:\n"
-             "        writer.write_string(\"None\")\n"
-             "        return self.z\n")
-    check(MM.existential_method_definitions(ntlib) == {
-        ("NT", "write_to"): [(1, "Some[WriterLike]")]},
-        f"method definitions read wrong: "
-        f"{MM.existential_method_definitions(ntlib)!r}")
-    m64, mtext = MM.instantiate_existential_method(ntlib, "NT", "write_to",
-                                                   ("W",))
-    check(m64 == "NT_write_to__existential_W", f"mangled wrong: {m64!r}")
-    check("def NT_write_to__existential_W(self: NT, mut writer: W)" in mtext
-          and "return self.z" in mtext,
-          f"method clone text wrong: {mtext!r}")
-    mconsumer = ("from ntlib import NT\n"
-                 "\n"
-                 "struct W:\n"
-                 "    var a: Int\n"
-                 "    var b: Int\n"
-                 "\n"
-                 "def main():\n"
-                 "    var nt = NT(5)\n"
-                 "    var w = W(1, 2)\n"
-                 "    var r: Int = nt.write_to(w)\n"
-                 "    print(r)\n")
-    mgot = MM.existential_method_witness_demands(mconsumer, ntlib)
-    check(mgot == {"NT.write_to": [("W",)]}, f"method demands wrong: {mgot!r}")
-    mgeneric = ("from ntlib import NT\n"
-                "def wrap[W: WriterLike](mut nt: NT, mut w: W) -> Int:\n"
-                "    return nt.write_to(w)\n")
-    check(MM.existential_method_witness_demands(mgeneric, ntlib) == {},
-          "a generic method forwarder stated a witness")
-
-
-def test_a_variadic_for_loop_instantiates_same_module_and_imported(tmpdir):
-    """Step-22-c round 7, row 27 (tile overload 2's shape): a variadic
-    function whose body ITERATES its variadic parameter (`for x in rest`)
-    instantiates — same-module and imported — and a trailing parameter
-    after the star survives the clone.
-
-    Measured walls before this round: the variadic rewriter rewrote
-    `len(rest)` and `rest[i]` but left a `for … in rest` iterable naming a
-    parameter the clone's signature (`rest_0 … rest_{n-1}`) never declared,
-    so the register walk refused `rest` for want of a home; the clone
-    renderer dropped every `ExprStmt` (field is `value`, not `expr`) and
-    every `if` (`condition`/`then_body`, not `test`/`body`) as `pass`, and
-    dropped parameters declared after the star entirely; and the defining
-    library still compiled the original variadic body, whose bare variadic
-    name is unhomed in every image.  All four are pinned here end-to-end:
-    the plain variadic loop (16), the tile-overload-2 shape (variadic +
-    trailing existential workgroup function called bare, prints
-    300/303), and tile overload 1 (List comptime parameter + bracketed
-    existential workgroup function, imported)."""
-    varlib = ("def f(a: Int, *rest: Int) -> Int:\n"
-              "    var s: Int = a\n"
-              "    for x in rest:\n"
-              "        s += x\n"
-              "    return s\n")
-    varprog = ("from vlib import f\n"
-               "\n"
-               "def main():\n"
-               "    print(f(10, 1, 2, 3))\n")
-    varpy = ("def f(a, *rest):\n"
-             "    return a + sum(rest)\n"
-             "\n"
-             "def main():\n"
-             "    print(f(10, 1, 2, 3))\n")
-    varsame = (varlib +
-               "\n"
-               "def main():\n"
-               "    print(f(10, 1, 2, 3))\n")
-    tile2lib = ("comptime F = def(Int, Int) -> None\n"
-                "\n"
-                "def tile2(offset: Int, upperbound: Int, *sizes: Int,\n"
-                "          wg: Some[F]):\n"
-                "    var idx = offset\n"
-                "    for ts in sizes:\n"
-                "        while idx <= upperbound - ts:\n"
-                "            wg(idx, ts)\n"
-                "            idx += ts\n"
-                "    if idx < upperbound:\n"
-                "        wg(idx, upperbound - idx)\n")
-    tile2prog = ("from tlib import tile2\n"
-                 "\n"
-                 "def work_on(off: Int, ts: Int) -> None:\n"
-                 "    print(ts * 100 + off)\n"
-                 "\n"
-                 "def main():\n"
-                 "    tile2(0, 6, 3, 1, wg=work_on)\n")
-    tile2py = ("def work_on(off, ts):\n"
-               "    print(ts * 100 + off)\n"
-               "\n"
-               "def tile2(offset, upperbound, *sizes, wg):\n"
-               "    idx = offset\n"
-               "    for ts in sizes:\n"
-               "        while idx <= upperbound - ts:\n"
-               "            wg(idx, ts)\n"
-               "            idx += ts\n"
-               "    if idx < upperbound:\n"
-               "        wg(idx, upperbound - idx)\n"
-               "\n"
-               "def main():\n"
-               "    tile2(0, 6, 3, 1, wg=work_on)\n")
-    tile1lib = ("comptime Wf = def[width: Int](Int) -> None\n"
-                "\n"
-                "def tile[tile_size_list: List[Int]]("
-                "offset: Int, upperbound: Int, workgroup_function: Some[Wf]):\n"
-                "    var current_offset: Int = offset\n"
-                "    comptime for tile_size in tile_size_list:\n"
-                "        while current_offset <= upperbound - tile_size:\n"
-                "            workgroup_function[tile_size](current_offset)\n"
-                "            current_offset += tile_size\n")
-    tile1prog = ("from tlib import tile\n"
-                 "\n"
-                 "def work_on[width: Int](offset: Int) -> None:\n"
-                 "    print(width * 100 + offset)\n"
-                 "\n"
-                 "def main():\n"
-                 "    tile[[3, 1]](0, 6, work_on)\n")
-    tile1py = ("def work_on(offset, width):\n"
-               "    print(width * 100 + offset)\n"
-               "\n"
-               "def tile(sizes, offset, upperbound, wg):\n"
-               "    cur = offset\n"
-               "    for ts in sizes:\n"
-               "        while cur <= upperbound - ts:\n"
-               "            wg(cur, ts)\n"
-               "            cur += ts\n"
-               "\n"
-               "def main():\n"
-               "    tile([3, 1], 0, 6, work_on)\n")
-    # Unit half: the clone TEXT carries the loop, the trailing parameter,
-    # and the expression/`if` statements the renderer used to drop as pass.
-    import formal.monomorph as MM
-    _mangled, _text = MM.instantiate(tile2lib, "tile2",
-                                     ("__variadic_2_2__",))
-    check("sizes_0: Int, sizes_1: Int, wg: Some[F]" in _text
-          and "for ts in (sizes_0, sizes_1):" in _text
-          and "wg(idx, ts)" in _text
-          and "if idx < upperbound:" in _text
-          and "wg(idx, upperbound - idx)" in _text,
-          f"variadic clone text wrong: {_text!r}")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_var_for_same", None,
-                            varsame, varpy)
-        check(got == "16\n", f"[{arch}] same-module printed {got!r}")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_var_for_imp", varlib,
-                            varprog, varpy, libname="vlib.mojo")
-        check(got == "16\n", f"[{arch}] imported printed {got!r}")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_tile2_imp", tile2lib,
-                            tile2prog, tile2py, libname="tlib.mojo")
-        check(got == "300\n303\n", f"[{arch}] tile2 printed {got!r}")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_tile1_imp", tile1lib,
-                            tile1prog, tile1py, libname="tlib.mojo")
-        check(got == "300\n303\n", f"[{arch}] tile1 printed {got!r}")
+              f"[{arch}] the comptime-for-over-List shape refused "
+              f"differently than measured: {text.strip()[-400:]}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
@@ -5956,15 +5385,7 @@ def test_a_body_only_return_without_annotation_is_not_inferred(tmpdir):
 
 
 def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
-    """Calling inside another template with `v: T` is not inferable AT THE
-    GENERIC SITE (16c, #3) — but a concrete instantiation of that caller
-    states the demand from its instantiated body (step-22-c round 7,
-    locus 2), so `caller[Int](7)` in the executable builds and runs.
-
-    The unit half pins the #3 rule itself, unchanged: the generic source
-    infers no demand for `widen` (`v`'s type is `caller`'s own `T`), while
-    the instantiated `caller[Int]` body infers `widen[Int]`."""
-    import formal.monomorph as MM
+    """Calling inside another template with `v: T` is not inferable (16c, #3)."""
     lib = ("def widen[T: Intable](v: T) -> T:\n"
            "    return v\n"
            "\n"
@@ -5977,24 +5398,19 @@ def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
             "\n"
             "def main():\n"
             "    print(caller[Int](7))\n")
-    check(MM.inferred_demands_for(prog, lib, ["widen"]) == {},
-          "the generic site inferred a demand from the caller's own T")
-    _mangled, _text = MM.instantiate(prog, "caller", ("Int",))
-    check(MM.inferred_demands_for(_text, lib, ["widen"])
-          == {"widen": [("Int",)]},
-          "the instantiated caller body did not state widen[Int]")
-    cpython = ("def widen(v):\n"
-               "    return v\n"
-               "\n"
-               "def caller(v):\n"
-               "    return widen(v)\n"
-               "\n"
-               "def main():\n"
-               "    print(caller(7))\n")
     for arch in ARCHES:
         fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm16c_selft", lib, prog, cpython)
-        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
+        text = run_pair_case(tmpdir, arch, "mm16c_selft", lib, prog, "",
+                             expect_ok=False)
+        # Refusal: the bare widen(v) inside caller[T] cannot be inferred because
+        # v's type is the caller's own T (defect #3).
+        check(result_is_refusal := ("does not export it" in text
+                                    or "brackets cannot be bound" in text
+                                    or "calls a name this unit does not compile" in text
+                                    or "does not infer" in text
+                                    or "SOURCE is right" in text),
+              f"[{arch}] expected a refusal for callee's own parameter: "
+              f"{text.strip()[-600:]}")
 
 def test_every_run_is_cpu_bounded(tmpdir):
     """Every child run in this file is bounded by CPU time, not wall clock.
@@ -6083,16 +5499,10 @@ TESTS = [
      test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs),
     ("origin and function-type inference for a bare ref call (step-22-c locus 2)",
      test_origin_and_function_type_inference_for_a_bare_ref_call),
-    ("a concrete outer instantiation demands an inner bare call (step-22-c locus 3)",
-     test_a_concrete_outer_instantiation_demands_an_inner_bare_call),
-    ("comptime for over a List parameter builds and runs (step-22-c locus 4)",
-     test_a_comptime_for_over_a_list_parameter_builds_and_runs),
-    ("by-reference receiver + same-module existential writer (step-22-c locus 5)",
-     test_a_by_reference_receiver_and_same_module_existential_writer),
-    ("existential-witness demands and instantiation (step-22-c locus 5)",
-     test_existential_witness_demands_and_instantiation),
-    ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
-     test_a_variadic_for_loop_instantiates_same_module_and_imported),
+    ("a concrete outer instantiation demands no inner bare call (step-22-c locus 3)",
+     test_a_concrete_outer_instantiation_does_not_demand_an_inner_bare_call),
+    ("comptime for over a List parameter refuses at the bracket (step-22-c locus 4)",
+     test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

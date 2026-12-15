@@ -2131,16 +2131,10 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
     symbol does not exist.
     """
     from formal.imports import (build_module_dylib, dylib_chain,
-                                imported_modules, imported_modules_with_reexports,
-                                own_module_identity,
+                                imported_modules, own_module_identity,
                                 resolve_module_path,
                                 unresolvable_import_errors)
-    # A name imported through a re-export is published by the defining
-    # submodule, not by the module the file spelled (`from pkg import helper`
-    # where `pkg/__init__.mojo` re-exports `.impl`). Without that submodule on
-    # the link line the bare call has no symbol to bind -- see
-    # `imported_modules_with_reexports`.
-    mods = imported_modules_with_reexports(stmts, relative_to=source_path)
+    mods = imported_modules(stmts)
     if not mods:
         return []
     if fmt_wants_macho(arch):
@@ -2237,46 +2231,6 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                 for tmpl, args in wanted.items():
                     merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
                 demands_bare[other] = merged
-        # The demands this program's OWN concretely-instantiated template
-        # bodies state (step-22-c round 7, locus 3 executable half): a bare
-        # inner call inside a generic own template infers nothing at its
-        # generic source (`Scalar[dtype]`), correctly — but the instantiated
-        # body this program compiles (`Scalar[DType.float32]`) binds it, and
-        # only that body knows.  Walk those bodies HERE, before the dep
-        # libraries are built, exactly as `build_module_dylib` walks its
-        # nested texts on the library path; the demap half
-        # (`formal/imports.py::imported_instantiations`) walks the same
-        # bodies for the rewrite, so the two readers cannot disagree.
-        from formal.imports import (_existential_demands_attributed,
-                                    _merge_demand_tables,
-                                    _own_nested_instantiated_texts)
-        _nested_texts = _own_nested_instantiated_texts(source_path)
-        for _mod, path in resolved:
-            for _text in _nested_texts:
-                dep_demands, dep_bare = _instantiation_demands_with_provenance(
-                        path, _text, project_root=source_path,
-                        closure=closure)
-                _merge_demand_tables(demands, dep_demands)
-                _merge_demand_tables(demands_bare, dep_bare)
-        # The existential-witness demands this program states on its imports
-        # (step-22-c round 7, locus 5): a concrete-witness call to a
-        # `Some[Trait]`-taking definition clones that definition into THIS
-        # program's image (`formal/imports.py::imported_instantiations`,
-        # asked later on the same text), and the defining library drops its
-        # original under the same demand — so the demand has to reach the
-        # dep builds below, before any of them is built.  Read from the
-        # program's source text, as `demands` above is, for the same reason,
-        # and from its instantiated bodies for the same locus-3 reason.
-        demands_exist = _existential_demands_attributed(
-                module_source_text(source_path),
-                [path for _mod, path in resolved], closure=closure,
-                project_root=source_path)
-        for _text in _nested_texts:
-            _merge_demand_tables(
-                demands_exist,
-                _existential_demands_attributed(
-                    _text, [path for _mod, path in resolved],
-                    closure=closure, project_root=source_path))
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2286,10 +2240,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # concrete name or refuse one that binds nothing.
         library_free = library_free_edges(source_path, stmts,
                                           project_root=source_path,
-                                          demands=demands,
-                                          demands_existential=demands_exist)
-        check_library_free_calls(source_path, stmts, library_free,
-                                 demands_existential=demands_exist)
+                                          demands=demands)
+        check_library_free_calls(source_path, stmts, library_free)
         # For library-free edges that are constants-only modules, parse them and
         # publish their constants to our symbol table so they can be inlined.
         from formal.imports import module_source_text
@@ -2318,8 +2270,7 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                                            project_root=source_path,
                                            _parent=parent, demands=demands,
                                            closure=closure,
-                                           demands_bare_inferred=demands_bare,
-                                           demands_existential=demands_exist)
+                                           demands_bare_inferred=demands_bare)
             except ImportBuildError as e:
                 # A host module whose source exports nothing (constants only) is
                 # refused by the host-module wording and its advice, not by the
@@ -22913,7 +22864,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1242 entry points, 610 of them word-shaped,
+    §3.1 for the word-shaped surface (1241 entry points, 610 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

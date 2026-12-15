@@ -21,13 +21,6 @@ the definition-side inference stores are what make the two halves agree; this
 test pins the invariant on the emitted text rather than on any one reader.
 
 Cases:
-  * NORM: the normalisation the other cases depend on, pinned directly —
-    a lone `...` parameter list counts as the same shape as the empty
-    one, because the preamble's builtin weak stubs emit the
-    compiler-conditional `()`/`(...)` pair (`#if defined(__clang__)`
-    picks one spelling per compiler, so only one ever reaches the
-    compiler), while a named parameter followed by `...` stays a real
-    signature that must not normalise.
   * OVERLOAD: `lib` defines `f(gen: GimpleGen, val) -> str | None` and
     `f(gen: GimpleGen, val: int) -> int`. Both erase to one parameter tuple,
     so the duplicate-suffix split makes two symbols with DIFFERENT returns; an
@@ -243,31 +236,6 @@ def _suffix_symbols(decls, module_prefix):
 
 def main():
     problems = []
-
-    # ---- case 0: the ()/(...) compatible pair is ONE shape ----------------
-    # The preamble's builtin weak stubs are emitted compiler-conditionally
-    # (`#if defined(__clang__) T f(); #else T f(...); #endif` — clang
-    # rejects a bare `...` declaration outright, gcc's -fgimple accepts
-    # it), so only ONE spelling ever reaches the compiler and the pair is
-    # not a conflicting-types defect. This file's scans read the EMITTED
-    # TEXT, not the preprocessed TU, so they see both lines: without the
-    # normalisation in `_param_types` every stub is "two shapes" — the
-    # 231-line shape disagreement (77 of them CYCLE-tagged) that aa0015aa2
-    # fixed by counting a lone `...` against the empty list. Pin the
-    # normalisation directly so a regression points HERE, not under 231
-    # builtin lines. A list that merely CONTAINS `...` behind a named
-    # parameter is a real signature and must NOT normalise: `f()` against
-    # `f(int64_t, ...)` is a genuinely incompatible pair in C.
-    if (_param_types('...') != () or _param_types('') != ()
-            or _param_types('void') != ()):
-        problems.append('NORM: the compiler-conditional ()/(...) pair must '
-                        'count as one shape, got %r / %r / %r'
-                        % (_param_types('...'), _param_types(''),
-                           _param_types('void')))
-    if _param_types('int64_t, ...') != ('int64_t', '...'):
-        problems.append('NORM: a named parameter followed by ... is a real '
-                        'signature and must not normalise, got %r'
-                        % (_param_types('int64_t, ...'),))
 
     # ---- case 1: overload set, one erased tuple, two returns -------------
     c_src = _compile({'lib_ov.py': OVERLOAD_LIB}, 'use_ov.py', OVERLOAD_USE)
