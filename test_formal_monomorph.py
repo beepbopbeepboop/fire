@@ -677,30 +677,27 @@ def test_the_bracket_workaround_is_qualified_to_types(tmpdir):
 
     Round 5 (step-22-c locus 1) admitted the CONCRETE bare call — it builds
     and runs now, pinned by
-    `test_a_bare_inferred_value_function_instantiation_builds_and_runs` — so
-    the refusal this test reads is the GENERIC caller's: `wrap[dtype]`
-    calling `probe_nan(value)` with `value: Scalar[dtype]`, row 31's real
-    `_write_float` shape, where inference correctly returns nothing and the
-    qualified promise is the advice the reader gets."""
+    `test_a_bare_inferred_value_function_instantiation_builds_and_runs`.
+    Round 7 (locus 2) admitted the concretely-instantiated GENERIC caller
+    too (`wrap[dtype]` called at `DType.float32` in the executable demands
+    the inner instantiation from its instantiated body), so the refusal
+    this test reads is now the LITERAL caller's: `probe_nan(1.0)` names no
+    declared type anywhere, inference returns nothing for the same reason
+    the generic site's did, and the qualified promise is the advice the
+    reader gets — measured present verbatim on that shape."""
     lib = ("def probe_nan[dtype: DType, width: Int, //]"
            "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     prog = ("from nanlib import probe_nan\n"
             "\n"
-            "def wrap[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
-            "    return probe_nan(value)\n"
-            "\n"
             "def main():\n"
-            "    var x: Scalar[DType.float32] = 1.0\n"
-            "    print(7 if wrap(x) else 0)\n")
+            "    var y = probe_nan(1.0)\n"
+            "    print(7 if y else 0)\n")
     cpython = ("def probe_nan(v):\n"
                "    return True\n"
                "\n"
-               "def wrap(value):\n"
-               "    return probe_nan(value)\n"
-               "\n"
                "def main():\n"
-               "    x = 1.0\n"
-               "    print(7 if wrap(x) else 0)\n")
+               "    y = probe_nan(1.0)\n"
+               "    print(7 if y else 0)\n")
     for arch in ARCHES:
         fresh_cas()
         text = run_pair_case(tmpdir, arch, "mm_bracket_qual", lib, prog,
@@ -724,12 +721,16 @@ def test_a_bare_inferred_value_function_instantiation_builds_and_runs(tmpdir):
     declared argument (`x: Scalar[DType.float32]` -> `("DType.float32", "1")`),
     is admitted as a boundary symbol under bare-inferred provenance: the
     defining library publishes the mangled body and the bare call site is
-    rewritten to it, on both architectures (CPython differential). The two
-    neighbouring spellings stay refused, measured: the imported BRACKETED
-    value form (`probe_nan[DType.float32, 1](x)` — a tuple index here, the
-    specialization machinery's shape, whose non-demand half is pinned in
-    `test_formal_specialization.py`), and the GENERIC caller
-    (`Scalar[dtype]`, row 31's real site), where inference returns nothing."""
+    rewritten to it, on both architectures (CPython differential). The
+    imported BRACKETED value form (`probe_nan[DType.float32, 1](x)` — a
+    tuple index here, the specialization machinery's shape, whose
+    non-demand half is pinned in `test_formal_specialization.py`) stays
+    refused.  The GENERIC caller (`wrap[dtype]` over `Scalar[dtype]`,
+    row 31's real site) built nothing before round 7 (locus 2): called
+    concretely in the executable, its INSTANTIATED body states the inner
+    demand, so it builds and runs now too — at the generic site itself
+    inference still returns nothing (`Scalar[dtype]` binds no dtype), which
+    is locus 1's reader half, pinned by the unit cases."""
     lib = ("def probe_nan[dtype: DType, width: Int, //]"
            "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     prog = ("from nanlib import probe_nan\n"
@@ -772,12 +773,11 @@ def test_a_bare_inferred_value_function_instantiation_builds_and_runs(tmpdir):
               f"[{arch}] the imported bracketed value form is no longer "
               f"the tuple-index refusal: {text.strip()[-400:]}")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_bare_valfn_generic", lib,
-                             generic, cpython, expect_ok=False,
-                             libname="nanlib.mojo")
-        check("does not export it" in text and "probe_nan" in text,
-              f"[{arch}] the generic caller no longer refuses at the "
-              f"imported template: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_bare_valfn_generic", lib,
+                            generic, cpython, libname="nanlib.mojo")
+        check(got == "7\n",
+              f"[{arch}] the concretely-instantiated generic caller "
+              f"printed {got!r}, expected '7\\n'")
 
 
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
@@ -5956,7 +5956,15 @@ def test_a_body_only_return_without_annotation_is_not_inferred(tmpdir):
 
 
 def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
-    """Calling inside another template with `v: T` is not inferable (16c, #3)."""
+    """Calling inside another template with `v: T` is not inferable AT THE
+    GENERIC SITE (16c, #3) — but a concrete instantiation of that caller
+    states the demand from its instantiated body (step-22-c round 7,
+    locus 2), so `caller[Int](7)` in the executable builds and runs.
+
+    The unit half pins the #3 rule itself, unchanged: the generic source
+    infers no demand for `widen` (`v`'s type is `caller`'s own `T`), while
+    the instantiated `caller[Int]` body infers `widen[Int]`."""
+    import formal.monomorph as MM
     lib = ("def widen[T: Intable](v: T) -> T:\n"
            "    return v\n"
            "\n"
@@ -5969,19 +5977,24 @@ def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
             "\n"
             "def main():\n"
             "    print(caller[Int](7))\n")
+    check(MM.inferred_demands_for(prog, lib, ["widen"]) == {},
+          "the generic site inferred a demand from the caller's own T")
+    _mangled, _text = MM.instantiate(prog, "caller", ("Int",))
+    check(MM.inferred_demands_for(_text, lib, ["widen"])
+          == {"widen": [("Int",)]},
+          "the instantiated caller body did not state widen[Int]")
+    cpython = ("def widen(v):\n"
+               "    return v\n"
+               "\n"
+               "def caller(v):\n"
+               "    return widen(v)\n"
+               "\n"
+               "def main():\n"
+               "    print(caller(7))\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm16c_selft", lib, prog, "",
-                             expect_ok=False)
-        # Refusal: the bare widen(v) inside caller[T] cannot be inferred because
-        # v's type is the caller's own T (defect #3).
-        check(result_is_refusal := ("does not export it" in text
-                                    or "brackets cannot be bound" in text
-                                    or "calls a name this unit does not compile" in text
-                                    or "does not infer" in text
-                                    or "SOURCE is right" in text),
-              f"[{arch}] expected a refusal for callee's own parameter: "
-              f"{text.strip()[-600:]}")
+        got = run_pair_case(tmpdir, arch, "mm16c_selft", lib, prog, cpython)
+        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
 
 def test_every_run_is_cpu_bounded(tmpdir):
     """Every child run in this file is bounded by CPU time, not wall clock.
