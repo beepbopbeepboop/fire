@@ -1837,6 +1837,28 @@ layers 1–16 (pins flipped at 11/13/14/15; layer-16 one-field pin
 corrected to the post-(d) VALUE word) + dead-binding test PASS
 (gb8, peak 2.7 GB).
 
+Slice C landed (one-field store readback): the pipeline rewrites
+`s.t` to bare `s` everywhere (`_rewrite_self_fields`), so the
+store arrives as a plain rebinding and the holder was counted
+bound twice — measured origin of the census refusal.  Landed:
+the ident scan's store arm (rewritten and raw spellings; a
+t-string-literal store after the construction is gated evidence,
+every other store still vetoes), the arrivals two-pass binding
+count excluding literal stores to construction-bound names plus
+the written-outside-init gate's removal for the one-field arm
+(the scan's store arm is the veto now), the fold's rebind
+intercept in `_bind_one` (a t-string rebinding of an already-bound
+name binds the template sentinel), and the store event in
+`_tstring_stmt_events` registering the stored literal under the
+holder name so value-position gated `.value` reads resolve.
+Measured: store-then-read and store-then-`.value` (bound and
+returned) generate on both backends with the word-form field
+readback / concrete readback and the constructor chain; int
+store/rebinding controls refuse at the emitter as before;
+name-valued stores refuse in the fold as before.  Tests:
+readback layer 16 flips (scan unit, generation, full-file Lean
+0 sorries) — PASS (gb8, peak 2.5 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

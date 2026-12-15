@@ -523,6 +523,20 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
                         and _fn_returns_template_value(_callee):
                     return {**env,
                             name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
+            # A REBINDING to a t-string literal (`name` already in
+            # env): the one-field holder store after the pipeline's
+            # sole-field rewrite (`s.t = t"..."` arrives as
+            # `s = t"..."`), whose word the field arrival's generic
+            # readback ties.  A first binding of a t-string is never
+            # intercepted here (dead/readback tags above handle the
+            # gated shapes; anything else keeps its VALUE refusal),
+            # and a rebinding whose earlier binding was tagged
+            # cannot reach here — the readback scan counts the
+            # rebinding target as an ungated read, so the earlier
+            # binding was never tagged and refused at its own fold.
+            if name in env and _is_tstring(value):
+                return {**env,
+                        name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
         return {**env, name: value_of(value, name)}
     return env
 
@@ -1080,6 +1094,24 @@ def _tstring_stmt_events(st, bindings):
             # it under the registration gate in `_stmts_go`.
             record(node_.value, ("return", None))
             return
+        if isinstance(node_, Assign) and ctx is None \
+                and _is_tstring(getattr(node_, "value", None)) \
+                and isinstance(getattr(node_, "target", None), Var):
+            # A t-string literal REBINDING a plain name: the
+            # rewritten one-field holder store (`s.t = t"..."` after
+            # the sole-field rewrite).  Dead/readback bindings are
+            # in `bindings` above, so what reaches here is an
+            # untagged rebinding — the fold's rebind intercept binds
+            # the sentinel, and this event registers the literal's
+            # info under the NAME so value-position gated reads
+            # (`s.interpolations[0].value` after the rewrite)
+            # resolve through the same member-info lookup a bound
+            # template's do.  An ungated plain binding recorded here
+            # still refuses at its own fold; registration alone
+            # claims nothing.
+            out.append(("store", node_.value,
+                        [("store", None)], node_.target.name))
+            return
         if ctx is not None:
             g = _tstring_gated_read(node_, base_interps)
             if g is not None:
@@ -1219,12 +1251,13 @@ def _template_readback_text(fname, idx, r, params, info, read):
         f"lib/Extern.lean readback projections — no `sorry`. -/\n"
         f"theorem {name}{sig} (mem : Nat → UInt8) (addr : Nat)\n"
         f"    (hT : TemplateAt mem addr ({tmpl})) :\n")
-    if kind in ("print", "callarg", "return"):
+    if kind in ("print", "callarg", "return", "store"):
         # `callarg`: the binding is PASSed to a callee; the readback is
         # the TemplateAt fact itself (the caller-side supply's tie is
         # the callee's conditional readback instantiated by a reader,
         # not a theorem this site can state about a call it does not
-        # model here).
+        # model here).  `store`: a rewritten one-field holder store;
+        # the fact is the stored literal's own TemplateAt.
         return (head +
                 f"    TemplateAt mem addr ({tmpl}) := by\n"
                 f"  exact hT")
@@ -1493,8 +1526,15 @@ def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
     seen = [seen0]
 
     def base_interps(b):
-        return _TSTRING_ARRIVAL if isinstance(b, Var) \
-            and b.name == root else None
+        # Both spellings of the base: the pipeline-rewritten bare
+        # name, and the raw member (`s.t` before the sole-field
+        # rewrite) a unit parse still shows.
+        if isinstance(b, Var) and b.name == root:
+            return _TSTRING_ARRIVAL
+        if isinstance(b, F.MemberExpr) and isinstance(b.obj, Var) \
+                and b.obj.name == root:
+            return _TSTRING_ARRIVAL
+        return None
 
     def walk(node_, ctx):
         if node_ is None or isinstance(node_, (str, int, float, bool)):
@@ -1506,6 +1546,27 @@ def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
         if skip_stmt is not None and node_ is skip_stmt:
             seen[0] = True
             return True
+        if isinstance(node_, Assign):
+            # Store-established (round 25, the ident twin of the
+            # framed scan's store arm): a plain store of a t-string
+            # LITERAL to this holder's sole field is evidence, not
+            # a veto — in the rewritten spelling the store target
+            # is the bare root (`s.t = t"..."` arrives as
+            # `s = t"..."`), in the raw spelling the member.  Only
+            # after the construction (seen — a store before it has
+            # no holder), and the value is walked in value position
+            # so a field read spelled inside it stays ungated;
+            # every other stored value vetoes to None.
+            _tgt = getattr(node_, "target", None)
+            _is_store = (isinstance(_tgt, Var) and _tgt.name == root) \
+                or (isinstance(_tgt, F.MemberExpr)
+                    and isinstance(_tgt.obj, Var)
+                    and _tgt.obj.name == root)
+            if _is_store:
+                if not seen[0] \
+                        or not _is_tstring(getattr(node_, "value", None)):
+                    return False
+                return walk(node_.value, None)
         if ctx is not None:
             if isinstance(node_, Var) and node_.name == root:
                 if ctx == "print" and seen[0]:
@@ -1823,7 +1884,7 @@ def _tstring_field_arrivals(fn, structs_by_name):
     not a root binding); a non-Template store still vetoes."""
     from formal import model as M
     sb = structs_by_name or {}
-    ctors, binds, bind_stmts = {}, {}, {}
+    ctors, binds, bind_stmts, bind_list = {}, {}, {}, {}
 
     def collect(node_):
         if node_ is None or isinstance(node_, (str, int, float, bool)):
@@ -1842,17 +1903,31 @@ def _tstring_field_arrivals(fn, structs_by_name):
             except Exception:
                 nm = None
             if nm:
-                binds[nm] = binds.get(nm, 0) + 1
-                bind_stmts.setdefault(nm, node_)
+                bind_list.setdefault(nm, []).append(node_)
                 value = getattr(node_, "value", None)
                 if isinstance(value, Call) \
                         and isinstance(value.func, Var) \
                         and value.func.name in sb:
                     ctors.setdefault(nm, set()).add(value.func.name)
+                    bind_stmts.setdefault(nm, node_)
         for f in getattr(node_, "__dataclass_fields__", {}):
             collect(getattr(node_, f))
 
     collect(getattr(fn, "body", None) or [])
+    # Binding counts with the rewritten one-field store excluded
+    # (round 25): after the sole-field rewrite a store
+    # `s.t = t"..."` is a plain rebinding of the holder name, so it
+    # counted as a second binding and tombstoned the construction
+    # evidence.  A t-string-literal rebinding of a construction-
+    # bound name is a store, not a rebinding of the holder — the
+    # ident scan's store arm is what vets its value (a non-literal
+    # store vetoes there); every other binding still counts.
+    for nm, stmts_ in bind_list.items():
+        binds[nm] = sum(
+            1 for _s in stmts_
+            if not (nm in ctors
+                    and _is_tstring(getattr(_s, "value", None))))
+        bind_stmts.setdefault(nm, stmts_[0] if stmts_ else None)
     out = []
 
     for root, names in sorted(ctors.items()):
@@ -1863,8 +1938,13 @@ def _tstring_field_arrivals(fn, structs_by_name):
             # One-field holder: the word IS the field (register, not a
             # frame slot) — slot None selects the word-binder form.
             sole = M.struct_sole_field_name(st)
-            if sole and M.struct_field_declared_type(st, sole)[0] == "Template" \
-                    and not M.struct_field_written_outside_init(st, sole):
+            # No written-outside-init gate here (round 25): a plain
+            # t-string-literal store to the sole field is gated
+            # evidence in the ident scan's store arm (its twin in
+            # the framed arm above), and every other store vetoes
+            # there — the construction tombstone this gate read is
+            # the scan's job now, for both spellings.
+            if sole and M.struct_field_declared_type(st, sole)[0] == "Template":
                 sites = _tstring_field_sites_ident(
                     fn, root, skip_stmt=bind_stmts.get(root))
                 if sites:
@@ -2451,6 +2531,21 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
             if ev[0] == "binding":
                 _bn, _bnode, _breads = dead[id(ev[1])]
                 add_info(_bn, _bnode, _breads, env)
+            elif ev[0] == "store":
+                # The rewritten one-field store: registered under
+                # the holder NAME as well as by node identity, so a
+                # value-position gated read of the bare holder
+                # resolves through `_tstring_member_info`'s Var arm.
+                add_info(ev[3], ev[1], ev[2], env, literal=True)
+                if scope is not None:
+                    try:
+                        _reg = getattr(scope, "tstring_templates", None)
+                        if _reg is None:
+                            _reg = {}
+                            scope.tstring_templates = _reg
+                        _reg[(typed, ev[3])] = infos[-1]
+                    except Exception:
+                        pass
             else:
                 add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
         if typed:

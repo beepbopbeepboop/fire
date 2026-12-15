@@ -1732,10 +1732,11 @@ class TestGeneratorSource(unittest.TestCase):
         # (`s.t = 42`) keeps the scan at None and generation
         # halt-only; an augmented store keeps it at None; a
         # name-valued store (`s.t = u`) refuses in the fold; a
-        # one-field store builds at the emitter since round 24(d)
-        # but refuses in the proof fold (no arrival — the ident
-        # scan governs that holder and is unchanged); a store
-        # with no construction binding establishes no arrival.
+        # store with no construction binding establishes no
+        # arrival.  The one-field store (last tuple below) flips
+        # in round 25: the ident scan's store arm + the fold's
+        # rebind intercept + the arrivals gate relaxation tie it
+        # with the word-form field readback on both backends.
         _items_st = parse_module(src_field_store)
         _fn_st = [f for f in _items_st if isinstance(f, F.FunctionDef)
                   and f.name == "main"][0]
@@ -1768,7 +1769,7 @@ class TestGeneratorSource(unittest.TestCase):
                         'def main(n) -> Int:\n'
                         '    s = S(t"x")\n    s.t = t"n={n}"\n'
                         '    printf("[%s]", s.t.strings[0])\n'
-                        '    return 0\n', []),
+                        '    return 0\n', "arrival"),
                 ("noconstr", 'struct S:\n    var t: Template\n'
                              '    var n: Int\ndef main(n) -> Int:\n'
                              '    s.t = t"n={n}"\n'
@@ -1782,8 +1783,14 @@ class TestGeneratorSource(unittest.TestCase):
             if _want is None:
                 self.assertIsNone(G._tstring_field_sites(_fn_v, "s", "t"),
                                   _tag)
-            self.assertEqual(G._tstring_field_arrivals(_fn_v, _sb_v), [],
-                             _tag)
+            elif _want == "arrival":
+                self.assertEqual(
+                    [(r, fld, slot, sites) for r, fld, _s, slot, sites
+                     in G._tstring_field_arrivals(_fn_v, _sb_v)],
+                    [("s", "t", None, [("strings", 0)])], _tag)
+            else:
+                self.assertEqual(G._tstring_field_arrivals(_fn_v, _sb_v),
+                                 [], _tag)
         src_store_int = ('struct S:\n    var t: Template\n'
                          '    var n: Int\ndef main(n) -> Int:\n'
                          '    s = S(t"x", 1)\n    s.t = 42\n'
@@ -1817,15 +1824,25 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, src_store_one,
-                                    f"tstring_store_one_{arch}", arch=arch)
-                self.assertIsNotNone(err)
-                # Round 24(d) landed the emitter door, so the refusal
-                # is now the proof fold's VALUE-position one (the
-                # pre-(d) emitter word this pin asserted is stale);
-                # the proof readback for this shape is the recorded
-                # remainder pinned in the doc Status.
-                self.assertIn("VALUE position", err)
+                p, err = _generate(tmp, src_store_one,
+                                   f"tstring_store_one_{arch}", arch=arch)
+                # Round 25 flip: the one-field store ties with the
+                # word-form field readback on both backends (the
+                # ident scan's store arm + fold rebind intercept).
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_store_one, "tstring_store_one_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the one-field store text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
         # The same store arm rides the framed method-receiver scan:
         # `self.t = t"n={1}"` then a gated read ties on x86_64 with
         # the receiver field readback; arm64 stops at the same
