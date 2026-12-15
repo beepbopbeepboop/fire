@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
+SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -418,3 +418,23 @@ exit 0, peak 16.5 GB, no sibling/CAS binary. Done-when with that binary:
 `18_repr_string_quotes rc=0 utf8-ok identical (0 diff lines)`, exit 0. No
 production code touched. The part5 pin tests stay as regression pins; their
 doc citations are rewritten above to name the defect, not the deleted doc.
+
+### Status 2026-12-14 (a20n421 lane): part 8 closed — `params/30` probe `identical`
+
+Part 8 (the `*extra` slot padded with 0 on `params/30_kwargs_dict_collect.py`) is
+closed and its doc deleted in this commit: the reference fixes `8cb45b5f2` (a
+concrete `*extra` slot pads an empty tuple-marked `mojo_list_new()`, never 0/NULL;
+slot reserved by `module_gen` writing `_func_vararg_slot[name] = _star_i`, zero-fill
+was the generic pad in `_lnc_pad_args` and its statement twin) and `2e6305b70`
+(`_pop_spread_param` marks the dict-pop result tagged, so a `False` keyword-only
+default under `**` spread is not re-boxed to True) are ancestors of this base. This
+round: fresh reference half green (`tools/pydiff.py` on `params/30` + `params/31` =
+`2 programs: OK 2`; the empty-pack, part2, part3 and spread-fixed pins pass; the
+Done-when test with `SELFHOST_OUT` unset fails exit 1 as designed), then a sole
+from-tree fleet-form gb30/240 self-host build (exit 0, peak 17.3 GB; no sibling or
+CAS binary used) and the Done-when test with `SELFHOST_OUT` set PASS — direct probe
+`30_kwargs_dict_collect ... identical (0 diff lines)` (and `params/31` identical).
+The SPLIT line above drops part 8, the hard-index row is removed, and the citing
+test docstrings are rewritten to name the bug, all in this commit. This umbrella
+stays open for its remaining parts; no verdict for their shapes is claimed here.
+No production code was touched this round.
