@@ -9299,10 +9299,19 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                     # The default-value evidence (`default='summary'` is a
                     # `char *`) is applied by the shared helper, because the
                     # raw inferred entry here is the generic word.
+                    # S4 (FIRE_TSOLVE_PARAMS=1): this arm bypasses
+                    # `_param_ctype`, so it must ask the same solver decision
+                    # the definition makes — otherwise the prototype below
+                    # stays `int64_t` while the definition adopts the
+                    # solver's pointer, and gcc rejects the pair
+                    # ("conflicting types for 'find_...'"). Measured on
+                    # `min/none_print.py` + `params/14` with the flag on.
                     param_ctypes.append(
-                        funcs_shared._default_literal_param_ctype(
-                            inferred_params[pn], pn, pt,
-                            getattr(fdef, 'param_defaults', None) or {}))
+                        funcs_shared._solver_param_adoption(
+                            self, pn, fdef,
+                            _as_str(funcs_shared._default_literal_param_ctype(
+                                inferred_params[pn], pn, pt,
+                                getattr(fdef, 'param_defaults', None) or {}))))
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             # This is a C translation unit: a callable-valued parameter is the
@@ -20710,7 +20719,17 @@ def _gmp_fix_funcparam_ptr_types(self, func_defs: list) -> None:
             param_ctypes = []
             for pn, pt in (fdef.params or []):
                 if pn in inferred_params:
-                    param_ctypes.append(inferred_params[pn])
+                    # S4 (FIRE_TSOLVE_PARAMS=1): the same bypass as
+                    # `_gmp_emit_func_prototypes`' inferred arm — this table
+                    # is what call sites and prototypes read, so it must ask
+                    # the solver decision `_param_ctype` makes at the
+                    # definition, or the two disagree by construction.
+                    if _ann_absent(pt):
+                        param_ctypes.append(
+                            funcs_shared._solver_param_adoption(
+                                self, pn, fdef, _as_str(inferred_params[pn])))
+                    else:
+                        param_ctypes.append(inferred_params[pn])
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             self.func_param_types[fdef.name] = param_ctypes
