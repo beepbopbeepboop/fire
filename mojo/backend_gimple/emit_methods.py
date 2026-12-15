@@ -831,8 +831,17 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
         # the direct-call receiver prepend in `_lower_struct_method_call`
         # and the reflection bound arms in module_gen. Binding the
         # instance made the callee observe a struct pointer as `cls`.
+        # The tag is the RECEIVER's class when the receiver type names
+        # one: an inherited classmethod read through a subclass instance
+        # binds `cls` to the subclass (CPython), while `struct_name`
+        # here is the DEFINING struct the fn pointer was resolved
+        # against. Erased receivers (int64_t/void *) keep the defining
+        # tag, exactly as before.
+        _cls_tag_struct = gimple_exprtypes._struct_name_of(self_type)
+        if _cls_tag_struct not in (getattr(gen, 'struct_field_types', None) or {}):
+            _cls_tag_struct = struct_name
         self_void = (f'(void *)(intptr_t)'
-                     f'{gimple_exprtypes._struct_type_id(struct_name)}LL')
+                     f'{gimple_exprtypes._struct_type_id(_cls_tag_struct)}LL')
     else:
         self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
