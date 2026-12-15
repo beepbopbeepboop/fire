@@ -1537,17 +1537,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             # typed the call as an int and printed `-3` for `-3.0`.
             if e.func.member == 'fsum' or TypeLattice.is_double(_LIBM_FN_RETVALS.get(_as_str(e.func.member))):
                 return 'double'
-        # `asyncio.create_task(<coro>)` / `ensure_future(<coro>)` on
-        # the real asyncio module: the cpp emitter lowers it to the
-        # dyn task scheduler, which returns the handle word -- so a
-        # `return asyncio.create_task(...)` carries int64_t (a20n490
-        # cross-task shape). A local named `asyncio` shadows the
-        # module, exactly as the emission arm gates it.
-        if (isinstance(e.func.obj, IdentExpr) and e.func.obj.name == 'asyncio'
-                and not (known is not None and 'asyncio' in known)
-                and e.func.member in ('create_task', 'ensure_future')
-                and len(e.args) == 1 and not getattr(e, 'kwargs', None)):
-            return 'int64_t'
         if e.func.member == 'format':
             return 'char *'
         if e.func.member == 'replace' and len(e.args) == 2:

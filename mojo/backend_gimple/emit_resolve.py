@@ -537,7 +537,7 @@ def _module_missing(gen, module_name: str) -> bool:
     # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
     # guard at all, so a platform-neutral `Lib/` checkout names both sides of
     # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (the Lib/contextlib compile-fail bug, closed a20n490,
+    # other platform (bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
     # 2026-12-02). At this point membership means "the name is real; this
     # host's build just does not carry it", so the failure belongs to run time
     # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
@@ -2289,7 +2289,7 @@ def _import_scan_cond_state(gen, cond) -> int:
     reported as `error: unable to locate module '_winapi'` while the emitted
     C contained no trace of the branch (measured: the same file builds, links
     and runs correctly once that diagnostic is suppressed; see
-    the Lib/contextlib compile-fail bug, closed a20n490).
+    bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
     A condition this compiler cannot fold answers `-1` and everything is
     scanned exactly as before, so an unprovable arm keeps its diagnostic.
 
@@ -2464,18 +2464,6 @@ def _register_link_imports(gen, stmts: list) -> list:
                     alias = gimple_ctypes._fi_alias(_fip11)
                     info = exports.get(name)
                     sym = alias if alias else name
-                    # A CLASS import (`from datetime import date`) must
-                    # record its struct alias here too (a20n467): the
-                    # module-scope twin `_register_sym` does, but link
-                    # mode's registrations never reach it, so a bare
-                    # read of the class name (`date.today()`) found no
-                    # alias record and lowered to the undeclared-name
-                    # placeholder 0 — the tag word the class-value arm
-                    # in `_lower_IdentExpr` keys on was never recorded.
-                    # The writer is self-gating (returns None harmlessly
-                    # for functions), so recording unconditionally here
-                    # cannot capture a function name.
-                    gen._note_struct_import_alias(stmt.module, sym, name)
                     # Overload registration must NOT be gated on `not info`:
                     # `exports`/`info` (the dylib-reflection or source-scan
                     # ABI lookup) records exactly ONE signature per bare
@@ -4111,11 +4099,8 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
     """Render one %-spec's operand to `char *`, applying any width or
     precision in `full_spec` via a real C sprintf (see _sprintf_n) for the
     conversions that can use it; str-formatting `%c` goes to the runtime's
-    UTF-8/code-point renderer instead. The one exception is bytes `%c`
-    (`bstr` with `conv == 'c'`), which renders straight to a fresh
-    `MojoBytes *` through the byte-oriented runtime helpers: its caller in
-    `_lower_bytes_percent_format` must not wrap that result in
-    `mojo_bytes_from_cstr`, or a NUL byte would truncate it.
+    UTF-8/code-point renderer instead (bytes `%c` keeps its single-byte
+    sprintf/char-table path).
 
     `enode` is the operand's AST node when the caller has it. It carries the
     only thing that distinguishes a bool from an int 0/1 — a bool's lowered C
@@ -4188,65 +4173,27 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         # classifies the operand so a statically-typed str never goes
         # through a word cast and a float/bignum keeps its runtime kind.
         #
-        # `bstr` is the BYTES %-formatting path: `b"%c" % 65` is one RAW
-        # byte (never a UTF-8 code point), an int operand must be in
-        # [0, 256), and a single-byte bytes operand contributes its byte.
-        # The old lowering pointer-cast a `MojoBytes *` operand to int64_t
-        # and printed the address's low byte (`b"%c" % b"\xe9"` -> `b'0'`),
-        # accepted a str operand as if it were the byte, and truncated an
-        # out-of-range int silently. The byte-oriented runtime helpers own
-        # the whole contract (range/length validation, CPython's
-        # OverflowError/TypeError messages, width padding) and return a
-        # fresh `MojoBytes *` directly -- never a char *, so a NUL byte
-        # survives the `mojo_bytes_from_cstr` wrap the caller applies to
-        # every other spec. The codegen only classifies the operand: a
-        # statically-typed bytes takes the `_bytes` entry point, a
-        # statically-typed str is boxed as a 'p' word so the word helper
-        # names it "str", and everything else follows the str arm's word
-        # classification (a float/bignum keeps its runtime kind).
+        # `bstr` is the BYTES %-formatting path: `b"%c" % 233` is one raw
+        # byte (and raises above 255), so it keeps the old single-byte
+        # lowering unchanged.
         if bstr:
-            _spec_t = gen._new_val('char *', gen._intern_string(
-                gimple_ctypes._c_escape(full_spec)))
-            _dyn1 = (gen._to_int64('int', width_ints[0])
-                     if len(width_ints) > 0 else '0LL')
-            _dyn2 = (gen._to_int64('int', width_ints[1])
-                     if len(width_ints) > 1 else '0LL')
-            if gimple_ctypes.TypeLattice.is_bytes(et):
-                buf = gen._call_expr(
-                    'MojoBytes *', 'mojo_percent_c_bytes',
-                    [('char *', _spec_t), ('int64_t', _dyn1),
-                     ('int64_t', _dyn2), ('MojoBytes *', ev)])
-                ginf.free_fresh_read_operand(gen, enode, et, ev)
-            elif gimple_ctypes.TypeLattice.is_cstr(et):
-                word = gen._call_expr('int64_t', 'mojo_box_from_str',
-                                      [('char *', ev)])
-                buf = gen._call_expr(
-                    'MojoBytes *', 'mojo_percent_c_bytes_word',
-                    [('char *', _spec_t), ('int64_t', _dyn1),
-                     ('int64_t', _dyn2), ('int64_t', word)])
-                ginf.free_fresh_read_operand(gen, enode, et, ev)
-            else:
-                if (gimple_ctypes.TypeLattice.is_fp16(et)
-                        or gimple_ctypes.TypeLattice.is_double(et)
-                        or gimple_ctypes.TypeLattice.is_c_float(et)):
-                    fv = (ev if gimple_ctypes.TypeLattice.is_double(et)
-                          else gen._cast('double', ev))
-                    word = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                          [('double', fv)])
-                elif enode is not None and gen._is_none_literal(enode):
-                    word = gen._call_expr('int64_t', 'mojo_box_none', [])
-                elif (gimple_ctypes.TypeLattice.is_int_word(et)
-                      and (gen._word_may_be_box(_as_str(ev))
-                           or gen._word_is_dyn(_as_str(ev)))):
-                    word = _as_str(ev)
-                else:
-                    word = gen._to_int64(et, ev)
-                buf = gen._call_expr(
-                    'MojoBytes *', 'mojo_percent_c_bytes_word',
-                    [('char *', _spec_t), ('int64_t', _dyn1),
-                     ('int64_t', _dyn2), ('int64_t', word)])
-            ginf.note_fresh_result(gen, buf)
-            return buf
+            if gimple_ctypes.TypeLattice.is_cstr(et):
+                if full_spec != '%c':
+                    buf = gen._sprintf_n(full_spec[:-1] + 's',
+                                         list(width_ints) + [ev])
+                    ginf.free_fresh_read_operand(gen, enode, et, ev)
+                    ginf.note_fresh_result(gen, buf)
+                    return buf
+                return ev
+            nv = gen._to_int64(et, ev)
+            if full_spec != '%c':
+                args = list(width_ints)
+                args.append(nv)
+                buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
+                ginf.note_fresh_result(gen, buf)
+                return buf
+            cv = gen._cast('char', nv)
+            return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
         _spec_t = gen._new_val('char *', gen._intern_string(
             gimple_ctypes._c_escape(full_spec)))
         _dyn1 = (gen._to_int64('int', width_ints[0])

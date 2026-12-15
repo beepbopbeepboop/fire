@@ -1527,15 +1527,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
             # nothing, so this can only add evidence, never contradict.
             for _fc2 in function_calls:
                 _fcp2 = _as_str(_fc2).split(_FC_SEP)
-                # Presence, not `.get()` truthiness: a boxed-get miss is
-                # the truthy None box on the compiled path, and the
-                # subscript below then raises "object is not
-                # subscriptable" (a20n493 locus 5, lldb-measured in the
-                # sibling `_KNOWN_SIGS` arm of this same function).
-                _fpn_tbl = getattr(gen, '_func_param_names', {})
-                if _fcp2[0] not in _fpn_tbl:
-                    continue
-                _names2 = _fpn_tbl[_fcp2[0]]
+                _names2 = getattr(gen, '_func_param_names', {}).get(_fcp2[0])
                 if not _names2:
                     continue
                 try:
@@ -1645,8 +1637,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 continue
                             # ...or forwarded to a function whose own parameter
                             # was inferred a string.
-                            _fpn_tbl2 = getattr(gen, '_func_param_names', {})
-                            _fnames = _fpn_tbl2[_fcxp[0]] if _fcxp[0] in _fpn_tbl2 else []
+                            _fnames = getattr(gen, '_func_param_names', {}).get(_fcxp[0])
                             if _fnames and len(_fcxp) > 1:
                                 try:
                                     _fpn = _fnames[int(_fcxp[1])]
@@ -1770,19 +1761,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                     if func_name == '__os_path_arg':
                         inferred[pname] = 'char *'
                         break
-                    # Infer from known function signatures. Presence, not
-                    # `.get(...)` + `is not None`: the boxed-get miss word
-                    # (`mojo_box_word` of the None box is 0) reads as a
-                    # present sig to the box-kind test, and `sig[1]` then
-                    # raises "object is not subscriptable" in the
-                    # self-hosted binary on any module whose functions
-                    # call a name with no known signature (a20n493
-                    # locus 5, classes_* corpus).
-                    if func_name in gen._KNOWN_SIGS:
-                        sig = gen._KNOWN_SIGS[func_name]
-                        if arg_index < len(sig[1]):
-                            inferred[pname] = sig[1][arg_index]
-                            break
+                    # Infer from known function signatures
+                    sig = gen._KNOWN_SIGS.get(func_name)
+                    if sig is not None and arg_index < len(sig[1]):
+                        inferred[pname] = sig[1][arg_index]
+                        break
                     # For first argument (index 0) of known functions, use known types
                     if arg_index == 0 and func_name in BUILTIN_PARAM_TYPES:
                         inferred[pname] = BUILTIN_PARAM_TYPES[func_name]
@@ -3491,23 +3474,6 @@ def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
     if name in _outer:
         return _outer[name]
     return None
-
-
-def _closure_value_ctype_for_ident(gen, name: str) -> str:
-    """`value_ctype()` of the closure `name`, or '' when not in scope.
-
-    The string answer exists so callers never test a ClosureInfo WORD
-    with `is not None`: at a delegate call site the word is erased to
-    int64_t, its miss is the NULL pointer return, and the box-kind None
-    test reads NULL as a present ClosureInfo -- `_ci.value_ctype()` then
-    dispatched on 0 (`AttributeError: value_ctype`, a20n493 locus 4).
-    Here the guard is truthiness on the pointer-typed local this
-    module's own definition returns: NULL miss is False, a real
-    ClosureInfo is True. `value_ctype()` never answers '' itself."""
-    _ci = _closure_info_for_ident(gen, name)
-    if not _ci:
-        return ''
-    return _ci.value_ctype()
 
 def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
     """Collect return-expression C types from all ReturnStmt nodes.

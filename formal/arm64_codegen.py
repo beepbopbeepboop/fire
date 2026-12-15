@@ -3601,24 +3601,10 @@ dylib_exports: list = None, globals_base: int = None,
                                           body=stmt.body,
                                           line=stmt.line, col=stmt.col))
                 return
-            _saved_vals = self._comptime_vals.get(stmt.target, None)
-            _saved_lists = self._comptime_list_asts.get(stmt.target, None)
-            _had_val = stmt.target in self._comptime_vals
-            _had_list = stmt.target in self._comptime_list_asts
-            try:
-                for v in vals:
-                    self._emit_comptime_target(stmt.target, v)
-                    for s in stmt.body:
-                        self._emit_stmt(s)
-            finally:
-                if _had_val:
-                    self._comptime_vals[stmt.target] = _saved_vals
-                else:
-                    self._comptime_vals.pop(stmt.target, None)
-                if _had_list:
-                    self._comptime_list_asts[stmt.target] = _saved_lists
-                else:
-                    self._comptime_list_asts.pop(stmt.target, None)
+            for v in vals:
+                self._emit_comptime_target(stmt.target, v)
+                for s in stmt.body:
+                    self._emit_stmt(s)
             return
 
         raise CodegenError(
@@ -10632,12 +10618,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                     # parameter, a literal) — no construction binds
                     # this name, so no construction door can see it.
                     return True
-                if M.param_template_base(cur, expr.name, self._structs):
-                    # Param-arrived one-field holder (round 27,
-                    # locus 5): the rewritten bare base of a
-                    # parameter annotated with a one-field struct
-                    # whose sole field is declared Template.
-                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -10654,23 +10634,9 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # unanimous-return evidence, asked of the call itself.
                 return M.call_expr_template_base(
                     expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # A call-arrived list element base
-                # (`xs = [mk(n)]; xs[0].strings[0]`, round 26): the
-                # single-binding ListExpr whose element at the
-                # literal index is itself a unanimous Template call.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
-                    return True
-                if M.param_field_template_base(
-                        cur, expr.obj.name, expr.member, self._structs):
-                    # Param-arrived holder field (round 27, locus 5):
-                    # a parameter annotated with a struct whose field
-                    # is declared Template — incl. param-as-entry,
-                    # which has no frame candidate.
                     return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
@@ -16605,23 +16571,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         """Bind a `comptime for` target for one iteration, as an ordinary
         local assignment (the counter is a real runtime local — only the
         trip count was compile-time here), so a folded and an unfolded
-        `comptime for` produce the same shape of code. The target ALSO
-        enters the comptime tables for this iteration (step-22-c round
-        8, tile overload 3): the value is a compile-time-known literal,
-        and a nested `comptime sec = sec_list[i]` folds only if the
-        fold bindings carry it — the runtime-local assignment alone
-        left it unbound and the nested binding refused. The unroll
-        loop saves and restores both tables around the whole loop."""
-        self._comptime_vals.pop(target, None)
-        self._comptime_list_asts.pop(target, None)
+        `comptime for` produce the same shape of code."""
         self._emit_stmt(F.AssignStmt(target=F.IdentExpr(name=target),
                                      value=value, line=0, col=0))
-        if isinstance(value, (F.ListExpr, F.TupleExpr)):
-            self._comptime_list_asts[target] = value
-            return
-        _v = comptime_eval.eval_const(value, self._comptime_vals)
-        if _v is not None and not isinstance(_v, (list, dict)):
-            self._comptime_vals[target] = _v
 
     def _same_pure_expr(self, a, b) -> bool:
         """Structural equality ignoring source positions."""

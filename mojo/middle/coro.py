@@ -6008,30 +6008,24 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                            value=_call('__mojo_async_await_event_wait', [_c_ident(cvar), obj]))]
         return stmts, _c_ident(rv)
     # Awaitable protocol: `await <expr>.<field>` -- a Future/Event handle
-    # held in a struct field; park on its waiter list. Dispatched at
-    # run time (`__mojo_async_await_held`): a field can hold a task
-    # handle just as well, and the static future/task choice cannot
-    # tell (a20n490).
+    # held in a struct field; park on its waiter list.
     _mem = _unwrap_transfer(inner)
     if isinstance(_mem, N.MemberExpr):
         obj = _rewrite_async_expr(_mem, cvar)
         _AW_COUNTER[0] += 1
         rv = f'__ar{_AW_COUNTER[0]}'
         stmts = [N.VarDecl(name=rv, type_ann=None,
-                           value=_call('__mojo_async_await_held', [_c_ident(cvar), obj]))]
+                           value=_call('__mojo_async_await_future', [_c_ident(cvar), obj]))]
         return stmts, _c_ident(rv)
-    # Awaitable protocol: `await <held handle>` -- a bare local/param name
-    # that is NOT a create_task handle: a Future, or a task handle bound
-    # any other way (returned from a closure factory, rebound). The
-    # runtime dispatch decides by positive proof (future magic, then
-    # SS handle proof) instead of misreading a task word as a future.
+    # Awaitable protocol: `await <future handle>` -- a bare local/param name
+    # that is NOT a create_task handle is a Future; park on its waiter list.
     _hh = _await_held_handle(inner)
     if (_hh is not None and _await_target_name(inner) is None
             and _hh.name not in _TASK_VARS):
         _AW_COUNTER[0] += 1
         rv = f'__ar{_AW_COUNTER[0]}'
         stmts = [N.VarDecl(name=rv, type_ann=None,
-                           value=_call('__mojo_async_await_held',
+                           value=_call('__mojo_async_await_future',
                                        [_c_ident(cvar), _c_ident(_hh.name)]))]
         return stmts, _c_ident(rv)
     # Awaitable protocol: `await <task>` / `await task^` where `task` came
@@ -12527,8 +12521,6 @@ def register(gen, meta: list) -> None:
     gen.func_return_types.setdefault('__mojo_future_remove_done_callback', 'int64_t')
     gen.func_param_types.setdefault('__mojo_async_await_future', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('__mojo_async_await_future', 'int64_t')
-    gen.func_param_types.setdefault('__mojo_async_await_held', ['int64_t', 'int64_t'])
-    gen.func_return_types.setdefault('__mojo_async_await_held', 'int64_t')
     gen.func_param_types.setdefault('__mojo_event_new', [])
     gen.func_return_types.setdefault('__mojo_event_new', 'int64_t')
     gen.func_param_types.setdefault('__mojo_event_set', ['int64_t'])

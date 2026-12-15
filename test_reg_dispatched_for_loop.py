@@ -1,11 +1,5 @@
 # Regression for the deleted doc CODEGEN_dispatched_for_loop_shares_one_var_between_dict_and_list_arms
 # (codegen half fixed; inference half tracked in PARTIAL_WORK_HANDOFF §2.1)
-# and for the deleted doc CODEGEN_generic_iter_for_target_shadow (the
-# post-loop half: a pre-declared target force-retyped per dispatch arm left
-# `_c_names[target]` naming the LAST arm's `_shadowN_<target>`, so a
-# post-loop consumer read a variable the arm that ran never assigned --
-# garbage instead of the last element, and garbage instead of the pre-loop
-# binding over an empty iterable; see POST_LOOP_CASES below).
 #
 # `for i in <value whose type is unknown>:` lowers to a runtime dict/set/list
 # dispatch in `_gen_for_iter`. The arms used to share ONE C variable, declared
@@ -152,107 +146,6 @@ RAISE_CASES = [
 ]
 
 
-# Post-loop consumers of a generic-dispatch target. Each source is a whole
-# program; the expected stdout is CPython's, except `empty_fresh_defined_zero`
-# where CPython raises UnboundLocalError and the compiled model answers the
-# defined 0 word on every path (the bug doc's step-3 decision: a consistent
-# defined value, never the iterable's own word or uninitialized contents).
-POST_LOOP_CASES = [
-    # E2 verbatim: the recorded read `x = d["f"]` pre-declares the target;
-    # over [] the post-loop consumer must answer the pre-loop False, over
-    # [5] the last element -- not the never-assigned _shadow2_x.
-    ('e2_prebound_from_dict_read',
-     'd = {}\n'
-     'd["f"] = False\n'
-     'd["lst"] = []\n'
-     'd["one"] = [5]\n'
-     'def run(v):\n'
-     '    x = d["f"]\n'
-     '    for x in v:\n'
-     '        pass\n'
-     '    if x:\n'
-     '        print("truthy")\n'
-     '    else:\n'
-     '        print("falsy")\n'
-     '    print("repr:", x)\n'
-     'run(d["lst"])\n'
-     'run(d["one"])\n',
-     'falsy\nrepr: False\ntruthy\nrepr: 5\n'),
-    # G1: a fresh target on the generic path; the empty call answers the
-    # defined 0 word (CPython raises; see the note above), never `[]`.
-    ('empty_fresh_defined_zero',
-     'def f(v):\n'
-     '    for x in v:\n'
-     '        pass\n'
-     '    if x:\n'
-     '        print("truthy")\n'
-     '    else:\n'
-     '        print("falsy")\n'
-     '    print("repr:", x)\n'
-     'f([1, 2])\n'
-     'f([])\n',
-     'truthy\nrepr: 2\nfalsy\nrepr: 0\n'),
-    # A prebound target of a DIFFERENT type than the elements, over an empty
-    # iterable: the retyped loop variable must still read the pre-loop value.
-    ('prebound_str_target_empty',
-     'def run(v):\n'
-     '    x = "pre"\n'
-     '    for x in v:\n'
-     '        pass\n'
-     '    print("repr:", x)\n'
-     'run([])\n',
-     'repr: pre\n'),
-    ('prebound_double_target_empty',
-     'def run(v):\n'
-     '    x = 1.5\n'
-     '    for x in v:\n'
-     '        pass\n'
-     '    print("repr:", x)\n'
-     'run([])\n',
-     'repr: 1.5\n'),
-    # Tuple slots on the generic path: prebound slots over [] keep their
-    # bindings; over pairs they take the last pair's values.
-    ('tuple_prebound_empty_and_last',
-     'd = {}\n'
-     'd["empty"] = []\n'
-     'd["pairs"] = [(1, "x"), (2, "y")]\n'
-     'def run(key):\n'
-     '    a = 99\n'
-     '    b = "pre"\n'
-     '    for a, b in d[key]:\n'
-     '        pass\n'
-     '    print("repr:", a, b)\n'
-     'run("empty")\n'
-     'run("pairs")\n',
-     'repr: 99 pre\nrepr: 2 y\n'),
-    # The generator-handle sub-arms retype the target per element kind; the
-    # post-loop consumer must see the last drained element.
-    ('gen_handle_str_post_loop',
-     'def gen(n):\n'
-     '    i = 0\n'
-     '    while i < n:\n'
-     '        yield "s" + str(i)\n'
-     '        i = i + 1\n'
-     'def run(make):\n'
-     '    x = 99\n'
-     '    for x in make(3):\n'
-     '        pass\n'
-     '    print("repr:", x)\n'
-     'run(gen)\n',
-     'repr: s2\n'),
-    # A break on the first iteration still binds the target for the
-    # post-loop consumer.
-    ('break_first_post_loop',
-     'def run(v):\n'
-     '    x = 99\n'
-     '    for x in v:\n'
-     '        break\n'
-     '    print("repr:", x)\n'
-     'run([7, 8])\n',
-     'repr: 7\n'),
-]
-
-
 def _run(body: str) -> str:
     src = _HEAD + "def main():\n    " + body + "main()\n"
     exe = R.compile_mojo_to_gimple_exe(src)
@@ -300,27 +193,7 @@ def test_dispatched_for_loop_key_type_errors_match_cpython():
     assert not failures, "\n".join(failures)
 
 
-def test_dispatched_for_loop_post_loop_target():
-    """Post-loop consumers resolve the target to the one canonical word:
-    the last element when the loop ran, the pre-loop binding when it did
-    not (and the defined 0 word when there was no binding)."""
-    failures = []
-    for name, src, want in POST_LOOP_CASES:
-        exe = R.compile_mojo_to_gimple_exe(src)
-        try:
-            got = R.run_executable_stdout(exe)
-        finally:
-            try:
-                os.unlink(exe)
-            except OSError:
-                pass
-        if got != want:
-            failures.append(f"{name}: expected {want!r}, got {got!r}")
-    assert not failures, "\n".join(failures)
-
-
 if __name__ == '__main__':
     test_dispatched_for_loop_matches_cpython()
     test_dispatched_for_loop_key_type_errors_match_cpython()
-    test_dispatched_for_loop_post_loop_target()
     print("PASS test_reg_dispatched_for_loop")

@@ -4312,31 +4312,6 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                             getattr(stmt, 'line', 0) or 0))
                 scope[_local_nm] = q
                 scope['__mod__' + _local_nm] = stmt.module
-                if gen._from_import_name_is_submodule(stmt.module, nm):
-                    # `from PKG import SUBMOD as A` binds a MODULE NAMESPACE,
-                    # exactly like the plain-`import` arm above, and needs
-                    # the same pre-scan registration for the same reason:
-                    # a lifted nested closure is emitted BEFORE the
-                    # enclosing body, so `_gen_stmt_FromImportStmt`'s
-                    # submodule branch (the only other writer of
-                    # `_module_alias_names`/`imported_symbols` for this
-                    # spelling) has not run when a direct `A.member(...)`
-                    # call inside the closure lowers -- it fell through
-                    # to dynamic getattr on the captured alias word and
-                    # raised `AttributeError: <member>` at run time
-                    # (418c53a7e's `_walk_b` calling
-                    # `_gex_ogb._fwg_children(...)` made the self-hosted
-                    # binary fail every compile). Mirror the body pass's
-                    # registration exactly, signature-entry guard included.
-                    _sub_mod = f"{stmt.module}.{nm}"
-                    if not (isinstance(gen.imported_symbols.get(_local_nm), dict)
-                            and 'signature' in gen.imported_symbols[_local_nm]):
-                        gen.imported_symbols[_local_nm] = {
-                            'module': _sub_mod,
-                            'return_type': 'unknown',
-                        }
-                    gen._module_alias_names.add(_local_nm)
-                    scope['__impmod__' + _local_nm] = _sub_mod
                 _lex = getattr(gen, '_lexical_func_import_homes', None)
                 if _lex is not None:
                     _prev_lex = _lex.get(_local_nm)
@@ -4858,6 +4833,8 @@ def _func_mangleable(gen, name: str) -> bool:
     # to mojo_abs and would otherwise collide at link).
     if name in gen._mangled_funcs:
         return True
+    if name in gen._LIBC_DECLARED:
+        return False
     # An imported Mojo function whose home unit really defines it, even when
     # `imported_symbols` carries NO `signature`: the text scan cannot produce
     # one when the home source declares the name more than once (two
@@ -4874,29 +4851,7 @@ def _func_mangleable(gen, name: str) -> bool:
     if _imported_src_def_pts(gen, name) is not None:
         return True
     info = gen.imported_symbols.get(name)
-    if info and 'signature' in info and _as_dict(info).get('kind') != 3:
-        # A libc-NAMED imported wrapper must mangle too — but only on real
-        # home evidence (a recorded defining module): `std.sys._libc`'s
-        # `dup`/`dup2` (imported by `std/io/io.mojo`,
-        # `std/testing/assert_aborts.mojo`) are DEFINED under their mangled
-        # symbols in the home TU, so an importer that answered False here
-        # emitted the unmangled `_safe_name` base (`mojo_dup`) — a symbol
-        # nothing defines — against an extern pinned to libc `dup`, and
-        # every exe linking the stdlib dylib aborted pre-main in dyld's
-        # flat namespace. In a per-file TU the home-param tiers above are
-        # unpopulated (no `_register_sym` snapshot ran), so this signature
-        # tier is the evidence that survives; a signature naming no real
-        # module proves no Mojo definition and keeps the plain libc name.
-        if name in gen._LIBC_DECLARED:
-            _home_mod = _idp_str(info, 'module')
-            if not _home_mod or _home_mod == 'unknown':
-                return False
-        return True
-    # A pure libc symbol (no recorded Mojo home definition and no imported
-    # signature above) keeps its FIXED plain name.
-    if name in gen._LIBC_DECLARED:
-        return False
-    return False
+    return bool(info and 'signature' in info and info.get('kind') != 3)
 
 
 def _func_csym(gen, bare_name: str, def_pts: list | None = None) -> str:

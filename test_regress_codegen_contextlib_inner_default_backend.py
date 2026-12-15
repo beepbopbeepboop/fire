@@ -70,26 +70,6 @@ pre-boundary with `No module named '_warnings'` (baseline-identical,
 both 3.14/3.15 closures measured), and under cpp it is generation-
 refused by name (separate locus).
 
-Continuation (2026-12-15, a20n490): both remainders closed.
-(1) The `_warnings` death was a stale staged exc, not a handler
-failure: the SS dyn `take_exc` read the global exc type, which a
-previously caught raise (warnings.py's load-time `except
-ImportError`) leaves staged forever -- it now gates on the
-per-handle `pending_exc` the SS drive pad sets, and the pad
-clears the globals on entry. (2a) `asyncio.create_task(...)` in a
-cpp body hit the module-member stub, which answered `0` WITHOUT
-evaluating its argument -- the setter call vanished from the
-generated inner body entirely; it now lowers to
-`__mojo_async_task_schedule_dyn` (SS handles onto the shared SS
-ready queue, cpp handles onto the cpp ready queue, decided by
-the registries). (2b) `inner = Deco()(work)` in a cpp
-`main_async` was not recorded a callable word (the
-closure-returning-method arm knew named instances and
-class-qualified factories, not the chained-constructor spelling),
-so `await inner(...)` generation-refused; the chained spelling
-now resolves through `Deco.__call__` like the named-instance one.
-Parking composes `7` == CPython on BOTH backends.
-
 Continuation round 4 (2026-12-13) cases, same file: the C++->SS leg
 landed (A3 dyn-ops registration at the trampolines + DynAwaiter
 stack-switch mode), so the method-nested closure composes on BOTH
@@ -889,20 +869,16 @@ def test_cross_scheduler_parking_stays_loud():
     # test_coro_sched_shared_state.py -- two-image harness proves the
     # cross-copy wakeup; baseline negative control fails it). This pin
     # therefore flips to the composed expectation `7` == CPython.
-    #
-    # (a20n490, 2026-12-15) Both pre-boundary blockers closed (see the
-    # file header): the SS `_warnings` death was the stale staged exc
-    # in the SS dyn take_exc (per-handle pending_exc now gates it),
-    # under which the setter task was in fact never even created --
-    # `asyncio.create_task` in the cpp inner body hit the
-    # module-member stub and its argument (the setter call) was
-    # dropped unevaluated. Under cpp, `await inner(fut)` in
-    # main_async generation-refused because the chained-constructor
-    # factory binding `inner = Deco()(work)` was not recorded a
-    # callable word. Parking now composes `7` on BOTH backends:
-    # the cpp inner schedules the SS setter onto the shared SS
-    # ready queue, the SS drive of `work` drains it inside the
-    # bounded alternation, the future resolves, work returns 7.
+    # MEASURED on current trees (both 3.15 and 3.14 stdlib closures,
+    # pre- and post-Option-B, baseline-identical): the shape currently
+    # dies BEFORE the parking boundary engages, with
+    # `No module named '_warnings'` from the compiled stdlib closure
+    # (runtime artifact, not a compiler refusal -- generation succeeds;
+    # the trivial asyncio control prints 7 on both backends). So this
+    # check stays red on today's hosts for that recorded reason only,
+    # and goes green when the _warnings closure gap closes. Under cpp
+    # the shape is refused at GENERATION by name (compiler refusal,
+    # separate locus, pinned below).
     src = '''
 import asyncio
 async def setter(fut, cb):
@@ -932,62 +908,9 @@ def main():
           brc == 0 and rrc == 0 and out == '7\n',
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
     brc, rrc, out, err = _fire_build_run(src, 'cpp')
-    check('cross-scheduler parking composes under cpp (Option B)',
-          brc == 0 and rrc == 0 and out == '7\n',
+    check('cross-scheduler parking refused loudly at generation under cpp',
+          brc != 0 and 'Unsupported shape' in err,
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
-
-
-def test_asyncio_create_task_in_cpp_body_not_dropped():
-    # (a20n490 locus 2a/2b, generation pin, dirt-cheap, no link):
-    # `asyncio.create_task(setter(...))` in a cpp nested-closure body
-    # used to hit cpp_core's module-member stub, which answered `0`
-    # WITHOUT evaluating the argument -- the generated inner body
-    # contained no setter call at all (measured: the whole statement
-    # vanished), so the task the parking shape depends on was never
-    # created. It now lowers to `__mojo_async_task_schedule_dyn`
-    # with the argument evaluated (the setter handle is produced by
-    # the dyn-call the argument expression carries). The same
-    # generation proves locus 2b: `await inner(fut)` in a cpp
-    # main_async, inner bound from the chained-constructor factory
-    # `Deco()(work)`, is admitted (callable-word provenance through
-    # `Deco.__call__`) instead of generation-refused by name.
-    src = '''
-import asyncio
-async def setter(fut, cb):
-    await cb()
-    fut.set_result(0)
-async def noop():
-    return 0
-async def work(fut):
-    await fut
-    return 7
-class Deco:
-    def __call__(self, func):
-        async def inner(fut):
-            asyncio.create_task(setter(fut, noop))
-            return await func(fut)
-        return inner
-async def main_async():
-    fut = asyncio.Future()
-    inner = Deco()(work)
-    r = await inner(fut)
-    print(r)
-def main():
-    asyncio.run(main_async())
-'''
-    for mode in ('cpp', 'stackswitch'):
-        try:
-            with coro.pinned(mode):
-                _ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(
-                    src, do_imports=False, filename='parking_gen.mojo')
-            gen = (_ci or '') + '\n' + (cpp or '')
-            check(f'asyncio.create_task schedules in cpp inner ({mode} generation)',
-                  '__mojo_async_task_schedule_dyn' in gen
-                  and 'setter' in gen,
-                  f'gen_len={len(gen)}')
-        except Exception as e:
-            check(f'asyncio.create_task schedules in cpp inner ({mode} generation)',
-                  False, f'exception: {str(e)[:300]}')
 
 
 def run_all():
@@ -1004,7 +927,6 @@ def run_all():
     test_ss_call_bound_await_eligibility_generation()
     test_capturing_nested_read_from_coroutine_body()
     test_cross_scheduler_parking_stays_loud()
-    test_asyncio_create_task_in_cpp_body_not_dropped()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
     return _FAIL == 0
 

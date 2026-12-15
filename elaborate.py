@@ -657,22 +657,7 @@ def unbound_param_is_inferable(template_src: str, name: str) -> bool:
 #: without it a mention spelling the erased origin deduced nothing and
 #: the whole bracket declined.
 _ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False',
-                     'MutAnyOrigin': 'True',
-                     # The remaining builtin aliases whose `mut` their
-                     # declaration pins (`std/origin/__init__.mojo`,
-                     # measured): the `Any`/`Unsafe`/`Untracked` pairs
-                     # through `AnyOrigin[mut=...]`-family templates and
-                     # `ImmStaticOrigin` through its MLIR attribute
-                     # (`!lit.origin<false>`, step-22 row 40). Without a
-                     # row here a bracket over one of these aliases
-                     # deduced no prefix at all (`Span[StaticString,
-                     # ImmStaticOrigin]` on the formal path, row 40).
-                     'ImmutAnyOrigin': 'False',
-                     'ImmUnsafeAnyOrigin': 'False',
-                     'MutUnsafeAnyOrigin': 'True',
-                     'ImmUntrackedOrigin': 'False',
-                     'MutUntrackedOrigin': 'True',
-                     'ImmStaticOrigin': 'False'}
+                     'MutAnyOrigin': 'True'}
 #: An origin EXPRESSION in an origin-annotated slot (`origin_of(self)` in
 #: `_LinkedListIter[..., origin_of(self), forward=False]`, `value.origin`
 #: in `_SpanIter[T, value.origin, forward=False]`): no alias names its
@@ -4493,31 +4478,6 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
         for _ai in range(len(anns)):
             ann = anns[_ai]
             ct = arg_ctypes[_ai]
-            # A bare literal's C type is often not on this path (`None`): the
-            # constructor argument is a value, not a type parameter, so it must
-            # not block binding the type parameters from the OTHER arguments.
-            # Without this, `Box(w, "hello")` never inferred T because the
-            # literal's None ct poisoned the whole binding (FormatStruct). A
-            # None ct on a TYPE parameter position still leaves it unbound and
-            # the caller refuses, so no wrong type is inferred.
-            if ct is None:
-                continue
-            # The argument-annotation path hands back a TYPE NAME as a string
-            # (`'Int'`, `'Writer'`), not a ctype object. Bind the type parameter
-            # to that spelling directly, stripping `Self.`/`ref[..]` prefixes to
-            # the parameter they name. This is what lets a bare generic
-            # construction infer its type argument from a plain argument instead
-            # of refusing (the 56 undefined-call sites).
-            _base = ann
-            for _pref in ('const ref[', 'ref[', 'Self.'):
-                if _base.startswith(_pref):
-                    _base = _base[len(_pref):]
-                    break
-            if _base.endswith(']'):
-                _base = _base[:_base.rfind(']')]
-            if isinstance(ct, str) and _base in params and not _base.startswith('Self.'):
-                binding.setdefault(_base, ct)
-                continue
             # A caller-proven Mojo type for this argument (`_unify_param_ann`'s
             # `arg_mojo`): a constructor argument that is itself a struct
             # construction (`S(NotMovable(1))`) has C type `NotMovable *`,

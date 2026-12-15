@@ -238,48 +238,6 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
  * on something this synchronous drive cannot resolve. */
 int64_t __mojo_async_run_ss_gen(int64_t handle);
 
-/* `asyncio.create_task(<coro>)` / `asyncio.ensure_future(<coro>)` from
- * a compiled body (the cpp emitter's asyncio.create_task arm; the
- * module-member stub otherwise answered a silent 0 WITHOUT
- * evaluating the argument, dropping the task creation entirely --
- * measured in the a20n490 parking shape). Schedules the handle on
- * its own family's ready queue -- stack-switch handles on the
- * shared SS scheduler queue (`__mojo_async_task_schedule`), C++
- * handles on this scheduler's ready queue -- decided by the dyn-ops
- * registry first (exact, pointer-keyed) and the SS registered-kind
- * registry second, never by allocation shape -- and returns the
- * handle word as the task word. A word neither registry can prove
- * is a coroutine handle is refused with a TypeError by name (the
- * dyn-value helper's discipline), never scheduled by guessing from
- * its bits. */
-int64_t __mojo_async_task_schedule_dyn(int64_t handle);
-
-/* Future/Event awaitable-protocol shims (fire_coro_gen.c), declared
- * here for the generated .cpp bodies, which include this header:
- * `asyncio.Future()` / `asyncio.Event()` creation and the instance
- * methods (`set_result`/`done`/`result`/`set_exception`/`cancel`/
- * `set`/`is_set`/...) lower straight to these in cpp bodies, and
- * `await <future>` in a cpp body parks through
- * `__mojo_future_park_waiter` + reads back through
- * `__mojo_future_wait_result` (the cpp twin of the SS
- * `__mojo_async_await_future` path). `__mojo_future_is_handle` is
- * the DynAwaiter's family test at a stored-handle await site. */
-int64_t __mojo_future_new(void);
-int64_t __mojo_future_done(int64_t h);
-int64_t __mojo_future_result(int64_t h);
-void __mojo_future_set_result(int64_t h, int64_t val);
-void __mojo_future_set_exception(int64_t h, int64_t exc_type, char *msg);
-int64_t __mojo_future_exception(int64_t h);
-int64_t __mojo_future_cancel(int64_t h);
-int64_t __mojo_future_cancelled(int64_t h);
-int64_t __mojo_event_new(void);
-void __mojo_event_set(int64_t h);
-int64_t __mojo_event_is_set(int64_t h);
-void __mojo_event_clear(int64_t h);
-int64_t __mojo_future_is_handle(int64_t h);
-void __mojo_future_park_waiter(int64_t h, int64_t waiter);
-int64_t __mojo_future_wait_result(int64_t h, int64_t *exc_type, char **exc_msg);
-
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) ---
  *
  * DELIBERATE SYNCHRONOUS SIMPLIFICATION, not real GPU stream-ordered

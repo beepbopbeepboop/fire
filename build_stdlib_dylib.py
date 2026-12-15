@@ -655,24 +655,12 @@ def _is_cpython_lib_file(path: str) -> bool:
     if not path:
         return False
     _file = os.path.realpath(path)
-    # Check CPython source checkout roots (have Lib/os.py)
     for _root in _cpython_lib_roots():
         if not _root:
             continue
         _root_r = os.path.realpath(_root)
         if _file.startswith(_root_r + os.sep):
             return True
-    # Also check installed Python stdlib (sysconfig.get_path('stdlib'))
-    # These are real CPython library modules like argparse, warnings, etc.
-    try:
-        import sysconfig
-        _stdlib = sysconfig.get_path('stdlib')
-        if _stdlib:
-            _stdlib_r = os.path.realpath(_stdlib)
-            if _file.startswith(_stdlib_r + os.sep):
-                return True
-    except Exception:
-        pass
     return False
 
 
@@ -1422,14 +1410,14 @@ def _defined_symbols_by_object(objs: list, include_weak: bool = False) -> dict:
             line = line.rstrip()
             if not line:
                 continue
-            # `-A` prefixes every line with "<object path>:" (may or may not
-            # have a space after the colon depending on symbol type). Split at
-            # the first ":" rather than matching the path list.
-            cut = line.find(':')
+            # `-A` prefixes every line with "<object path>: ". Split at the
+            # first ": " rather than matching the path list: one scan, and a
+            # path cannot contain ": " in any location this compiler runs in.
+            cut = line.find(': ')
             if cut < 0:
                 continue
             cur = line[:cut]
-            rest = line[cut + 1:].lstrip()  # strip leading space if present
+            rest = line[cut + 2:]
             if cur not in out:
                 out[cur] = set()
             parts = rest.split()
@@ -1877,8 +1865,7 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None, emit_registration_functions: bool = True,
-                         publish_signatures: bool = False) -> bytes:
+                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1898,8 +1885,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     _emit_registration_functions = emit_registration_functions
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions,
-                                 publish_signatures=publish_signatures)
+                                 emit_registration_functions=_emit_registration_functions)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -2033,13 +2019,11 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
                                  dep_fingerprint=dep_fingerprint,
-                                 emit_registration_functions=_emit_registration_functions,
-                                 publish_signatures=True)
+                                 emit_registration_functions=_emit_registration_functions)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
                                                        objflags, no_mangle, arch,
-                                                       emit_registration_functions=_emit_registration_functions,
-                                                       publish_signatures=True))
+                                                       emit_registration_functions=_emit_registration_functions))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2060,8 +2044,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
                         src, path, name, workdir, gcc, objflags, no_mangle, arch,
-                        emit_registration_functions=_emit_registration_functions,
-                        publish_signatures=True))
+                        emit_registration_functions=_emit_registration_functions))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2072,8 +2055,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
                                             objflags, no_mangle, arch,
-                                            emit_registration_functions=_emit_registration_functions,
-                                            publish_signatures=True))
+                                            emit_registration_functions=_emit_registration_functions))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -2451,7 +2433,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # the first and drop the colliding module (and its reflection exports). This
         # is a stopgap; the real fix is overload-aware mangling of free functions
         # (STDLIB-BUGS.md SB-1). Written plainly so the self-host compiler handles it.
-
         all_exports = []
         seen_syms = set()
         skipped = 0
@@ -2471,7 +2452,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        _inst_defs = _defined_symbols_by_object(_inst_objs, include_weak=True) if _inst_objs else {}
+        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
         # The CPython companions (`CPYTHON_DYLIB_MODULES`) exist only so the
@@ -2491,8 +2472,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             _row[4] is not None and _cpy_paths.get(os.path.realpath(_row[0])) == CPYTHON_DYLIB_MODULES[0]
             for _row in results)
         _companions_left_out = 0
-
-        # Phase 1: process all main module objects, build seen_syms
         for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
@@ -2526,15 +2505,12 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             seen_syms |= defs
             objs.append(ofile)
             all_exports.extend(exports)
-
-        # Phase 2: process all instance objects against complete seen_syms
-        for path, name, ofile, exports, error, _hit, inst_objs in results:
-            if error is not None:
-                continue
-            if (_anchor_failed
-                    and _cpy_paths.get(os.path.realpath(path), CPYTHON_DYLIB_MODULES[0])
-                    != CPYTHON_DYLIB_MODULES[0]):
-                continue
+            # The instance objects this module's C calls into. Same clash rule
+            # the module object just went through: the first definition wins and
+            # a later copy is demoted to file-local. An instance whose ONLY
+            # symbol clashes and cannot be localized is left off the link (its
+            # reference stays undefined, the documented source-fallback state)
+            # rather than failing the whole dylib.
             for _io in inst_objs:
                 if _io in _inst_seen:
                     continue
@@ -2552,7 +2528,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     _idefs = _idefs - _iclash
                 seen_syms |= _idefs
                 objs.append(_io)
-
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
         if _companions_left_out:
@@ -2744,38 +2719,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # renaming afterwards produces an artifact that disagrees with its own
             # name.
             staged = os.path.join(workdir, os.path.basename(out))
-
-            # Final global dedup: check all objects (module + instance + runtime + reflect)
-            # for any remaining symbol clashes. This catches cases where an instance object
-            # didn't clash during Phase 2 but ends up defining the same symbols as another object.
-            all_defs = _defined_symbols_by_object(objs, include_weak=True)
-            global_seen = set()
-            final_objs = []
-            final_localized = 0
-            for o in objs:
-                defs = all_defs.get(o, set())
-                # Drop objects that define C runtime reserved symbols (_init, _fini)
-                # These belong to crti.o/crtn.o and cause link-time multiple definition errors.
-                if '_init' in defs or '_fini' in defs:
-                    final_localized += 1
-                    continue
-                clash = defs & global_seen
-                if clash:
-                    edited = _localize_symbols(o, clash, workdir, 'global_' + os.path.basename(o))
-                    if edited:
-                        o = edited
-                        defs = _defined_symbols(gcc, o, include_weak=True)
-                        clash = defs & global_seen
-                        if clash:
-                            final_localized += 1
-                            continue
-                        final_localized += 1
-                    else:
-                        continue
-                global_seen |= defs
-                final_objs.append(o)
-            objs = final_objs
-
             # Linking depends on whether runtime is included or linked separately.
             # link_driver=cxx: the production dylib now always folds in mojo_
             # async_runtime.o (a real C++20 translation unit, not plain -fgimple C)
@@ -3183,7 +3126,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1130
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1121
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it
@@ -3289,8 +3232,6 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
     definition that is not there. SYM_TYPE entries are layout descriptors with
     no runtime symbol, so they are always kept (the table stores a NULL for
     them and never forward-declares them — see reflect.emit_table_c)."""
-    import platform
-    is_darwin = platform.system() == 'Darwin'
     kept, misresolved, undefined = [], [], []
     # defined-symbol -> its stem (everything before the overload suffix), so a
     # miss on the exact symbol can be re-checked against the same function's
@@ -3305,11 +3246,7 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
             kept.append(e)
             continue
         sym = reflect.export_csym(e)
-        # On Darwin (Mach-O), nm reports symbols with a leading underscore.
-        # On Linux (ELF), nm reports symbols without a leading underscore.
-        # The `defined` set contains symbols as nm reports them, so we must
-        # match the platform's convention.
-        expect = ('_' + sym) if is_darwin else sym
+        expect = '_' + sym
         if expect in defined:
             kept.append(e)
             continue
@@ -3319,8 +3256,8 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                               if d != expect)
             if siblings:
                 # `sym` is spelled without the arch's leading underscore;
-                # `defined` carries it on Darwin — strip it so both halves of
-                # the line read as the same kind of name.
+                # `defined` carries it — strip it so both halves of the line
+                # read as the same kind of name.
                 spelled = [s[1:] if s.startswith('_') else s for s in siblings]
                 # Pre-joined, not nested inside the f-string: this module
                 # compiles into mojoc, and the self-hosted backend's f-string
@@ -3328,9 +3265,7 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                 joined = ', '.join(spelled)
                 misresolved.append(f"{e['name']} -> {sym} (defined as {joined})")
                 continue
-        # Check for raw name match (for C-prototype entries without overload suffix)
-        raw_expect = ('_' + e['name']) if is_darwin else e['name']
-        if raw_expect in defined:
+        if ('_' + e['name']) in defined:
             misresolved.append(f"{e['name']} -> {sym}")
         else:
             undefined.append(e['name'])

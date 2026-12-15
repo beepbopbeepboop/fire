@@ -2275,20 +2275,13 @@ CASES = [
     # rather than "attribute" where the initializer is a `__mlir_type`, which
     # this one is (`!lit.origin<…>`), and which the old fixed word got wrong
     # about every `__mlir_type` binding it was ever printed for.
-    # (Round 10, step-22 rows 34/37: the name this pin used to spell,
-    # `OriginSet`, is one of the four builtin concrete bindings now
-    # admitted as OPAQUE tokens -- `OPAQUE_MLIR_TOKEN_BINDINGS` in
-    # `formal/model/layout.py` -- so the refusal pin spells a
-    # NON-builtin name with the identical initializer shape. The walk
-    # refuses every concrete MLIR binding that is not a declared
-    # builtin token, by name, on both architectures.)
     ("limit_module_level_comptime_mlir_template",
-     "comptime WidgetSet = __mlir_type[\n"
+     "comptime OriginSet = __mlir_type[\n"
      "    `!lit.origin<`, 1, `>`\n"
      "]\n"
      "def main(n: Int) -> Int:\n"
      "    return n\n",
-     "refuse:module-level comptime binding 'WidgetSet' is initialized from an "
+     "refuse:module-level comptime binding 'OriginSet' is initialized from an "
      "MLIR type template", None),
     # The walk RECURSES, so a template nested two levels down inside a call's
     # keyword argument is caught too — which is where `type_aliases.mojo` keeps
@@ -2347,34 +2340,6 @@ CASES = [
       "    return 0\n",
       "refuse:is a `comptime` binding declared at module level, and it "
       "does not fold to a compile-time constant on this path", None),
-     # …and the four BUILTIN concrete bindings are admitted as OPAQUE
-     # tokens (step-22 rows 34/37, round 10): `Never`/`EllipsisType`
-     # (`std/builtin/type_aliases.mojo`) and `OriginSet`/
-     # `ImmStaticOrigin` (`std/origin/__init__.mojo`) are the closed
-     # `OPAQUE_MLIR_TOKEN_BINDINGS` table -- measured live, both files
-     # BUILD on both architectures with the exemption. A token binds
-     # no word: recorded as a `comptime` site with no literal, so a
-     # bare read still refuses for not folding (third case) and
-     # nothing fabricates a register for it.
-     ("opaque_mlir_token_type_binding_builds_as_a_token",
-      "comptime Never = __mlir_type.`!kgen.never`\n"
-      "def main(n: Int) -> Int:\n"
-      "    return 0\n", 0, None),
-     ("opaque_mlir_token_attribute_binding_builds_as_a_token",
-      "struct W:\n"
-      "    var a: Int\n"
-      "comptime ImmStaticOrigin = W(_mlir_origin=__mlir_attr[\n"
-      "    `#lit.static.origin : !lit.origin<false>`\n"
-      "])\n"
-      "def main(n: Int) -> Int:\n"
-      "    return 0\n", 0, None),
-     ("opaque_mlir_token_read_bare_still_refuses",
-      "comptime Never = __mlir_type.`!kgen.never`\n"
-      "def main(n: Int) -> Int:\n"
-      "    var x = Never\n"
-      "    return 0\n",
-      "refuse:is a `comptime` binding declared at module level, and it "
-      "does not fold to a compile-time constant on this path", None),
      # A trait-bound generic receiver is not "'int'" (step-22 row 35,
      # `std/format/repr.mojo:29`): `value.write_repr_to(string)` on
      # `repr[T: Writable](value: T)` reached the generic method refusal,
@@ -2387,10 +2352,6 @@ CASES = [
      # trait-bound parameter, and the method set is the bound's,
      # instantiated per concrete type. `refuse_without:` pins the 'int'
      # guess absent, so the default-kind claim cannot quietly come back.
-     # Step-22-c round 10: `show` is CALLED here (`show(5)`) — the
-     # original uncalled shape now builds, because the executable drops
-     # a function-template original no call binds (dead-drop), so the
-     # trait wording is pinned through the live template instead.
      ("trait_bound_generic_receiver_method_refusal_names_the_trait",
       "def show[T: Writable](value: T) -> Int:\n"
       "    var s = String()\n"
@@ -2398,7 +2359,7 @@ CASES = [
       "    return 0\n"
       "\n"
       "def main(n: Int) -> Int:\n"
-      "    return show(5)\n",
+      "    return 0\n",
       "refuse_without:its receiver is the trait-bound generic parameter "
       "`T`, bounded by `Writable`:would be a guess about what it means on",
       None),
@@ -3445,28 +3406,6 @@ CASES = [
      "    s.t = t\"m={n}\"\n"
      "    printf(\"%d\", s.t.interpolations[0].value)\n"
      "    return 0\n", 0, "10"),
-    # A one-field holder ARRIVED as a parameter (round 27, locus 5):
-    # the rewritten bare base classifies from the parameter's declared
-    # struct type (`param_template_base`), on both backends.  Before:
-    # refused "field access through 's'".
-    ("tstring_onefield_param_holder_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def get(s: S) -> Int:\n"
-     "    printf(\"[%s]\", s.t.strings[0])\n"
-     "    return 0\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    return get(s)\n", 0, "[n=]"),
-    ("tstring_onefield_param_holder_value_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def get(s: S) -> Int:\n"
-     "    printf(\"%d\", s.t.interpolations[0].value)\n"
-     "    return 0\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    return get(s)\n", 0, "10"),
     # The door's other half: a non-Template nearest store establishes
     # nothing, so the read refuses by name exactly as it did before the
     # door existed -- the store does not become evidence by being near.
@@ -3515,25 +3454,6 @@ CASES = [
      "def main(n):\n"
      "    s = S(t\"n={n}\", 1)\n"
      "    printf(\"[%s]\", mk(s).strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    # Name- and call-arrived list elements (round 26): the element
-    # Template arrives by a bound name's value, or by a call in the
-    # list literal — the subscript base classifies from that
-    # evidence on both emitters (`list_element_template_base` for
-    # the call shape).  Before: the call shape refused "field
-    # access through 'xs[0]'".
-    ("tstring_name_element_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    xs = [t]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_call_element_builds_and_evaluates",
-     "def mk(n):\n"
-     "    return t\"n={n}\"\n"
-     "def main(n):\n"
-     "    xs = [mk(n)]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
      "    return 0\n", 0, "[n=]"),
     # The `print` door is the only one: `%s` of the Template itself
     # still refuses by name (its word is a struct pointer, not text),
@@ -15000,8 +14920,7 @@ SUBSCRIPT_CASES = [
      "    return 0\n",
      "refuse:element 1 `ImmOrigin` is a builtin origin alias "
      "(`std/origin/__init__.mojo` binds `ImmOrigin` to `Origin[mut=False]`)"
-     ", an opaque compile-time origin token (admitted as a token; it "
-     "binds no word); "
+     ", a compile-time origin token this image has no binding for; "
      "element 2 `ImmStaticOrigin` is a builtin origin alias", None),
     # …and that row's sentence now carries the SAME clause the mixed case does,
     # which is the point of the row: two unresolved names leave the reader with
@@ -15052,9 +14971,9 @@ SUBSCRIPT_CASES = [
      "refuse:element 1 `StaticString` is a type this image knows; element "
      "2 `ImmStaticOrigin` is a builtin origin alias "
      "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-     "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
-     "origin token (admitted as a token; it binds no word). That is where "
-     "the missing word is.", None),
+     "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
+     "token this image has no binding for. That is where the missing word "
+     "is.", None),
     # A BRACKETED type as an element — `List[Int]` — is a type, and it is the
     # case a first version of the classifier got wrong by asking
     # `subscript_is_a_type_application`, which answers about the WHOLE
@@ -15115,11 +15034,10 @@ SUBSCRIPT_CASES = [
      # `Span[StaticString, ImmStaticOrigin]` (`std/sys/arg.mojo:51`) is not an
      # unresolvable bare name at all -- it is a builtin origin alias
      # `std/origin/__init__.mojo` binds to
-     # `Origin[_mlir_origin=__mlir_attr[...]]()` (round 10: admitted as an
-     # opaque token, that module builds, and the `Span[...]` bracket
-     # itself binds through instantiate completion -- this pin's own
-     # function-template bracket still refuses, now for the bracketed
-     # parameter list, which is what the narrowed gap clause names). The sentence used to call it a bare name with two
+     # `Origin[_mlir_origin=__mlir_attr[...]]()`, in a module that does not
+     # build here because its concrete `ImmStaticOrigin` binding is an MLIR
+     # template (row 37; the parametric `AnyOrigin[*, mut]` template is
+     # exempt at the binding walk). The sentence used to call it a bare name with two
      # possible shapes, "cannot tell them apart", and then in the same breath
      # told the reader it was exactly the second shape -- and appended that
      # `arg.mojo` example to every bare-name refusal in the corpus. It is now
@@ -15135,10 +15053,9 @@ SUBSCRIPT_CASES = [
       "    return 0\n",
       "refuse_without:element 2 `ImmStaticOrigin` is a builtin origin alias "
       "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-      "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
-      "origin token (admitted as a token; it binds no word). That is where "
-      "the missing word is. That is the builtin-origin gap (step-22 rows "
-      "37/40), narrowed in round 10:"
+      "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
+      "token this image has no binding for. That is where the missing word "
+      "is. That is the builtin-origin gap (step-22 rows 37/40):"
       "is a bare name this image cannot resolve|has two shapes here",
       None),
     # A bracket list NESTED INSIDE another subscript's index, where the outer
@@ -28943,19 +28860,11 @@ def main():
                          "evaluates",
                          "tstring_onefield_store_then_value_builds_and_"
                          "evaluates",
-                         "tstring_onefield_param_holder_builds_and_"
-                         "evaluates",
-                         "tstring_onefield_param_holder_value_builds_and_"
-                         "evaluates",
                          "tstring_field_return_free_builds_and_"
                          "evaluates",
                          "tstring_field_return_method_builds_and_"
                          "evaluates",
                          "tstring_field_return_direct_builds_and_"
-                         "evaluates",
-                         "tstring_name_element_builds_and_"
-                         "evaluates",
-                         "tstring_call_element_builds_and_"
                          "evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}

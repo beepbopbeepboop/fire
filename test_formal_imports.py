@@ -4284,64 +4284,6 @@ def test_a_reexported_name_is_not_reported_absent(tmpdir, _shared):
           "answer (None, False)")
 
 
-def test_a_relative_reexport_spelling_composes_by_path(tmpdir, _shared):
-    """`from .. import name` where the parent package re-exports `name`.
-
-    Step-22 row 38 at round-9 census: `std/os/path/path.mojo` spells
-    `from .. import PathLike`, `std.os` binds it only by re-export
-    (`from .pathlike import PathLike`), and the defining-module reader
-    concatenated the consumer-relative spelling with the entry's:
-    `..` + `.pathlike` = `...pathlike` -- three dots, the GRANDPARENT
-    package, which has no such module -- so the build stopped at an
-    import spelling that exists nowhere. The composition is by FILE
-    PATH: the defining file relativized against the consumer, in the
-    consumer's own relative spelling (`..impl` below). Checked
-    directly, like the re-export neighbour above.
-    """
-    import formal.imports as I
-    root = os.path.join(tmpdir, "relreexport")
-    os.makedirs(os.path.join(root, "pkg", "sub"))
-    with open(os.path.join(root, "pkg", "__init__.mojo"), "w") as f:
-        f.write("from .impl import marker\n")
-    with open(os.path.join(root, "pkg", "impl.mojo"), "w") as f:
-        f.write("def marker() -> Int:\n  return 1\n")
-    consumer = os.path.join(root, "pkg", "sub", "consumer.mojo")
-    with open(consumer, "w") as f:
-        f.write("from .. import marker\n"
-                "def main() -> Int:\n  return marker()\n")
-    got = I._reexport_defining_module("..", "marker", _from_path=consumer)
-    check(got == "..impl",
-          f"the relative re-export spells its defining module {got!r}, "
-          f"want '..impl' (string concatenation fabricates '...impl')")
-    resolved = I.resolve_module_path(got, relative_to=consumer)
-    check(resolved is not None
-          and os.path.basename(resolved) == "impl.mojo",
-          f"the composed spelling resolves to {resolved!r}, want the "
-          f"impl.mojo beside the package __init__")
-    # The absolute consumer spelling composes by component ascent, and
-    # a climbing entry (`..other`) ascends out of the package.
-    got_abs = I._reexport_defining_module("pkg", "marker",
-                                          _from_path=consumer)
-    check(got_abs == "pkg.impl",
-          f"the absolute re-export spells {got_abs!r}, want 'pkg.impl'")
-    with open(os.path.join(root, "pkg", "__init__.mojo"), "w") as f:
-        f.write("from ..top import marker\n")
-    os.makedirs(os.path.join(root, "top"), exist_ok=True)
-    with open(os.path.join(root, "top", "__init__.mojo"), "w") as f:
-        f.write("from .impl import marker\n")
-    with open(os.path.join(root, "top", "impl.mojo"), "w") as f:
-        f.write("def marker() -> Int:\n  return 2\n")
-    got_climb = I._reexport_defining_module("pkg", "marker",
-                                            _from_path=consumer)
-    check(got_climb == "top.impl",
-          f"a climbing re-export entry spells {got_climb!r}, "
-          f"want 'top.impl' (one ascent out of `pkg`)")
-    # No consumer path, no fabricated spelling: decline.
-    check(I._reexport_defining_module("..", "marker") is None,
-          "a relative spelling with no consumer path must decline "
-          "rather than fabricate `...impl`")
-
-
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -5965,8 +5907,6 @@ TESTS = [
      test_the_refusal_says_a_module_declares_no_such_name),
      ("a re-exported name is not reported absent",
       test_a_reexported_name_is_not_reported_absent),
-    ("a relative re-export spelling composes by path",
-     test_a_relative_reexport_spelling_composes_by_path),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",

@@ -1038,102 +1038,6 @@ def _loop_var_used_as_object(body, var) -> bool:
     return False
 
 
-def _emit_word_copy(gen, dst64: str, src: str, src_type: str) -> None:
-    """`dst64 = <src as an int64_t word>;` -- store a value of ANY C type into
-    an int64_t word in the representation the word's consumers read: an int
-    word / pointer bits verbatim, a double as its kind-'d' box
-    (`mojo_box_from_double`, the same box a container slot carries, so a
-    dyn/boxed consumer renders it as the float it is instead of its bits or
-    a truncation)."""
-    st = _elem_name(src_type) or 'int64_t'
-    src = _as_str(src)
-    if gimple_ctypes.TypeLattice.is_double(st):
-        box_t = gen._call_expr('int64_t', 'mojo_box_from_double',
-                               [('double', src)])
-        gen._copy(dst64, box_t)
-        return
-    if gimple_ctypes.TypeLattice.is_float(st):
-        dbl_t = gen._cast('double', src)
-        box_t = gen._call_expr('int64_t', 'mojo_box_from_double',
-                               [('double', dbl_t)])
-        gen._copy(dst64, box_t)
-        return
-    if gimple_ctypes.TypeLattice.is_word(st):
-        gen._copy(dst64, src)
-        return
-    cast_t = gen._cast('int64_t', src)
-    gen._copy(dst64, cast_t)
-
-
-def _emit_retype_init(gen, dst: str, dst_type: str, src: str, src_type: str) -> None:
-    """`dst = <src converted>` for a loop target whose declaration retyped it
-    (force-minting a fresh `_shadowN_<name>` C variable): initialize the new
-    variable from the OLD variable's current value, so an empty loop --
-    which never stores through the new spelling -- leaves the pre-loop
-    binding readable under the new one instead of uninitialized contents.
-    Conversions the C types cannot spell (an integer word into a pointer
-    slot and the like) are skipped: that shape's defined value does not
-    exist in the slot's type, and skipping keeps the previous behavior
-    (read the never-initialized shadow) rather than minting a deterministic
-    wild pointer -- measured `rest = 5; for a, *rest in <empty list of
-    tuples>: ...; print(rest)`: casting the 5 into the MojoList* slot
-    crashed in mojo_list_len where the uninitialized shadow had printed
-    `[]`. An int64_t word is NOT a pointer source here: this compiler also
-    stores plain integers in int64_t, and the two are indistinguishable by
-    type alone."""
-    dt = _elem_name(dst_type) or 'int64_t'
-    st = _elem_name(src_type) or 'int64_t'
-    dst = _as_str(dst)
-    src = _as_str(src)
-    if dt == st:
-        gen._copy(dst, src)
-        return
-    if gimple_ctypes.TypeLattice.is_word(dt):
-        _emit_word_copy(gen, dst, src, st)
-        return
-    if (gimple_ctypes.TypeLattice.is_double(dt)
-            or gimple_ctypes.TypeLattice.is_float(dt)):
-        if (gimple_ctypes.TypeLattice.is_double(st)
-                or gimple_ctypes.TypeLattice.is_float(st)
-                or gimple_ctypes.TypeLattice.is_word(st)
-                or gimple_ctypes.TypeLattice.is_int(st)):
-            gen._safe_coerce_emit(st, dt, src, dst)
-        return
-    if (gimple_ctypes.TypeLattice.ends_in_star(st)
-            or gimple_ctypes.TypeLattice.is_cstr(st)):
-        cast_t = gen._cast(dt, src)
-        gen._copy(dst, cast_t)
-
-
-def _emit_canon_copies(gen, canons, ran_len) -> None:
-    """Copy every finished dispatch arm's loop-target leaves into their
-    canonical post-loop words (`canons`: leaf name -> temp), but only when
-    that arm's loop ran at least once (`ran_len` is its cached iteration
-    count): an empty arm binds nothing, so each canonical word keeps the
-    value it was initialized with -- the pre-loop binding when the leaf had
-    one, the defined 0 word when it did not (see the canonical-word block
-    in `_gen_for_iter`)."""
-    if not canons or ran_len is None:
-        return
-    for var, canon in canons.items():
-        arm_cname = _as_str(gen._cname(var))
-        if arm_cname == _as_str(canon):
-            continue
-        arm_type = _elem_name(gen.var_types.get(var, 'int64_t'))
-        bb_copy = gen._new_bb()
-        bb_skip = gen._new_bb()
-        bb_done = gen._new_bb()
-        zero_t = gen._new_val('int64_t', '0')
-        nz_t = gen._cmp(_as_str(ran_len), '!=', zero_t)
-        gen._cond_goto(nz_t, bb_copy, bb_skip)
-        gen._emit_label(bb_copy)
-        _emit_word_copy(gen, canon, arm_cname, arm_type)
-        gen._goto(bb_done)
-        gen._emit_label(bb_skip)
-        gen._goto(bb_done)
-        gen._emit_label(bb_done)
-
-
 def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # `for m in <compile-time-known-pattern>.finditer(text):` — see
     # regex_compile.py / BACKLOG-CODEGEN.md §4f. Checked structurally,
@@ -1651,48 +1555,6 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 bb_set = gen._new_bb(); bb_not_set = gen._new_bb()
                 bb_after = gen._new_bb()
                 it64 = gen._to_int64(it_type, it_val)
-                # ONE canonical post-loop word per target LEAF. Every arm
-                # below lowers the body against ITS OWN loop-variable
-                # spelling -- the shared arms keep the first declaration,
-                # the generator-handle sub-arms are deliberately NOT shared
-                # and each force-retypes the target to its element type,
-                # minting a fresh `_shadowN_<target>` C identifier and
-                # re-pointing `_c_names` at it (`_declare_var(force=True)`);
-                # a tuple target's slots are declared (and retyped) per arm
-                # the same way. Only one arm runs at run time, but EVERY arm
-                # is lowered, so after the last arm `_c_names[target]`
-                # names the LAST arm's variable and a post-loop consumer
-                # reads a variable the arm that actually ran never assigned
-                # (measured: `x = d["f"]; for x in v: pass; print(x)` over a
-                # registered list printed the never-assigned `_shadow2_x`
-                # -- garbage -- where CPython prints the last element; over
-                # `[]` it must keep the pre-loop `False`; and `a = 99;
-                # b = "pre"; for a, b in <empty>: ...; print(a, b)` printed
-                # two garbage words from the never-run arms' slot shadows).
-                # So: initialize ONE canonical int64_t word per leaf HERE,
-                # before any arm is lowered, with the pre-loop binding (the
-                # defined 0 word when the leaf had none -- an empty loop
-                # leaves it, which is the compiled model's defined answer
-                # where CPython raises UnboundLocalError on the read), copy
-                # each arm's final leaves into them at that arm's exit
-                # (guarded by the arm's cached length, `_emit_canon_copies`),
-                # and re-point `_c_names` at them after `bb_after`. A
-                # non-identifier leaf (a subscript/attribute target) binds
-                # no plain variable a consumer could read by name, so it
-                # gets no canonical word.
-                _canons = {}
-                if isinstance(var, str):
-                    for _leaf in for_target_names(var):
-                        _ln = starred_slot_name(_as_str(_leaf))
-                        if not _ln.isidentifier() or _ln in _canons:
-                            continue
-                        _canon = gen._new_temp('int64_t')
-                        if _ln in gen.var_types:
-                            _emit_word_copy(gen, _canon, gen._cname(_ln),
-                                            _elem_name(gen.var_types.get(_ln, 'int64_t')))
-                        else:
-                            gen._cast_into(_canon, 'int64_t', '0')
-                        _canons[_ln] = _canon
                 # A FILE OBJECT is a fourth iterable kind a word can be: a
                 # `for line in <file>` in a generator body (the ABI passes
                 # every param as an untyped word, and the scalar body model
@@ -1715,9 +1577,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     gen._cond_goto(_flw_null, bb_not_file, bb_file)
                     gen._emit_label(bb_file)
                     _elem_put(gen, _flw, 'char *')
-                    _fl_len = gen._gen_for_list(var, _flw, node.body,
+                    gen._gen_for_list(var, _flw, node.body,
                                       share_var_with_sibling_arm=True, proven_real=True)
-                    _emit_canon_copies(gen, _canons, _fl_len)
                     gen._goto(bb_after)
                     gen._emit_label(bb_not_file)
                 isd = gen._call_expr('int', 'mojo_is_registered_dict', [('int64_t', it64)])
@@ -1838,9 +1699,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # first-declared `char *` (a hard "makes pointer from
                 # integer" under -fgimple).
                 gen._word_mark_slot_kinds(_as_str(_il))
-                _il_len = gen._gen_for_list(var, _il, node.body,
+                gen._gen_for_list(var, _il, node.body,
                                   share_var_with_sibling_arm=True, proven_real=True)
-                _emit_canon_copies(gen, _canons, _il_len)
                 gen._goto(bb_after)
                 # `for item in <x>.items():` — even when `x`'s type is
                 # unknown (a boxed int64_t, e.g. Counter.items() returning
@@ -1887,15 +1747,10 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     # unpacked VALUE slot is read through the kind-aware
                     # accessor (a container pair reads raw either way).
                     gen._word_mark_slot_kinds(_as_str(_pairs))
-                    _arm_len = gen._gen_for_list(var, _pairs, node.body, share_var_with_sibling_arm=True,
+                    gen._gen_for_list(var, _pairs, node.body, share_var_with_sibling_arm=True,
                                       proven_real=True)
                 else:
-                    # The arm's iteration count, read before the loop (the
-                    # canonical-copy guard): the dict itself at the copy
-                    # point may have been mutated by the body.
-                    _arm_len = gen._rt_call('int64_t', 'mojo_dict_len', [dp])
                     gen._gen_for_dict(var, dp, node.body, split_key=False)
-                _emit_canon_copies(gen, _canons, _arm_len)
                 gen._goto(bb_after)
                 gen._emit_label(bb_list)
                 lp = gen._coerce_to_type('int64_t', 'MojoList *', it64)
@@ -1915,17 +1770,15 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     # tuple target keeps its per-slot reads: marking it boxed
                     # retyped slots of `for a, b, c in self._table` loops.
                     gen._word_mark_slot_kinds(_as_str(lp))
-                _lp_len = gen._gen_for_list(var, lp, node.body, share_var_with_sibling_arm=True,
+                gen._gen_for_list(var, lp, node.body, share_var_with_sibling_arm=True,
                                   proven_real=True)
-                _emit_canon_copies(gen, _canons, _lp_len)
                 gen._goto(bb_after)
                 gen._emit_label(bb_set)
                 _for_set_ptr = gen._coerce_to_type('int64_t', 'MojoSet *', it64)
                 _set_lp = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                          [('MojoSet *', _for_set_ptr)])
-                _set_len = gen._gen_for_list(var, _set_lp, node.body, share_var_with_sibling_arm=True,
+                gen._gen_for_list(var, _set_lp, node.body, share_var_with_sibling_arm=True,
                                   proven_real=True)
-                _emit_canon_copies(gen, _canons, _set_len)
                 gen._goto(bb_after)
                 # The generator-handle arm is lowered LAST: the dict arm's
                 # `char *` declaration of the shared loop variable must stay
@@ -1966,30 +1819,9 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     # afresh and rebinds the loop variable to its own element
                     # type (a retype mints a fresh C variable), which is the
                     # only way a string and an int body can both be right.
-                    # The retype is why the canonical copy exists: this
-                    # sub-arm's store lands in its own `_shadowN_<target>`,
-                    # so without the copy the post-loop consumer (re-pointed
-                    # at `_canons` below) would never see a generator element.
-                    _al_len = gen._gen_for_list(var, _al, node.body, proven_real=True)
-                    _emit_canon_copies(gen, _canons, _al_len)
+                    gen._gen_for_list(var, _al, node.body, proven_real=True)
                     gen._goto(bb_after)
                 gen._emit_label(bb_after)
-                for _ln, _canon in _canons.items():
-                    # ONE identifier per leaf for the post-loop target (see
-                    # `_canons` above): every arm's final binding (or the
-                    # pre-loop binding / defined 0 word on an empty loop) is
-                    # in this word, marked unknown-kind exactly as the
-                    # shared arms' variables were
-                    # (`_gen_for_unknown_generator` precedent), so
-                    # print/truthy/arithmetic ask the runtime for its kind.
-                    gen._c_names[_ln] = _canon
-                    _var_put(gen, _ln, 'int64_t')
-                    gen._elem_types.pop(_ln, None)
-                    gen._actual_types.pop(_ln, None)
-                    gen._dyn_word_locals.add(_ln)
-                    gen._dyn_word_locals.add(_canon)
-                    gen._word_mark_boxed(_canon)
-                    gen._word_mark_tagged(_canon)
             else:
                 gimple_ctypes._debug_note('for loop dropped (unsupported iterable)', it_type)
                 gen._emit_unsupported_iter(it_type, node)
@@ -3029,34 +2861,6 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # representation"). Reading the parens alone treated both as unpack, so
     # `for (a,) in [(1,)]` printed `1` where CPython prints `(1,)`.
     is_tuple = for_target_is_tuple(var)
-    # Names bound BEFORE this loop's own declarations make the "fresh
-    # target" test below: a fresh target gets a defined 0 word before the
-    # loop, so reading it after an EMPTY loop answers that word instead of
-    # the C variable's uninitialized contents (measured: `for x in v` over
-    # `[]` with no prior `x` printed `[]` -- the empty list's own pointer
-    # word leaking through the never-assigned local -- where the defined
-    # answer is the 0/None word). A target bound before the loop is NOT
-    # re-initialized: an empty loop leaves the previous binding intact,
-    # CPython's rule.
-    _fl_pre_vars = set(gen.var_types)
-    # The pre-loop spelling/type of the target (and tuple leaves): if this
-    # loop's declarations retype a bound target -- force-minting a fresh C
-    # identifier -- the new variable is initialized from the old one below,
-    # for the same empty-loop reason (a retyped shadow an empty loop never
-    # stores through would otherwise read uninitialized).
-    _fl_pre_bind = {}
-    if var in gen.var_types:
-        _fl_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
-                                     _elem_name(gen.var_types.get(var, 'int64_t')))
-    if is_tuple:
-        for _lv in for_target_names(var):
-            # Keyed by BOTH spellings: a starred leaf is bound as `rest`
-            # but named `*rest` in the target, and the starred-slot code
-            # below looks the binding up stripped.
-            for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
-                if _lk in gen.var_types:
-                    _fl_pre_bind[_lk] = (_as_str(gen._cname(_lk)),
-                                         _elem_name(gen.var_types.get(_lk, 'int64_t')))
     elem = None if is_tuple else gen._elem_of(it_val)
     # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
     # loop whose element type nothing recorded declares its target `int64_t`
@@ -3137,42 +2941,10 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                                          starred_slot_name(_fl_vn), 'MojoList *')
                 if _fl_se and not gimple_ctypes.TypeLattice.is_word(_fl_se):
                     _elem_put(gen, starred_slot_name(_fl_vn), _fl_se)
-                # Fresh starred slot: a defined empty list, not the
-                # uninitialized MojoList* contents (see `_fl_pre_vars`).
-                if starred_slot_name(_fl_vn) not in _fl_pre_vars:
-                    gen._copy(gen._cname(starred_slot_name(_fl_vn)),
-                              gen._call_expr('MojoList *', 'mojo_list_new', []))
-                elif starred_slot_name(_fl_vn) in _fl_pre_bind:
-                    _pre_cn, _pre_ct = _fl_pre_bind[starred_slot_name(_fl_vn)]
-                    if gen._cname(starred_slot_name(_fl_vn)) != _pre_cn:
-                        _emit_retype_init(gen, gen._cname(starred_slot_name(_fl_vn)),
-                                          'MojoList *', _pre_cn, _pre_ct)
                 continue
             _gfl_declare_target_name(gen, shadow_name, _fl_vn, _fl_se)
             if _fl_no_slot_record and gimple_ctypes.TypeLattice.is_word(_fl_se):
                 gen._dyn_word_locals.add(_fl_vn)
-            # Fresh slot: defined 0 word before the loop (see `_fl_pre_vars`).
-            # Bound slot retyped by the declaration above: initialize the
-            # new spelling from the old binding, same empty-loop reason.
-            if _fl_vn.startswith('(') and _fl_vn.endswith(')'):
-                for _nv in gen._split_top_level_comma(_fl_vn[1:-1].strip()):
-                    if _as_str(_nv) not in _fl_pre_vars:
-                        gen._cast_into(gen._cname(_nv), 'int64_t', '0')
-                    elif _as_str(_nv) in _fl_pre_bind:
-                        _pre_cn, _pre_ct = _fl_pre_bind[_as_str(_nv)]
-                        if gen._cname(_nv) != _pre_cn:
-                            _emit_retype_init(gen, gen._cname(_nv),
-                                              _elem_name(gen.var_types.get(_nv, 'int64_t')),
-                                              _pre_cn, _pre_ct)
-            elif _fl_vn not in _fl_pre_vars:
-                gen._cast_into(gen._cname(_fl_vn),
-                               _elem_name(gen.var_types.get(_fl_vn, _fl_se or 'int64_t')), '0')
-            elif _fl_vn in _fl_pre_bind:
-                _pre_cn, _pre_ct = _fl_pre_bind[_fl_vn]
-                if gen._cname(_fl_vn) != _pre_cn:
-                    _emit_retype_init(gen, gen._cname(_fl_vn),
-                                      _elem_name(gen.var_types.get(_fl_vn, _fl_se or 'int64_t')),
-                                      _pre_cn, _pre_ct)
     else:
         var_names = None
         _fl_ctype = _as_str(elem) if elem is not None else elem
@@ -3257,24 +3029,6 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         if (not share_var_with_sibling_arm
                 and _as_str(it_val) in gen._nested_mixed_names):
             gen._word_mark_slot_kinds(_as_str(var))
-        # Fresh target (not bound before this loop): defined 0 word before
-        # the loop, so an empty loop's post-loop read answers it instead of
-        # uninitialized C contents (see `_fl_pre_vars`). Emitted after every
-        # declaration/retype above, into the variable THEY settled on.
-        # Bound target whose declaration above retyped it (a fresh
-        # `_shadowN_` spelling): initialize that spelling from the old
-        # binding, so an empty loop leaves the pre-loop value readable
-        # under the new name (`x = "pre"; for x in []: pass; print(x)`
-        # printed garbage -- the never-assigned shadow -- instead of "pre").
-        if _as_str(var) not in _fl_pre_vars:
-            gen._cast_into(gen._cname(var),
-                           _elem_name(gen.var_types.get(var, 'int64_t')), '0')
-        elif _as_str(var) in _fl_pre_bind:
-            _pre_cn, _pre_ct = _fl_pre_bind[_as_str(var)]
-            if gen._cname(var) != _pre_cn:
-                _emit_retype_init(gen, gen._cname(var),
-                                  _elem_name(gen.var_types.get(var, 'int64_t')),
-                                  _pre_cn, _pre_ct)
     len64 = gen._new_temp('int64_t')
     len_t = gen._new_temp('int64_t')
     idx_t = gen._new_temp('int64_t')
@@ -3839,12 +3593,6 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     else:
         gen._dict_item_int_key_vars.discard(var)
     gen._loop_tail(idx_t, bb_cond, bb_post, bb_after, True)
-    # The cached iteration count, for a caller that lowers several arms of
-    # one source loop and must tell "this arm bound the target" (count > 0)
-    # from "empty arm, target untouched" -- the generic dispatch's
-    # canonical post-loop words (`_emit_canon_copies`). Every other caller
-    # ignores it.
-    return len_t
 
 
 def _gen_for_str(gen, var: str, it_val: str, body: list, shadow_name: str | None = None):
@@ -3992,21 +3740,6 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # unpacks and the parenthesised single name `for (k) in d` does not; see
     # _gen_for_list's note.
     is_tuple = for_target_is_tuple(var)
-    # Names bound before this loop's declarations: a fresh target/slot gets
-    # a defined 0 word below, so an EMPTY dict's post-loop read answers it
-    # instead of uninitialized C contents (the `_gen_for_list` rule).
-    _gfd_pre_vars = set(gen.var_types)
-    _gfd_pre_bind = {}
-    if is_tuple:
-        for _lv in for_target_names(var):
-            # Both spellings, as in `_gen_for_list`: `*rest` binds `rest`.
-            for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
-                if _lk in gen.var_types:
-                    _gfd_pre_bind[_lk] = (_as_str(gen._cname(_lk)),
-                                          _elem_name(gen.var_types.get(_lk, 'int64_t')))
-    elif _as_str(var) in gen.var_types:
-        _gfd_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
-                                       _elem_name(gen.var_types.get(var, 'int64_t')))
     if is_tuple:
         inner = var[1:-1].strip()
         var_names = gen._split_top_level_comma(inner)
@@ -4167,32 +3900,6 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                              or var in gen._int_key_loop_vars
                              or (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, var, 'char *'))))
         gen._int_key_loop_vars.discard(var)
-    # Fresh target/slots: defined 0 word before the loop (see `_gfd_pre_vars`).
-    # The starred slot holds a list, so its defined value is an empty list.
-    # A bound target/slot retyped by the declarations above (fresh
-    # `_shadowN_` spelling): initialize it from the old binding, so an
-    # empty dict leaves the pre-loop value readable (`_gen_for_list` rule).
-    if is_tuple:
-        for _vn, _cn, _ct in zip(var_names, _slot_cnames, _slot_ctypes):
-            _vn0 = starred_slot_name(_vn) if _vn == var_names[star_idx] else _vn
-            if _vn0 not in _gfd_pre_vars:
-                if _ct == 'MojoList *':
-                    gen._copy(_cn, gen._rt_call('MojoList *', 'mojo_list_new', []))
-                else:
-                    gen._cast_into(_cn, _ct, '0')
-            elif _vn0 in _gfd_pre_bind:
-                _pre_cn, _pre_ct = _gfd_pre_bind[_vn0]
-                if _cn != _pre_cn:
-                    _emit_retype_init(gen, _cn, _ct, _pre_cn, _pre_ct)
-    elif _as_str(var) not in _gfd_pre_vars:
-        gen._cast_into(gen._cname(var),
-                       _elem_name(gen.var_types.get(var, 'int64_t')), '0')
-    elif _as_str(var) in _gfd_pre_bind:
-        _pre_cn, _pre_ct = _gfd_pre_bind[_as_str(var)]
-        if gen._cname(var) != _pre_cn:
-            _emit_retype_init(gen, gen._cname(var),
-                              _elem_name(gen.var_types.get(var, 'int64_t')),
-                              _pre_cn, _pre_ct)
     # If it_val is int64_t (boxed pointer), cast to MojoDict *
     if it_val in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, it_val)):
         it_val = gen._coerce_to_type('int64_t', 'MojoDict *', it_val)

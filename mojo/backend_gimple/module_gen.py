@@ -7966,18 +7966,10 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    bool await_ready() const {')
             cpp_parts.append('        if (!handle) return true;')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
-            # A future handle has no dyn-ops record: ready exactly
-            # when resolved (else await_suspend parks this coroutine
-            # on the future's waiter list -- see below).
-            cpp_parts.append('        if (!ops && __mojo_future_is_handle((int64_t)(intptr_t)handle)) return __mojo_future_done((int64_t)(intptr_t)handle) != 0;')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
             cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
-            # Future handle: park the caller on the future's waiter
-            # list; `future_resolve` (fire_coro_gen.c) schedules it
-            # back on this queue when the future resolves.
-            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) { __mojo_future_park_waiter((int64_t)(intptr_t)handle, (int64_t)(intptr_t)caller_h.address()); return std::noop_coroutine(); }')
             cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
             # Stack-switch handle: NEVER schedule it on this queue
             # (resuming a MojoGenerator * as a coroutine_handle is
@@ -8000,17 +7992,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
-            # Future handle (no dyn-ops record, future magic): read
-            # the resolved result/exc straight off the future -- the
-            # runtime helper reports a cancelled/failed future as a
-            # staged exc, mirroring the SS `__mojo_async_await_future`
-            # re-raise on the awaiting coroutine's own stack.
-            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) {')
-            cpp_parts.append('            int64_t _ftid = 0; char *_fmsg = nullptr;')
-            cpp_parts.append('            int64_t _fv = __mojo_future_wait_result((int64_t)(intptr_t)handle, &_ftid, &_fmsg);')
-            cpp_parts.append('            if (_ftid) throw _MojoCppExc{ _ftid, _fmsg, nullptr };')
-            cpp_parts.append('            return _fv;')
-            cpp_parts.append('        }')
             # A word with no registered record is not a compiled async
             # handle: CPython refuses the value, so it is a catchable
             # TypeError (the call that produced it has already run).
@@ -18694,13 +18675,6 @@ def _gmp_seed_own_global_bools(self, _stmts) -> None:
     if _rec is None or _stmts is None:
         return
     from mojo.backend_gimple import emit_exprs as _gex_ogb
-    # Pre-bind the function VALUE before the nested walker, mirroring
-    # `_gmp_seed_global_dict_read_records` above: a direct
-    # `_gex_ogb._fwg_children(...)` call inside `_walk_b` reaches the
-    # function-scoped alias as a captured word in the compiled compiler
-    # and lowers to dynamic getattr (`AttributeError: _fwg_children` on
-    # every module -- 418c53a7e broke the self-hosted binary this way).
-    _gex_ogb_children = _gex_ogb._fwg_children
     # Last verdict per name, in source order; only the final one seeds.
     _last: dict = {}
 
@@ -18731,7 +18705,7 @@ def _gmp_seed_own_global_bools(self, _stmts) -> None:
                 if not _nn or ',' in _nn:
                     continue
                 _last[_nn] = _is_bool
-        for _child in _gex_ogb_children(_node):
+        for _child in _gex_ogb._fwg_children(_node):
             _walk_b(_child, _depth + 1)
 
     _walk_b(_stmts, 0)
@@ -21421,6 +21395,25 @@ def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) 
                 self._fn_returns_generator[_rf_name] = rt_prov
                 _ret_changed = True
 
+# The CPython methods whose return value is `None` and whose compiled lowering
+# answers the mutator convention's bare int 0 (`_mutator_none_value` in
+# emit_methods -- the list/deque family it documents). A return arm that is a
+# call to one of these makes the function's RETURN SLOT a rule-1 word: the
+# bare 0 IS None, so a call site marks the result refs-none and `r is None`
+# keeps the word compare instead of the plain-int fold's constant False
+# (`return items.sort()` in params/39_sorted_copy_vs_inplace). The names are
+# CPython's vocabulary, stated once here: the pre-pass cannot ask the lowering
+# (it runs before any body is emitted). A method OUTSIDE this set keeps the
+# fold's constant-False answer -- the same wrongness this set fixes for the
+# list family (`d.update(x) is None` answers False where CPython answers
+# True); extending the set is a per-family measurement, because the mark also
+# changes the print spelling and the return-slot channel's blast radius.
+# Filed: bugs/CODEGEN_mutator_none_convention_beyond_list.md
+_MUTATOR_NONE_METHODS = frozenset({
+    'append', 'appendleft', 'extend', 'insert', 'sort', 'reverse', 'clear',
+})
+
+
 def _gmp_collect_boxed_return_names(self, all_functions: list,
                                     all_structs_for_methods: list,
                                     lifted_pairs: list = None) -> None:
@@ -21626,6 +21619,17 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                     and _as_str(_v.obj.name).lstrip('*') in va_names:
                 _has_none = True
                 _has_scalar = True
+                continue
+            # A MUTATOR call (`return items.sort()`) is the same rule-1 word:
+            # Python's mutator returns None, the compiled convention answers
+            # the bare 0 that IS None (`_mutator_none_value`), so the slot is
+            # a refs-only word and a call site marks the result refs-none --
+            # `r is None` then keeps the word compare instead of the
+            # plain-int fold's constant False (params/39). The vocabulary is
+            # `_MUTATOR_NONE_METHODS`, stated once above.
+            if isinstance(_v, CallExpr) and isinstance(_v.func, MemberExpr) \
+                    and _as_str(_v.func.member) in _MUTATOR_NONE_METHODS:
+                _has_refs = True
                 continue
             # A REFS-ONLY field read (`return self.s`) is rule 1's word: its
             # 0 is None, its other values are references. Recorded separately
@@ -22078,14 +22082,6 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
                 if _msym in self._prototype_only_syms:
                     continue   # refused body, prototype only in this TU (see the fallback above)
                 parts.append(f'    mojo_class_setattr({_sdtag}LL, "{_c_escape(_mname_s)}", (int64_t)(intptr_t){_msym});')
-        # Exception tag -> class name, so `type(e).__name__` on a handler-bound
-        # exception can name a user-defined class (`class MyError(Exception)`)
-        # through the same runtime lookup that holds the builtin names.
-        _exc_names = getattr(self, '_exc_type_ids', None) or {}
-        for _en in sorted(_exc_names):
-            _en_s = _as_str(_en)
-            _etag = _exc_names[_en]
-            parts.append(f'    mojo_exc_class_register({_etag}LL, "{_c_escape(_en_s)}");')
         parts.append('}')
         parts.append('')
 
@@ -24613,62 +24609,6 @@ def gen_module_impl(self, stmts: list):
     # payload).
     self._bytes_subclass_payload_argidx: dict = {}
     _gmp_register_bytes_subclass_payloads(self, _bytes_subclass, all_struct_defs)
-
-    # --- builtin `int` subclassing: `class Count(int)` (a20n467:
-    # Tools/scripts/summarize_stats.py) ---
-    # The int twin of the dict/bytes blocks above: a user struct whose
-    # transitive base list bottoms out at the builtin `int` has no
-    # storage for the int VALUE its constructor takes — the compiled
-    # struct was just the `__mojo_type_id` header, `_alloc_` memset it,
-    # and `Count(1234567)` silently DROPPED the argument (the struct
-    # had no field to land in), so `format(self, ",d")` in its own
-    # `markdown` dispatched on a pointer and printed garbage.
-    # Synthesize a hidden `_int_value: int64_t` FIRST field (the
-    # `_data` position in the dict block): the no-`__init__`
-    # constructor's by-position field assignment then lands the first
-    # positional argument in it exactly as CPython's `int.__new__`
-    # stores the value (`_alloc_`'s memset gives the no-arg `C()`
-    # default 0), and consumers (`format(x, spec)`, later `str`/`repr`)
-    # read it back. A user `__init__` still runs afterwards and may
-    # overwrite it, matching the bytes block's ordering.
-    _BUILTIN_INT_BASES = ('int',)
-    _int_subclass: set = set()
-    _isc_changed = True
-    while _isc_changed:
-        _isc_changed = False
-        for _isc_k in _struct_bases_map:
-            _isc_name = _as_str(_isc_k)
-            if _isc_name in _int_subclass:
-                continue
-            _isc_hit = False
-            for _isc_bk in _struct_bases_map.get(_isc_name) or ():
-                _isc_b = _as_str(_isc_bk)
-                if _isc_b in _BUILTIN_INT_BASES or _isc_b in _int_subclass:
-                    _isc_hit = True
-                    break
-            if _isc_hit:
-                _int_subclass.add(_isc_name)
-                _isc_changed = True
-    self._int_subclass_structs = _int_subclass
-    for _s in all_struct_defs:
-        if not isinstance(_s, StructDef):
-            continue
-        _isc_name = _as_str(_s.name)
-        if _isc_name not in _int_subclass:
-            continue
-        _isc_fm = self.struct_field_types.get(_isc_name)
-        if _isc_fm is None:
-            _isc_fm = {}
-            self.struct_field_types[_isc_name] = _isc_fm
-        _isc_fm['_int_value'] = 'int64_t'
-        _isc_has = False
-        for _f in _s.fields:
-            if _as_str(getattr(_f, 'name', '')) == '_int_value':
-                _isc_has = True
-                break
-        if not _isc_has:
-            _s.fields.insert(0, VarDecl(name='_int_value', type_ann=None, value=None))
-            _walk_ast_invalidate(_s)
 
     self._ctor_lit_param_types: dict[str, dict[str, str]] = {}
     # Polymorphic constructor slots: "<struct>::<param>" -> sorted list of the
@@ -29549,17 +29489,8 @@ def gen_module_impl(self, stmts: list):
             # `_pair_key`, not the tuple `(id(body), id(sibling_lifted))`: a tuple key
             # hashes by its heap address once self-hosted, so every lookup missed.
             _k = _pair_key(str(id(body)), str(id(sibling_lifted)))
-            # Presence test, NOT `.get(...) is None`: on the compiled path
-            # an untyped dict `.get()` miss answers an int word, not the
-            # None box, so `is None` was False for every first call and
-            # `len(_kinds)` below raised `TypeError: object of type 'int'
-            # has no len()` -- the self-hosted binary died in this round
-            # on any module defining a function (measured on the binary:
-            # `__mkrf_round__mkrf` -> `mojo_len_word`). The sibling
-            # `_mk_round` above already uses the presence shape.
-            if _k in _mkrf_cache:
-                _kinds = _mkrf_cache[_k]
-            else:
+            _kinds = _mkrf_cache.get(_k)
+            if _kinds is None:
                 _kinds = _infer_multi_kind_return(
                     self, body, params, callee_set, _cg, sibling_lifted)
                 _mkrf_cache[_k] = _kinds
@@ -31002,7 +30933,6 @@ def gen_module_impl(self, stmts: list):
             'extern void    __mojo_future_add_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_future_remove_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_async_await_future (int64_t, int64_t);',
-            'extern int64_t __mojo_async_await_held (int64_t, int64_t);',
             'extern int64_t __mojo_event_new (void);',
             'extern void    __mojo_event_set (int64_t);',
             'extern int64_t __mojo_event_is_set (int64_t);',
@@ -31787,29 +31717,22 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-
-    # `sys.modules` registration is for a NAMED module only: an unnamed
-    # unit (a bare main/`--dump` module, or a generic-instantiation
-    # template) is a private template object, not an importable module --
-    # every one of them would claim the fallback name "root" and conflate
-    # their globals. Bound BEFORE the globals block below: the no-globals
-    # arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/`_mo_obj_safe`
-    # unconditionally (an unbound there skipped 213 stdlib modules with
-    # "cannot access local variable '_mo_obj_name'"). 2f5b172ec1 hoisted
-    # these definitions but bound `_mo_obj_name` to the "root" fallback,
-    # so every unnamed unit emitted a `_mojo_moduleattr_get_root`/
-    # `_set_root` pair whose `(void)name;`/`(void)out;`/`(void)v;` miss
-    # arms the typed-IR linter counts as cast-illegal -- 52 findings over
-    # the CORPUS, the gate's gimple-lint job red.
     globals_list = []
-    current_mod_str = str(current_mod_name) if current_mod_name else "root"
-    safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
+    _mo_acc_emitted = False
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals). Bound BEFORE the globals block below: the
+    # no-globals arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/
+    # `_mo_obj_safe` unconditionally, and this initialization was deleted
+    # by eaec095e1's module_gen rewrite (213 stdlib modules skipped with
+    # "cannot access local variable '_mo_obj_name'").
     _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
     _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
-    _mo_acc_emitted = False
-
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
+        current_mod_str = str(current_mod_name) if current_mod_name else "root"
+        safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
         typedef_name = f"_{safe_name}_toplev"
 
         globals_struct_lines = []

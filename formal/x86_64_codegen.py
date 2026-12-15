@@ -3270,24 +3270,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                           body=stmt.body,
                                           line=stmt.line, col=stmt.col))
                 return
-            _saved_vals = self._comptime_vals.get(stmt.target, None)
-            _saved_lists = self._comptime_list_asts.get(stmt.target, None)
-            _had_val = stmt.target in self._comptime_vals
-            _had_list = stmt.target in self._comptime_list_asts
-            try:
-                for v in vals:
-                    self._emit_comptime_target(stmt.target, v)
-                    for s in stmt.body:
-                        self._emit_stmt(s)
-            finally:
-                if _had_val:
-                    self._comptime_vals[stmt.target] = _saved_vals
-                else:
-                    self._comptime_vals.pop(stmt.target, None)
-                if _had_list:
-                    self._comptime_list_asts[stmt.target] = _saved_lists
-                else:
-                    self._comptime_list_asts.pop(stmt.target, None)
+            for v in vals:
+                self._emit_comptime_target(stmt.target, v)
+                for s in stmt.body:
+                    self._emit_stmt(s)
             return
 
         raise CodegenError(
@@ -3403,21 +3389,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         """Bind a `comptime for` target for one iteration, as an ordinary local
         assignment (the counter is a real runtime local — only the trip count
         was compile-time here), so a folded and an unfolded `comptime for`
-        produce the same shape of code. The target ALSO enters the comptime
-        tables for this iteration (step-22-c round 8, tile overload 3),
-        mirroring arm64: the value is a compile-time-known literal, and a
-        nested `comptime sec = sec_list[i]` folds only if the fold bindings
-        carry it. The unroll loop saves and restores both tables."""
-        self._comptime_vals.pop(target, None)
-        self._comptime_list_asts.pop(target, None)
+        produce the same shape of code."""
         self._emit_stmt(F.AssignStmt(target=F.IdentExpr(name=target),
                                      value=value, line=0, col=0))
-        if isinstance(value, (F.ListExpr, F.TupleExpr)):
-            self._comptime_list_asts[target] = value
-            return
-        _v = comptime_eval.eval_const(value, self._comptime_vals)
-        if _v is not None and not isinstance(_v, (list, dict)):
-            self._comptime_vals[target] = _v
 
     def _intern_string(self, s) -> str:
         """Return a stable data label for `s`, emitting the bytes on first use.
@@ -5223,10 +5197,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     # arm64's twin arm: bound once from a call whose
                     # callee unanimously returns a Template.
                     return True
-                if M.param_template_base(cur, expr.name, self._structs):
-                    # arm64's twin arm (round 27, locus 5):
-                    # param-arrived one-field holder.
-                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -5242,18 +5212,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # arm64's twin arm: a direct call base.
                 return M.call_expr_template_base(
                     expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # arm64's twin arm: a call-arrived list element base.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
-                    return True
-                if M.param_field_template_base(
-                        cur, expr.obj.name, expr.member, self._structs):
-                    # arm64's twin arm (round 27, locus 5):
-                    # param-arrived holder field, incl. param-as-entry.
                     return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))

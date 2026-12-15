@@ -2631,29 +2631,7 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
     _path, _src, stmts = gen._parsed_import(module)
     if not stmts:
         return ()
-    # Descend into top-level `try`/`if` bodies for the import scan
-    # (a20n467): the CPython `datetime` shim is
-    # `try: from _datetime import *` / `except ImportError: from
-    # _pydatetime import *` — both re-exports nest inside the TryStmt,
-    # so the flat top-level scan found no hop and the home walk
-    # answered None for every name the shim re-exports.
-    _flat_stmts = list(stmts)
-    _fi = 0
-    while _fi < len(_flat_stmts):
-        _fst = _flat_stmts[_fi]
-        _fi += 1
-        if isinstance(_fst, gimple_ctypes.TryStmt):
-            _flat_stmts.extend(getattr(_fst, 'body', None) or [])
-            for _fh in (getattr(_fst, 'handlers', None) or []):
-                _flat_stmts.extend(getattr(_fh, 'body', None) or [])
-            _flat_stmts.extend(getattr(_fst, 'else_body', None) or [])
-            _flat_stmts.extend(getattr(_fst, 'finally_body', None) or [])
-        elif isinstance(_fst, gimple_ctypes.IfStmt):
-            _flat_stmts.extend(getattr(_fst, 'then_body', None) or [])
-            for _fel in (getattr(_fst, 'elifs', None) or []):
-                _flat_stmts.extend(_fel[1] or [])
-            _flat_stmts.extend(getattr(_fst, 'else_body', None) or [])
-    for st in _flat_stmts:
+    for st in stmts:
         if not isinstance(st, gimple_ctypes.FromImportStmt):
             continue
         if getattr(st, 'wildcard', False):
@@ -3086,21 +3064,8 @@ def _note_struct_import_alias(gen, module: str, alias: str, orig_name: str) -> s
         return None
     if orig_name not in gen.struct_field_types:
         if _find_imported_struct(gen, module, orig_name) is None:
-            # A re-export shim (`datetime.py` is 331 bytes of
-            # `from _datetime import *` / `from _pydatetime import *`):
-            # the class lives in the home module the chain walks to
-            # (a20n467). Publish from there when the home module is in
-            # this unit; when it is not (a Lib module this compile
-            # never inlines), publication rightly declines — but the
-            # alias record below is still the correct answer for a
-            # class VALUE read, whose tag word the cross-TU dispatch
-            # answers against the home TU. The confirmation walk
-            # below still has to agree before anything is recorded.
-            _home = gen._find_struct_home_module(module, orig_name)
-            if not _home or _find_imported_struct(gen, _home, orig_name) is None:
-                return None
-            gen._publish_imported_class(_home, orig_name)
-        elif not gen._publish_imported_class(module, orig_name):
+            return None
+        if not gen._publish_imported_class(module, orig_name):
             return None
     else:
         # The layout is already in the shared table, but it may have been
@@ -3410,55 +3375,6 @@ def _parsed_import(gen, module: str):
             # not inline either, and that divergence is the whole bug.
             if not path:
                 path = gen._submodule_source_path(module)
-            if not path and module in ('datetime', '_pydatetime', '_datetime'):
-                # Host-Lib LAST-RESORT probe for the parse path only
-                # (a20n467): `datetime` is a 331-byte Lib shim
-                # re-exporting `date` from `_pydatetime`; neither
-                # resolves from any entry outside a CPython checkout,
-                # so `_parsed_import` missed, the home walk answered
-                # None, and `from datetime import date` recorded no
-                # class alias — every read of `date` lowered to the
-                # undeclared placeholder 0. Gated to the datetime
-                # shim family, deliberately: an earlier ungated probe
-                # (tried first) also fed `_publish_imported_class` for
-                # `pathlib.Path`, flipping the opaque-char* Path model
-                # the path arms assume (struct-published `Path *`
-                # parameters made `SOURCE_DIR / filepath` emit a raw
-                # numeric division — measured on summarize_stats,
-                # triggered by any annotated function ahead of the
-                # use in the file). And deliberately NOT in
-                # `_module_candidate_paths_from`: broadening there
-                # also feeds `_compile_imported_module`'s source
-                # location, so Lib modules that previously fell to
-                # extern/dylib routes suddenly inline-compiled from
-                # host sources and several (contextlib/ipaddress/enum
-                # generator bodies) failed link-inline g++ — also
-                # measured. Here the probe only lets the SYMBOL-HOME
-                # walks read the file; inlining decisions still see
-                # no candidate and keep their previous answers.
-                _hr_roots = []
-                try:
-                    import build_stdlib_dylib as _bsdm_hr2
-                    _hr_roots = list(_bsdm_hr2._cpython_lib_roots())
-                except Exception:
-                    try:
-                        import sysconfig as _sc_hr2
-                        _hr_roots = [_sc_hr2.get_path('stdlib')]
-                    except Exception:
-                        _hr_roots = []
-                _hr_parts = module.split('.')
-                for _hr_root in _hr_roots:
-                    if not _hr_root:
-                        continue
-                    for _hr_cand in (
-                            os.path.join(_hr_root, *_hr_parts) + '.py',
-                            os.path.join(_hr_root, *_hr_parts, '__init__.py'),
-                            os.path.join(_hr_root, *_hr_parts) + '.mojo'):
-                        if os.path.isfile(_hr_cand):
-                            path = _hr_cand
-                            break
-                    if path:
-                        break
             src = open(path).read() if path else ''
             _pst = ast_rewriter.rewrite(Parser(py_tokenize(src)).parse_module()) if src else None
             if _pst is not None:
