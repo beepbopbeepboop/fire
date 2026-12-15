@@ -10708,11 +10708,25 @@ static _PtrReg _reg_moduleobj;
 typedef int (*_MojoModuleAttrGet)(char *, int64_t *);
 typedef int (*_MojoModuleAttrSet)(char *, int64_t);
 
+typedef struct _MojoModuleGetterChain {
+    _MojoModuleAttrGet get;
+    _MojoModuleAttrSet set;
+    struct _MojoModuleGetterChain *next;
+} _MojoModuleGetterChain;
+
 typedef struct _MojoModuleRec {
     char *name;
     _MojoModuleAttrGet get;
     _MojoModuleAttrSet set;
     MojoModuleObj *handle;
+    /* Earlier registrations of the SAME module name, newest first. The
+     * dylib build names modules by file stem, so a package `__init__`
+     * and its namesake submodule register under one name (`os`:
+     * `std/os/__init__.mojo` carrying the re-export arms, then
+     * `std/os/os.mojo` carrying its own functions) — last-wins would
+     * silently drop the package's arms (`os.stat_result` missed).
+     * The accessor walks newest-to-oldest until one answers. */
+    _MojoModuleGetterChain *chain;
 } _MojoModuleRec;
 static _MojoModuleRec *_mojo_module_tab;
 static int _n_mojo_modules, _cap_mojo_modules;
@@ -10759,6 +10773,7 @@ void mojo_register_module_object(const char *name,
         r->name = strdup(name);
         r->get = 0;
         r->set = 0;
+        r->chain = 0;
         r->handle = (MojoModuleObj *)calloc(1, sizeof *r->handle);
         r->handle->magic = MOJO_MODULEOBJ_MAGIC;
         r->handle->name = r->name;
@@ -10767,6 +10782,16 @@ void mojo_register_module_object(const char *name,
             _mojo_sys_modules_dict = _mojo_sys_modules_dict_new();
         mojo_dict_set_int(_mojo_sys_modules_dict, r->name,
                           (int64_t)(intptr_t)r->handle);
+    }
+    if ((get && r->get && r->get != get) || (set && r->set && r->set != set)) {
+        _MojoModuleGetterChain *prev =
+            (_MojoModuleGetterChain *)malloc(sizeof(_MojoModuleGetterChain));
+        if (prev) {
+            prev->get = r->get;
+            prev->set = r->set;
+            prev->next = r->chain;
+            r->chain = prev;
+        }
     }
     if (get) r->get = get;
     if (set) r->set = set;
@@ -10803,15 +10828,23 @@ static _MojoModuleRec *_mojo_module_rec_of(void *obj)
 int _mojo_moduleobj_getattr(void *obj, char *attr, int64_t *out)
 {
     _MojoModuleRec *r = _mojo_module_rec_of(obj);
-    if (!r || !r->get) return 0;
-    return r->get(attr, out);
+    _MojoModuleGetterChain *c;
+    if (!r) return 0;
+    if (r->get && r->get(attr, out)) return 1;
+    for (c = r->chain; c; c = c->next)
+        if (c->get && c->get(attr, out)) return 1;
+    return 0;
 }
 
 int _mojo_moduleobj_setattr(void *obj, char *attr, int64_t val)
 {
     _MojoModuleRec *r = _mojo_module_rec_of(obj);
-    if (!r || !r->set) return 0;
-    return r->set(attr, val);
+    _MojoModuleGetterChain *c;
+    if (!r) return 0;
+    if (r->set && r->set(attr, val)) return 1;
+    for (c = r->chain; c; c = c->next)
+        if (c->set && c->set(attr, val)) return 1;
+    return 0;
 }
 
 /* `sys.warnoptions`: the process-wide list CPython populates from -W
@@ -20325,6 +20358,8 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
     return 0;
 }
 
+static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
@@ -20343,6 +20378,17 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
     { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
+    /* Cross-TU dispatchers: every compiled unit registers its own
+     * tag-table dispatch (`mojo_register_getattr_dispatch`), but a
+     * TU-local dispatch fallthrough lands HERE, not in
+     * `mojo_getattr_any` — so a struct defined in another TU (the
+     * dylib's `shutil._TerminalSize` read from argparse's TU) missed
+     * every table and raised AttributeError despite its home dispatch
+     * being registered. Consult the registry before raising; the
+     * lookup's reentrancy guard keeps a dispatcher's own fallthrough
+     * back into this function from recursing. */
+    { int _found; int64_t _dw = _getattr_any_lookup(obj, attr, &_found);
+      if (_found) return _dw; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
@@ -29895,16 +29941,24 @@ void mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *))
  * whether any registered unit or the class-object table had `attr`. */
 static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
 {
-    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; return _cw; } }
+    /* Reentrancy guard: a TU dispatcher's fallthrough lands in
+     * `mojo_obj_getattr`, which now consults this lookup too — without
+     * the guard the consult re-enters the iteration already running and
+     * recurses through the same dispatchers forever. */
+    static int _lookup_active = 0;
+    if (_lookup_active) { *found = 0; return 0; }
+    _lookup_active = 1;
+    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _lookup_active = 0; return _cw; } }
     int saved = _mojo_getattr_nothrow;
     _mojo_getattr_nothrow = 1;
     for (int i = 0; i < _n_getattr_dispatchers; i++) {
         _mojo_getattr_missed = 0;
         int64_t r = _getattr_dispatchers[i](obj, attr);
-        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; return r; }
+        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _lookup_active = 0; return r; }
     }
     _mojo_getattr_nothrow = saved;
     *found = 0;
+    _lookup_active = 0;
     return 0;
 }
 int64_t mojo_getattr_any(void *obj, char *attr)

@@ -9971,7 +9971,9 @@ class Slot:
             _FAIL += 1
         else:
             _getattr_start = _runtime_c.find('int64_t mojo_obj_getattr')
-            _getattr_body = _runtime_c[_getattr_start:_getattr_start + 1200]
+            # 2200, not 1200: the cross-TU dispatcher consultation block
+            # (a20n427) sits between the head arms and the miss raise.
+            _getattr_body = _runtime_c[_getattr_start:_getattr_start + 2200]
             if 'mojo_raise_attribute_error' not in _getattr_body:
                 print(f"FAIL  {name2}: mojo_obj_getattr's own body doesn't "
                       "call mojo_raise_attribute_error on a miss")
