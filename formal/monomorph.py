@@ -854,7 +854,9 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
                 raise MonomorphError(f"could not find function {name}")
             # Determine variadic param name and fixed params
             var_name = None
+            var_ann = None
             fixed_params = []
+            trailing_params = []
             for pentry in getattr(fn, 'params', []) or []:
                 if isinstance(pentry, (list, tuple)) and pentry:
                     pname = pentry[0]
@@ -863,15 +865,24 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
                             break
                         elif pname.startswith('*') and not pname.startswith('**'):
                             var_name = pname[1:] if len(pname) > 1 else pname
-                            break
+                            var_ann = pentry[1] if len(pentry) > 1 else None
+                        elif var_name is not None:
+                            # A parameter AFTER the star (`tile2(…, *sizes,
+                            # wg)` — tile overload 2): it follows the extras
+                            # in the clone, bound by name at the rewritten
+                            # call.  Dropping it (the old `break`) published
+                            # a clone whose body named a parameter its
+                            # signature never declared.
+                            trailing_params.append(pentry)
                         else:
                             fixed_params.append(pentry)
             if var_name is None:
                 raise MonomorphError(f"{name} is not variadic")
-            # Create new function with fixed + extra params
+            # Create new function with fixed + extra + trailing params
             new_params = list(fixed_params)
             for i in range(extras):
-                new_params.append((f'{var_name}_{i}', None))
+                new_params.append((f'{var_name}_{i}', var_ann))
+            new_params.extend(trailing_params)
             new_fn = F.FunctionDef(
                 name=mangled,
                 params=new_params,
@@ -881,6 +892,10 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
                 param_has_default=getattr(fn, 'param_has_default', None),
                 param_defaults=getattr(fn, 'param_defaults', None),
                 decorators=getattr(fn, 'decorators', None),
+                # Conversions (`mut`/`ref` prefixes) are the parameter's
+                # meaning, not decoration: the clone drops none of them
+                # (step-22-c round 7 — the renderer keys on this table).
+                param_convs=getattr(fn, 'param_convs', None),
                 line=getattr(fn, 'line', 0),
                 col=getattr(fn, 'col', 0),
             )
@@ -3647,6 +3662,85 @@ def rewrite_existential_method_uses(stmts, consumer_src: str, defs: dict,
     return n
 
 
+def variadic_trailing_params(src: str, name: str) -> list:
+    """`[param, …]` declared AFTER the `*variadic` parameter of `name` in
+    `src` — the parameters a variadic clone carries past its extras
+    (`tile2`'s `wg`).  Named by keyword at call sites, and bound by name
+    there; the clone's signature is positional, so the rewrite that binds
+    the mangled name also positionalizes them (below)."""
+    from formal.build import parse_module
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — an unparsable source declares none
+        return []
+    for st in stmts:
+        if isinstance(st, F.FunctionDef) and st.name == name:
+            out, seen_star = [], False
+            for pentry in (getattr(st, "params", None) or []):
+                if not (isinstance(pentry, (list, tuple)) and pentry
+                        and isinstance(pentry[0], str)):
+                    continue
+                pname = pentry[0]
+                if pname.startswith("**"):
+                    break
+                if pname.startswith("*"):
+                    seen_star = True
+                    continue
+                if seen_star:
+                    out.append(pname)
+            return out
+    return []
+
+
+def positionalize_variadic_kwargs(stmts, trailing_by_mangled: dict) -> int:
+    """Move kwargs naming a variadic clone's TRAILING parameters into
+    positional position, in trailing-declaration order; returns the count
+    of calls rewritten.
+
+    Why: the rewritten call binds a mangled callee whose declaration this
+    image reads from the defining library's manifest, and the extern path
+    for a callee with no readable declaration drops kwargs by design (they
+    are "almost always literals") — measured: `tile2(0, 6, 3, 1, wg=work_on)`
+    rewritten to its arity clone refused with "missing required argument
+    'wg' — a call with 4 argument(s) for 5 parameter(s)" against the
+    manifest contract, because the kwargs were dropped before the count
+    was checked.  The trailing parameters are exactly the clone's last
+    parameters, so positionalizing them is the same call with the spelling
+    the extern path can bind.  Kwargs naming any other parameter keep the
+    existing extern behaviour (recorded limit, unchanged)."""
+    if not trailing_by_mangled:
+        return 0
+    from formal import model as M
+    n = 0
+    for st in stmts or []:
+        for node in M.iter_nodes(st):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.IdentExpr):
+                continue
+            trailing = trailing_by_mangled.get(func.name)
+            if not trailing:
+                continue
+            kwargs = list(getattr(node, "kwargs", None) or [])
+            movable = []
+            keep = []
+            for kw in kwargs:
+                if isinstance(kw, (list, tuple)) and len(kw) >= 2 \
+                        and kw[0] in trailing:
+                    movable.append((trailing.index(kw[0]), kw[1]))
+                else:
+                    keep.append(kw)
+            if not movable:
+                continue
+            movable.sort(key=lambda kv: kv[0])
+            node.args = list(getattr(node, "args", None) or []) \
+                + [v for _i, v in movable]
+            node.kwargs = keep
+            n += 1
+    return n
+
+
 def _rewrite_variadic_node(node, var_name, arity):
     """Rewrite a node in a variadic function body for specialization."""
     try:
@@ -3760,6 +3854,38 @@ def _rewrite_variadic_node(node, var_name, arity):
                 return new_node
             except Exception:
                 return node
+        # A loop over the variadic name itself (`for x in rest:` — tile
+        # overload 2's shape, step-22-c round 7): the specialized body's
+        # parameters are `rest_0 … rest_{n-1}`, so the bare name has no home
+        # and the register walk refuses it.  Rewrite the iterable to the
+        # tuple of the extras — a tuple of parameters iterates on this path
+        # (measured) — and recurse into both bodies.  Any OTHER use of the
+        # bare name keeps today's refusal, by name, downstream.
+        if isinstance(node, (F.ForStmt, F.ComptimeForStmt)):
+            try:
+                new_node = copy.copy(node)
+                _iter = getattr(node, 'iterable', None)
+                if isinstance(_iter, F.IdentExpr) and _iter.name == var_name:
+                    new_node.iterable = F.TupleExpr(
+                        elements=[F.IdentExpr(
+                            name=f'{var_name}_{i}',
+                            line=getattr(node, 'line', 0),
+                            col=getattr(node, 'col', 0))
+                            for i in range(arity)],
+                        line=getattr(node, 'line', 0),
+                        col=getattr(node, 'col', 0))
+                else:
+                    new_node.iterable = _rewrite_variadic_node(
+                        _iter, var_name, arity)
+                new_node.body = [_rewrite_variadic_node(
+                    n, var_name, arity) for n in (getattr(node, 'body', None) or [])]
+                _else = getattr(node, 'else_body', None)
+                if isinstance(_else, list):
+                    new_node.else_body = [_rewrite_variadic_node(
+                        n, var_name, arity) for n in _else]
+                return new_node
+            except Exception:
+                return node
         try:
             new_node = copy.copy(node)
             for attr in ['value', 'test', 'cond', 'expr', 'operand', 'left', 'right', 'iterable', 'target', 'iter']:
@@ -3802,14 +3928,17 @@ def _render_function(fn):
     try:
         # Try to use a simple string representation
         params = []
+        _convs = getattr(fn, 'param_convs', None) or {}
         for p in getattr(fn, 'params', []) or []:
             if isinstance(p, (list, tuple)):
+                _conv = _convs.get(p[0]) if p else None
+                _pre = f"{_conv} " if _conv else ""
                 if len(p) == 2 and p[1] is not None:
-                    params.append(f"{p[0]}: {p[1]}")
+                    params.append(f"{_pre}{p[0]}: {p[1]}")
                 elif len(p) == 2 and p[1] is None:
-                    params.append(p[0])
+                    params.append(f"{_pre}{p[0]}")
                 elif len(p) == 1:
-                    params.append(p[0])
+                    params.append(f"{_pre}{p[0]}")
                 else:
                     params.append(str(p[0]))
             else:
@@ -3838,21 +3967,84 @@ def _render_stmt(stmt, indent=0):
                 return sp + 'return'
             return sp + f'return {_render_expr(stmt.value)}'
         if isinstance(stmt, F.ExprStmt):
-            return sp + _render_expr(getattr(stmt, 'expr'))
+            # The field is `value` (measured): `expr` named nothing and
+            # every expression statement in a variadic clone rendered as
+            # `pass` — a call silently dropped from the published body.
+            _v = getattr(stmt, 'value', None)
+            if _v is None:
+                _v = getattr(stmt, 'expr', None)
+            return sp + _render_expr(_v)
         if isinstance(stmt, F.AssignStmt):
             target = _render_expr(getattr(stmt, 'target'))
             value = _render_expr(getattr(stmt, 'value'))
             return sp + f'{target} = {value}'
         if isinstance(stmt, F.IfStmt):
-            test = _render_expr(getattr(stmt, 'test'))
-            lines = [sp + f'if {test}:']
-            for s in getattr(stmt, 'body') or []:
+            # Real fields are `condition`/`then_body` (measured): the old
+            # `test`/`body`/`orelse` names raised AttributeError inside the
+            # renderer's blanket except and every `if` in a variadic clone
+            # rendered as `pass`.
+            _cond = getattr(stmt, 'condition', None)
+            if _cond is None:
+                _cond = getattr(stmt, 'test', None)
+            lines = [sp + f'if {_render_expr(_cond)}:']
+            _then = getattr(stmt, 'then_body', None)
+            if _then is None:
+                _then = getattr(stmt, 'body', None) or []
+            for s in _then or []:
                 lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'orelse'):
+            if getattr(stmt, 'elifs'):
+                for _econd, _ebody, *_rest in stmt.elifs:
+                    lines.append(sp + f'elif {_render_expr(_econd)}:')
+                    for s in _ebody or []:
+                        lines.append(_render_stmt(s, indent+1))
+            _elseb = getattr(stmt, 'else_body', None)
+            if _elseb is None:
+                _elseb = getattr(stmt, 'orelse', None)
+            if _elseb:
                 lines.append(sp + 'else:')
-                for s in stmt.orelse:
+                for s in _elseb:
                     lines.append(_render_stmt(s, indent+1))
             return '\n'.join(lines)
+        # The loop / declaration shapes (step-22-c round 7, row 27): the
+        # variadic specialization renders its body through here, and a
+        # `for`/`while`/`var` rendered as `pass` published a clone whose
+        # locals had no home — the refusal named the local, not the loop.
+        # Shapes still unhandled fall through to `pass` as before.
+        if isinstance(stmt, F.VarDecl):
+            ann = getattr(stmt, 'type_ann', None)
+            head = f"var {stmt.name}"
+            if isinstance(ann, str) and ann.strip():
+                head += f": {ann}"
+            if getattr(stmt, 'value', None) is None:
+                return sp + head
+            return sp + f"{head} = {_render_expr(stmt.value)}"
+        if isinstance(stmt, F.AugAssignStmt):
+            return sp + (f"{_render_expr(stmt.target)} {stmt.op} "
+                         f"{_render_expr(stmt.value)}")
+        if isinstance(stmt, (F.ForStmt, F.ComptimeForStmt)):
+            kw = 'comptime for' if isinstance(stmt, F.ComptimeForStmt) else 'for'
+            lines = [sp + f"{kw} {_render_expr(stmt.target)} in "
+                     f"{_render_expr(stmt.iterable)}:"]
+            for s in getattr(stmt, 'body') or []:
+                lines.append(_render_stmt(s, indent+1))
+            if getattr(stmt, 'else_body'):
+                lines.append(sp + 'else:')
+                for s in stmt.else_body:
+                    lines.append(_render_stmt(s, indent+1))
+            return '\n'.join(lines)
+        if isinstance(stmt, F.WhileStmt):
+            lines = [sp + f"while {_render_expr(stmt.condition)}:"]
+            for s in getattr(stmt, 'body') or []:
+                lines.append(_render_stmt(s, indent+1))
+            if getattr(stmt, 'else_body'):
+                lines.append(sp + 'else:')
+                for s in stmt.else_body:
+                    lines.append(_render_stmt(s, indent+1))
+            return '\n'.join(lines)
+        if isinstance(stmt, F.BreakStmt):
+            return sp + 'break'
+        if isinstance(stmt, F.ContinueStmt):
+            return sp + 'continue'
         # default
         return sp + 'pass'
     except Exception:
@@ -3876,9 +4068,22 @@ def _render_expr(expr):
             return 'True' if getattr(expr, 'value') else 'False'
         if isinstance(expr, F.FloatLiteral) or clsname == 'FloatLiteral':
             return str(getattr(expr, 'value'))
+        if isinstance(expr, F.MemberExpr) or clsname == 'MemberExpr':
+            return f"{_render_expr(getattr(expr, 'obj'))}.{expr.member}"
+        if isinstance(expr, F.TupleExpr) or clsname == 'TupleExpr':
+            elems = [_render_expr(e) for e in (getattr(expr, 'elements') or [])]
+            if len(elems) == 1:
+                return f'({elems[0]},)'
+            return '(' + ', '.join(elems) + ')'
+        if isinstance(expr, F.ListExpr) or clsname == 'ListExpr':
+            return '[' + ', '.join(
+                _render_expr(e) for e in (getattr(expr, 'elements') or [])) + ']'
         if isinstance(expr, F.CallExpr) or clsname == 'CallExpr':
             func = _render_expr(getattr(expr, 'func'))
             args = ', '.join(_render_expr(a) for a in (getattr(expr, 'args') or []))
+            for _kw in (getattr(expr, 'kwargs', None) or []):
+                if isinstance(_kw, (list, tuple)) and len(_kw) >= 2:
+                    args += f", {_kw[0]}={_render_expr(_kw[1])}"
             return f'{func}({args})'
         if isinstance(expr, F.SubscriptExpr) or clsname == 'SubscriptExpr':
             obj = _render_expr(getattr(expr, 'obj'))

@@ -4972,6 +4972,23 @@ def _own_nested_instantiated_texts(source_path: str) -> list:
     return texts
 
 
+def _variadic_trailing_map(demap: dict, module_texts: list) -> dict:
+    """`{mangled name: [trailing param, …]}` for the variadic entries of a
+    demap, read off the declaring modules' own declarations — the table
+    `positionalize_variadic_kwargs` rewrites by (row 27, tile overload 2)."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    out: dict = {}
+    for (base, args), mangled in (demap or {}).items():
+        if not args or not str(args[0]).startswith("__variadic_"):
+            continue
+        for text in module_texts or ():
+            trailing = MM.variadic_trailing_params(text, base)
+            if trailing:
+                out[mangled] = trailing
+                break
+    return out
+
+
 def _own_demands_from_instantiated_text(module_src: str, text: str,
                                         own_names) -> tuple:
     """`(demands, bare_inferred)` this module's OWN templates are asked for by
@@ -5570,11 +5587,23 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # defining module's own answer.
             _exist_clone_paths: list = []
             _exist_prefixes: dict = {}
-            if _exist_made or mine_exist:
+            # A variadic definition demanded at a concrete arity drops its
+            # original body here on the same rule (row 27: tile overload 2):
+            # the arity clone is the published form, and the original body's
+            # bare variadic name (`for x in rest`) has no home in any image —
+            # the register walk refuses it before the clone is ever reached.
+            _var_arities_here = MM.variadic_arities(
+                module_source_text(source_path))
+            _drop_var = {n for n, aa in mine.items()
+                         if n in _var_arities_here
+                         and any(a and str(a[0]).startswith("__variadic_")
+                                 for a in aa)}
+            if _exist_made or mine_exist or _drop_var:
                 from formal.build import parse_module as _pm
                 _src_text_here = module_source_text(source_path)
                 _drop = {n for n in mine_exist
                          if n in MM.existential_definitions(_src_text_here)}
+                _drop |= _drop_var
                 _drop_meth = {n for n in mine_exist
                               if "." in n and n in {
                                   f"{s}.{m}" for s, m in
@@ -5643,6 +5672,20 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     _rewritten[_clone_path] = _cs
                     _exist_clone_paths.append(_clone_path)
                     _exist_prefixes[_clone_path] = prefix
+            # Trailing-parameter kwargs past a variadic clone's extras
+            # positionalize on this path too (the executable twin is in
+            # `imported_instantiations`): the extern path drops kwargs for
+            # an unreadable declaration, stranding the trailing parameter
+            # against the manifest contract (row 27, tile overload 2).
+            if _combined_demap:
+                _trailing_map = _variadic_trailing_map(
+                    _combined_demap,
+                    [module_source_text(source_path)]
+                    + [module_source_text(p) for _m, p in depends])
+                if _trailing_map:
+                    for _stmts_here in list(_rewritten.values()):
+                        MM.positionalize_variadic_kwargs(
+                            _stmts_here, _trailing_map)
             result = compile_formal_dylib(
                 [source_path] + [p for _t, _m, _a, p in extra_sources]
                 + _exist_clone_paths,
@@ -5857,6 +5900,16 @@ def imported_instantiations(source_path: str, stmts: list,
                 stmts, _consumer_text, _emdefs, _emdemap, _eknown)
     if demap:
         MM.rewrite_instantiation_uses(stmts, demap)
+        # Trailing-parameter kwargs of a variadic clone (`wg=work_on` past
+        # the extras) positionalize here: the extern path drops kwargs for
+        # a callee with no readable declaration, which would strand the
+        # trailing parameter unfilled against the manifest contract.
+        MM.positionalize_variadic_kwargs(
+            stmts,
+            _variadic_trailing_map(
+                demap,
+                [module_source_text(source_path)]
+                + [module_source_text(p) for p in _exist_paths]))
     # Transform original variadic function definitions to be compatible
     try:
         import fire_compiler as F

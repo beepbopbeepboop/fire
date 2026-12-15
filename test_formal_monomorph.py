@@ -1516,6 +1516,133 @@ def test_existential_witness_demands_and_instantiation(_tmpdir):
           "a generic method forwarder stated a witness")
 
 
+def test_a_variadic_for_loop_instantiates_same_module_and_imported(tmpdir):
+    """Step-22-c round 7, row 27 (tile overload 2's shape): a variadic
+    function whose body ITERATES its variadic parameter (`for x in rest`)
+    instantiates — same-module and imported — and a trailing parameter
+    after the star survives the clone.
+
+    Measured walls before this round: the variadic rewriter rewrote
+    `len(rest)` and `rest[i]` but left a `for … in rest` iterable naming a
+    parameter the clone's signature (`rest_0 … rest_{n-1}`) never declared,
+    so the register walk refused `rest` for want of a home; the clone
+    renderer dropped every `ExprStmt` (field is `value`, not `expr`) and
+    every `if` (`condition`/`then_body`, not `test`/`body`) as `pass`, and
+    dropped parameters declared after the star entirely; and the defining
+    library still compiled the original variadic body, whose bare variadic
+    name is unhomed in every image.  All four are pinned here end-to-end:
+    the plain variadic loop (16), the tile-overload-2 shape (variadic +
+    trailing existential workgroup function called bare, prints
+    300/303), and tile overload 1 (List comptime parameter + bracketed
+    existential workgroup function, imported)."""
+    varlib = ("def f(a: Int, *rest: Int) -> Int:\n"
+              "    var s: Int = a\n"
+              "    for x in rest:\n"
+              "        s += x\n"
+              "    return s\n")
+    varprog = ("from vlib import f\n"
+               "\n"
+               "def main():\n"
+               "    print(f(10, 1, 2, 3))\n")
+    varpy = ("def f(a, *rest):\n"
+             "    return a + sum(rest)\n"
+             "\n"
+             "def main():\n"
+             "    print(f(10, 1, 2, 3))\n")
+    varsame = (varlib +
+               "\n"
+               "def main():\n"
+               "    print(f(10, 1, 2, 3))\n")
+    tile2lib = ("comptime F = def(Int, Int) -> None\n"
+                "\n"
+                "def tile2(offset: Int, upperbound: Int, *sizes: Int,\n"
+                "          wg: Some[F]):\n"
+                "    var idx = offset\n"
+                "    for ts in sizes:\n"
+                "        while idx <= upperbound - ts:\n"
+                "            wg(idx, ts)\n"
+                "            idx += ts\n"
+                "    if idx < upperbound:\n"
+                "        wg(idx, upperbound - idx)\n")
+    tile2prog = ("from tlib import tile2\n"
+                 "\n"
+                 "def work_on(off: Int, ts: Int) -> None:\n"
+                 "    print(ts * 100 + off)\n"
+                 "\n"
+                 "def main():\n"
+                 "    tile2(0, 6, 3, 1, wg=work_on)\n")
+    tile2py = ("def work_on(off, ts):\n"
+               "    print(ts * 100 + off)\n"
+               "\n"
+               "def tile2(offset, upperbound, *sizes, wg):\n"
+               "    idx = offset\n"
+               "    for ts in sizes:\n"
+               "        while idx <= upperbound - ts:\n"
+               "            wg(idx, ts)\n"
+               "            idx += ts\n"
+               "    if idx < upperbound:\n"
+               "        wg(idx, upperbound - idx)\n"
+               "\n"
+               "def main():\n"
+               "    tile2(0, 6, 3, 1, wg=work_on)\n")
+    tile1lib = ("comptime Wf = def[width: Int](Int) -> None\n"
+                "\n"
+                "def tile[tile_size_list: List[Int]]("
+                "offset: Int, upperbound: Int, workgroup_function: Some[Wf]):\n"
+                "    var current_offset: Int = offset\n"
+                "    comptime for tile_size in tile_size_list:\n"
+                "        while current_offset <= upperbound - tile_size:\n"
+                "            workgroup_function[tile_size](current_offset)\n"
+                "            current_offset += tile_size\n")
+    tile1prog = ("from tlib import tile\n"
+                 "\n"
+                 "def work_on[width: Int](offset: Int) -> None:\n"
+                 "    print(width * 100 + offset)\n"
+                 "\n"
+                 "def main():\n"
+                 "    tile[[3, 1]](0, 6, work_on)\n")
+    tile1py = ("def work_on(offset, width):\n"
+               "    print(width * 100 + offset)\n"
+               "\n"
+               "def tile(sizes, offset, upperbound, wg):\n"
+               "    cur = offset\n"
+               "    for ts in sizes:\n"
+               "        while cur <= upperbound - ts:\n"
+               "            wg(cur, ts)\n"
+               "            cur += ts\n"
+               "\n"
+               "def main():\n"
+               "    tile([3, 1], 0, 6, work_on)\n")
+    # Unit half: the clone TEXT carries the loop, the trailing parameter,
+    # and the expression/`if` statements the renderer used to drop as pass.
+    import formal.monomorph as MM
+    _mangled, _text = MM.instantiate(tile2lib, "tile2",
+                                     ("__variadic_2_2__",))
+    check("sizes_0: Int, sizes_1: Int, wg: Some[F]" in _text
+          and "for ts in (sizes_0, sizes_1):" in _text
+          and "wg(idx, ts)" in _text
+          and "if idx < upperbound:" in _text
+          and "wg(idx, upperbound - idx)" in _text,
+          f"variadic clone text wrong: {_text!r}")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_var_for_same", None,
+                            varsame, varpy)
+        check(got == "16\n", f"[{arch}] same-module printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_var_for_imp", varlib,
+                            varprog, varpy, libname="vlib.mojo")
+        check(got == "16\n", f"[{arch}] imported printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile2_imp", tile2lib,
+                            tile2prog, tile2py, libname="tlib.mojo")
+        check(got == "300\n303\n", f"[{arch}] tile2 printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile1_imp", tile1lib,
+                            tile1prog, tile1py, libname="tlib.mojo")
+        check(got == "300\n303\n", f"[{arch}] tile1 printed {got!r}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -5951,6 +6078,8 @@ TESTS = [
      test_a_by_reference_receiver_and_same_module_existential_writer),
     ("existential-witness demands and instantiation (step-22-c locus 5)",
      test_existential_witness_demands_and_instantiation),
+    ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
+     test_a_variadic_for_loop_instantiates_same_module_and_imported),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

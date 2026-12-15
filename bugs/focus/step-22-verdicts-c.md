@@ -1106,3 +1106,73 @@ what the stdlib file itself does not contain.
 
 1. Row 27 remainder (tile overloads/variadic name-home; the existential
    workgroup function as a function-valued witness — measured next).
+
+## 2026-12-15 (round 7, locus 3): row 27 variadic slice landed — variadic iteration instantiates (same-module + imported), trailing params survive the clone, tile overloads 1–2 build imported; overload 3's mixed bracket measured as the remainder
+
+Measured first, per overload (`tile.mojo` carries four `tile`
+declarations): overload 1 (`tile[tile_size_list: List[Int]](…, wg:
+Some[Static1DTileUnitFunc])`, bracketed existential call) already builds
+imported once locus 4 landed — re-probed here and pinned.  The wall was
+overload 2's shape, in four stacked pieces, all measured and all fixed:
+
+1. **Variadic iteration had no home.** `_rewrite_variadic_node` rewrote
+   `len(rest)` and `rest[i]` but left `for x in rest` naming a parameter
+   the clone's signature (`rest_0 … rest_{n-1}`) never declared — the
+   register walk refused `rest`.  It now rewrites the iterable to the
+   tuple of extras (tuple iteration over parameters is lowered; measured
+   before the change on a plain tuple shape).
+2. **The clone renderer silently dropped statements.** `_render_stmt`
+   read `ExprStmt.expr` (the field is `value`) and `IfStmt.test`/`body`
+   (the fields are `condition`/`then_body`) — every expression statement
+   and every `if` in a variadic clone rendered as `pass`, i.e. published
+   bodies missing calls.  Both readers fixed to the real fields; loop,
+   `var`, augmented-assign, break/continue, member/tuple/list expression
+   rendering added.  Shapes still unhandled keep the old `pass`.
+3. **Parameters after the star were dropped.** The variadic arm `break`ed
+   at `*rest`, publishing a clone whose signature lacked tile overload
+   2's trailing `workgroup_function` while its body called it.  Trailing
+   params now follow the extras (extras also carry the variadic
+   annotation, and `param_convs` pass through to the renderer).
+4. **The defining library compiled the original variadic body** — whose
+   bare variadic name is unhomed in every image — before the clone was
+   reached: `build_module_dylib` now drops a variadic original under a
+   demanded arity (the existential-drop rule; in `dkey` via `mine`), and
+   trailing-param kwargs (`wg=…`) positionalize at both rewrite sites
+   (`positionalize_variadic_kwargs`), because the extern path drops
+   kwargs for an unreadable declaration and stranded `wg` against the
+   manifest contract ("missing required argument 'wg' — a call with 4
+   argument(s) for 5 parameter(s)").
+
+Measured (both architectures, CPython differential): plain variadic
+for-loop same-module and imported print 16; tile overload 2 minimal
+shape imported (variadic sizes + trailing `Some[F]` workgroup function
+called bare) prints 300/303; tile overload 1 minimal shape imported
+(List comptime parameter + bracketed existential call) prints 300/303.
+Pin: `test_a_variadic_for_loop_instantiates_same_module_and_imported`
+(unit clone-text half + the four builds).
+
+**Overload 3 measured as the remainder** (not attempted past diagnosis):
+`tile3[[4, 2], 1](…)` — a MIXED bracket (List display + Int literal) on
+an imported function template — refuses as `tile3[ListExpr, 1] is a
+subscript whose index is a tuple`.  Two stacked reasons, both pinned by
+the refusal text: the bracketed demand is dropped (`instantiate`'s
+KIND_FN bracketed-value refusal — locus 1's deliberate provenance rule,
+correct for `widen[3]`), so no demap rewrite happens; and the multi-index
+classification (`subscript_index_is_a_comptime_parameter_list`) can only
+classify a base this image's `callee_defs` holds generically, which an
+imported template is not, so the bracket reads as a tuple index.
+Overload 4 (`tile2d`, twin List brackets) is the same wall twice.
+Closing sequence when it resumes: admit a mixed bracketed demand whose
+elements are displays/literals for a FUNCTION template when at least one
+element is a display (the locus-4 display rule — a display is never a
+specialization bracket, so bare-inferred provenance's rationale does not
+apply), and classify an imported generic callee in the multi-index
+predicate from the linked declaration the extern path already reads.
+Row 27's file re-sweep in the final verification below measures what
+moved standalone (overloads 3–4 and the generic bodies with no concrete
+caller in the file are still refusals there by construction).
+
+### Remaining, in order
+
+1. Row 27 overloads 3–4: mixed-bracket imported-tuple demand admission +
+   imported-generic classification in the multi-index predicate (above).
