@@ -531,6 +531,79 @@ def _maybe_narrow_genexp_local(gen, name, value) -> bool:
     return True
 
 
+def _bool_value_verdict(gen, value) -> bool:
+    """The `_record_bool_valued` verdict for a binding's VALUE: does it hold
+    a Python bool? One implementation, shared by the record site
+    (`_record_bool_valued`) and the store-mirror site
+    (`_mirror_own_global_bool`), so the two can never answer differently for
+    one value.
+
+    No try/except inside: both callers wrap the call in their own
+    best-effort handler, exactly as `_record_bool_valued` always wrapped the
+    whole chain -- a node `_quick_type` cannot type raises, and the record
+    keeps its previous answer rather than being cleared on a question the
+    compiler could not answer."""
+    # A local captured by a nested def is boxed: its first binding became
+    # `__mojo_box_new_i64(<init>)`, so look through the box to the value.
+    if (isinstance(value, gimple_ctypes.CallExpr)
+            and isinstance(value.func, gimple_ctypes.IdentExpr)
+            and _as_str(value.func.name) == '__mojo_box_new_i64' and len(value.args) == 1):
+        value = value.args[0]
+    if isinstance(value, gimple_ctypes.BoolLiteral):
+        return True
+    if gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
+        return True
+    # The quick-type test cannot see a bool VALUE whose declared type is a
+    # plain int word: a local rebound from int to a bool (`b = 5; b = True`)
+    # keeps its `int64_t` slot, so `_quick_type` on the name answers
+    # `int64_t` while the name IS in `_bool_valued` -- and a binding from
+    # that name (a match capture `case w:` over `b`) then printed `1` where
+    # `print(b)` said `True` (measured 2026-12-14). The shared predicate
+    # (`is_python_bool_expr`, the one every repr consumer consults) sees
+    # that evidence, a bool field or imported-global bool, and a
+    # `_Bool`-returning call; recording its answer keeps a copied name's
+    # formatting in agreement with the expression it was copied from.
+    return bool(gimple_exprtypes.is_python_bool_expr(gen, value))
+
+
+def _mirror_own_global_bool(gen, name, value) -> None:
+    """Apply a store's bool verdict to `_own_global_bool` -- the record a
+    bare non-local read of an own-module global consults
+    (`exprtypes.is_python_bool_expr`). Called at the sites that WRITE the
+    module's globals field for the name, so the record a later read sees
+    always describes what the field holds: the seed pass
+    (`module_gen._gmp_seed_own_global_bools`) ran before any function body
+    was lowered, and a store that rebinds the global afterwards -- a
+    `global`-declared store, a toplevel store, or the AssignStmt global-
+    routing branch's bare-name write (`g = 5` in a function whose name is
+    this module's global -- the write-through routing) -- has to clear (or
+    set) the record the same way `_record_bool_valued` clears
+    `_bool_valued`, or `def f(): global g; g = 7; print(g)` would still
+    print False from the seed's `g = False`.
+
+    The set is mutated through the `_as_set` view and keyed by the name's
+    TEXT for the same reasons as `_bool_valued` (see `_record_bool_valued`).
+    Best-effort by contract: a name this module never concluded a type for
+    is not an own global and is left alone."""
+    try:
+        key = _as_str(name)
+        _ogvt = getattr(gen, '_own_global_var_types', None) or {}
+        if key not in _ogvt:
+            return
+        _own_names = getattr(gen, '_own_global_bool', None)
+        if _own_names is None:
+            return
+        _own_view = _as_set(_own_names)
+        if _bool_value_verdict(gen, value):
+            _own_view.add(key)
+        else:
+            _own_view.discard(key)
+    except Exception:
+        # Same best-effort posture as `_record_bool_valued`: a record this
+        # cannot decide simply keeps its previous answer.
+        pass
+
+
 def _record_bool_valued(gen, name: str, value) -> None:
     """Remember that `name` holds a bool, so `print` can format it as
     True/False.
@@ -542,12 +615,6 @@ def _record_bool_valued(gen, name: str, value) -> None:
     consulted only by the print dispatch, so this adds no claim to the type
     lattice itself."""
     try:
-        # A local captured by a nested def is boxed: its first binding became
-        # `__mojo_box_new_i64(<init>)`, so look through the box to the value.
-        if (isinstance(value, gimple_ctypes.CallExpr)
-                and isinstance(value.func, gimple_ctypes.IdentExpr)
-                and _as_str(value.func.name) == '__mojo_box_new_i64' and len(value.args) == 1):
-            value = value.args[0]
         # Keyed by the name's TEXT through the same `_as_str` view the lookup
         # side (`is_python_bool_expr`, via `_name_set_has`) reads with: the
         # record side's target read and the lookup side's `IdentExpr.name`
@@ -560,26 +627,27 @@ def _record_bool_valued(gen, name: str, value) -> None:
         # header -- the defect `_name_set_has` was written for).
         key = _as_str(name)
         bool_names = _as_set(gen._bool_valued)
-        if isinstance(value, gimple_ctypes.BoolLiteral):
-            bool_names.add(key)
-        elif gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
-            bool_names.add(key)
-        elif gimple_exprtypes.is_python_bool_expr(gen, value):
-            # The quick-type test above cannot see a bool VALUE whose
-            # declared type is a plain int word: a local rebound from int
-            # to a bool (`b = 5; b = True`) keeps its `int64_t` slot, so
-            # `_quick_type` on the name answers `int64_t` while the name IS
-            # in `_bool_valued` -- and a binding from that name (a match
-            # capture `case w:` over `b`) then printed `1` where
-            # `print(b)` said `True` (measured 2026-12-14). The
-            # shared predicate (`is_python_bool_expr`, the one every repr
-            # consumer consults) sees that evidence, a bool field or
-            # imported-global bool, and a `_Bool`-returning call; recording
-            # its answer here keeps a copied name's formatting in agreement
-            # with the expression it was copied from.
+        # The verdict (BoolLiteral / quick-type / shared-predicate chain)
+        # lives in `_bool_value_verdict`, shared with the store-mirror site
+        # so the two records can never disagree about one value.
+        _is_bool = _bool_value_verdict(gen, value)
+        if _is_bool:
             bool_names.add(key)
         else:
             bool_names.discard(key)
+        # Mirror the verdict into the own-module-global record when this
+        # bind ACTUALLY REBINDS a module global -- a toplevel bind, or a
+        # `global`-declared name inside a function. (The AssignStmt
+        # global-routing branch mirrors its own store at the write site --
+        # `_mirror_own_global_bool` there -- which also covers the
+        # bare-name write-through of a global-shaped local.) A LOCAL bind
+        # of a global-shaped name (no `global` declaration) is not a
+        # rebind under Python scoping and is left alone -- the read side's
+        # `var_types` gate already refuses the record for it.
+        if (getattr(gen, '_in_toplevel_gen', False)
+                or gimple_exprtypes._name_set_has(
+                    getattr(gen, '_func_declared_globals', None), name)):
+            _mirror_own_global_bool(gen, name, value)
     except Exception:
         # _quick_type is best-effort by contract; a node it cannot type
         # simply leaves the name unmarked (the old behaviour).
@@ -2585,6 +2653,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # and d["key"] on a global dict falls back to mojo_dict_get_int
             # instead of mojo_dict_get_str — see BUG-2026-043.
             _note_global_store_types(gen, tname, vtype, v, node.value)
+            # This store wrote the globals field: keep the own-module-global
+            # bool record (`_own_global_bool`) describing what the field now
+            # holds, so a later bare read of the name formats True/False off
+            # the value actually stored. Covers the `global`-declared store
+            # AND this branch's bare-name write-through of a global-shaped
+            # local (the second disjunct of the gate above) — the write is
+            # the event, so the mirror belongs here rather than predicted at
+            # the `_record_bool_valued` call earlier in this method.
+            _mirror_own_global_bool(gen, tname, node.value)
             return
         # Genuine module-scope statement (we're generating THIS module's own
         # _toplevel()/_{module}_toplevel() body — see _in_toplevel_gen) whose
@@ -2628,6 +2705,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # half that this one had. The callable return-type tables are in
             # there too, for the reason the helper's own docstring gives.
             _note_global_store_types(gen, tname, vtype, v, node.value)
+            # Same field-write mirror as the branch above (idempotent with
+            # the toplevel gate in `_record_bool_valued`): this store wrote
+            # the globals field, so the own-global bool record must
+            # describe what it now holds.
+            _mirror_own_global_bool(gen, tname, node.value)
             return
         # Regular local variable assignment
         # Set True below when the RHS is a syntactically EMPTY container
