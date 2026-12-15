@@ -4950,16 +4950,35 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # access (`'C' has no member named 'b'` from the C compiler; see
     # CODEGEN_bound_method_as_value_not_resolved). Recognize the
     # method case first and produce a real bound-method value instead.
-    if struct_name in gen.struct_field_types and (
-            f"{struct_name}_{node.member}" in gen.func_return_types
-            or _sms_key(struct_name, node.member) in gen._struct_method_signatures):
+    # The defining-struct resolution is the value-read twin of the one
+    # `_lower_struct_method_call` does for a CALL (`_lmc_defining_struct`):
+    # when the receiver's struct does not itself define the method but a
+    # base in its MRO does (the unmerged subclass — argparse's
+    # `add_group = self.add_argument_group` inside
+    # `ArgumentParser.__init__`, defined on `_ActionsContainer`), the
+    # own-struct criteria below either miss entirely (the read fell to the
+    # generic dispatch and raised AttributeError) or answer on a phantom
+    # subclass key return-type inference registered for a body never
+    # emitted under the subclass name (`Child_record` declared nowhere —
+    # the funcptr static then failed gcc as undeclared). Binding to the
+    # defining struct names the symbol that exists; an override still
+    # wins, because the MRO walk stops at the receiver. When no defining
+    # struct is known the receiver name stands, exactly as before.
+    _bm_defining = ''
+    if struct_name in gen.struct_field_types:
+        _bm_defining = gmp._lmc_defining_struct(gen, struct_name, node.member) or struct_name
+    if _bm_defining and (
+            f"{_bm_defining}_{node.member}" in gen.func_return_types
+            or _sms_key(_bm_defining, node.member) in gen._struct_method_signatures
+            or (_bm_defining != struct_name
+                and node.member in gen._struct_property_names.get(_bm_defining, ()))):
         # A `@property` read is the getter's RESULT, not the method as a value:
         # `print(s.val)` printed the bound-method pointer and `s.val == o.val`
         # compared two such pointers (False for equal values), at exit 0.
-        if node.member in gen._struct_property_names.get(struct_name, ()):
+        if node.member in gen._struct_property_names.get(_bm_defining, ()):
             return gen.lower_expr(gimple_ctypes.CallExpr(
                 func=node, args=[], line=node.line, col=node.col))
-        return gen._lower_bound_method_value(struct_name, node.member, ot, ov)
+        return gen._lower_bound_method_value(_bm_defining, node.member, ot, ov)
     # A BUILTIN-container method referenced as a plain VALUE (`append =
     # l.append`) — the container twin of the user-struct case just above.
     # MojoList*/MojoDict*/MojoSet* have no per-method C symbol for a

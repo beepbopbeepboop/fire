@@ -1191,6 +1191,87 @@ def test_os_path_calls_through_import_alias_run():
     assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
 
 
+# Inherited method referenced as a VALUE on a subclass instance (the
+# argparse locus: `ArgumentParser.__init__` does
+# `add_group = self.add_argument_group`, the method living on
+# `_ActionsContainer`). The explicit `(object)` base is load-bearing: it
+# is the shape that left the inheritance merge incomplete, so no grafted
+# `Child_record` copies exist. The direct-call path already resolved the
+# defining struct (`_lmc_defining_struct`); the value-read path did not
+# -- inside `Child.__init__` the read minted/used a phantom
+# presence-checked `record` field and raised AttributeError, and outside
+# it bound the phantom `Child_record` symbol gcc never declares. The
+# program exercises the value read (positional + kwargs) and the direct
+# call inside `__init__`, an inherited `@property` read, a grandchild
+# (MRO depth two), an override (the receiver's own definition must still
+# win), and the outside value/direct reads.
+INHERITED_VALUE_SRC = (
+    'class Base(object):\n'
+    '    def __init__(self, kind):\n'
+    '        self.kind = kind\n'
+    '        self.count = 0\n'
+    '\n'
+    '    def record(self, label):\n'
+    '        self.count = self.count + 1\n'
+    "        return self.kind + ':' + label\n"
+    '\n'
+    '    def get_count(self):\n'
+    '        return self.count\n'
+    '\n'
+    '    @property\n'
+    '    def prop_label(self):\n'
+    "        return self.kind + ':prop'\n"
+    '\n'
+    'class Child(Base):\n'
+    '    def __init__(self, kind):\n'
+    '        Base.__init__(self, kind)\n'
+    '        add = self.record\n'
+    '        print(add("in"))\n'
+    '        print(add(label="kw"))\n'
+    '        print(self.record("direct"))\n'
+    '        print(self.prop_label)\n'
+    '\n'
+    'class GrandChild(Child):\n'
+    '    def __init__(self, kind):\n'
+    '        Child.__init__(self, kind)\n'
+    '        add = self.record\n'
+    '        print(add("gc"))\n'
+    '\n'
+    'class OverrideChild(Base):\n'
+    '    def __init__(self, kind):\n'
+    '        Base.__init__(self, kind)\n'
+    '        add = self.record\n'
+    '        print(add("ov"))\n'
+    '\n'
+    '    def record(self, label):\n'
+    "        return 'child:' + label\n"
+    '\n'
+    'def main():\n'
+    '    c = Child("k")\n'
+    '    print(c.get_count())\n'
+    '    f = c.record\n'
+    '    print(f("out"))\n'
+    '    print(c.record("outdirect"))\n'
+    '    print(c.get_count())\n'
+    '    g = GrandChild("k")\n'
+    '    print(g.get_count())\n'
+    '    gf = g.record\n'
+    '    print(gf("outgc"))\n'
+    '    o = OverrideChild("k")\n'
+    '    print(o.record("plain"))\n'
+    '\n'
+    'main()\n')
+
+
+def test_inherited_method_value_read_on_subclass_runs():
+    out = _run_via_fire(INHERITED_VALUE_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    cp = subprocess.run([sys.executable, '-c', INHERITED_VALUE_SRC],
+                        capture_output=True, text=True, timeout=60)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
+
+
 def test_gettext_percent_format_identity_runs():
     out = _run_via_fire(
         'from gettext import gettext as _\n'

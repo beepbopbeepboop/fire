@@ -12265,6 +12265,37 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
             # just above, so those reads keep resolving statically.)
             if any(m.name == '__getattr__' for m in s.methods):
                 continue
+            # Inherited method names (the MRO walk `_lmc_defining_struct`
+            # makes at call sites): a `self.<name>` READ of a method a base
+            # defines is a bound-method read, not a field (argparse's
+            # `add_group = self.add_argument_group` inside
+            # `ArgumentParser.__init__`, the method living on
+            # `_ActionsContainer`). `_gmi_collect_self_reads` excludes only
+            # this struct's OWN method names, so an unmerged subclass (the
+            # merge aborted incomplete, so no grafted copies exist) minted
+            # a phantom presence-checked field for the inherited name and
+            # the read raised AttributeError on the never-set slot. The
+            # twin guard in `_scan_body_for_local_field_access` already
+            # skips direct-base methods for non-`self` receivers; this is
+            # the `self`-read twin, MRO-complete. A name the subclass's own
+            # methods ASSIGN is already a field from the write pass above,
+            # so instance-attribute shadowing keeps its field read.
+            _inh_method_names = set()
+            _bases_map_r = getattr(self, '_struct_bases', None) or {}
+            _def_nodes_r = getattr(self, '_struct_def_nodes', None) or {}
+            _seen_r = {_as_str(s.name)}
+            _stack_r = [_as_str(_b) for _b in (_bases_map_r.get(_as_str(s.name)) or ())]
+            while _stack_r:
+                _cur_r = _stack_r.pop()
+                if _cur_r in _seen_r:
+                    continue
+                _seen_r.add(_cur_r)
+                _sd_r = _def_nodes_r.get(_cur_r)
+                if _sd_r is not None:
+                    for _m_r in (_sd_r.methods or ()):
+                        _inh_method_names.add(_as_str(_m_r.name))
+                for _b_r in (_bases_map_r.get(_cur_r) or ()):
+                    _stack_r.append(_as_str(_b_r))
             for method in s.methods:
                 read_fields = {}
                 _gmi_collect_self_reads(_method_names, method.body, read_fields)
@@ -12281,6 +12312,8 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                     # populated `_class_attrs[s.name]`, so this lookup makes
                     # the outcome independent of pass ordering.
                     if fn in self._class_attrs.get(s.name, {}):
+                        continue
+                    if fn in _inh_method_names:
                         continue
                     if fn not in self.struct_field_types[s.name]:
                         _base_ft = None
@@ -21740,11 +21773,34 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
             if target_def is not None and any(
                     m.name == fn for m in target_def.methods):
                 continue
-            if target_def is not None and any(
-                    m.name == fn
-                    for _base_name in (getattr(target_def, 'bases', None) or [])
-                    for m in getattr(_struct_by_name.get(_base_name), 'methods', ())):
-                continue
+            if target_def is not None:
+                # MRO-complete form of the direct-base-only guard this
+                # replaced: a grandchild read (`g.record` on
+                # `GrandChild(Child)`, `record` defined on `Base`) minted
+                # the phantom field here because `Child` itself does not
+                # define the name. Same walk `_lmc_defining_struct`
+                # makes; plain dict as the seen-set (see the `no set()`
+                # note at the top of this function).
+                _inh_seen = {}
+                _inh_stack = []
+                for _b0 in (getattr(target_def, 'bases', None) or []):
+                    _inh_stack.append(_b0)
+                _inh_is_method = False
+                while _inh_stack and not _inh_is_method:
+                    _bcur = _inh_stack.pop()
+                    if _bcur in _inh_seen:
+                        continue
+                    _inh_seen[_bcur] = True
+                    _bdef = _struct_by_name.get(_bcur)
+                    if _bdef is None:
+                        continue
+                    if any(m.name == fn for m in getattr(_bdef, 'methods', ())):
+                        _inh_is_method = True
+                        break
+                    for _bb in (getattr(_bdef, 'bases', None) or []):
+                        _inh_stack.append(_bb)
+                if _inh_is_method:
+                    continue
             # The minted field's TYPE, from the value actually assigned to
             # this member, when there is one. The `int` below is the
             # "nothing is known about this member" answer, and it is
