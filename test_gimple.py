@@ -58,7 +58,7 @@ _FAIL = 0
 # function is reported by the check below, so the table cannot rot
 # silently — it is an inventory, not a suppressions file.
 #
-# Three shapes cover every entry:
+# Four shapes cover every entry:
 #   * the written object is NOT an AST node — it is one of this
 #     compiler's own dataclasses, which happen to use field names
 #     (`name`, `value`, `items`, `fields`, `kind`, `params`, `methods`,
@@ -70,7 +70,13 @@ _FAIL = 0
 #     rewritten inside `ast_rewriter.rewrite` / `gimple_gen_coro.lower`
 #     in `_run_pipeline`, or freshly synthesized, or is reached during
 #     `gen_module` only through `hoist_awaits_from_call_args`, which
-#     invalidates the enclosing `fn` once the rewrite is done.
+#     invalidates the enclosing `fn` once the rewrite is done;
+#   * the written attribute is not a field of the node's dataclass AT
+#     ALL — the writer adds it at runtime (`lower_expr` caches the
+#     lowered return type as `CallExpr.ctype`), and the walk descends
+#     only `dataclasses.fields()`, so the memo answer is byte-identical
+#     with or without the write (measured, node and ancestor: the
+#     pre-write answer equals a fresh post-write walk).
 _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/cpp_core.py::_cpp_boxed_list_literal_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_brace_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
@@ -118,6 +124,7 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/elab_intu.py::_Work.enqueue": "ditto",
     "mojo/backend_gimple/elab_intu.py::run": "ditto",
     "mojo/backend_gimple/emit_exprs.py::_lower_comprehension": "`Comprehension.target` is a str and `for_target_single_name` returns a str — a scalar write",
+    "mojo/backend_gimple/emit_exprs.py::lower_expr": "`ctype` is not a field of `CallExpr` (its dataclass fields are `func`/`args`/`kwargs`/`line`/`col`): the write caches the lowered return type as an attribute THIS function adds at runtime (8a12586d3), and the walk descends only `dataclasses.fields()`, so the memo answer is byte-identical with or without it — measured: the pre-write answer equals a fresh post-write walk, for the node and for an enclosing statement. Invalidating here would charge every lowered CallExpr on the hottest codegen path for a staleness that cannot arise",
     "mojo/backend_gimple/emit_exprs.py::_PercentPart.__init__": "the %-template parser's own dataclass (`kind`/`text`/`conv`/`dyn`), not an AST node",
     "mojo/backend_gimple/emit_metal.py::MetalEmitter.__init__": "the MSL emitter's own dataclass",
     "mojo/backend_gimple/emit_nvidia.py::NvidiaEmitter.__init__": "the PTX emitter's own value object (`name`/`params` are its attributes), not an AST node",
