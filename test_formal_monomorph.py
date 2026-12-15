@@ -1859,6 +1859,61 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
               f"at the fold: {text.strip()[-400:]}")
 
 
+def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
+    """Step-22-c round 8, row 27 overload 4 (`tile2d`): twin
+    `List[Int]` bracket parameters, nested `comptime for`s, and a
+    bracketed existential workgroup call
+    (`workgroup_function[tile_size_x, tile_size_y](…)`), imported.
+    Twin displays carry no bare literal, so the demand axis already
+    admitted this shape (census probe printed 84 for the arithmetic
+    miniature); this pins the REAL shape end to end — prints the
+    six (x, y) tile corners both architectures, CPython
+    differential. Overload 3's mixed bracket is locus A above; its
+    variadic composition is the recorded W2 remainder in the doc."""
+    lib = ("comptime W2f = def[tile_x: Int, tile_y: Int](Int, Int) -> None\n"
+           "\n"
+           "def tile2d[tile_sizes_x: List[Int], tile_sizes_y: List[Int]]("
+           "offset_x: Int, offset_y: Int, upperbound_x: Int, "
+           "upperbound_y: Int, workgroup_function: Some[W2f]):\n"
+           "    var current_offset_y: Int = offset_y\n"
+           "    comptime for tile_size_y in tile_sizes_y:\n"
+           "        while current_offset_y <= upperbound_y - tile_size_y:\n"
+           "            var current_offset_x = offset_x\n"
+           "            comptime for tile_size_x in tile_sizes_x:\n"
+           "                while current_offset_x <= upperbound_x - tile_size_x:\n"
+           "                    workgroup_function[tile_size_x, tile_size_y](current_offset_x, current_offset_y)\n"
+           "                    current_offset_x += tile_size_x\n"
+           "            current_offset_y += tile_size_y\n")
+    prog = ("from tlib import tile2d\n"
+            "\n"
+            "def work_on[tile_x: Int, tile_y: Int](off_x: Int, off_y: Int) -> None:\n"
+            "    print(tile_x * 1000 + tile_y * 100 + off_x * 10 + off_y)\n"
+            "\n"
+            "def main():\n"
+            "    tile2d[[3, 1], [2, 4]](0, 0, 6, 6, work_on)\n")
+    py = ("def work_on(off_x, off_y, tile_x, tile_y):\n"
+          "    print(tile_x * 1000 + tile_y * 100 + off_x * 10 + off_y)\n"
+          "\n"
+          "def tile2d(xs, ys, ox, oy, ux, uy, wg):\n"
+          "    coy = oy\n"
+          "    for ty in ys:\n"
+          "        while coy <= uy - ty:\n"
+          "            cox = ox\n"
+          "            for tx in xs:\n"
+          "                while cox <= ux - tx:\n"
+          "                    wg(cox, coy, tx, ty); cox += tx\n"
+          "            coy += ty\n"
+          "\n"
+          "def main():\n"
+          "    tile2d([3,1],[2,4],0,0,6,6,work_on)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile2d_imp", lib, prog, py,
+                            libname="tlib.mojo")
+        check(got == "3200\n3230\n3202\n3232\n3204\n3234\n",
+              f"[{arch}] tile2d printed {got!r}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6317,6 +6372,8 @@ TESTS = [
      test_a_demanded_function_template_drops_its_body_in_the_defining_library),
     ("nested comptime binding reads the loop target (step-22-c o3)",
      test_a_nested_comptime_binding_reads_the_loop_target),
+    ("twin list-bracket tile2d shape builds and runs (step-22-c row 27 o4)",
+     test_a_twin_list_bracket_tile2d_shape_builds_and_runs),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
