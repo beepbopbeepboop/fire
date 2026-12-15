@@ -1378,6 +1378,13 @@ def _quick_type_raw(gen, node) -> str:
         # results (see _lower_MemberExpr's matching char*-receiver case).
         if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent'):
             return 'char *'
+        # `.parents` on the same path-shaped receiver is the ancestor
+        # LIST (mojo_path_parents), whose elements are char* — the
+        # subscript arm below reads that element type for `[i]` reads
+        # (a20n467: `Path(__file__).parents[2]` bound a module global
+        # as int64_t, so `SOURCE_DIR / name` divided numerically).
+        if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member == 'parents':
+            return 'MojoList *'
         # Receiver's struct type unresolved (sn not in struct_field_types —
         # e.g. a free function's `self` param typed int64_t, so ot is
         # int64_t and _fields is empty). Fall back to the same
@@ -1499,6 +1506,20 @@ def _quick_type_raw(gen, node) -> str:
         # print() showing a raw address instead of the string).
         if (isinstance(obj, gimple_ctypes.MemberExpr) and isinstance(obj.obj, gimple_ctypes.IdentExpr)
                 and obj.obj.name == 'sys' and obj.member == 'argv'):
+            return 'char *'
+        # `<path>.parents[i]`: the ancestor list's elements are char*
+        # (mojo_path_parents, see the MemberExpr arm's `parents` case
+        # above). The receiver check mirrors that arm's char* gate,
+        # plus the opaque `Path(...)` constructor spelling whose
+        # quick type is the int64_t default even though its lowered
+        # type is char* (a20n467: `Path(__file__).parents[2]` bound
+        # the module global int64_t, so `SOURCE_DIR / name` divided
+        # the pointer bits numerically).
+        if (isinstance(obj, gimple_ctypes.MemberExpr) and obj.member == 'parents'
+                and (gimple_ctypes.TypeLattice.is_cstr(_quick_type(gen, obj.obj))
+                     or (isinstance(obj.obj, gimple_ctypes.CallExpr)
+                         and isinstance(obj.obj.func, gimple_ctypes.IdentExpr)
+                         and obj.obj.func.name == 'Path'))):
             return 'char *'
         # os.path.splitext(...)[0]: the CallExpr case above returns
         # 'MojoList *' for splitext's own type, but this needs the

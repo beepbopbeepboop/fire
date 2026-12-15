@@ -8504,6 +8504,18 @@ def box_word_value(gen, value_node, vtype: str, v: str,
         if gen._word_is_dyn(v) \
                 and not gimple_exprtypes.is_python_bool_expr(gen, value_node):
             return v, 'int64_t'
+        # A dyn-object READ (a dispatch-getattr result: a Namespace
+        # attribute, an erased-receiver field) is the same unknown-kind
+        # word: it may already be the shared None box (a dynattr store
+        # of None), and `mojo_box_int` on that box answers the integer
+        # 0 — the value arrives at the callee as a REAL zero and its
+        # `x is None` test takes the value arm (a20n467:
+        # `f(args.json_output)` bound the int 0 for None). Pass the
+        # word through exactly as the unannotated-parameter arm above:
+        # a box keeps its kind, a plain integer is already the value.
+        if isinstance(value_node, gimple_ctypes.MemberExpr) \
+                and gen._word_is_dyn(v):
+            return v, 'int64_t'
         _w = gen._to_int64(vtype, v)
         if gimple_exprtypes.is_python_bool_expr(gen, value_node):
             return gen._call_expr('int64_t', 'mojo_box_from_bool', [('int64_t', _w)]), 'int64_t'

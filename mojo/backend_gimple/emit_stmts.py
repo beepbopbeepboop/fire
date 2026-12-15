@@ -2924,6 +2924,24 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             if _pin_to_ground_truth and gimple_ctypes.TypeLattice.is_int_word(ctype) \
                     and not gimple_ctypes.TypeLattice.is_int_word(vtype) and gimple_ctypes.TypeLattice.ends_with_star(vtype):
                 ctype = vtype
+            # A bound-method VALUE (a factory call result, `g =
+            # mk_str("<")`) whose lowered type is the word: the factory's
+            # declared return is the word (its own return-type inference
+            # cannot name the closure), so the pin above cannot see the
+            # pointer — but the value's bound-method record can.
+            # Declaring the local `int64_t` routed its later call through
+            # the plain-fnptr arm, whose return-type lookup found the
+            # stale same-name record from an unrelated toplevel binding
+            # (`g = lambda x: x > 1` at module scope, `_Bool`) and printed
+            # `True` for the str result (a20n467 regression via
+            # 0e1e956f7's write-only-local routing, which stopped the
+            # store from overwriting the global record that used to
+            # mask this). The value's own record is ground truth: pin
+            # the slot to `MojoBoundMethod *` so the call dispatches as
+            # the bound call it is.
+            if _pin_to_ground_truth and gimple_ctypes.TypeLattice.is_int_word(ctype) \
+                    and v in gen._bound_method_ret_types:
+                ctype = 'MojoBoundMethod *'
             # `s: Set[Int] = {}` — an ANNOTATED assignment declares a
             # container kind, and an empty `{}` is a dict DISPLAY: evidence
             # for the dict and nothing else. Without this the annotation is

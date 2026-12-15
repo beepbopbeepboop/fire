@@ -24614,6 +24614,62 @@ def gen_module_impl(self, stmts: list):
     self._bytes_subclass_payload_argidx: dict = {}
     _gmp_register_bytes_subclass_payloads(self, _bytes_subclass, all_struct_defs)
 
+    # --- builtin `int` subclassing: `class Count(int)` (a20n467:
+    # Tools/scripts/summarize_stats.py) ---
+    # The int twin of the dict/bytes blocks above: a user struct whose
+    # transitive base list bottoms out at the builtin `int` has no
+    # storage for the int VALUE its constructor takes — the compiled
+    # struct was just the `__mojo_type_id` header, `_alloc_` memset it,
+    # and `Count(1234567)` silently DROPPED the argument (the struct
+    # had no field to land in), so `format(self, ",d")` in its own
+    # `markdown` dispatched on a pointer and printed garbage.
+    # Synthesize a hidden `_int_value: int64_t` FIRST field (the
+    # `_data` position in the dict block): the no-`__init__`
+    # constructor's by-position field assignment then lands the first
+    # positional argument in it exactly as CPython's `int.__new__`
+    # stores the value (`_alloc_`'s memset gives the no-arg `C()`
+    # default 0), and consumers (`format(x, spec)`, later `str`/`repr`)
+    # read it back. A user `__init__` still runs afterwards and may
+    # overwrite it, matching the bytes block's ordering.
+    _BUILTIN_INT_BASES = ('int',)
+    _int_subclass: set = set()
+    _isc_changed = True
+    while _isc_changed:
+        _isc_changed = False
+        for _isc_k in _struct_bases_map:
+            _isc_name = _as_str(_isc_k)
+            if _isc_name in _int_subclass:
+                continue
+            _isc_hit = False
+            for _isc_bk in _struct_bases_map.get(_isc_name) or ():
+                _isc_b = _as_str(_isc_bk)
+                if _isc_b in _BUILTIN_INT_BASES or _isc_b in _int_subclass:
+                    _isc_hit = True
+                    break
+            if _isc_hit:
+                _int_subclass.add(_isc_name)
+                _isc_changed = True
+    self._int_subclass_structs = _int_subclass
+    for _s in all_struct_defs:
+        if not isinstance(_s, StructDef):
+            continue
+        _isc_name = _as_str(_s.name)
+        if _isc_name not in _int_subclass:
+            continue
+        _isc_fm = self.struct_field_types.get(_isc_name)
+        if _isc_fm is None:
+            _isc_fm = {}
+            self.struct_field_types[_isc_name] = _isc_fm
+        _isc_fm['_int_value'] = 'int64_t'
+        _isc_has = False
+        for _f in _s.fields:
+            if _as_str(getattr(_f, 'name', '')) == '_int_value':
+                _isc_has = True
+                break
+        if not _isc_has:
+            _s.fields.insert(0, VarDecl(name='_int_value', type_ann=None, value=None))
+            _walk_ast_invalidate(_s)
+
     self._ctor_lit_param_types: dict[str, dict[str, str]] = {}
     # Polymorphic constructor slots: "<struct>::<param>" -> sorted list of the
     # `<Struct>` names observed passed to it, when two or more DIFFERENT struct

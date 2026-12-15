@@ -19128,6 +19128,10 @@ main()
                   'generator_untyped_param_method_result_typed_by_unique_owner')
     _run_isolated(test_generator_augassign_set_intersection_on_list_local,
                   'generator_augassign_set_intersection_on_list_local')
+    _run_isolated(test_int_subclass_ctor_value_and_format,
+                  'int_subclass_ctor_value_and_format')
+    _run_isolated(test_datetime_date_today_and_ctor,
+                  'datetime_date_today_and_ctor')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21869,6 +21873,131 @@ def test_generator_augassign_set_intersection_on_list_local():
     finally:
         os.unlink(c_path)
         os.unlink(cpp_path)
+
+
+def _syntax_only_pin(name, src, must_contain, must_not_contain):
+    """Shared tail of the a20n467 syntax pins below: compile the source
+    on both pipelines, assert the emitted C++ shape, then gcc/g++
+    syntax-check both units. Counts through the module PASS/FAIL."""
+    global _PASS, _FAIL
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    _bad = []
+    for _frag in must_contain:
+        if _frag not in cpp_src and _frag not in c_src:
+            _bad.append(f"missing {_frag!r}")
+    for _frag in must_not_contain:
+        if _frag in cpp_src or _frag in c_src:
+            _bad.append(f"still emits {_frag!r}")
+    if _bad:
+        print(f"FAIL  {name}: " + '; '.join(_bad))
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_int_subclass_ctor_value_and_format():
+    """`class Count(int)` RETAINS its constructor value and
+    `format(self, ",d")` reads it back (a20n467).
+
+    summarize_stats' `Count.markdown` is `return format(self, ",d")`.
+    Pre-fix the struct had no field for the int base value: `Count(n)`
+    allocated a zeroed header-only struct and DROPPED `n`, and the
+    format arm's scalar tests (int/float/str C types) all failed on
+    the `Count *` receiver, so the call bound the weak
+    "format: unavailable in compiled mode" stub and printed the
+    pointer. module_gen now synthesizes a first `_int_value` field
+    for int-bottoming structs (the dict/bytes `_data` precedent), the
+    no-__init__ constructor's positional assignment lands the value
+    there, and the format arm reads it into `mojo_fmt_int`. The
+    build-and-run twin is
+    `test_int_subclass_value_retained_and_formatted_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    src = (
+        'class Count(int):\n'
+        '    def markdown(self) -> str:\n'
+        '        return format(self, ",d")\n'
+        '\n'
+        'def main():\n'
+        '    c = Count(1234567)\n'
+        '    print(c.markdown())\n'
+        '    print(format(c, ",d"))\n'
+        '\n'
+        'main()\n')
+    _syntax_only_pin(
+        "int_subclass_ctor_value_and_format", src,
+        must_contain=['_int_value', '->_int_value', 'mojo_fmt_int'],
+        must_not_contain=['format (self', 'format: unavailable in compiled mode"); return'])
+
+
+def test_datetime_date_today_and_ctor():
+    """`date.today()` / `datetime.date.today()` / `date(y, m, d)` lower
+    to the runtime ISO helpers (a20n467).
+
+    `datetime` has no TU in the dylib — the Lib shim re-exports `date`
+    from `_pydatetime`, which no compile inlines — so a bare read of
+    `date` found no recorded class alias and lowered to the
+    undeclared-name placeholder 0, and even with the tag word the
+    dispatch raised AttributeError against a class table that never
+    contained `date`. The recorded alias (link-mode from-import scan +
+    the home-hop fallback in `_note_struct_import_alias`, following
+    the shim's try/except wildcard re-export) plus the emit arms in
+    `_lower_method_call` / `_lower_named_call` answer the class-value
+    shapes with `mojo_date_today` / `mojo_date_new`. Build-and-run
+    twin: `test_datetime_date_today_and_ctor_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    src = (
+        'from datetime import date\n'
+        'import datetime\n'
+        '\n'
+        'def main():\n'
+        '    print(date.today())\n'
+        '    print(datetime.date.today())\n'
+        '    print(date(2026, 12, 15))\n'
+        '    print(datetime.date(2026, 12, 15))\n'
+        '\n'
+        'main()\n')
+    _syntax_only_pin(
+        "datetime_date_today_and_ctor", src,
+        must_contain=['mojo_date_today', 'mojo_date_new'],
+        must_not_contain=['ct param or undeclared: date',
+                          'class value datetime.date — UNRESOLVED'])
 
 
 def test_public_module_alias_is_canonicalised_at_parse_time():

@@ -2036,8 +2036,33 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         t = gen._new_temp('int64_t')
         build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(name))}LL', f'  /* builtin exception class {name} as value */')
         return 'int64_t', t
-    if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES)
+    if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES
+            or name in gen._struct_import_aliases)
             and name not in gen.var_types and name not in gen._global_var_types):
+        # An IMPORTED class (`from datetime import date`) is a real
+        # runtime class value — its tag word, exactly as the
+        # `_struct_bases` arm above answers for a class this TU
+        # published bases for. The placeholder below answered 0 for
+        # every struct-field-known name, so `date.today()` dispatched
+        # on the null word and raised AttributeError (a20n467);
+        # external-TU classes publish field types without bases, so
+        # they reached this arm instead of the tag arm above. The
+        # placeholder stays for the builtin TYPE names (DType &c.),
+        # which are not runtime classes a call site dispatches on.
+        # The alias-membership disjunct (a20n467 follow-up): a Lib
+        # class whose home module this compile never inlines
+        # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
+        # in `_struct_import_aliases` by `_note_struct_import_alias`'s
+        # home-hop fallback but rightly never published into
+        # `struct_field_types` (publication is in-unit-only), so the
+        # field-types disjunct alone still missed it and every read
+        # lowered to the undeclared-name placeholder 0. The tag word
+        # is a pure function of the class name, so the cross-TU
+        # dispatch answers against the home TU regardless.
+        if name in gen._struct_import_aliases:
+            t = gen._new_temp('int64_t')
+            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
+            return 'int64_t', t
         # int64_t, not int: this placeholder commonly flows into a (void *)
         # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
         # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
@@ -4187,6 +4212,47 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 _bm_lit = _gmi_host_const_literal(_bm_value, node)
                 if _bm_lit is not None:
                     return gen.lower_expr(_bm_lit)
+        if _canon == 'opcode' and node.member in ('opmap', '_specialized_opmap'):
+            # `opcode.opmap` / `opcode._specialized_opmap` as VALUES: both
+            # are re-exports of the builtin `_opcode_metadata` C module's
+            # dicts, for which this compiler has no TU and no runtime
+            # table — a read fell to the generic dispatch on the bare
+            # module marker (obj=NULL) and raised a fatal
+            # `AttributeError: _specialized_opmap` (a20n467:
+            # summarize_stats' `_load_metadata_from_source`).
+            #
+            # The dicts are host constants of the same class as
+            # `sys.platform` above: fold the HOST interpreter's own
+            # `opcode` module values into a dict literal at compile
+            # time (the dylib's Lib anchor is the same host interpreter
+            # family the argparse TU is compiled from). On the
+            # self-hosted compiler the lazy import declines (None) and
+            # the read keeps its previous fall-through instead of
+            # inventing a table. Residual: reads INSIDE opcode's own TU
+            # (its module-level re-export loop) still see the unbound
+            # globals — a separate locus in that TU's import binding.
+            try:
+                import opcode as _host_opcode
+                _ov = getattr(_host_opcode, node.member, None)
+            except Exception:
+                _ov = None
+            # The host values are `frozendict`s (3.15's
+            # `_opcode_metadata` mappings), not plain dicts: accept any
+            # mapping of str -> int by its items.
+            _ov_items = None
+            if _ov is not None:
+                try:
+                    _ov_items = list(_ov.items())
+                except Exception:
+                    _ov_items = None
+            if _ov_items is not None and all(
+                    isinstance(_k, str) and isinstance(_v, int)
+                    for _k, _v in _ov_items):
+                _pairs = [(StringLiteral(value=_k, line=node.line, col=node.col),
+                           IntLiteral(value=_v, line=node.line, col=node.col))
+                          for _k, _v in _ov_items]
+                return gen.lower_expr(DictExpr(
+                    pairs=_pairs, line=node.line, col=node.col))
         if _canon == 'sys' and node.member == 'maxsize':
             # `sys.maxsize` as a VALUE: the host's largest `Py_ssize_t`, which is
             # `INT64_MAX` on every 64-bit target this compiler emits for (its
@@ -4499,6 +4565,25 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # alias recorded for this assignment (`_gmi_record_class_value_
             # aliases`) lets `_KIND.is_type_decl(...)` reach the classmethod.
             if node.member in gen.struct_field_types:
+                gmp._note_module_alias_struct_home(gen, module_name, node.member)
+                t = gen._new_temp('int64_t')
+                build.assign(gen, f'{t}',
+                             f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
+                             f'  /* class {module_name}.{node.member} as value */')
+                return 'int64_t', t
+            # Verified by the outer gate's second disjunct
+            # (`module_member_is_struct` — the home walk FOUND the
+            # class in the module behind this alias) but not in this
+            # TU's `struct_field_types`, because its home module is
+            # not inlined here (`datetime.date`, defined in
+            # `_pydatetime` — a20n467). It is still a real class, so
+            # it takes the same tag word as the branch above: the tag
+            # is a pure function of the class name and the cross-TU
+            # dispatch answers against the home TU. The stub 0 this
+            # branch used to emit made `datetime.date.today()`
+            # dispatch on the null word and raise AttributeError.
+            if (module_name in getattr(gen, '_module_alias_names', ())
+                    and module_member_is_struct(gen, module_name, node.member)):
                 gmp._note_module_alias_struct_home(gen, module_name, node.member)
                 t = gen._new_temp('int64_t')
                 build.assign(gen, f'{t}',
@@ -5050,8 +5135,16 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # `Path(__file__).parents[2]` at module init (summarize_stats'
             # SOURCE_DIR): the ancestor sequence as a list of strings --
             # subscripting it then goes through the ordinary list arm.
-            return 'MojoList *', gen._call_expr('MojoList *', 'mojo_path_parents',
-                                                [('char *', ov)])
+            # The element type is recorded (a20n467): without it the
+            # subscript read typed int64_t, the module global bound from
+            # it (`SOURCE_DIR`) declared int64_t, and `SOURCE_DIR / name`
+            # lowered to NUMERIC division of the two pointer-bits words
+            # (answering a double-string filename at runtime) instead of
+            # mojo_path_join.
+            _r = gen._call_expr('MojoList *', 'mojo_path_parents',
+                                [('char *', ov)])
+            _elem_put(gen, _r, 'char *')
+            return 'MojoList *', _r
         if node.member == 'name':
             return 'char *', gen._call_expr('char *', 'int64_t_basename',
                                             [('char *', ov)])

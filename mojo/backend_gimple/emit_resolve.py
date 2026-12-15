@@ -2464,6 +2464,18 @@ def _register_link_imports(gen, stmts: list) -> list:
                     alias = gimple_ctypes._fi_alias(_fip11)
                     info = exports.get(name)
                     sym = alias if alias else name
+                    # A CLASS import (`from datetime import date`) must
+                    # record its struct alias here too (a20n467): the
+                    # module-scope twin `_register_sym` does, but link
+                    # mode's registrations never reach it, so a bare
+                    # read of the class name (`date.today()`) found no
+                    # alias record and lowered to the undeclared-name
+                    # placeholder 0 — the tag word the class-value arm
+                    # in `_lower_IdentExpr` keys on was never recorded.
+                    # The writer is self-gating (returns None harmlessly
+                    # for functions), so recording unconditionally here
+                    # cannot capture a function name.
+                    gen._note_struct_import_alias(stmt.module, sym, name)
                     # Overload registration must NOT be gated on `not info`:
                     # `exports`/`info` (the dylib-reflection or source-scan
                     # ABI lookup) records exactly ONE signature per bare
