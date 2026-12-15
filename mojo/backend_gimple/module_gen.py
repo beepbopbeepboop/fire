@@ -19762,6 +19762,22 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
                 f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) __attribute__((constructor, used));\n'
                 f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) {{'
             )
+            # The register calls themselves. ec65f01d9c's resolution
+            # (eaec095e1's rewritten module_gen taken wholesale) dropped
+            # this loop, leaving an EMPTY constructor body: no literal
+            # was ever registered with mojo_boxed_is_str, so every
+            # string in a word slot repr'd as its raw address
+            # (the 14-failure string-as-address signature in
+            # test_gimple, a20n446). Restored from parent2 b051cb759
+            # (formatted-line sort: the compiled `sorted` ignores a
+            # key= and orders by the dict KEY, diverging from the
+            # reference's _slit_N order). The _slit_N tentative
+            # declarations above (gen_module_impl, before func_parts)
+            # declare every name this body references.
+            _reg_lines = [f'    mojo_str_register({_sname});'
+                          for _escaped, _sname in self._str_pool.items()]
+            for _reg_line in sorted(_reg_lines):
+                parts.append(_reg_line)
             parts.append('}')
             parts.append('')
         # Sort the FORMATTED lines, not `sorted(items, key=lambda kv: kv[1])`:
@@ -31285,14 +31301,21 @@ def gen_module_impl(self, stmts: list):
         parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
-    # `_emit_reflection_dispatch` is UNCONDITIONAL: its static definitions
-    # (dispatch/virt/repr helpers) are per-TU and bodies here call them;
-    # only the registration constructors inside it are gated (on the
-    # construction-time snapshot via its own `_emit_reg`). Gating the
-    # whole block on the mutated `_extra_no_mangle` set suppressed every
-    # definition for any module that lowered a generator, leaving the
-    # argparse dylib TU with used-but-never-defined helpers (a20n446).
-    _emit_reflection_dispatch(self, parts)
+    # `_emit_reflection_dispatch` rides `emit_struct_defs`, NOT
+    # `emit_registration_functions`: in a whole-program inline compile
+    # the imported-module temp gens carry emit_struct_defs=False and
+    # must not re-emit the block (static redefinitions in one TU);
+    # the root emits once. The dylib's instance recompile passes
+    # emit_registration_functions=False with emit_struct_defs=True --
+    # its bodies still call the static helpers, so they must emit,
+    # with only the registration constructors inside gated (its own
+    # `_emit_reg`, on the construction-time snapshot). Gating the whole
+    # block on the mutated `_extra_no_mangle` set (eaec095e1) suppressed
+    # every definition for any module that lowered a generator,
+    # leaving the argparse dylib TU with used-but-never-defined
+    # helpers (a20n446).
+    if self.emit_struct_defs:
+        _emit_reflection_dispatch(self, parts)
 
     # _mojo_classattr_init is called from the toplevel function when emit_struct_defs is True
     # (see emit_funcs.py). It must be defined for any module that emits struct defs, not just
