@@ -1127,3 +1127,110 @@ ladder sanity (`print(1)`, `x = 1; print(x)`, def-only
 all-`identical`: delete this doc in the same commit, repair
 the citers named above, and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n488 closing-sequence round on HEAD `f1e74b1f8`): both named loci ancestors verified and sole gb30 build now LINKS rc0 (peak 18.3 GB) — ec65 + `_is_instance` walls measured cleared; but ladder/probe fail universally on a NEW external block (`GimpleGen_gen_module`: `TypeError: object of type 'int' has no len()`), binary locus blocked before the spread arm is reached, doc stays
+
+Ancestry re-check (`git merge-base --is-ancestor <h> HEAD`, HEAD
+`f1e74b1f8`): `126e6bd29` (a20n470 `_is_instance` annotation) YES,
+`ac0b60267` (a20n470 ctor locus) YES. Wall state on this HEAD by
+inspection: `myinterpreter.py:8110` carries `class_name: str` with
+the a20n470 load-bearing comment. The a20n486 build-decision gate
+now reads landed.
+
+Reference half re-verified fresh on this HEAD (memslot `--gb 8`
+each, worktree cwd):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on 3
+  shapes`, then the designed `FAIL: SELFHOST_OUT is unset`
+  (child exit 1, peak 0.1 GB) — reference PASS, binary half
+  unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS, exit 0.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS, exit 0.
+
+Sole gb30 fleet-form build from THIS tree ran
+(`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n488-p2p2-build-wt -- python3 tools/selfhost_probe.py build
+/Users/mrs/net/chatgpt/claude/a20-a20n488-gir-selfhost-worklist-part2-pa/build/selfhost-a20n488-p2p2`,
+no nested memcap, no sibling/CAS binary as proof, no
+`--no-cache`): **child exit 0, peak 18.3 GB, `mojo_selfhost`
+produced** (21 MB; log `build/a20n488-wt-build.log` in this
+worktree). Neither prior wall recurred: no gcc `@Wint-conversion`
+`_is_instance` errors (a20n469's 7-error signature) and no link
+failure (a20n449's ec65 signature) — both named loci are measured
+cleared as far as linking on this HEAD. (Disclosure: an earlier
+same-label build this round ran with the shell cwd in the master
+checkout and compiled that tree instead; its binary was discarded
+unmeasured-for-this-doc and the build above is the sole from-tree
+build. Master-tree scratch from that attempt was removed.)
+
+Ladder sanity FAILED universally on the new binary — all three
+rc=1 with the identical first frames:
+
+    Unhandled exception: TypeError: object of type 'int' has no len()
+    1   mojo_selfhost  GimpleGen_gen_module + 140
+    2   mojo_selfhost  gimple_codegen__run_pipeline_cedd63 + 1548
+
+for lad1 `print(1)`, lad2 `x = 1; print(x)`, and lad3 def-only
+`a + 10 * b + 100 * c`. Canonical probe
+(`tools/selfhost_probe.py probe <abs-dir> lad1 s1 s2 s3`, memslot
+gb8) agrees: all four `rc=1 utf8-ok DIFFERENT` (1441/1517/1516/
+1468 diff lines), same stderr. Done-when test with
+`SELFHOST_OUT=<abs-dir>`: reference PASS, binary FAIL — all three
+shapes DIFFERENT (1517/1516/1468 diff lines), exit 1.
+
+Discriminated as a NEW external block, not this arm: the crash
+fires in `GimpleGen_gen_module` before any call lowering, on a
+trivial `print(1)` with no spread at all, so no shape verdict on
+the list-literal arm is reachable from this binary. It is neither
+prior wall (link rc0 measured above). a20n470 measured trivial +
+strings/17/19/20 + five pin-shapes `identical` on base
+`63123f506` + `ac0b60267` + `126e6bd29` (land `c9de66bc4`), so this
+HEAD (`f1e74b1f8`, via landings since `c9de66bc4` incl. the a20n451
+type-solver commits `bf8210f42`/`3af89d2e8` and a20n482) carries a
+compiled-path regression in the `gen_module` family that a20n470's
+base did not — candidate family only, introducer NOT proven here
+(no bisect run; the lane's sole-build budget is spent). The same
+signature was also measured this round on an independent
+master-checkout build (different tree, identical `+140` frame),
+corroborating a HEAD-family defect rather than a this-tree
+artifact. No cas.py bug is proven or claimed (no `--no-cache`
+used; the builds ran real gcc compiles). No production code
+changed, so no stdlib-compile delta is owed.
+
+Therefore: reference locus complete (fresh PASS above); build
+locus complete (rc0 link measured); binary locus blocked before
+measurement by this external `gen_module` len crash. NO shape is
+claimed `identical` on a binary built from this base; the s1/s2
+evidence stands for base `bf0eb0c04` only (`5415aa2cf`) and s3
+remains reference-only (`51a2237de`). The doc is NOT deleted and
+no citer is touched (citers re-verified present this round: parent
+SPLIT `bugs/focus/GIR_selfhost_worklist-part2.md:1`, sibling
+`...-part2-part4.md:15` and `:949`, `bugs/hard/README.md:40`,
+`bugs/focus/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:720,748`).
+
+Exact closing sequence once the `gen_module` len locus has
+landed on master (re-check ancestry against the then-base first):
+
+1. Sole gb30 fleet-form build as above (ABSOLUTE out_dir); the
+   binary must appear as `<abs-dir>/mojo_selfhost`. If compile
+   or link fails again, stop there and record the signature.
+2. Ladder sanity: `print(1)`, `x = 1; print(x)`, def-only
+   `10 * b` must all `--dump-full` rc=0. If the len crash
+   persists, stop — it is not this arm (see above).
+3. Probe trivial + s1/s2/s3 (`tools/selfhost_probe.py probe
+   <abs-dir> ...`, shapes in `.tmp/a20n488-shapes/` or regenerate
+   from the test's `SHAPES`). Record per-shape verdicts. If
+   DIFFERENT elsewhere than the spread arm, fix only this part's
+   named place (per-element expansion vs kinds-length decline vs
+   positional binding vs print path) and rebuild.
+4. `SELFHOST_OUT=<abs-dir> python3
+   test_gir_selfhost_worklist_part2_part2.py` must pass BOTH
+   halves.
+5. On all-`identical`: delete this doc in the same commit,
+   repair the citers verified above (parent SPLIT line, sibling
+   part4 `:15`/`:949`, README `:40` row, stage2 doc `:720`/`:748`
+   — re-check existence then), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
