@@ -3362,10 +3362,47 @@ def _emit_reflection_dispatch(self, parts):
             + "".join(asdict_lines) +
             f"\n  return _r;\n}}\n"
         ) if self._asdict_dispatch_needed else ""
+        # Tail: a struct defining `__getattr__` answers every remaining
+        # name through it (CPython semantics — `_ColorlessTheme.__getattr__`
+        # returns "" for any non-underscore name, and `t.reset` on the
+        # colorless theme read exactly that); without the fallback the
+        # tail raised AttributeError despite the method existing one arm
+        # above. Only an own, single, emitted, non-prototype-only
+        # `__getattr__` qualifies (the guards the method arms carry);
+        # anything else keeps the plain fallthrough. (Restored from
+        # 8d6ab5205; a later merge resolution dropped this hunk —
+        # a20n446 locus I, the argparse factory pin's `reset` failure.)
+        _ga_tail = f"\n  return mojo_obj_getattr((void *)obj, attr);\n"
+        _ga_defs = [_m_ga for _m_ga in ((_pres_sd.methods if _pres_sd is not None else []) or [])
+                    if _as_str(getattr(_m_ga, 'name', '')) == '__getattr__']
+        if len(_ga_defs) == 1:
+            _ga_oids = self._struct_method_overload_ids(_pres_sd)
+            _ga_oid = ''
+            for _ga_i in range(len(_pres_sd.methods or [])):
+                if _as_str(getattr(_pres_sd.methods[_ga_i], 'name', '')) == '__getattr__':
+                    _ga_oid = _as_str(_ga_oids[_ga_i]) if _ga_i < len(_ga_oids) else ''
+            _ga_csym = _as_str(self._struct_method_csym(_as_str(sn), '__getattr__', _ga_oid))
+            if (_ga_csym in _emitted_txt
+                    and _ga_csym not in (getattr(self, '_prototype_only_syms', None) or ())):
+                # Checkpointed (the generated try/except spelling): an
+                # AttributeError out of `__getattr__` under the nothrow
+                # probe (`hasattr`) is a MISS, not a raise — CPython
+                # answers hasattr False for exactly this shape
+                # (`_ColorlessTheme.__getattr__` raising for `_`-names);
+                # any other exception, and any AttributeError on a direct
+                # read, re-raises unchanged.
+                _ga_tail = (f"\n  {{ MojoBoundMethod *_bm_ga = mojo_bound_method_new ((void *){_ga_csym}, (void *)obj);"
+                            f" _mojo_exc_top++; mojo_cleanup_checkpoint_save();"
+                            f" if (setjmp(_mojo_exc_stack[_mojo_exc_top])) {{"
+                            f" int64_t _ga_type = mojo_exc_type_get(); mojo_exc_pop();"
+                            f" if (_ga_type == 1471495998LL && _mojo_getattr_nothrow) {{ _mojo_getattr_missed = 1; return 0; }}"
+                            f" mojo_exc_type_set(_ga_type); mojo_raise(); }}"
+                            f" int64_t _ga_r = mojo_bound_method_call_1 (_bm_ga, (int64_t)(intptr_t)attr);"
+                            f" mojo_exc_pop(); return _ga_r; }}\n")
         refl_parts.append(
             f"static int64_t _mojo_getattr_{sn} ({sn} *obj, char *attr) {{\n"
             + "\n".join(get_lines) +
-            f"\n  return mojo_obj_getattr((void *)obj, attr);\n}}\n"
+            _ga_tail + "}\n"
             f"static void _mojo_setattr_{sn} ({sn} *obj, char *attr, int64_t val) {{\n"
             + "\n".join(set_lines) +
             f"\n  mojo_setattr((void *)obj, attr, val);\n}}\n"
