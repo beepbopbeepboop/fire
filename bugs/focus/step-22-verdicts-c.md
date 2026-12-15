@@ -888,3 +888,52 @@ variadic name-home and the existential-function lowering.
    existential workgroup-function lowering.
 3. Locus 5 (row 33): by-reference frame receivers, then existential
    monomorphisation.
+
+## 2026-12-15 (round 6, locus 5): measured split — by-reference receivers and same-module existentials build; cross-module existential monomorphisation is the remaining programme
+
+Probed end-to-end this round (both architectures where built):
+
+- **Concrete by-reference half: builds.** A two-field struct passed
+  `mut` into a function, mutating method called through the receiver,
+  writeback lands (`use_it(w)` then `w.total()` both 16). The
+  by-reference frame-receiver work (steps 18a–d) already covers the
+  shape row 33 named.
+- **Same-module existential: builds.** A struct method
+  `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
+  in the same image dispatches and mutates (prints 11; direct probe
+  also printed 1 for the free-function form). The existential binds
+  because the concrete implementation is in the image being compiled.
+- **Cross-module existential: refuses** at the defining module's own
+  dylib build, with the writer-method table's sentence (`writer.write_string()`
+  is a method on a Writer — a multi-field struct…). That is row 33's
+  real stack (`none.mojo`'s `Some[Writer]` methods compiled in the
+  builtin's library, concrete writers at call sites in other modules)
+  and locus 3's remainder (iii) (`_write_float`'s existential writer at
+  `simd.mojo` sites): closing it is existential MONOMORPHISATION —
+  instantiate the existential-taking definition per concrete type
+  across the boundary, the same demand shape locus 3 landed for
+  templates, but keyed on the existential's concrete witness rather
+  than a bracket. Next step verbatim: a call `sink(w)` with `w: W`
+  concrete is the witness source, in the caller's module; witness
+  demands would ride the instantiated-body walk locus 3 added, with
+  `Some[Trait]` parameters reading the argument's declared type. No
+  bounded slice separated this round: the sink module's dylib build
+  has no witness to instantiate against, and the demand pipeline has
+  no witness source yet.
+
+Pin: `test_a_by_reference_receiver_and_same_module_existential_writer`
+(both architectures): concrete by-ref builds-and-runs (16/16),
+same-module existential method builds-and-runs (11), cross-module
+existential refused at the writer-method table (holds the programme).
+
+Row 33 re-sweep in the final verification: unchanged CODEGEN.
+
+### Remaining, in order
+
+1. Existential-witness demands (above) — closes locus 5's cross-module
+   half, locus 3's (iii), and row 33.
+2. Locus 3's executable-path half (instantiated-body demands in
+   `_resolve_imports` order).
+3. Row 27 remainder (tile overloads/variadic name-home; existential
+   workgroup function — same witness programme as 1, for a function
+   existential).

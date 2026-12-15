@@ -1121,6 +1121,138 @@ def test_a_comptime_for_over_a_list_parameter_builds_and_runs(tmpdir):
               f"at the bracket: {text.strip()[-400:]}")
 
 
+def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
+    """Step-22-c round 6, locus 5 measured split (row 33's `none.mojo`).
+    The by-reference half is NOT the wall any more: a multi-field struct
+    passed `mut` into a function, its mutating method called through the
+    by-reference receiver, builds and the writeback lands (16/16). And an
+    existential `Some[WriterLike]` receiver dispatches when the concrete
+    writer is bound in the SAME image (a struct method
+    `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
+    prints the mutated total, 11). What still refuses is the cross-module
+    spelling — row 33's stack: the existential sink compiled into its own
+    dylib (`sinklib`) has no concrete writer bound at its build, and is
+    refused by the writer-method table ("a multi-field struct"). Closing
+    that is existential monomorphisation (instantiate the sink per
+    concrete writer type across the boundary), the programme this pin's
+    refusal half holds. Both architectures, CPython differential for the
+    building halves."""
+    concrete = ("struct W:\n"
+                "    var a: Int\n"
+                "    var b: Int\n"
+                "    def bump(mut self, x: Int):\n"
+                "        self.a += x\n"
+                "    def total(self) -> Int:\n"
+                "        return self.a + self.b\n"
+                "\n"
+                "def use_it(mut w: W) -> Int:\n"
+                "    w.bump(5)\n"
+                "    return w.total()\n"
+                "\n"
+                "def main():\n"
+                "    var w = W(10, 1)\n"
+                "    print(use_it(w))\n"
+                "    print(w.total())\n")
+    concrete_py = ("class W:\n"
+                   "    def __init__(self, a, b):\n"
+                   "        self.a = a\n"
+                   "        self.b = b\n"
+                   "    def bump(self, x):\n"
+                   "        self.a += x\n"
+                   "    def total(self):\n"
+                   "        return self.a + self.b\n"
+                   "\n"
+                   "def use_it(w):\n"
+                   "    w.bump(5)\n"
+                   "    return w.total()\n"
+                   "\n"
+                   "def main():\n"
+                   "    w = W(10, 1)\n"
+                   "    print(use_it(w))\n"
+                   "    print(w.total())\n")
+    exist = ("trait WriterLike:\n"
+             "    def write_string(mut self, s: String):\n"
+             "        ...\n"
+             "\n"
+             "struct W(WriterLike):\n"
+             "    var a: Int\n"
+             "    var b: Int\n"
+             "    def write_string(mut self, s: String):\n"
+             "        self.a += 1\n"
+             "    def total(self) -> Int:\n"
+             "        return self.a + self.b\n"
+             "\n"
+             "struct Holder:\n"
+             "    var z: Int\n"
+             "    def write_to(self, mut writer: Some[WriterLike]):\n"
+             "        writer.write_string(\"None\")\n"
+             "\n"
+             "def main():\n"
+             "    var w = W(10, 0)\n"
+             "    var h = Holder(0)\n"
+             "    h.write_to(w)\n"
+             "    var n: Int = w.total()\n"
+             "    print(n)\n")
+    exist_py = ("class W:\n"
+                "    def __init__(self, a, b):\n"
+                "        self.a = a\n"
+                "        self.b = b\n"
+                "    def write_string(self, s):\n"
+                "        self.a += 1\n"
+                "    def total(self):\n"
+                "        return self.a + self.b\n"
+                "\n"
+                "class Holder:\n"
+                "    def __init__(self, z):\n"
+                "        self.z = z\n"
+                "    def write_to(self, writer):\n"
+                "        writer.write_string('None')\n"
+                "\n"
+                "def main():\n"
+                "    w = W(10, 0)\n"
+                "    h = Holder(0)\n"
+                "    h.write_to(w)\n"
+                "    print(w.total())\n")
+    sinklib = ("trait WriterLike:\n"
+               "    def write_string(mut self, s: String):\n"
+               "        ...\n"
+               "\n"
+               "def sink(mut writer: Some[WriterLike]) -> Int:\n"
+               "    writer.write_string(\"x\")\n"
+               "    return 1\n")
+    xmod_prog = ("from sinklib import WriterLike, sink\n"
+                 "\n"
+                 "struct W(WriterLike):\n"
+                 "    var a: Int\n"
+                 "    var b: Int\n"
+                 "    def write_string(mut self, s: String):\n"
+                 "        self.a += 1\n"
+                 "    def total(self) -> Int:\n"
+                 "        return self.a + self.b\n"
+                 "\n"
+                 "def main():\n"
+                 "    var w = W(10, 0)\n"
+                 "    var r: Int = sink(w)\n"
+                 "    var n: Int = w.total()\n"
+                 "    print(n + r)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_byref_concrete", None,
+                            concrete, concrete_py)
+        check(got == "16\n16\n", f"[{arch}] printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_exist_same_module", None,
+                            exist, exist_py)
+        check(got == "11\n", f"[{arch}] printed {got!r}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_cross_module",
+                             sinklib, xmod_prog, "", expect_ok=False,
+                             libname="sinklib.mojo")
+        check("multi-field struct" in text and "write_string" in text,
+              f"[{arch}] the cross-module existential no longer refuses "
+              f"at the writer-method table: {text.strip()[-400:]}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -5552,6 +5684,8 @@ TESTS = [
      test_a_concrete_outer_instantiation_demands_an_inner_bare_call),
     ("comptime for over a List parameter builds and runs (step-22-c locus 4)",
      test_a_comptime_for_over_a_list_parameter_builds_and_runs),
+    ("by-reference receiver + same-module existential writer (step-22-c locus 5)",
+     test_a_by_reference_receiver_and_same_module_existential_writer),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
