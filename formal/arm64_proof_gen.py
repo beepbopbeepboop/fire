@@ -1027,8 +1027,17 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
     serves both models through the `typed` key.  Runs at the head of
     `_tstring_template_plan`, before that plan's own fold, so a later
     binding whose field names a direct-`.value` result resolves.
-    Forwarded-parameter and field returns name no concrete field
-    nodes here and keep their refusal (recorded remainder)."""
+    A FORWARDED-parameter callee (`fwd(t)` returning its `Template`
+    parameter, round 28 locus 4) names no field nodes of its own:
+    the field nodes are the CALL ARGUMENT's, from the argument's own
+    t-string node in THIS function (a literal argument, or a name
+    whose binding is a readback-eligible t-string binding — the
+    same infos the instantiation companions read).  Those nodes
+    live in the caller's scope, so such a registration is marked
+    `"forwarded"` and renders in the caller's env directly.  A
+    nested-call argument, a parameter of this function, or any
+    other provenance names no nodes here and keeps its refusal.
+    Field returns likewise keep theirs."""
     if scope is None or not isinstance(scope, dict):
         return
     fns_by_name = {k: v for k, v in scope.items() if hasattr(v, "body")}
@@ -1093,6 +1102,55 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
             return None
         return nodes
 
+    def field_nodes_from_node(node_):
+        """A t-string node's own field EXPRESSION nodes, or None when
+        the build refuses the shape or a field has no node — the
+        forwarded arm's node computation, the same rendering-free
+        extraction `field_nodes_for` does through a plan info."""
+        if node_ is None:
+            return None
+        try:
+            if M.tstring_build_refusal(node_) is not None:
+                return None
+            _strs, interps = M.tstring_template_parts(node_)
+            nodes = [M.tstring_expr_node(e, node_)
+                     for e, _spec, _conv in interps]
+        except Exception:
+            return None
+        if any(f is None for f in nodes):
+            return None
+        return nodes
+
+    _rb_bindings = [None]
+
+    def forwarded_field_nodes(callee, shape, call):
+        """The field nodes for a forwarded-parameter callee at THIS
+        call: the argument at the returned parameter's position,
+        when it is a t-string literal in `fn` or a name with a
+        readback-eligible t-string binding in `fn` (the callarg
+        gate the plan's infos read), else None."""
+        params = [p[0] for p in (callee.params or [])]
+        if shape[1] not in params:
+            return None
+        args = getattr(call, "args", None) or []
+        pos = params.index(shape[1])
+        if pos >= len(args):
+            return None
+        arg = args[pos]
+        if _is_tstring(arg):
+            return field_nodes_from_node(arg)
+        if isinstance(arg, Var):
+            if _rb_bindings[0] is None:
+                try:
+                    _rb_bindings[0] = _tstring_readback_bindings(fn)
+                except Exception:
+                    _rb_bindings[0] = []
+            hits = [nd for _st, nm, nd, _sites in _rb_bindings[0]
+                    if nm == arg.name]
+            if len(hits) == 1:
+                return field_nodes_from_node(hits[0])
+        return None
+
     try:
         reg = getattr(scope, "tstring_call_bases", None)
         if reg is None:
@@ -1118,6 +1176,13 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
                 if cname is not None:
                     callee = fns_by_name[cname]
                     field_nodes = field_nodes_for(callee)
+                    forwarded = False
+                    if field_nodes is None:
+                        _shape = _fn_return_template_shape(callee, sb)
+                        if _shape is not None and _shape[0] == "param":
+                            field_nodes = forwarded_field_nodes(
+                                callee, _shape, call)
+                            forwarded = field_nodes is not None
                     if field_nodes is not None \
                             and 0 <= idx < len(field_nodes):
                         reg[(typed, id(call))] = {
@@ -1125,6 +1190,7 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
                             "callee_params": [p[0] for p in
                                               (callee.params or [])],
                             "field_nodes": field_nodes,
+                            "forwarded": forwarded,
                         }
             for f in getattr(node_, "__dataclass_fields__", {}):
                 walk(getattr(node_, f))
@@ -1141,12 +1207,19 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
                 fn, fns_by_name, sb, ret_fns).items():
             _callee = fns_by_name[_cname]
             _nodes = field_nodes_for(_callee)
+            _fwd = False
+            if _nodes is None:
+                _shape = _fn_return_template_shape(_callee, sb)
+                if _shape is not None and _shape[0] == "param":
+                    _nodes = forwarded_field_nodes(_callee, _shape, _call)
+                    _fwd = _nodes is not None
             if _nodes is not None:
                 reg_list[(typed, _key[0], _key[1])] = {
                     "call": _call,
                     "callee_params": [p[0] for p in
                                       (_callee.params or [])],
                     "field_nodes": _nodes,
+                    "forwarded": _fwd,
                 }
     finally:
         inprog.discard(id(fn))
@@ -1180,9 +1253,19 @@ def _registered_field_term(reg, idx, param, env, vtypes, call_types,
     """Render a registered call's field node `idx` in the CALLER's
     env (callee params bound to the call's argument terms), or None
     when the registration/arity does not answer — the one rendering
-    both the direct-call and list-element `.value` resolvers read."""
+    both the direct-call and list-element `.value` resolvers read.
+    A `"forwarded"` registration's nodes are the caller's own
+    argument nodes (round 28, locus 4): they render in the caller's
+    env directly, with no callee-parameter binding (the argument
+    itself has no word term to bind)."""
     if reg is None or not (0 <= idx < len(reg["field_nodes"])):
         return None
+    if reg.get("forwarded"):
+        try:
+            return render(reg["field_nodes"][idx], param, env, vtypes,
+                          call_types, scope)
+        except Exception:
+            return None
     params = reg["callee_params"]
     args = getattr(reg["call"], "args", None) or []
     if len(args) != len(params):

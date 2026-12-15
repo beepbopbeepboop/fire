@@ -2678,6 +2678,30 @@ this round, to be re-run on the finished tree): `test_formal_run.py`
 t-string set 179/0 (a20n494 tree, parent-recorded), readback
 layers 1–28, `TestCallProofs` + tie 23.
 
+Locus (4) forwarded-parameter bound direct `.value` landed
+(a20n498 r28): `_register_tstring_call_bases`'s field-node
+computation gains the forwarded arm — a callee whose unanimous
+shape is `("param", p)` names the CALL ARGUMENT's field nodes
+(a t-string literal argument, or a name with a readback-eligible
+t-string binding in the caller, single hit only), registered
+`"forwarded"` so `_registered_field_term` renders them in the
+caller's env directly (no callee-parameter binding; the
+argument has no word term).  The list twin rides the same arm
+through `_list_call_element_map`.  Measured: bound, returned,
+via-name, and list-element forwarded `.value` generate on both
+archs with call/list readback + instantiation (`shape_term`'s
+param arm already named the argument's concrete term) +
+discharge + carry companions; the returned `main_go` IS the
+field term (`n`) on both archs, x86_64 placeholder degradation
+gone for the shape.  Boundaries pinned by name (layer 29): a
+forwarded argument that is the caller's own Template parameter
+names no concrete nodes (arm64 refuses struct-field-read; x86_64
+only its identity placeholder claiming nothing) and a
+nested-call argument (`fwd(mk(n))`) keeps the struct-field-read
+refusal on both archs.  Tests: readback layers 1–29 PASS (one
+gb8 run, peak 4.4 GB; layer 27's forwarded refusal pin flips,
+bound forwarded file Lean-checked 0 sorries at layer 29).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

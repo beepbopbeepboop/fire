@@ -2637,8 +2637,9 @@ class TestGeneratorSource(unittest.TestCase):
         # readback + instantiation + discharge + carry companions.
         # The returned model's answer IS the field term (`n`); the
         # x86_64 placeholder degradation (identity model, claims
-        # nothing) is gone for this shape.  A forwarded-parameter
-        # callee names no concrete field nodes and keeps its refusal.
+        # nothing) is gone for this shape.  (Round 28, locus 4: the
+        # forwarded-parameter callee below now terms too — its field
+        # nodes are the call argument's own.)
         _src_bdv = ('def mk(n):\n    return t"n={n}"\n'
                     'def main(n) -> Int:\n'
                     '    x = mk(n).interpolations[0].value\n'
@@ -2676,13 +2677,20 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_fdv,
-                                    f"tstring_fwd_boundval_{arch}",
-                                    arch=arch)
-                # Both archs refuse at the fold: a forwarded
-                # parameter return names no concrete field nodes.
-                self.assertIsNotNone(err)
-                self.assertIn("struct field read", err)
+                p, err = _generate(tmp, _src_fdv,
+                                   f"tstring_fwd_boundval_{arch}",
+                                   arch=arch)
+                # Round 28, locus 4 flips this pin: a forwarded
+                # parameter's field nodes are the call ARGUMENT's own
+                # (the literal's), rendered in the caller's env, with
+                # the same call readback companions as the mk shape.
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_template_call_read_fwd_0",
+                              text)
+                self.assertIn("theorem main_instantiates_fwd_call_0",
+                              text)
+                self.assertIn("theorem main_carries_fwd_call_0", text)
         # The bound direct file Lean-checks at 0 sorries (arm64).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, _src_bdv, "tstring_directval27_lean")
@@ -2740,6 +2748,106 @@ class TestGeneratorSource(unittest.TestCase):
             if got is None:
                 self.skipTest(
                     "Lean library not built: the list-value text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+        # ── 29. Forwarded-parameter bound `.value` (round 28, locus 4) ──
+        # `x = fwd(t"...").interpolations[0].value` and the returned
+        # twin term as the ARGUMENT's field (`n`), both archs, with
+        # the call readback + instantiation + discharge + carry
+        # companions; a via-name argument and the list twin
+        # (`xs = [fwd(t"...")]`) term the same way.  Boundaries by
+        # name: a forwarded argument that is THIS function's own
+        # Template parameter names no concrete field nodes (arm64
+        # refuses struct-field-read; x86_64 degrades to its identity
+        # placeholder, which claims nothing — never read as a tie),
+        # and a nested-call argument (`fwd(mk(n))`) keeps the same
+        # refusal on both archs.
+        _src_fret = ('def fwd(t: Template) -> Template:\n    return t\n'
+                     'def main(n) -> Int:\n'
+                     '    return fwd(t"n={n}").interpolations[0].value\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_fret,
+                                   f"tstring_fwd_retval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn(
+                    "def main_go (n : UInt64) : UInt64 :=\n  n", text)
+                self.assertNotIn("model below is the identity", text)
+                self.assertIn("theorem main_carries_fwd_call_0", text)
+        _src_fvar = ('def fwd(t: Template) -> Template:\n    return t\n'
+                     'def main(n) -> Int:\n    u = t"n={n}"\n'
+                     '    x = fwd(u).interpolations[0].value\n'
+                     '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_fvar,
+                                   f"tstring_fwd_varval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_instantiates_fwd_call_0",
+                              open(p).read())
+        _src_flist = ('def fwd(t: Template) -> Template:\n'
+                      '    return t\ndef main(n) -> Int:\n'
+                      '    xs = [fwd(t"n={n}")]\n'
+                      '    x = xs[0].interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_flist,
+                                   f"tstring_fwd_listval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_list_read_xs_0_0",
+                              open(p).read())
+        _src_fparg = ('def fwd(t: Template) -> Template:\n'
+                      '    return t\ndef g(t: Template) -> Int:\n'
+                      '    x = fwd(t).interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n'
+                      'def main(n) -> Int:\n    return g(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, _src_fparg, "tstring_fwd_parg_arm64",
+                                arch="arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("struct field read", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_fparg, "tstring_fwd_parg_x86",
+                               arch="x86_64")
+            if err is None:
+                # x86_64 placeholder degradation: identity model
+                # claiming nothing, never a tie for this shape.
+                self.assertIn("model below is the identity",
+                              open(p).read())
+            else:
+                self.assertIn("struct field read", err)
+        _src_fnest = ('def mk(n):\n    return t"n={n}"\n'
+                      'def fwd(t: Template) -> Template:\n'
+                      '    return t\ndef main(n) -> Int:\n'
+                      '    x = fwd(mk(n)).interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_fnest,
+                                    f"tstring_fwd_nest_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("struct field read", err)
+        # The forwarded bound file Lean-checks at 0 sorries (arm64).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_fdv, "tstring_fwd_boundval_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the forwarded-value text "
                     "checks ran, but the file was not typechecked")
             ok, detail, n = got
             self.assertTrue(ok, detail[-1200:])
