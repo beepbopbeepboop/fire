@@ -19086,6 +19086,10 @@ main()
                   'construct_through_class_tag_word')
     _run_isolated(test_dict_ctor_positional_plus_kwargs_merges,
                   'dict_ctor_positional_plus_kwargs_merges')
+    _run_isolated(test_subclass_only_method_dispatches_from_base_call,
+                  'subclass_only_method_dispatches_from_base_call')
+    _run_isolated(test_field_none_store_is_none_test_answers_by_box_kind,
+                  'field_none_store_is_none_test_answers_by_box_kind')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20003,6 +20007,168 @@ def test_dict_ctor_positional_plus_kwargs_merges():
             return
         c_file = os.path.join(td, 'dictctor.c')
         exe = os.path.join(td, 'dictctor.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_subclass_only_method_dispatches_from_base_call():
+    """A base method calling `self.<subclass_only_method>()` dispatches
+    on the runtime tag.
+
+    `_ActionsContainer.add_argument` runs
+    `if hasattr(self, '_get_validation_formatter'):
+        formatter = self._get_validation_formatter()`
+    where the method lives only on `ArgumentParser`. The hasattr probe
+    (runtime dispatch) answered True, but the call read a phantom
+    presence-checked FIELD the self-reads pass minted for the name on
+    the base struct and raised AttributeError on the never-set slot.
+    The mint now skips descendant-defined method names, and the call
+    arm runtime-dispatches when a descendant genuinely defines the
+    name (an unrelated same-named method must not hijack a callable-
+    field call). Base instances still answer through the hasattr guard.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "subclass_only_method_dispatches_from_base_call"
+    src = (
+        'class Base(object):\n'
+        '    def run(self):\n'
+        "        if hasattr(self, '_sub_only'):\n"
+        '            return self._sub_only()\n'
+        "        return 'none'\n"
+        '\n'
+        'class Sub(Base):\n'
+        '    def _sub_only(self):\n'
+        "        return 'sub42'\n"
+        '\n'
+        'def main():\n'
+        '    b = Base()\n'
+        '    print(b.run())\n'
+        '    s = Sub()\n'
+        '    print(s.run())\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'sub.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'sub.c')
+        exe = os.path.join(td, 'sub.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_field_none_store_is_none_test_answers_by_box_kind():
+    """`self.cache is None` where the field's stores are a `None` literal
+    plus a call-result word answers by the box's kind.
+
+    `_cached_formatter` in argparse is exactly that shape (None in
+    `__init__`, a constructed formatter later): its store classes
+    classify 'unknown', so neither the mixed-field nor the refs-only
+    read marked the temp, `_lbt_boxed_none_compare`'s gate missed, and
+    `_lbt_identity` compared the field's box pointer against
+    `mojo_box_word(mojo_box_none())` (its bits, 0) — answering "not
+    None" for the shared box, so `_get_validation_formatter` returned
+    the None box as the formatter and `formatter._format_args`
+    AttributeError'd. A recorded None store on a non-refs field is now
+    box-kind evidence at the compare. Genuine int 0 still answers
+    False. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "field_none_store_is_none_test_answers_by_box_kind"
+    src = (
+        'class C(object):\n'
+        '    def __init__(self):\n'
+        '        self.cache = None\n'
+        '\n'
+        '    def get(self):\n'
+        '        if self.cache is None:\n'
+        '            self.cache = 42\n'
+        '        return self.cache\n'
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    print(c.get())\n'
+        '    print(c.get())\n'
+        '    n = 0\n'
+        '    print(n is None)\n'
+        '    print(None is None)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'none.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'none.c')
+        exe = os.path.join(td, 'none.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(

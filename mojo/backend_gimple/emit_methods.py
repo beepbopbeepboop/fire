@@ -8691,6 +8691,47 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         t = gen._new_temp(ot)
         gen._copy(f"{t}", f"{ov}")
         return ot, t
+    # A method defined only on a SUBCLASS of the receiver's static type
+    # (`_ActionsContainer.add_argument` calling
+    # `self._get_validation_formatter()`, defined on `ArgumentParser`):
+    # no MRO walk from the receiver's struct can name it (the defining
+    # struct is BELOW), and the callable-field rule below read a phantom
+    # presence-checked field minted for the name, raising AttributeError
+    # on the never-set slot — after `hasattr(self, ...)` (which dispatch-
+    # probes at run time) had just answered True. Dispatch on the
+    # runtime tag instead: the dispatch table answers the subclass's own
+    # bound method for the actual instance. Gated on a descendant really
+    # defining the name (an unrelated struct's same-named method must not
+    # hijack a genuine callable-field call), and on no MRO definition
+    # (an inherited method keeps its static binding above).
+    if (_recv_struct is not None and _recv_struct in gen.struct_field_types
+            and not node.kwargs
+            and not _lmc_struct_defines_method(gen, _recv_struct, method)
+            and not _lmc_defining_struct(gen, _recv_struct, method)):
+        _sub_def = False
+        _bases_s = getattr(gen, '_struct_bases', None) or {}
+        for _sn_s in list(getattr(gen, '_struct_method_names', {}) or {}):
+            if _as_str(_sn_s) == _as_str(_recv_struct):
+                continue
+            if method not in _as_set(gen._struct_method_names.get(_sn_s) or ()):
+                continue
+            _seen_s = {_as_str(_sn_s)}
+            _stack_s = [_as_str(_b) for _b in (_bases_s.get(_as_str(_sn_s)) or ())]
+            while _stack_s:
+                _cur_s = _stack_s.pop()
+                if _cur_s in _seen_s:
+                    continue
+                _seen_s.add(_cur_s)
+                if _cur_s == _as_str(_recv_struct):
+                    _sub_def = True
+                    break
+                for _b_s in (_bases_s.get(_cur_s) or ()):
+                    _stack_s.append(_as_str(_b_s))
+            if _sub_def:
+                break
+        if _sub_def:
+            return 'int64_t', _lmc_dyn_object_call(
+                gen, node, method, gen._to_int64(ot, ov))
     if (_recv_struct is not None and _recv_struct in gen.struct_field_types
             and method in gen.struct_field_types[_recv_struct]
             and f'{_recv_struct}_{method}' not in gen.func_return_types

@@ -9881,14 +9881,19 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
     Scope, deliberately narrow: only a TU that is itself a monolithic-
     dylib CPython member (`build_stdlib_dylib.CPYTHON_DYLIB_MODULES` --
     `warnings` today, the module whose handle `_py_warnings`' machinery
-    reads back) AND only names whose home is also a member get arms.
-    Every other TU keeps today's miss exactly: the same walk over a
-    stdlib TU's from-imports was measured to break five cold TU compiles
-    through the registration side effects above, and no other consumer
-    of a re-exporting module handle is on record. Unresolvable names
-    keep today's miss too. Wildcard imports are not expanded (their
-    name set is the home's `__all__` at run time, which this
-    compile-time walk does not model)."""
+    reads back) AND only names whose home is also a member get FUNCTION
+    and VARIABLE arms. Every other TU keeps today's miss for those:
+    the same walk over a stdlib TU's from-imports was measured to break
+    five cold TU compiles through the registration side effects above.
+    STRUCT arms are the exception: they answer a bare type-tag literal
+    (no declaration, no registration, no symbol reference), so they are
+    emitted for any TU whose home struct resolves — measured consumer:
+    `shutil` (a member) reading `os.stat_result` through the os package
+    handle, where the re-exporting TU is stdlib `std/os/__init__.mojo`
+    (not a member) and the home is `.fstat` (likewise not a member, but
+    in the same link). Unresolvable names keep today's miss too.
+    Wildcard imports are not expanded (their name set is the home's
+    `__all__` at run time, which this compile-time walk does not model)."""
     decls: list = []
     arms: list = []
     fallbacks: list = []
@@ -9902,8 +9907,7 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
     except Exception:
         _members = []
     _tu = _as_str(tu_mod or '').lstrip('.')
-    if _tu not in _members and _tu.split('.')[-1] not in _members:
-        return decls, arms, fallbacks
+    _tu_member = _tu in _members or _tu.split('.')[-1] in _members
     for _st in (stmts or []):
         if not isinstance(_st, gimple_ctypes.FromImportStmt):
             continue
@@ -9925,8 +9929,9 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 # import binding until a rebind stores (`warnings._lock`
                 # = `_py_warnings`' RLock while its `_Lock()` rebind sits
                 # in the now-failing `_warnings` try). Function/struct
-                # homes keep the own field alone.
-                if _local in fb_seen:
+                # homes keep the own field alone. Member TUs only (the
+                # fallback delegates to a home cell; see the docstring).
+                if not _tu_member or _local in fb_seen:
                     continue
                 _fbhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _fbhome:
@@ -9940,15 +9945,20 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 continue
             _get = ''
             _set = ''
-            # Function home first (the name most re-exports carry).
+            # Function home first (the name most re-exports carry) --
+            # member TUs only (see the docstring scope): a non-member TU
+            # keeps today's miss for functions and falls through to the
+            # side-effect-free struct arm below.
             _csym = None
             _definer = ''
             _def_name = ''
             _fs = None
-            try:
-                _found = funcs_shared.module_member_function_csym(gen, _mod, _orig)
-            except Exception:
-                _found = None
+            _found = None
+            if _tu_member:
+                try:
+                    _found = funcs_shared.module_member_function_csym(gen, _mod, _orig)
+                except Exception:
+                    _found = None
             if _found is not None:
                 _csym = _as_str(_found[0])
                 _definer = _as_str(_found[1])
@@ -9958,7 +9968,7 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
             # not a dylib member keeps today's miss (see the docstring).
             _home_member = (_definer.lstrip('.') in _members
                             or _definer.lstrip('.').split('.')[-1] in _members)
-            if (_csym and _home_member
+            if (_csym and _tu_member and _home_member
                     and _csym not in _C_RESERVED_FUNCS
                     and _csym not in (getattr(gen, 'imported_symbols', None) or {})):
                 # Declared without registering (see the docstring): the
@@ -10027,12 +10037,10 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 except Exception:
                     _home = None
                 if _home:
-                    _hm2 = _as_str(_home[0]).lstrip('.')
-                    if _hm2 in _members or _hm2.split('.')[-1] in _members:
-                        _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
-                    else:
-                        continue
-            if not _get:
+                    # No member gate (see the docstring): a bare tag
+                    # literal references nothing, so any TU may answer it.
+                    _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
+            if not _get and _tu_member:
                 _vhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _vhome:
                     _hvm = _vhome.lstrip('.')
@@ -12312,6 +12320,38 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                         _inh_method_names.add(_as_str(_m_r.name))
                 for _b_r in (_bases_map_r.get(_cur_r) or ()):
                     _stack_r.append(_as_str(_b_r))
+            # SUBCLASS-defined names, the mirror image: a base method
+            # calling `self.<name>()` where <name> lives only on a
+            # subclass (`_ActionsContainer.add_argument` ->
+            # `ArgumentParser._get_validation_formatter`) virtual-
+            # dispatches on the runtime tag; minting a phantom FIELD for
+            # the name made the callable-field call arm read the
+            # never-set slot and raise AttributeError instead. A name a
+            # subclass's own methods ASSIGN is already a field from the
+            # write pass above (per-struct), so instance shadowing keeps
+            # its slot on the subclass; on THIS struct the name is a
+            # method, never a field.
+            for _desc_name in _def_nodes_r:
+                if _as_str(_desc_name) == _as_str(s.name):
+                    continue
+                _seen_d = set()
+                _stack_d = [_as_str(_b) for _b in (_bases_map_r.get(_as_str(_desc_name)) or ())]
+                _is_desc = False
+                while _stack_d:
+                    _cur_d = _stack_d.pop()
+                    if _cur_d in _seen_d:
+                        continue
+                    _seen_d.add(_cur_d)
+                    if _cur_d == _as_str(s.name):
+                        _is_desc = True
+                        break
+                    for _b_d in (_bases_map_r.get(_cur_d) or ()):
+                        _stack_d.append(_as_str(_b_d))
+                if _is_desc:
+                    _sd_d = _def_nodes_r.get(_as_str(_desc_name))
+                    if _sd_d is not None:
+                        for _m_d in (_sd_d.methods or ()):
+                            _inh_method_names.add(_as_str(_m_d.name))
             for method in s.methods:
                 read_fields = {}
                 _gmi_collect_self_reads(_method_names, method.body, read_fields)
