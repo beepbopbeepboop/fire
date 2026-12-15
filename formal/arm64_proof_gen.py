@@ -12402,17 +12402,23 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
         hjump_arg = " hjump"
     out = []
     A = out.append
-    A("/-- The block's advance: one `rec1_glue_gen` application for every "
-      "visit. -/")
-    A(f"theorem {S}_adv (st : Arm64State) (g : Nat) (hpc : st.pc = {entry})"
-      f"{hjump_binder}{svc_binder} :")
-    A(f"    arm64_go_exit st {code_name} {exit_pc} ({m} + g) =")
-    A(f"      arm64_go_exit ({exit_expr}) {code_name} {exit_pc} g := by")
-    A(f"  have hexit : ∀ p ∈ [{pcs}], p ≠ {exit_pc} := by simp")
-    A(f"  exact rec1_glue_gen {code_name} {exit_pc} {m} g st ({exit_expr})")
-    A(f"    ({cert_name} st hpc{hjump_arg}{svc_arg})")
-    A(f"    ({mid_name} {exit_pc} st hpc hexit{svc_arg})")
-    A("")
+    # The advance is FALSE when the exit address sits inside this run
+    # (a trap-exit walk halting at this block's own start: `go_exit`
+    # answers `some` before the first step, and the `hexit` premise
+    # `∀ p ∈ run, p ≠ exit` is itself false) — emit only the identity
+    # for such a block (round 29, locus 3).
+    if exit_pc not in run_pcs:
+        A("/-- The block's advance: one `rec1_glue_gen` application for every "
+          "visit. -/")
+        A(f"theorem {S}_adv (st : Arm64State) (g : Nat) (hpc : st.pc = {entry})"
+          f"{hjump_binder}{svc_binder} :")
+        A(f"    arm64_go_exit st {code_name} {exit_pc} ({m} + g) =")
+        A(f"      arm64_go_exit ({exit_expr}) {code_name} {exit_pc} g := by")
+        A(f"  have hexit : ∀ p ∈ [{pcs}], p ≠ {exit_pc} := by simp")
+        A(f"  exact rec1_glue_gen {code_name} {exit_pc} {m} g st ({exit_expr})")
+        A(f"    ({cert_name} st hpc{hjump_arg}{svc_arg})")
+        A(f"    ({mid_name} {exit_pc} st hpc hexit{svc_arg})")
+        A("")
     A("/-- The block's identity: the run-exit state a visit binds is "
       "`exit_expr`. -/")
     A(f"theorem {S}_eq (st : Arm64State) (s' : Arm64State) (hpc : st.pc = {entry})"
@@ -15960,6 +15966,118 @@ def _unique_pre_bl_trap_pc(code: bytes, base: int, func_entry: int):
     return cands[0] if len(cands) == 1 else None
 
 
+def _straight_line_trap_at(code: bytes, base: int, func_entry: int):
+    """`(guard_pc, trap_pc, binder)` for a standalone trap terminal, or
+    None (round 29, locus 3).
+
+    The shape: exactly ONE bounded-stop block reachable before any
+    `BL` (the `_unique_pre_bl_trap_pc` candidate), exactly one
+    codegen `CBZ` whose taken edge lands on it, and the tested
+    register provably holds the entry binder `n` at that branch — by
+    a meet-over-paths provenance pass from the entry (`x0 = n`,
+    copied only by `ADD reg, reg, #0`, cleared by every other write
+    and by every `BL`'s caller-saved clobber).  A guard whose tested
+    register is a load (the Template bound-check) answers None: its
+    premise is a heap fact, not an entry-binder fact, and the
+    weakened reaches statement remains its form."""
+    words = {base + j: int.from_bytes(code[j:j + 4], "little")
+             for j in range(0, len(code) - len(code) % 4, 4)}
+    fend = _walk_range(words, func_entry)
+    if not fend:
+        return None
+    trap_pc = _unique_pre_bl_trap_pc(code, base, func_entry)
+    if trap_pc is None:
+        return None
+    blocks = _cfg_blocks(words, func_entry, fend)
+    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
+    pre = _cfg_pre_bl_reachable_indices(blocks, func_entry, trap, dead)
+    by_start = {b["start"]: b for b in blocks}
+    order = [b["start"] for b in blocks]
+
+    def succ(b):
+        if b["kind"] == "seq":
+            i = order.index(b["start"])
+            return [order[i + 1]] if i + 1 < len(order) else []
+        if b["kind"] in ("b", "cbz"):
+            return [t for t in b["targets"] if t in by_start]
+        if b["kind"] == "bl":
+            return [b["targets"][0]] if b["targets"][0] in by_start else []
+        return []
+
+    guards = []
+    for bi, b in enumerate(blocks):
+        if b["kind"] != "cbz" or bi not in pre:
+            continue
+        if b["targets"][1] != trap_pc:
+            continue
+        w = words[b["instrs"][-1]]
+        if _step_branch_index(w) != 16:      # CBZ only (see the cbz arm)
+            continue
+        guards.append((bi, b["instrs"][-1], w & 0x1f))
+    if len(guards) != 1:
+        return None
+    guard_bi, guard_pc, greg = guards[0]
+
+    def transfer(b, prov):
+        prov = dict(prov)
+        for pc in b["instrs"]:
+            w = words[pc]
+            idx = _step_branch_index(w)
+            rd = w & 0x1f
+            rn = (w >> 5) & 0x1f
+            if idx == 15:                    # BL: caller-saved clobber
+                for r_ in list(range(0, 19)) + [30]:
+                    prov.pop(r_, None)
+                continue
+            if idx in (9, 10):               # ADD imm: copy only at #0
+                if rd != 31:
+                    if _imm12_scaled(w) == 0 and rn in prov:
+                        prov[rd] = prov[rn]
+                    else:
+                        prov.pop(rd, None)
+                continue
+            writes = _regs_written(w, idx) if idx is not None else None
+            if writes:
+                for wr_ in writes:
+                    if wr_ != 31:
+                        prov.pop(wr_, None)
+            elif writes is None and rd != 31:
+                prov.pop(rd, None)
+        return prov
+
+    in_map = {blocks[0]["start"]: {0: "n"}}
+    out_map = {}
+    changed = True
+    while changed:
+        changed = False
+        for b in blocks:
+            preds = [pb for pb in blocks
+                     if b["start"] in succ(pb) and pb["start"] in out_map]
+            if b["start"] == blocks[0]["start"]:
+                cur = {0: "n"}
+            elif not preds:
+                continue
+            else:
+                cur = dict(out_map[preds[0]["start"]])
+                for ps in preds[1:]:
+                    cur = {r_: v for r_, v in cur.items()
+                           if out_map[ps["start"]].get(r_) == v}
+            if in_map.get(b["start"]) != cur:
+                in_map[b["start"]] = cur
+                changed = True
+            new_out = transfer(b, cur)
+            if out_map.get(b["start"]) != new_out:
+                out_map[b["start"]] = new_out
+                changed = True
+    gblock = blocks[guard_bi]
+    gprov = transfer({"instrs": gblock["instrs"][:-1]},
+                     in_map.get(gblock["start"], {}))
+    binder = gprov.get(greg)
+    if binder is None:
+        return None
+    return guard_pc, trap_pc, binder
+
+
 def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                              info: dict, calls: list, func_name: str):
     """The two terminals of the two-path call disjunction, or None.
@@ -16745,7 +16863,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            halt_only: bool = False, fuel: int = None,
                            fuel_lean: str = None, entry_arity: int = 1,
                            forced_branch: dict = None, two_path: dict = None,
-                           halt_trap_weaken: bool = False):
+                           halt_trap_weaken: bool = False,
+                           trap_exit: bool = False):
     """CompCert-style universal e2e driven by the control-flow graph.
 
     The generator is thin: it emits, per basic block, wrapper defs + a
@@ -17146,6 +17265,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         if b["kind"] == "cbz" and not _trap_branch(b)]
     _cond_pairs = []
     _cbz_src_map = {}
+    _i = 0    # the cbz arm's `const_cond` reads it; unbound when there
+              # are no source-cond blocks (a guard-only walk, round 29)
     for _i, _b in enumerate(sorted(_cond_blocks, key=lambda b: b["start"])):
         if _i < len(_ast_conds):
             _cbz_src_map[_b["start"]] = _ast_conds[_i]
@@ -17999,6 +18120,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         run_start = block["instrs"][0] if block["instrs"] else block["start"]
         m = re.match(r"^s_(\d+)$", state.strip())
         _pf = _pc_fact_lookup(state)
+        if not is_contract and _fr.get("halt_only") and EXIT == run_start:
+            # The exit address IS this block's start (round 29, locus
+            # 3: a trap-exit walk halting at the trap block): `go_exit`
+            # answers `some` before any step of the run, so the visit
+            # closes by the hit lemma at entry — no advance exists
+            # (the pre-pass emits no `_adv` for such a block).
+            _hp = _pf if _pf is not None else "by rfl"
+            A(f"{IND}have hpc_{bi}{_vk} : ({state}).pc = {run_start} := {_hp}")
+            A(f"{IND}have hhit_{bi}{_vk} := arm64_go_exit_hit ({state}) {C} "
+              f"{EXIT} {fuel_n} (by omega) hpc_{bi}{_vk}")
+            A(f"{IND}rw [hhit_{bi}{_vk}]")
+            A(f"{IND}trivial")
+            return
         if bi in _halt_info and not is_contract:
             # A block whose own tail is an exit `svc`: the edge that reached
             # it has no successor, and the pre-pass emitted ONE halt
@@ -18980,7 +19114,18 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # flag lemma; evaluate them directly via `_eval_closed_cond`.
                 const_cond = (
                     _ast_conds[_i] if _i < len(_ast_conds) else "")
-                if not _is_bit_test and (not _Xs or _fl is None) and not const_cond:
+                # An explicit-src forced edge (round 29: a codegen guard
+                # or a callee-internal conditional) has its `hcond`
+                # emitted and proved above against the caller's text —
+                # a register CBZ has no flag lemma by construction, so
+                # the frame/flag sanity check must not refuse it.
+                _fe_now = ctx.get("forced_edge")
+                _forced_src_here = (
+                    _src is not None and _fe_now is not None
+                    and _fe_now.get("src")
+                    and _fe_now.get("pc") == block["instrs"][-1])
+                if not _is_bit_test and (not _Xs or _fl is None) \
+                        and not const_cond and not _forced_src_here:
                     # `NotImplementedError`, not `ValueError`: this is the same
                     # "I will not write a model I do not have" signal every
                     # other refusal in this file raises, and the TYPE is what
@@ -20265,7 +20410,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # trampoline outside the code slice, where `arm64_step` answers `none`).
     # For a function without such a path the run never halts early, and
     # `none => False` stays — the stronger claim, unchanged byte for byte.
-    _none_br = "True" if (_trap_stop or _trap_branch_reach) else "False"
+    # A trap-exit walk (round 29, locus 3) states reachability OF the
+    # trap stop: its `none` arm is False (`some` at the stop is the
+    # claim), never the weakening above.
+    _none_br = "False" if trap_exit else (
+        "True" if (_trap_stop or _trap_branch_reach) else "False")
 
     # --- the compositional walk over the block sequence (part2 step 4) ------
     #
@@ -25952,6 +26101,36 @@ def generate_arm64_proof(prog, code, info) -> str:
                                             two_path=_two_path,
                                             halt_trap_weaken=_halt_trap_weaken,
                                             **_ukw)
+    # Standalone trap terminal (round 29, locus 3): beside the
+    # weakened reaches theorem, state reachability OF the bounded
+    # stop under the guard's own premise — a forced walk on the
+    # guard edge (`hsel : ¬(<binder> ≠ 0)`) halting at the stop
+    # (`none => False`: `some` at the stop is the claim).  Only for
+    # the straight-line weakened shape (r28's `halt_trap_weaken`:
+    # pre-BL trap crossing no source conditional) and only when the
+    # guard's tested register provably holds the entry binder
+    # (`_straight_line_trap_at`); every other shape keeps the
+    # weakened form alone.
+    if universal_text is not None and _halt_trap_weaken and arity == 1 \
+            and _two_path is None:
+        _trap_at = _straight_line_trap_at(code, base_addr, func_entry_addr)
+        if _trap_at is not None:
+            _gpc, _tpc, _tvar = _trap_at
+            _trap_text = _gen_universal_e2e_cfg(
+                f"{func_name}_trap", code, base_addr, func_entry_addr,
+                recursive=_is_recursive(fn), go_lemmas=_go_simp_lemmas(fn),
+                fn=fn, tw_extra=tw_extra, tc=tc,
+                cond_branches=set(info.get("cond_branches") or ()),
+                code_name=f"{func_name}_code", sr_name=func_name,
+                exit_at=_tpc,
+                thm=f"{func_name}_reaches_trap_at_{_tpc:#x}",
+                prop="True", no_change=True, halt_only=True,
+                entry_arity=1,
+                forced_branch={"pc": _gpc, "taken": True,
+                               "src": f"{_tvar} ≠ 0"},
+                trap_exit=True)
+            if _trap_text is not None:
+                universal_text = universal_text + "\n\n" + _trap_text
     if universal_text is not None:
         universal_section = _opaque_note + universal_text
         if _strlen_extra:

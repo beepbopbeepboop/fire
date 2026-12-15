@@ -967,7 +967,10 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("| none => True", text)
             self.assertIn("reaches the call or halts at the bounded stop",
                           text)
-            self.assertNotIn("reaches_trap_at", text)
+            # Round 29 (locus 3): the standalone trap terminal beside
+            # it — reachability OF the stop under `¬(n ≠ 0)`.
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("(hsel : ¬(n ≠ 0))", text)
             got = _check_proof(p)
             if got is not None:
                 ok, detail, n = got
@@ -2307,7 +2310,7 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("theorem main_reaches_call_at_", text)
             self.assertIn("| none => True", text)
-            self.assertNotIn("reaches_trap_at", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
 
         # ── 22. Direct call-base readbacks (round 26, locus 4) ──
         # A gated read whose base is a direct Template-returning

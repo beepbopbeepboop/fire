@@ -3008,6 +3008,36 @@ range-loop contracts inside a twice-entered callee are
 likewise unkeyed (`_emit_range_back_edge_tail` references
 plain names).
 
+Locus (3) standalone `reaches_trap_at` landed (a20n501 r29):
+beside the weakened straight-line reaches theorem, the file
+now carries `main_reaches_trap_at_<stop>` — reachability OF
+the bounded stop (`match go_exit … trap_pc | some => True |
+none => False`) under the guard premise
+(`hsel : ¬(n ≠ 0)`), proved by a forced walk on the guard
+edge (explicit-`src` forced edge, locus 2's machinery) with
+`trap_exit` forcing the `none => False` arm, a hit-close at
+the trap block's entry (`arm64_go_exit_hit`, no `_adv` emitted
+for a block whose run contains the exit — its advance lemma
+is false there), and `_straight_line_trap_at`'s
+meet-over-paths register provenance (guard register provably
+the entry binder; a load-sourced guard such as the Template
+bound-check answers None and keeps the weakened form alone).
+Emitted only for r28's straight-line weaken shape
+(`halt_trap_weaken`, no source conditional crossed): div-in-arm
+and two-arm shapes keep their weakened disjunctions and
+`trap-stop terminal` NOTEs, pinned `assertNotIn`.  En route,
+two latent DFS bugs the guard-only walk exposed and fixed:
+`_i` unbound when there are no source-cond blocks (the
+planner path normally masks it), and the branch-value-flow
+sanity raise refusing register-CBZ guards (no flag lemma by
+construction) — explicit-src forced blocks are exempt, their
+`hcond` being proved against the caller's text.  Measured:
+straight-line `10 // n` generates with the trap theorem and
+Lean-checks at 0 sorries; div-in-arm unchanged.  Tests:
+straight-line pins flip (layers 5/21), readback layers 1–30
+PASS after all loci (gb8, peak 4.4 GB — the r28 baseline
+peak).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
