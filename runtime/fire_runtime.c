@@ -18173,7 +18173,7 @@ static char *_percent_c_render(const char *spec, int64_t dyn1, int64_t dyn2,
 
 static char *_percent_c_type_error(const char *key, const char *tn)
 {
-    char msg[256];
+    char msg[512];
     if (key)
         snprintf(msg, sizeof msg,
                  "format argument '%s': %%c requires an integer or a unicode character, not %s",
