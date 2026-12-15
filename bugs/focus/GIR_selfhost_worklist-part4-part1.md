@@ -60,7 +60,8 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
 
 ## Notes
 
-- The tuple-literal twin sites are part 2 (`GIR_selfhost_worklist-part4-part2`); the
+- The tuple-literal twin sites were part 2 (strings/20 tuple runtime-kinded; closed
+  2026-12-14, lane a20n417); the
   shared `_append_container_word_element` helper is owned HERE because `_lower_list_literal`
   reaches it for dict/set elements — part 2 records that it reuses this part's pairing.
 - Existing pinned tests to re-read first: `test_gimple_list_repr_precedence.py` (its
@@ -299,7 +300,8 @@ Exact integrator steps remaining (in order):
    `bugs/hard/` in the same commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` zero-NEW (citers seen
    2026-12-13: `bugs/hard/GIR_selfhost_worklist-part4.md:1` SPLIT line,
-   `bugs/focus/GIR_selfhost_worklist-part4-part2.md:61`,
+   the strings/20 tuple runtime-kinded part (closed 2026-12-14, lane a20n417,
+   closing commit `a8f8df18b`),
    `bugs/focus/GIR_selfhost_worklist-part4-part5.md:8,57`). No
    `OPEN_WORK` regen.
 4. If the probe is DIFFERENT specifically on repr routing for

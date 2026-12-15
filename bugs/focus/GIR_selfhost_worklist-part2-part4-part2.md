@@ -291,7 +291,8 @@ section; step numbers are that section's):
    `bugs/hard/`) in the fix commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` zero-NEW (citers seen
    2026-12-13: `bugs/focus/GIR_selfhost_worklist-part2-part4.md:1`
-   SPLIT line, `bugs/focus/GIR_selfhost_worklist-part4-part2.md:134`).
+   SPLIT line, the strings/20 tuple runtime-kinded part (closed 2026-12-14, lane a20n417,
+   closing commit `a8f8df18b`)).
 5. If `emit_calls.py` is touched: `python3 tools/suite.py stdlib` exit 0
    in the worktree, the named test's compiler half, and byte-identical
    `--dump-full` C for the three shapes reference-before vs
