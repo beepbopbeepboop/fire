@@ -917,3 +917,67 @@ verbatim with `SELFHOST_OUT` — reference 6/6, compiler 28/28,
 self-hosted 28 shapes `identical` rc=0; (5) only on exit 0:
 DELETE this doc, fix the two live citers above (re-check then),
 `tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, lane a20n505 quick-close: _mojo_dup cleared fresh — control `x`, compiler 28/28; emit_loops ×13 and int-len fixed4 verdict still stand, no gb30 burned)
+
+Branch `work/a20n505-gir-selfhost-worklist-part2-pa`, base
+`a7e7ae49a` (= master at spawn and again at the pre-build
+re-check: `git fetch mainrepo master` FETCH_HEAD == HEAD both
+times). No production code changed.
+
+**Ancestry re-checked first (and again immediately before the
+build decision):**
+
+- `_mojo_dup` fix `f08fd5e7d`, landed `a7e7ae49a`: ancestor of
+  HEAD — CLEARED, as briefed (fresh proof below).
+- emit_loops char* ×13 wall (a20n499 measured at `b44d5772e`):
+  `mojo/backend_gimple/emit_loops.py` has ZERO commits in
+  `b44d5772e..HEAD` and in `b44d5772e..FETCH_HEAD` (master) —
+  the wall STANDS unaddressed.
+- int-len: lane a20n493's branch tip `85bff83a3` (locus4) IS an
+  ancestor of HEAD (loci 1-4 `1bc63a1c6`/`38352a9bb`/`576045936`/
+  `85bff83a3` and interim land `dee12e47b` all ancestors; HEAD
+  is 116 ahead, 0 behind the tip). But the fixed4 binary-rebuild
+  verdict is still OWED: the a20n493 worktree is clean at
+  `85bff83a3`, `build/selfhost-a20n493-fixed4/` is empty, and
+  its build log is 2 lines (memslot wait + memcap header only,
+  no binary, no verdict); the git log records nothing past
+  `dee12e47b`'s "fixed4 building". (The fixed3 binary in that
+  worktree is from the pre-locus4 tree, exit 0/peak 17.1 GB per
+  its log, with no probe verdict recorded — not a master-tree
+  verdict, and a20n499's sole master gb30 at `b44d5772e` died
+  pre-probe at the emit_loops gcc stage.) Not cleared.
+
+**Fresh gb8 measurements on this tree:**
+
+- Written-kwarg control `label(name="x")`: `fire.py build` rc=0
+  (peak 1.1 GB), compiled exe prints `x` rc=0 — exactly CPython.
+  (a20n500 measured the dyld `_mojo_dup` rc=134 abort and a raw
+  address here pre-fix; both gone.)
+- Named test, `SELFHOST_OUT` unset: `PASS: reference, 6 shapes
+  match CPython`, `PASS: compiler, 28 shapes match CPython`
+  (peak 0.1 GB; exit 1 only at the by-design unset probe half).
+  The briefed expectation (control `x`, compiler 28/28) is met.
+
+Disposition: **doc STAYS; citers untouched; NO gb30 build was
+run** (both remaining walls stand on the twice-re-checked
+master). Re-verified live: parent
+`bugs/focus/GIR_selfhost_worklist-part2-part4.md` line 1 SPLIT
+and `bugs/hard/README.md` line 41; no `tools/suite.py`
+registration names this doc. No shape is claimed `identical`
+on a binary from this base.
+
+Exact closing sequence (re-check ancestry of both fixes
+against the then-master first): (1) an emit_loops ×13 fix
+landed AND the int-len fixed-rebuild (fixed4 or successor)
+binary verdict recorded on a master tree; (2) written-kwarg
+control prints `x` (green on `a7e7ae49a`, re-run then);
+(3) sole gb30 fleet-form build
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-dir>`), binary at
+`<abs-dir>/mojo_selfhost`; (4) Done-when test verbatim with
+`SELFHOST_OUT` — reference 6/6, compiler 28/28, self-hosted
+28 shapes `identical` rc=0, binary .ci classes = part1
+EXPECTED; (5) only on exit 0: DELETE this doc, fix the two
+live citers above (re-check then),
+`tools/dangling_doc_refs.py --ratchet` to zero-NEW.
