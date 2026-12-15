@@ -2921,7 +2921,19 @@ def _emit_reflection_dispatch(self, parts):
 
     DECLARATIONS live in `_emit_reflection_fwd_decls`, which
     gen_module_impl calls BEFORE the imported modules' code is spliced into
-    the preamble — this function emits definitions only."""
+    the preamble — this function emits definitions only.
+
+    Registration constructors (`__mojo_register_*`, the non-static startup
+    symbols) are gated on `_emit_reg` below; every STATIC definition in
+    this block (dispatch getattr/setattr/fields/asdict, is_dataclass,
+    shallow_copy, the repr cluster, the virt helpers) is emitted
+    unconditionally, because bodies in THIS translation unit call them
+    and a static definition can never collide with the template unit's.
+    Gating the block as a whole on the mutated `_extra_no_mangle` set
+    (eaec095e1) left `used but never defined` dispatch/virt symbols and
+    an ld fixup error against `_mojo_repr_dict` in the argparse dylib TU.
+    """
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     reflect_structs = _reflect_struct_names(self)
     refl_parts = []
     reflect_emitted = _reflect_emitted_names(self)
@@ -3766,8 +3778,11 @@ def _emit_reflection_dispatch(self, parts):
                "}\n")
             + asdict_dispatch_part
         )
-        # Don't emit registration functions for generic instances (which have no_mangle set)
-        if self.emit_registration_functions and not self._extra_no_mangle:
+        # Registration constructors only for a non-instance unit (the
+        # construction-time snapshot, not the mutated `_extra_no_mangle`
+        # set); the static dispatch definitions after this block are
+        # unconditional -- see `_emit_reg` at the head of this function.
+        if _emit_reg:
             parts.append(
                 (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
                    f"void {_gr_sym} (void) {{\n"
@@ -3775,33 +3790,33 @@ def _emit_reflection_dispatch(self, parts):
                    "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                    "}\n")
             )
-            parts.append(
-                ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
-                   + _unbox_line
-                   + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
-                + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
-                + ("  if (_tag == 0) return 0;\n"
-                   "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
-                   "    if (_known[_i] == _tag) return 1;\n"
-                   "  return 0;\n"
-                   "}\n")
-                # `copy.copy(x)` (see its lowering in emit_methods): a struct by
-                # its tag, a container by its registry, anything else is its own
-                # copy (a scalar, a string, a tuple).
-                + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
-                   + _unbox_line
-                   + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
-                   "  if (!obj) return 0;\n"
-                   "  if (mojo_is_registered_list(_w))\n"
-                   "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
-                   "         : (int64_t)(intptr_t)mojo_list_copy((MojoList *)obj);\n"
-                   "  if (mojo_is_registered_dict(_w)) return (int64_t)(intptr_t)mojo_dict_copy((MojoDict *)obj);\n"
-                   "  if (mojo_is_registered_set(_w)) return (int64_t)(intptr_t)mojo_set_copy((MojoSet *)obj);\n"
-                   "  int64_t _tag = mojo_read_type_tag_safe(_w);\n")
-                + f"{tag_cases_copy}\n"
-                + ("  return _w;\n"
-                   "}\n")
-            )
+        parts.append(
+            ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+            + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
+            + ("  if (_tag == 0) return 0;\n"
+               "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
+               "    if (_known[_i] == _tag) return 1;\n"
+               "  return 0;\n"
+               "}\n")
+            # `copy.copy(x)` (see its lowering in emit_methods): a struct by
+            # its tag, a container by its registry, anything else is its own
+            # copy (a scalar, a string, a tuple).
+            + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
+               + _unbox_line
+               + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
+               "  if (!obj) return 0;\n"
+               "  if (mojo_is_registered_list(_w))\n"
+               "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
+               "         : (int64_t)(intptr_t)mojo_list_copy((MojoList *)obj);\n"
+               "  if (mojo_is_registered_dict(_w)) return (int64_t)(intptr_t)mojo_dict_copy((MojoDict *)obj);\n"
+               "  if (mojo_is_registered_set(_w)) return (int64_t)(intptr_t)mojo_set_copy((MojoSet *)obj);\n"
+               "  int64_t _tag = mojo_read_type_tag_safe(_w);\n")
+            + f"{tag_cases_copy}\n"
+            + ("  return _w;\n"
+               "}\n")
+        )
         tag_cases_repr = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)obj);'
             for sn in reflect_emitted)
@@ -3819,6 +3834,18 @@ def _emit_reflection_dispatch(self, parts):
             str(_struct_type_id(sn)) for sn in reflect_emitted) or "0"
         _sr_sym = _ctor_sym(self, '__mojo_register_struct_repr')
         _ss_sym = _ctor_sym(self, '__mojo_register_struct_str')
+        # The two registration constructors ride inside the repr/str
+        # clusters below as text; gate each on `_emit_reg` (instance units
+        # skip them, the template unit registers once) while the static
+        # try/dispatch definitions they name stay unconditional.
+        _sr_ctor = (f"void {_sr_sym} (void) __attribute__((constructor, used));\n"
+                    f"void {_sr_sym} (void) {{\n"
+                    "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
+                    "}\n") if _emit_reg else ""
+        _ss_ctor = (f"void {_ss_sym} (void) __attribute__((constructor, used));\n"
+                    f"void {_ss_sym} (void) {{\n"
+                    "  mojo_register_struct_str(_mojo_try_str_struct);\n"
+                    "}\n") if _emit_reg else ""
         # The STR twin of the repr dispatch (`str()`/`print()` of a struct-union
         # word, `emit_infra._struct_union_str`). `str()` consults the receiver's
         # own `__str__` where `repr()` consults `__repr__`, so each struct gets a
@@ -3865,10 +3892,7 @@ def _emit_reflection_dispatch(self, parts):
             "    if (_str_known[_i] == _tag) return _mojo_dispatch_str((void *)(intptr_t)v);\n"
             "  return 0;\n"
             "}\n"
-            f"void {_ss_sym} (void) __attribute__((constructor, used));\n"
-            f"void {_ss_sym} (void) {{\n"
-            "  mojo_register_struct_str(_mojo_try_str_struct);\n"
-            "}\n")
+            + _ss_ctor)
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
              "  if (!obj) return \"None\";\n"
@@ -3959,10 +3983,7 @@ def _emit_reflection_dispatch(self, parts):
                "    if (_repr_known[_i] == _tag) return _mojo_dispatch_repr((void *)(intptr_t)v);\n"
                "  return 0;\n"
                "}\n"
-               f"void {_sr_sym} (void) __attribute__((constructor, used));\n"
-               f"void {_sr_sym} (void) {{\n"
-               "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
-               "}\n"
+               + _sr_ctor
                + _str_cluster +
                # The two returns above and below the dispatch switch are the
                # only ones that were NOT owned: `mojo_repr_obj` hands back a
@@ -19687,7 +19708,7 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
         # every module registers its own pool at process start.
         # Don't emit str_pool registration for generic instances (which have no_mangle set)
         # The template module already emits it
-        if not self._extra_no_mangle:
+        if not self._ctor_no_mangle:
             parts.append(
                 '/* Register the string-literal pool with the runtime '
                 '(mojo_boxed_is_str); runs at startup, before main. */')
@@ -20052,7 +20073,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
             # Don't emit registration function calls for generic instances (which have no_mangle set)
-            _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+            _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
             if _emit_reg:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
@@ -20061,7 +20082,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool
-                    and not self._extra_no_mangle):
+                    and not self._ctor_no_mangle):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
             if _emit_reg:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
@@ -21152,7 +21173,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool
-            and not self._extra_no_mangle):
+            and not self._ctor_no_mangle):
         parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
@@ -21226,7 +21247,7 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     define is referenced there.
     """
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     if _emit_reg:
             _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
             # The reader the run-time class table asks for an attribute a class BODY declares:
@@ -21290,7 +21311,7 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
     can call it by name before the module own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     if _emit_reg:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
@@ -31218,10 +31239,14 @@ def gen_module_impl(self, stmts: list):
         parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
-    # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
-    if _emit_reg:
-        _emit_reflection_dispatch(self, parts)
+    # `_emit_reflection_dispatch` is UNCONDITIONAL: its static definitions
+    # (dispatch/virt/repr helpers) are per-TU and bodies here call them;
+    # only the registration constructors inside it are gated (on the
+    # construction-time snapshot via its own `_emit_reg`). Gating the
+    # whole block on the mutated `_extra_no_mangle` set suppressed every
+    # definition for any module that lowered a generator, leaving the
+    # argparse dylib TU with used-but-never-defined helpers (a20n446).
+    _emit_reflection_dispatch(self, parts)
 
     # _mojo_classattr_init is called from the toplevel function when emit_struct_defs is True
     # (see emit_funcs.py). It must be defined for any module that emits struct defs, not just
@@ -31504,7 +31529,7 @@ def gen_module_impl(self, stmts: list):
     _gmp_emit_class_registration(self, all_struct_defs, parts)
 
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     _method_entries: list = []
     if _emit_reg:
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)
