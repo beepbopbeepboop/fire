@@ -1906,6 +1906,111 @@ def imported_modules(stmts) -> list:
     return out
 
 
+def _reexport_defining_module(module_spelled: str, name: str,
+                              project_root: str = None,
+                              _seen: frozenset = frozenset(),
+                              _from_path: str = None) -> str | None:
+    """The module that DEFINES `name` when `module_spelled` only re-exports it.
+
+    `from pkg import helper` where `pkg/__init__.mojo` says `from .impl import
+    helper` names `pkg` as the module the file imports, but the symbol is
+    published by `pkg.impl`. Resolving the name through the re-export chain
+    gives that module; None when `module_spelled` defines `name` itself or
+    does not re-export it at all (in which case the caller keeps the module
+    it already has).
+
+    One hop per call and cycle-safe on the module, not the name: a package
+    that re-exports through itself stops rather than looping.
+    """
+    if module_spelled in _seen:
+        return None
+    try:
+        path = resolve_module_path(module_spelled, project_root=project_root,
+                                   relative_to=_from_path)
+    except Exception:
+        return None
+    if not path:
+        return None
+    try:
+        reexp = reexported_names(module_statements(path))
+    except Exception:
+        return None
+    entry = reexp.get(name)
+    if entry is None:
+        return None
+    spelled = entry[0]
+    if not spelled.startswith('.'):
+        return _reexport_defining_module(spelled, name, project_root,
+                                        _seen | {module_spelled},
+                                        path) or spelled
+    if spelled.startswith('..'):
+        # Two or more leading dots climb out of the package; the module-name
+        # arithmetic for that is a second question and this reader does not
+        # guess at it, so it declines and the caller keeps the module it had.
+        return None
+    rest = spelled.lstrip('.')
+    if not rest:
+        return None
+    return _reexport_defining_module(module_spelled + '.' + rest, name,
+                                    project_root, _seen | {module_spelled},
+                                    path) or (module_spelled + '.' + rest)
+
+
+def imported_modules_with_reexports(stmts, project_root: str = None,
+                                   relative_to: str = None) -> list:
+    """`imported_modules(stmts)` plus the module that DEFINES each re-export.
+
+    `from pkg import helper` builds `pkg`, and `pkg` is built -- but the
+    SYMBOL `helper` is published by `pkg.impl`, and a bare call is answered
+    by the flat {name: symbol} map of the dylibs on the link line. Without
+    `pkg.impl` on that line the call has nothing to bind, and the link audit
+    refuses correct source as a symbol nothing provides:
+
+        build: main: `helper` is called, and it is imported from `pkg`, so
+        the call has to bind a symbol `pkg` exports. ...
+
+    That is a fact about the dependency list, not about the caller: the
+    defining module builds fine on its own (it is compiled as a dependency of
+    `pkg`, which is why a syntax error there does surface), it is just not
+    given a library of its own on the root's link line.
+
+    So this is the same list with, for every name the file actually imports
+    through a module that only re-exports it, the defining module appended --
+    followed transitively, cycle-safely, deduped, in the order the
+    dependency was first needed. It is per-NAME, not per-package: importing
+    `pkg` for one re-exported function adds that function's defining module
+    and not the rest of the package's re-export closure, so a build does not
+    grow the link line with libraries the file never calls.
+
+    `imported_modules` itself is deliberately unchanged: its docstring states
+    the spelled-module rule and several callers and tests pin that answer.
+    """
+    out = list(imported_modules(stmts))
+    seen = set(out)
+
+    def _add(mod):
+        if isinstance(mod, str) and mod and mod not in seen:
+            seen.add(mod)
+            # The defining module goes BEFORE the module that re-exports it:
+            # the link line's flat name table is first-library-wins, and the
+            # re-exporting module is a namespace library whose entry for the
+            # name is a forwarding placeholder, not the definition.
+            out.insert(0, mod)
+            return True
+        return False
+
+    try:
+        bindings = imported_bindings(stmts)
+    except Exception:
+        bindings = {}
+    for _local, (module_spelled, _defining) in list(bindings.items()):
+        if not isinstance(module_spelled, str) or not module_spelled:
+            continue
+        _add(_reexport_defining_module(module_spelled, _defining,
+                                       project_root, _from_path=relative_to))
+    return out
+
+
 def imported_bindings(stmts) -> dict:
     """`{local name: (module as spelled, defining name)}` for this file.
 
