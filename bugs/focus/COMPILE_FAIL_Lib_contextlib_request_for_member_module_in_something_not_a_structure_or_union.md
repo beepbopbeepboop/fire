@@ -1,3 +1,62 @@
+## 2026-12-15 (a20n483 census, commit-before-code) — base measured; (1) parking surface + full-file LINK verdict are this round's loci
+
+Base: `f1578972ab3e450d19c409ff9e8683038fa58335` on
+`work/a20n483-compile-fail-lib-contextlib-re`, host python3 =
+3.15.2 (`/opt/homebrew/.../python3.15`, stdlib
+`.../Versions/3.15/lib/python3.15`); the 3.14 file used for the
+full-file measurements is
+`/Users/mrs/net/Python-3.14.6/Lib/contextlib.py` (present).
+
+Ancestry of the a20n468 loci (`git merge-base --is-ancestor`,
+all yes): census `330adc69b`, SS leg `1048e5656`
+("capturing nested defs in async bodies compose on stack-switch
+(a20n468 L1+L3-SS)"), cpp leg `e4359d1ea` (a20n468 L2+L3-cpp).
+Items (2)/(3)/(4-syntax) below are landed on this base; this
+round's scope is exactly item (1) cross-scheduler parking (the
+round-6 Option B shared-state plan below) and the full-file
+LINK caveat (generation + syntax clean on both modes per
+a20n468 census; LINK never attempted as an entry).
+
+Parking re-measurement plan (verbatim pin shape,
+`test_cross_scheduler_parking_stays_loud`), both backends:
+generation via `compile_to_gimple_with_cpp(do_imports=False)`
+under `coro.pinned(...)`, plus `fire.py build` + run under
+`MOJO_CORO=stackswitch` and `MOJO_CORO=cpp` (memslot gb8), plus
+the pin file's existing SS check. a20n468 recorded the surface
+on this 3.15 host as a baseline-identical `_warnings` runtime
+death (not the 3.14-host loud `did not complete`); this round
+discriminates compiler refusal vs runtime artifact precisely:
+a trivial `asyncio.run` control on the same host/base separates
+"the shape is refused" from "the shape's stdlib closure dies
+before main".
+
+Option B locus census (round-6 plan, verified present on base):
+SS scheduler statics in `runtime/fire_async_sched.c`
+(`g_ready` :46, `g_timers` :71, `g_futwaits` :140,
+`g_tasks`/`g_taskwaits` in the same file), the bounded
+SS<->C++ drain alternation in
+`__mojo_async_run_ss_gen` (`runtime/fire_coro_gen.c` :409-418),
+the dlsym registry precedent (`__mojo_gen_dyn_register` /
+`mojo_dyn_resolve`, `fire_coro_gen.c`), and the C++
+priority-queue storage in `runtime/fire_async_runtime.cpp`
+(never share those container objects across images per the
+round-6 reading: step 1 shares at least the WAKE TABLES,
+copy-local fallback for standalone links).
+
+Full-file LINK plan: generate both TUs for the 3.14
+`contextlib.py` (both modes, `do_imports=False`), syntax-check
+(re-confirm a20n468), then attempt a real link of the generated
+TUs with the runtime objects the tree's own link path uses
+(the same objects `fire.py build` links for a tiny program),
+and record the verdict (links / undefined symbols named / gcc
+errors named) verbatim — generation-only is not a LINK pass.
+
+Baselines for this round: `test_gimple.py` 529/0 (fresh-delta
+only); pin file `test_regress_codegen_contextlib_inner_default_backend.py`
+35 pass / 4 baseline-identical fails (method-closure SS
+`_warnings`, method-closure cpp refusal + exception twin,
+parking `_warnings`) must not grow.
+
 ## 2026-12-15 (a20n468 round) — (3) COMPOSED both backends (alias/direct/returned + variadic twins == CPython); (2) verified end-to-end; (4) syntax-clean; (1) parking still the named programme — doc stays open for (1) + full-file LINK caveat
 
 Commits: census `330adc69b`, SS leg `1048e5656`, cpp leg
