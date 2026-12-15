@@ -1705,6 +1705,63 @@ def test_a_mixed_list_display_bracket_on_an_imported_function_builds(tmpdir):
         check(got == "17\n", f"[{arch}] same-module printed {got!r}")
 
 
+def test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus B): the multi-index
+    predicate classifies a bare-name bracket carrying a LIST DISPLAY
+    element as a comptime parameter list, whatever the base — an
+    imported generic callee is not in this image's `callee_defs`, so
+    `tile3[[4, 2], 1]` read as a tuple index about a parameter list it
+    never asked about. A display element cannot be a data-index word
+    (dict tuple keys refuse container elements; a 2-D index element is
+    a stride), so the parameter-list reading is the only one left.
+    Unit: the predicate answers True for the mixed bracket with no
+    tables at all, False for a plain `x[i, j]`, and False for a dotted
+    base (bare-name bases only — a dotted display keeps its data
+    reading). Build half: an unrewritten mixed bracket (read as a
+    value, so no demand rewrites it) refuses as an explicit-parameter
+    list on both architectures, never as a tuple index."""
+    import formal.model as M
+    from formal.build import parse_module
+    import fire_compiler as F
+
+    def subs_of(src):
+        return [n for n in M.iter_nodes(parse_module(src))
+                if isinstance(n, F.SubscriptExpr)]
+
+    mixed = subs_of("def main():\n    print(tile3[[4, 2], 1](10))\n")
+    check(len(mixed) == 1
+          and M.subscript_index_is_a_comptime_parameter_list(mixed[0]),
+          "the mixed bracket on an undeclared base did not classify as "
+          "a parameter list")
+    plain = subs_of("def main():\n    var a = x[1, 2]\n")
+    check(len(plain) == 1
+          and not M.subscript_index_is_a_comptime_parameter_list(plain[0]),
+          "a plain data multi-index classified as a parameter list")
+    dotted = subs_of("def main():\n    var a = h.tag[[1, 2], 3]\n")
+    check(len(dotted) == 1
+          and not M.subscript_index_is_a_comptime_parameter_list(dotted[0]),
+          "a dotted base classified by the bare-name display rule")
+    lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + cleanup\n")
+    prog = ("from tlib import tile3\n"
+            "\n"
+            "def main():\n"
+            "    var y = tile3[[4, 2], 1]\n"
+            "    print(y)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_tile3_mixed_value", lib,
+                             prog, "def main():\n    print(17)\n",
+                             expect_ok=False, libname="tlib.mojo")
+        check("explicit-parameter list" in text
+              and "index is a tuple" not in text,
+              f"[{arch}] the unrewritten mixed bracket refused with the "
+              f"wrong sentence: {text.strip()[-400:]}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6157,6 +6214,8 @@ TESTS = [
      test_a_variadic_for_loop_instantiates_same_module_and_imported),
     ("mixed list-display bracket on an imported function (step-22-c row 27 o3)",
      test_a_mixed_list_display_bracket_on_an_imported_function_builds),
+    ("mixed bracket on an imported generic is not a tuple index (step-22-c o3)",
+     test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

@@ -2605,6 +2605,21 @@ def subscript_index_is_a_comptime_parameter_list(e, structs_by_name=None,
         file that declares `Tagged` was answered with the tuple-index sentence —
         about a container lookup the source never wrote.
 
+    * a bare name whose bracket carries a LIST DISPLAY element
+      (`tile3[[4, 2], 1](…)`, step-22-c round 8): a display element in a
+      DATA index would have to be a word — a container blob's address —
+      and no data index this path lowers admits one (a dict tuple key
+      refuses container elements, a 2-D index element is a stride word).
+      The only bracket lists in the language whose elements include a
+      display are comptime parameter lists (a `List[Int]`-typed value
+      parameter), so the display classifies the bracket whatever the
+      base is — in particular an IMPORTED generic callee, which this
+      image's `callee_defs` does not hold and which therefore fell
+      through to the tuple-index sentence about a parameter list it
+      never asked about. Bare-name bases only: a dotted base keeps the
+      value reading below, since a display there can sit in a genuine
+      container store this image must refuse as data.
+
     Everything else answers **no**, and the caller keeps today's behaviour.
     A single-element index answers no as well, and that is not a gap: a
     one-element bracket is never a container literal, so there is nothing for
@@ -2614,6 +2629,10 @@ def subscript_index_is_a_comptime_parameter_list(e, structs_by_name=None,
         return False
     name = _base_name(e.obj)
     if name is not None:
+        if (isinstance(e.index, F.TupleExpr)
+                and any(isinstance(el, F.ListExpr)
+                        for el in e.index.elements)):
+            return True
         if (type_constructor_kind(name) is not None or name in POINTER_TYPE_CTORS
                 or ((callee_defs or {}).get(name) is not None
                     and is_generic(callee_defs[name]))
