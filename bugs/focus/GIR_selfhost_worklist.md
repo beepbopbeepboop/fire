@@ -534,3 +534,104 @@ part2-part4-part3), part4 and the part7-part1-part1 leaf are all
 present, and programmes A-D remain. Reference-half verification and
 this round's sole gb30 build measure follow in the addendum to this
 entry; no child doc was edited by this lane (stay-in-stem).
+
+### Addendum 2026-12-15 (a20n477): reference half fresh; sole gb30 build RED on the same `_is_instance` wall — no probe verdict on this tree, doc stays
+
+Reference half of this umbrella's own named items (top-of-file open
+lines), measured fresh at HEAD `95fcf54a0` + census commit
+`6a6bd3297`, under memslot gb8:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365 rounds
+  named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32, 41, 42;
+  params/21, 30, 33; containers/34; flow/14): `16 programs: OK 16`,
+  exit 0, peak 2.2 GB. So none of the top-of-file bullets reproduce
+  reference-side: funcs/28 no longer crashes the reference,
+  strings/17/19/20 repr kinds, strings/18 NUL repr, funcs/26 kwargs
+  packing, params/30 `*extra` pad, and funcs/32/params/21 untyped
+  `acc` all match CPython. Their self-hosted halves remain owed
+  (below).
+- params/41 splits by entry point (new measurement, both fresh):
+  `tools/pydiff.py` on it prints `1 programs: OK 1` (peak 0.2 GB,
+  the build/`compile_mojo_to_gimple_exe` path matches CPython), but
+  `test_params41_reference_refusal.py` PASSes its refusal pin —
+  `fire.py --dump-full` exits 1 with "cannot compile this program
+  to a single .ci" / "companion .cpp that compile_to_gimple cannot
+  return" and writes no `.ci`. So this bullet still reproduces
+  reference-side on the single-.ci path only; programme A below is
+  unchanged.
+- Programmes A–C loci re-grepped at this HEAD, all still unlanded:
+  A — `_refuse_dropped_companion` (`gimple_codegen.py:8854`, called
+  `:8799`/`:8844`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`, default
+  `None` at `elab_intu.py:5114`, no declaration hit in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py`, `b-scan-seeding.patch` still at
+  the tree root, and the `cpp_core.py` dict-get word slots still
+  live (`:1071`, `:2816`, `:3229`, `_cpp_tagged_next_api` `:3912`).
+  D — strings/32, flow/14, params/33 are in the OK-16 reference set
+  above; localising them needs a from-tree binary (below).
+
+Sole gb30 build MEASURE this round (`tools/memslot.py --gb 30
+--minutes 240 --label a20n477-build -- python3
+tools/selfhost_probe.py build <abs>/build/selfhost-a20n477`, no
+nested memcap, no sibling/CAS binary, no `--no-cache`): admitted
+after the FIFO wait (76.0 of 96.0 GB in use, 3 ahead at enqueue),
+**exit 1, peak 17.0 GB, no `mojo_selfhost` produced** (out dir
+empty; log `build/selfhost-a20n477-build.log`, 608966 lines, in
+this worktree). The only real gcc `error:` diagnostics (7 physical
+lines, 6 unique positions, excluding source-text quotations in the
+TU dump) are verbatim one family:
+
+    myinterpreter.py:4706:58: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4706:60: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4752:65: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4775:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4775:65: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:6061:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+
+(`:4775:61` appears twice in the log.) This is the identical wall
+a20n471/a20n473 recorded at `63123f506`; the a20n470 interim land
+`a816bca16` is an ancestor of this HEAD but touches
+`gimple_codegen.py`/`runtime/fire_runtime.c`/test/`tools/suite.py`
+only (not `myinterpreter.py`), so the wall is unchanged here.
+Link and every probe were never reached, so the a20n470
+registration-ctor family behind it remains unmeasured on this
+tree. No cas.py bug is proven or claimed (no `--no-cache` used;
+the build reached the real gcc compile of the sibling TU).
+
+Verdict this round: **partial** (census `6a6bd3297` + reference
+half + sole build measurement landed; binary clause blocked first
+by the `_is_instance` int-conversion red, a20n470-owned, then by
+its ctor family). No probe verdict for any part is claimed on
+this tree, and this doc is NOT deleted: the SPLIT line still names
+part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A–D remain. No production code was touched, so no
+stdlib/test_gimple delta is owed or claimed.
+
+Exact closing sequence:
+
+1. The `_is_instance` arg-3 typing fix lands on master (a20n470
+   lane or the sibling-TU owning lane; re-check ancestry against
+   the then-base first). If `:4706/:4752/:4775/:6061` still
+   diagnose, stop there — do not duplicate the fix here.
+2. One fresh sole gb30 fleet-form build from that master
+   (absolute out dir, no nested memcap, no sibling/CAS binary);
+   the binary must appear as `<abs-dir>/mojo_selfhost`. If it
+   links but probes are DIFFERENT on the registration-ctor
+   family, that is the a20n470 locus — record verbatim, do not
+   re-attribute to any part's named shapes.
+3. On that binary, run every live part's proving test with
+   `SELFHOST_OUT` set (part2's `test_gir_selfhost_worklist_part2.py`,
+   part4's `test_gir_selfhost_worklist_part4.py`, the
+   part7-part1-part1 extended shapes per its own doc, and the
+   part2-part2 / part2-part4-part3 tails in their docs); record
+   each verdict on its own part doc and delete a part doc only on
+   an observed `identical`.
+4. Then programmes A–D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+5. Only when the SPLIT line is empty, delete this file in that
+   commit and run `python3 tools/dangling_doc_refs.py --ratchet`
+   to zero-NEW.
