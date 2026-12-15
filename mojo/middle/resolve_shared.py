@@ -521,6 +521,17 @@ def _quick_type_raw(gen, node) -> str:
         if isinstance(node.obj, gimple_ctypes.IdentExpr):
             _name = node.obj.name
             _dvt = (getattr(gen, '_dict_val_types', None) or {}).get(_name)
+            # A module-level dict whose value type the Phase 1.7 global scan
+            # recorded (a dict literal, or an empty dict filled by subscript
+            # stores) lives in `_global_dict_val_types`. There is no
+            # per-function seeding yet when that scan asks the type of a
+            # toplevel `x = d["k"]` RHS, so without this fallback the read
+            # fell through to the int64_t word and a double/str-valued global
+            # was frozen to `int64_t` (the double's bits truncated on store).
+            # Skip the fallback when the name is a live local: a shadowing
+            # local dict must not inherit the global's value type.
+            if not _dvt and _name not in (getattr(gen, 'var_types', None) or {}):
+                _dvt = (getattr(gen, '_global_dict_val_types', None) or {}).get(_name)
             # 'mixed' is the store-side join of a dict whose values disagree:
             # it names no C type, so it answers nothing and falls through to
             # the boxed word (the chokepoint `_dict_val_of` maps it the same way).
@@ -530,6 +541,8 @@ def _quick_type_raw(gen, node) -> str:
             # Nested: d["k"][i] — `node.obj.obj.name` is the dict name.
             _name = node.obj.obj.name
             _dvt = (getattr(gen, '_dict_val_types', None) or {}).get(_name)
+            if not _dvt and _name not in (getattr(gen, 'var_types', None) or {}):
+                _dvt = (getattr(gen, '_global_dict_val_types', None) or {}).get(_name)
             if _dvt and _dvt not in ('mixed', 'mixedbox'):
                 # If the dict value is a container, answer its element type.
                 # For char* (string subscript) the element is char*; for
