@@ -2,6 +2,82 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (ninth entry, a20n464): open — the 233-symbol
+`GimpleGen *`/`void *` conflicting-types block cleared; sole gb30
+self-host build LINKS (first binary on a post-ec65 base); probe
+trivial still DIFFERENT on a separate registration-ctor locus (below).**
+Commit `5a2ef4b60`. Locus (measured by a20n459 @f780077b9: sole gb30
+build BUILD_RC=1, peak 17.2 GB, linker never ran, 415 conflicting-types
+errors / 233 unique symbols, every one a first-parameter
+`GimpleGen *` (prototype/definition) vs `void *` (importer extern)
+spelling mismatch; zero ec65-family errors):
+
+- **Root cause:** a20n446 locus D's foreign-pointer rewrite in
+  `_gmp_emit_imported_symbol_stubs` (`module_gen.py`, `a39b3261e`):
+  when `_sym_rec is None` it rewrites every Capitalized `*` type not
+  in THIS gen's `_struct_typedef_texts` to `void *` — correct for
+  per-file dylib TUs (definition+typedef elsewhere), but temp_gens of
+  a whole-program INLINE compile have `emit_struct_defs=False` and an
+  EMPTY `_struct_typedef_texts` (typedefs are emitted by the root
+  gen), so in the self-host TU it rewrote all 233 not-yet-declared
+  `GimpleGen *` first parameters to `void *` while the definitions
+  in the same TU spell `GimpleGen *`.
+- **Baseline:** parent2 `b051cb759` applied
+  `_gmp_spell_home_struct_pts` in the stubs pass (home structs →
+  `void *`, then `_upgrade_home_struct_params` re-spells annotated
+  ones `struct Name *` under `do_imports`); `GimpleGen` is not a home
+  struct of `emit_infra`, so it was never rewritten there. The ec65
+  wholesale `module_gen.py` rewrite dropped those two applications;
+  locus D re-added a broader rewrite whose guard misfires inline.
+  ec65 alone did not introduce the divergence (no locus-D block at
+  `ec65f01d9c`); locus D's guard did.
+- **Fix:** gate the rewrite on `not self.do_imports` — the
+  `_def_in_this_tu` switch the neighboring code already uses. Inline,
+  the definition's spelling is valid C in this TU (its typedef is
+  emitted here); per-file, locus D behavior is unchanged.
+- **Pre-fix generated-C evidence (own gb24 reference `--dump-full
+  fire.py`, 292 MB TU, peak 15.0 GB):** `_emit_cf_6b5e66` forward-decl
+  (line 1407154) and definition (4220953) spell `GimpleGen *`;
+  importer extern (1425315) spells `(void * gen, …)`. `GimpleGen`
+  typedef at TU line 3287, first use 8195.
+
+Verified (memslot, cached path, no `--no-cache`):
+**sole gb30 fleet-form build rc0, peak 17.4 GB, `mojo_selfhost`
+linked** (before: rc1, 415 conflicting-types errors, 0 binary);
+pin `test_inline_extern_home_struct_spelling.py` 3/3 (pre-fix FAIL
+on inline `(void *, char *)`, post-fix PASS; per-file `void *`
+preserved); locus-D warnings pin still 3/3 (per-file TU gcc-clean);
+`test_gimple.py` **517 passed / 0 failed** (Δ0 vs master 517/0);
+`build_stdlib_dylib.py` **rc0, 254 modules, 0 skipped** (export
+table 1351/1352, same 1 lazy undefined as the eighth entry).
+
+**Measured and left — next locus, external (compiled-output family,
+`GIR_selfhost_compiled_output_diverges`):** probe of the trivial
+program on the new binary is `DIFFERENT` (29 diff lines, rc0,
+utf8-ok): the binary's dump omits exactly the registration-ctor
+family (`__mojo_register_getattr_<mod>`, `__mojo_register_str_pool_`,
+`__mojo_register_classes_`, `__mojo_register_classattr_reader_` +
+`_mojo_classattr_read`) that the reference emits, while emitting the
+unconditional dispatch definitions (`_mojo_dispatch_getattr`) and
+the ungated `__mojo_register_method_sigs_` ctor (classful probe:
+binary 2 `__mojo_register` mentions vs reference 10, same shape).
+All omitted families gate on `_emit_reg = emit_registration_functions
+and not _ctor_no_mangle` (module_gen sites 2965/19895/20276/21376/
+21450/21514/31745); the locus-C snapshot `_ctor_no_mangle =
+set(no_mangle)` (`gimple_codegen.py:1130`, a20n446) is the prime
+suspect for evaluating differently in the compiled `__init__` —
+disjoint from this round's extern-spelling gate (no shared data or
+code path), so recorded, not fixed here. Next step for that lane:
+instrument which conjunct fails in the binary (debug build +
+breakpoint on the `_emit_reg` computation, or a temporary
+`--dump-full` stderr trace), fix at the snapshot/construction site,
+rebuild gb30, re-probe trivial + corpus. No shape is claimed
+`identical` on this base.
+
+Umbrella remainder unchanged: `bpayload` (resume item 1), `tokenlist`,
+`unittest.mock`/`asyncio.base_events`/`email.headerregistry`,
+round-2 yield-delegate runtime defect. Doc stays.
+
 **Status 2026-12-15 (eighth entry, a20n446): open — the ec65f01d9c
 regression family cleared; dylib builds rc0 from scratch, test_gimple
 515/0.** Branch `work/a20n446-codegen-python-stdlib-closure`, commits
