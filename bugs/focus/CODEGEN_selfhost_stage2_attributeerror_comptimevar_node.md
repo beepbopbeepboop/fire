@@ -639,3 +639,40 @@ gate-owner bootstrap chain → delete this doc + ratchet. Do not
 re-attempt the gb30 build on a pre-a20n446 base; it re-measures
 this same link wall.
 
+## Status 2026-12-15 (a20n462): ancestry + pin green at post-ec65 base; gb30 build next
+
+Resume lane `a20n462-codegen-selfhost-stage2-attrib`, branch
+`work/a20n462-codegen-selfhost-stage2-attrib`, base HEAD `dc5c085f8`.
+
+Closing-sequence step 1 (ancestry), re-verified with
+`git merge-base --is-ancestor <h> HEAD` this round: `b563ef100`
+(a20n446 locus C), `b1931a1a9` (locus E + C correction), `f08ffd1dd`
+(ec65 fix landing), `5fe576079` (A+B), `a39b3261e` (D), and the
+regression origins `ec65f01d9c`/`eaec095e1` are ALL ancestors.
+
+Closing-sequence step 2 (pin), exact Done-when command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py`: **PASS 18/18**
+("a function VALUE read through a module alias is a real function
+value in the per-file compile (18 shapes)"), peak 0.3 GB, exit 0.
+This closes the a20n457 Locus-1 red (FAIL 2/18, empty str-pool ctor)
+at the post-landing base; no production code is changed here.
+
+Step 5 precondition checked: `bugs/gate-bootstrap-stage2-dumps.md`
+lives in `bugs/` root (NOT `bugs/focus/`), and `bootstrap-stage2-dumps`
+is still `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py` at this base (its 2026-12-13 status: `fire.py`
+`object is not subscriptable`, `myinterpreter.py` `object is not an
+iterator` in the stage2 binary). Per the lane directive, that single
+gate-owner clause is recorded as the external remainder if steps
+3-4 pass; this doc is NOT deleted until Done-when criterion 2
+(the full bootstrap chain) is met per the doc's own terms.
+
+Next, in order: (3) sole gb30 fleet-form build
+`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <ABS-out>` (no nested memcap, no
+sibling/CAS binary as proof, no `--no-cache`); (4) binary dump of
+`fire_compiler.py` (exit 0, no `KeyError`, non-empty `.ci`) +
+`selfhost_probe.py probe` `identical` verdicts + reference
+`--dump fire_compiler.py` exit 0 sanity.
+
