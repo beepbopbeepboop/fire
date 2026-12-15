@@ -4478,6 +4478,31 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
         for _ai in range(len(anns)):
             ann = anns[_ai]
             ct = arg_ctypes[_ai]
+            # A bare literal's C type is often not on this path (`None`): the
+            # constructor argument is a value, not a type parameter, so it must
+            # not block binding the type parameters from the OTHER arguments.
+            # Without this, `Box(w, "hello")` never inferred T because the
+            # literal's None ct poisoned the whole binding (FormatStruct). A
+            # None ct on a TYPE parameter position still leaves it unbound and
+            # the caller refuses, so no wrong type is inferred.
+            if ct is None:
+                continue
+            # The argument-annotation path hands back a TYPE NAME as a string
+            # (`'Int'`, `'Writer'`), not a ctype object. Bind the type parameter
+            # to that spelling directly, stripping `Self.`/`ref[..]` prefixes to
+            # the parameter they name. This is what lets a bare generic
+            # construction infer its type argument from a plain argument instead
+            # of refusing (the 56 undefined-call sites).
+            _base = ann
+            for _pref in ('const ref[', 'ref[', 'Self.'):
+                if _base.startswith(_pref):
+                    _base = _base[len(_pref):]
+                    break
+            if _base.endswith(']'):
+                _base = _base[:_base.rfind(']')]
+            if isinstance(ct, str) and _base in params and not _base.startswith('Self.'):
+                binding.setdefault(_base, ct)
+                continue
             # A caller-proven Mojo type for this argument (`_unify_param_ann`'s
             # `arg_mojo`): a constructor argument that is itself a struct
             # construction (`S(NotMovable(1))`) has C type `NotMovable *`,

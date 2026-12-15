@@ -2020,7 +2020,7 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
             return tuple(binding[p] for p in params)
         return None
     if kind == KIND_STRUCT:
-        if has_literal or getattr(call, "kwargs", None):
+        if getattr(call, "kwargs", None):
             return None
         module_src = getattr(call, '_module_src', None)
         if module_src is None:
