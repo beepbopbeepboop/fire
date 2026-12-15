@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part4-part1, GIR_selfhost_worklist-part2-part4-part3
+SPLIT: GIR_selfhost_worklist-part2-part4-part2, GIR_selfhost_worklist-part2-part4-part3 (part1 closed by probe-identical in the a20n439 round (this commit))
 
 # GIR self-host worklist part 2 part 4: the `**dict` spread family
 

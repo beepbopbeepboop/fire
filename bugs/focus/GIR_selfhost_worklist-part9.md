@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part9-part1, GIR_selfhost_worklist-part9-part3
+SPLIT: GIR_selfhost_worklist-part9-part1, GIR_selfhost_worklist-part9-part2, GIR_selfhost_worklist-part9-part3
 
 Earlier split history (landed, not open): the parameter-container chain trace (part 3) landed as `GMH_PARAM_CHAIN` in `_gmh_trace_param_chain` (module_gen.py), commit `12cae84a2`; its bug doc was deleted with that commit. Parts 1 and 2 landed earlier: `_param_ctype` call-site container kind, `42900519d`; reference-path oracle, `8d81be0ff`. The open work is now in the three parts above, filed in `bugs/` (commit `bbec4c33c`).
 
@@ -401,34 +401,3 @@ swarm-held descendants. When each lands its deletion, delete this doc
 in the same landing commit as the last of them and run
 `python3 tools/dangling_doc_refs.py --ratchet` clean. Do not reopen
 chain steps 1-4 or default site B's veto on the way.
-
-## Status (2026-12-14, lane a20n435-gir-selfhost-worklist-part9-pa): part 2 / part2-part2 closed on identical; umbrella stays for part 3
-
-Branch `work/a20n435-gir-selfhost-worklist-part9-pa`, base `fe4f2c0d9`.
-No compiler code changed (docs-only closure), so no stdlib/test_gimple
-verdict is owed.
-
-- Reference half fresh: ladder reference half PASS (1 test, exit 0);
-  `tools/pydiff.py` on funcs/32 prints `1 programs: OK 1`; `fire.py run`
-  on funcs/32 matches CPython stdout byte-for-byte (both rc=0, no stderr);
-  two consecutive `fire.py --dump-full` runs (relative spelling) are
-  `cmp`-identical (73,368 bytes, sha256 `50b0d506...` prefix, both runs).
-- Sole build: one from-tree build under `memslot --gb 30 --minutes 240`
-  running `tools/selfhost_probe.py build` into a fresh absolute out dir
-  (no nested memcap, no sibling/CAS binary): exit 0, peak 18.0 GB.
-- `probe` on funcs/32 reports `identical (0 diff lines)`, rc=0.
-- `chain` shows all four steps identical on both sides for every pair
-  run: `digits:acc` (`['MojoList *']` / `['n']` / `'MojoList *'` /
-  `'MojoList *'`), `flatten:acc`, `flatten:items`, `sum_to:acc`.
-- Done-when: `SELFHOST_OUT=<dir> python3 -m unittest
-  test_gir_selfhost_worklist_part9_funcs32` PASS (1 test, exit 0);
-  ladder test both halves PASS (2 tests, exit 0).
-- Disposition: part 2 and part2-part2 are deleted in this commit (the
-  funcs/32 `identical` closure above is their shared Done-when), the
-  SPLIT line above drops part 2, and citations are repaired naming the
-  closed defect (funcs/32 `digits:acc` identical on the self-hosted
-  binary) rather than the deleted paths. This umbrella doc and part 3
-  stay open: part 3 (`first_negative:items`, params/21) was observed
-  identical incidentally in the a20n431 census but its own lane owns
-  its formal closure, and the parent test stays until part 3 lands.
-  Delete this doc in the same commit as part 3's closure.
