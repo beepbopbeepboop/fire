@@ -42,9 +42,10 @@ chokepoint), `with ... as` aliases (the `_with_bind_leaf` store), and
 except-handler targets -- plus the rebind-to-0 `is None` answers the
 clearing binding sites shared. Measured pre-fix wrong answers are recorded
 above each SRC. The except BIND's own consumers (test 12) were measured
-correct before the fix and are pinned as a guard; a handler-body rebind's
-truthiness is broken by a different mechanism (the forced exception type)
-and is filed separately, not pinned here.
+correct before the fix and are pinned as a guard. The handler-body rebind's
+truthiness was broken by a separate mechanism (the forced `char *` exception
+type outranking the record arm in `_ensure_bool_cond`); test 24 pins it now
+that the record arm runs before the cstr/pointer arms for non-float slots.
 
 Tests 15-18 (2026-12-13, eighth round) close the last two unmeasured shapes
 the doc's item 3 named -- match-statement capture binds and rebinds under an
@@ -1532,6 +1533,104 @@ EXPECT_FN_GLOBAL_READ = (
     "direct-none: yes\n"
 )
 
+# A handler-BODY rebind of the forced exception binding (test 24), measured
+# 2026-12-13/15 (reference-compiled vs CPython): `except ... as e:` forces
+# `e`'s static type to `char *` (the caught message) for the handler body's
+# extent, and an assignment inside the body does not retype it — so after
+# `e = d["f"]` the slot holds the stored False's bool BOX pointer cast to
+# `char *`, and truthiness (`if e:`, `not e`) took the `mojo_truthy_cstr` arm
+# (non-NULL, non-empty header bytes read truthy) instead of the dict-read
+# record's `mojo_truthy_word` dispatch. The repr/`is None` consumers already
+# answered correctly, and the caught-object bind itself (test 12) is a guard.
+SRC_EXCEPT_REBIND = '''
+d = {}
+d["f"] = False
+d["n"] = None
+d["z"] = 0
+d["o"] = 1
+d["s"] = "nonempty"
+d["e"] = ""
+
+def probes():
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        e = d["f"]
+        if e:
+            print("exc-rebind: truthy")
+        else:
+            print("exc-rebind: falsy")
+        print("exc-rebind-repr:", e)
+        if e is None:
+            print("exc-rebind-isnone: yes")
+        else:
+            print("exc-rebind-isnone: no")
+        if not e:
+            print("exc-rebind-not: true")
+        else:
+            print("exc-rebind-not: false")
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        v = d["f"]
+        e = v
+        if e:
+            print("exc-chain: truthy")
+        else:
+            print("exc-chain: falsy")
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        e = d["n"]
+        if e:
+            print("exc-none: truthy")
+        else:
+            print("exc-none: falsy")
+        if e is None:
+            print("exc-none-isnone: yes")
+        else:
+            print("exc-none-isnone: no")
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        e = d["z"]
+        if e:
+            print("exc-zero: truthy")
+        else:
+            print("exc-zero: falsy")
+        e = d["o"]
+        if e:
+            print("exc-one: truthy")
+        else:
+            print("exc-one: falsy")
+        e = d["s"]
+        if e:
+            print("exc-str: truthy")
+        else:
+            print("exc-str: falsy")
+        e = d["e"]
+        if e:
+            print("exc-empty: truthy")
+        else:
+            print("exc-empty: falsy")
+
+probes()
+'''
+
+EXPECT_EXCEPT_REBIND = (
+    "exc-rebind: falsy\n"
+    "exc-rebind-repr: False\n"
+    "exc-rebind-isnone: no\n"
+    "exc-rebind-not: true\n"
+    "exc-chain: falsy\n"
+    "exc-none: falsy\n"
+    "exc-none-isnone: yes\n"
+    "exc-zero: falsy\n"
+    "exc-one: truthy\n"
+    "exc-str: truthy\n"
+    "exc-empty: falsy\n"
+)
+
 
 # Test 23 (2026-12-15) is the scalar-DOUBLE dict-read global half: a dict
 # whose recorded value type is scalar `double` answers a subscript through
@@ -1733,6 +1832,10 @@ def main() -> int:
                   "module global (print, `==`, function read, alias and "
                   "function-filled dict, plus the literal and mixed guards)",
                   SRC_DOUBLE_GLOBAL_READ, EXPECT_DOUBLE_GLOBAL_READ) and ok
+    ok = run_case("Test 24: a handler-BODY rebind of the forced exception "
+                  "binding (truthiness, `not`, repr, `is None`, chain, "
+                  "None/0/1/str/empty rebinds)",
+                  SRC_EXCEPT_REBIND, EXPECT_EXCEPT_REBIND) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

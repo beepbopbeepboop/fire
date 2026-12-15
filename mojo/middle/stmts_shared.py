@@ -322,9 +322,10 @@ def _dict_record_keys(gen, name):
     (measured 2026-12-13, reference-compiled vs CPython; the repr answered
     correctly through its name second-stage lookup, which hid the gap).
     An `except ... as e:` handler binds through a fresh temp the same
-    way; its consumers are word-keyed too (a handler-forced `char *`
-    name's truthiness arm precedes the dict-src arm -- a separate filed
-    defect, CODEGEN_except_as_handler_body_rebind_truthiness).
+    way; its consumers are word-keyed too, and the handler-forced `char *`
+    name's dict-read truthiness now consults the record through an arm that
+    precedes the cstr/pointer arms (fixed 2026-12-15; pinned by
+    test_dict_read_source_propagation.py test 24).
     Storing under both keys makes the record reachable in both spellings;
     the word-keyed entry simply orphans when a redirect ends (temps are
     never re-presented). Without a redirect the two keys are equal and
