@@ -74,7 +74,10 @@ open-coded triples in `emit_exprs._lower_tuple_literal`; 17 helper calls
 elsewhere), the sentinel-drop reader (`emit_infra._list_repr_fn`), and the
 current `b`/`n` detection state (one `is_none_literal_expr` predicate in
 `mojo/middle/exprtypes.py`, landed `d6c9a9042`; the raw-name `_bool_valued`
-spots remain, owned by `GIR_selfhost_worklist-part4-part3-part3`).
+spots were fixed by `7477c2c07` and are pinned under the compiled-path model
+by `test_gir_slot_kind_compiled_model.py` — the five-shape verdict on a
+from-tree binary is still pending in
+`GIR_selfhost_worklist-part4-part3-part3-part3`).
 
 Measured this round (clean master `310193c80`, before any edit; this round's
 diff is docs only, so no code result below can be an artefact of it):

@@ -146,12 +146,14 @@ predicate, then `'b'` via `is_python_bool_expr`. `_LITERAL_SLOT_KIND_LONG`
 (`emit_exprs.py` ~13321) still has no `b`/`n` entries; `_STRUCT_KIND_BYTE`
 (`emit_infra.py` ~9317) now has `'none': 'n'` but still no `bool`. Reference strings are
 pinned (`ipnb`/`n`/`bb`/`ii`) by `test_gir_selfhost_worklist_part4_part3_part2.py`
-(landed `8c3188e35`). Remaining compiled-path suspect, owned by
-`GIR_selfhost_worklist-part4-part3-part3` (parked in `bugs/xhard/`): the raw-name
-`_bool_valued` lookups in `is_python_bool_expr` (`exprtypes.py` ~1080, ~1128) and the
-record side in `emit_stmts.py::_record_bool_valued` (~523) still key by the raw name
-where neighbouring arms use `_as_str`. Unmeasured without a self-host build; do not
-re-fix it from this doc.
+(landed `8c3188e35`). The raw-name `_bool_valued` lookups in
+`is_python_bool_expr` (`exprtypes.py` ~1080, ~1128) and the record side in
+`emit_stmts.py::_record_bool_valued` (~523) were fixed by `7477c2c07`
+(name-text keying through `_as_str`/`_as_set`) and are pinned under the
+compiled-path model by `test_gir_slot_kind_compiled_model.py`. The five-shape
+readings on a from-tree binary remain the integrator's proof, tracked in
+`bugs/focus/GIR_selfhost_worklist-part4-part3-part3-part3.md`; do not re-fix
+it from this doc.
 
 Still not proven: the self-hosted probe over strings/17, 19, 20
 (`test_gir_selfhost_worklist_part4.py`) needs a built binary — the integrator's run,
