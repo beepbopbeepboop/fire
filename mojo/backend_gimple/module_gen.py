@@ -2775,19 +2775,48 @@ def _ctor_sym(self, base: str) -> str:
     mangled instance name from no_mangle as the suffix to ensure uniqueness
     across instances of the same template."""
     _mn = _as_str(getattr(self, 'module_name', '') or '')
+    _cands = [_mn] if _mn != '' else []
+    # The source file's basename comes BEFORE the no-mangle names: every
+    # compile of a real source file has one, and it is the unit's own identity.
+    # `_extra_no_mangle` also collects the coroutine body names of an ORDINARY
+    # module (`__mgco___genexp_0_body`, coro.register), so reading it first named
+    # the constructors of any program with a generator expression after that body
+    # and made the symbol depend on which lowering ran first.
+    _fn = _as_str(getattr(self, '_current_filename', '') or '')
+    _stem = ''
+    if _fn != '':
+        _stem = os.path.splitext(os.path.basename(_fn))[0]
+        _cands.append(_stem)
     if _mn == '':
-        # For generic instances (no_mangle set), use the mangled name as suffix
-        _extra_nm = getattr(self, '_extra_no_mangle', None)
-        if _extra_nm and len(_extra_nm) > 0:
-            # Use the first mangled name as the unique suffix
-            _mn = sorted(_extra_nm)[0]
-        else:
-            _fn = _as_str(getattr(self, '_current_filename', '') or '')
-            if _fn != '':
-                _mn = os.path.splitext(os.path.basename(_fn))[0]
-    if _mn == '':
-        return base
-    return base + '_' + re.sub(r'[^a-zA-Z0-9_]', '_', _mn.lstrip('.'))
+        # A generic instance with no file name: the mangled name is the suffix.
+        _extra_nm: set = self._extra_no_mangle
+        if len(_extra_nm) > 0:
+            _cands.append(_as_str(sorted(_extra_nm)[0]))
+    # MOJO_DEBUG diagnostic (gate-ab-native class A): in the compiled
+    # binary these three reads (`module_name`, the first `_extra_no_mangle`
+    # entry, `_current_filename` and its derived stem) are the ones that
+    # arrive corrupted — all-dots, punctuation-only or empty — while the
+    # reference reads them clean. Logging the candidates as read, and the
+    # suffix actually chosen, is what isolates the generating locus from
+    # the arm that merely survives it.
+    if os.environ.get('MOJO_DEBUG'):
+        _debug_note('_ctor_sym candidates',
+                    f'mn={_mn!r} fn={_fn!r} stem={_as_str(_stem)!r} '
+                    f'cands={_cands!r}')
+    # A candidate that sanitizes to nothing (all dots) is no suffix at all:
+    # fall through to the next candidate instead of emitting the bare name
+    # plus a trailing underscore, which every such module would share. A
+    # candidate that sanitizes to underscores ONLY is the same nothing —
+    # punctuation (or a stray control byte, the compiled binary's measured
+    # garbage shape) becomes '_' under the substitution below, so it must
+    # fall through too instead of winning as a '__' suffix.
+    for _c in _cands:
+        _sfx = re.sub(r'[^a-zA-Z0-9_]', '_', _as_str(_c).lstrip('.'))
+        if _sfx.strip('_') != '':
+            if os.environ.get('MOJO_DEBUG'):
+                _debug_note('_ctor_sym chosen', f'{base!r} sfx={_sfx!r}')
+            return base + '_' + _sfx
+    return base
 
 
 def _virt_method_param_ctypes(gen, callee, fallback, alt_key='') -> list:
@@ -2921,7 +2950,19 @@ def _emit_reflection_dispatch(self, parts):
 
     DECLARATIONS live in `_emit_reflection_fwd_decls`, which
     gen_module_impl calls BEFORE the imported modules' code is spliced into
-    the preamble — this function emits definitions only."""
+    the preamble — this function emits definitions only.
+
+    Registration constructors (`__mojo_register_*`, the non-static startup
+    symbols) are gated on `_emit_reg` below; every STATIC definition in
+    this block (dispatch getattr/setattr/fields/asdict, is_dataclass,
+    shallow_copy, the repr cluster, the virt helpers) is emitted
+    unconditionally, because bodies in THIS translation unit call them
+    and a static definition can never collide with the template unit's.
+    Gating the block as a whole on the mutated `_extra_no_mangle` set
+    (eaec095e1) left `used but never defined` dispatch/virt symbols and
+    an ld fixup error against `_mojo_repr_dict` in the argparse dylib TU.
+    """
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     reflect_structs = _reflect_struct_names(self)
     refl_parts = []
     reflect_emitted = _reflect_emitted_names(self)
@@ -3328,7 +3369,9 @@ def _emit_reflection_dispatch(self, parts):
         # tail raised AttributeError despite the method existing one arm
         # above. Only an own, single, emitted, non-prototype-only
         # `__getattr__` qualifies (the guards the method arms carry);
-        # anything else keeps the plain fallthrough.
+        # anything else keeps the plain fallthrough. (Restored from
+        # 8d6ab5205; a later merge resolution dropped this hunk —
+        # a20n446 locus I, the argparse factory pin's `reset` failure.)
         _ga_tail = f"\n  return mojo_obj_getattr((void *)obj, attr);\n"
         _ga_defs = [_m_ga for _m_ga in ((_pres_sd.methods if _pres_sd is not None else []) or [])
                     if _as_str(getattr(_m_ga, 'name', '')) == '__getattr__']
@@ -3801,8 +3844,11 @@ def _emit_reflection_dispatch(self, parts):
                "}\n")
             + asdict_dispatch_part
         )
-        # Don't emit registration functions for generic instances (which have no_mangle set)
-        if self.emit_registration_functions and not self._extra_no_mangle:
+        # Registration constructors only for a non-instance unit (the
+        # construction-time snapshot, not the mutated `_extra_no_mangle`
+        # set); the static dispatch definitions after this block are
+        # unconditional -- see `_emit_reg` at the head of this function.
+        if _emit_reg:
             parts.append(
                 (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
                    f"void {_gr_sym} (void) {{\n"
@@ -3810,33 +3856,33 @@ def _emit_reflection_dispatch(self, parts):
                    "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                    "}\n")
             )
-            parts.append(
-                ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
-                   + _unbox_line
-                   + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
-                + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
-                + ("  if (_tag == 0) return 0;\n"
-                   "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
-                   "    if (_known[_i] == _tag) return 1;\n"
-                   "  return 0;\n"
-                   "}\n")
-                # `copy.copy(x)` (see its lowering in emit_methods): a struct by
-                # its tag, a container by its registry, anything else is its own
-                # copy (a scalar, a string, a tuple).
-                + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
-                   + _unbox_line
-                   + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
-                   "  if (!obj) return 0;\n"
-                   "  if (mojo_is_registered_list(_w))\n"
-                   "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
-                   "         : (int64_t)(intptr_t)mojo_list_copy((MojoList *)obj);\n"
-                   "  if (mojo_is_registered_dict(_w)) return (int64_t)(intptr_t)mojo_dict_copy((MojoDict *)obj);\n"
-                   "  if (mojo_is_registered_set(_w)) return (int64_t)(intptr_t)mojo_set_copy((MojoSet *)obj);\n"
-                   "  int64_t _tag = mojo_read_type_tag_safe(_w);\n")
-                + f"{tag_cases_copy}\n"
-                + ("  return _w;\n"
-                   "}\n")
-            )
+        parts.append(
+            ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+            + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
+            + ("  if (_tag == 0) return 0;\n"
+               "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
+               "    if (_known[_i] == _tag) return 1;\n"
+               "  return 0;\n"
+               "}\n")
+            # `copy.copy(x)` (see its lowering in emit_methods): a struct by
+            # its tag, a container by its registry, anything else is its own
+            # copy (a scalar, a string, a tuple).
+            + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
+               + _unbox_line
+               + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
+               "  if (!obj) return 0;\n"
+               "  if (mojo_is_registered_list(_w))\n"
+               "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
+               "         : (int64_t)(intptr_t)mojo_list_copy((MojoList *)obj);\n"
+               "  if (mojo_is_registered_dict(_w)) return (int64_t)(intptr_t)mojo_dict_copy((MojoDict *)obj);\n"
+               "  if (mojo_is_registered_set(_w)) return (int64_t)(intptr_t)mojo_set_copy((MojoSet *)obj);\n"
+               "  int64_t _tag = mojo_read_type_tag_safe(_w);\n")
+            + f"{tag_cases_copy}\n"
+            + ("  return _w;\n"
+               "}\n")
+        )
         tag_cases_repr = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)obj);'
             for sn in reflect_emitted)
@@ -3854,6 +3900,18 @@ def _emit_reflection_dispatch(self, parts):
             str(_struct_type_id(sn)) for sn in reflect_emitted) or "0"
         _sr_sym = _ctor_sym(self, '__mojo_register_struct_repr')
         _ss_sym = _ctor_sym(self, '__mojo_register_struct_str')
+        # The two registration constructors ride inside the repr/str
+        # clusters below as text; gate each on `_emit_reg` (instance units
+        # skip them, the template unit registers once) while the static
+        # try/dispatch definitions they name stay unconditional.
+        _sr_ctor = (f"void {_sr_sym} (void) __attribute__((constructor, used));\n"
+                    f"void {_sr_sym} (void) {{\n"
+                    "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
+                    "}\n") if _emit_reg else ""
+        _ss_ctor = (f"void {_ss_sym} (void) __attribute__((constructor, used));\n"
+                    f"void {_ss_sym} (void) {{\n"
+                    "  mojo_register_struct_str(_mojo_try_str_struct);\n"
+                    "}\n") if _emit_reg else ""
         # The STR twin of the repr dispatch (`str()`/`print()` of a struct-union
         # word, `emit_infra._struct_union_str`). `str()` consults the receiver's
         # own `__str__` where `repr()` consults `__repr__`, so each struct gets a
@@ -3900,10 +3958,7 @@ def _emit_reflection_dispatch(self, parts):
             "    if (_str_known[_i] == _tag) return _mojo_dispatch_str((void *)(intptr_t)v);\n"
             "  return 0;\n"
             "}\n"
-            f"void {_ss_sym} (void) __attribute__((constructor, used));\n"
-            f"void {_ss_sym} (void) {{\n"
-            "  mojo_register_struct_str(_mojo_try_str_struct);\n"
-            "}\n")
+            + _ss_ctor)
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
              "  if (!obj) return \"None\";\n"
@@ -3994,10 +4049,7 @@ def _emit_reflection_dispatch(self, parts):
                "    if (_repr_known[_i] == _tag) return _mojo_dispatch_repr((void *)(intptr_t)v);\n"
                "  return 0;\n"
                "}\n"
-               f"void {_sr_sym} (void) __attribute__((constructor, used));\n"
-               f"void {_sr_sym} (void) {{\n"
-               "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
-               "}\n"
+               + _sr_ctor
                + _str_cluster +
                # The two returns above and below the dispatch switch are the
                # only ones that were NOT owned: `mojo_repr_obj` hands back a
@@ -14409,7 +14461,12 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # The SUBSET of each callee's boxed parameters that is boxed because the
     # body only asks the value's KIND (`param_kind_test_names`): an int
     # argument for one of these must become a kind-'v' box even when it is 0,
-    # which `box_word_value`'s default int arm leaves bare (funcs/17).
+    # which `box_word_value`'s default int arm leaves bare (funcs/17). An
+    # integer-default parameter the body validates with `isinstance(p, int)`
+    # (`param_default_int_tested_names`, `lineno=0`) joins the subset for
+    # the same reason at its call sites -- explicit int argument and omitted
+    # default pad alike -- while still being read as a VALUE in the body
+    # through the tagged-word machinery.
     self._param_kind_names: dict[str, set] = {}
     self._method_param_names: dict[str, list] = {}
     self._full_param_names: dict[str, list] = {}
@@ -14479,7 +14536,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     for s, _fs_pb in _pb_free:
         _fk_pb = _as_str(s.name)
         self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
-            self, _fs_pb)
+            self, _fs_pb) | ginf.param_default_int_tested_names(
+            self, _fs_pb, _fk_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
         ginf.record_none_defaults(self, _fk_pb, _fs_pb,
@@ -14493,7 +14551,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._param_box_names[_pbk] = ginf.param_boxed_names(
                     self, _pm_pb, _pbk)
                 self._param_kind_names[_pbk] = ginf.param_kind_test_names(
-                    self, _pm_pb)
+                    self, _pm_pb) | ginf.param_default_int_tested_names(
+                    self, _pm_pb, _pbk)
                 # The positional parameter names a CALL of this method binds
                 # (the receiver excluded), for `_box_param_call_args`. A method
                 # call has no `_func_param_names` row: that table is the free
@@ -14528,6 +14587,49 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
                 ginf.record_none_defaults(self, _pbk, _pm_pb,
                                           self._param_box_defaults[_pbk])
+    # Re-apply the int-default kind-tested rows for IMPORTED callees already
+    # registered (`funcs_shared.register_imported_symbol` records them under
+    # the bare from-import name and the module-qualified C symbol alike,
+    # from the definer's parsed FunctionDef): the reset at this function's
+    # head wipes rows an early link-import registration wrote, and a bare
+    # `f(...)` call then padded the bare word where the definer's
+    # `isinstance(p, int)` reads None. `imported_symbols` persists across
+    # both of this function's invocations, so the sweep is idempotent;
+    # scoped to the `fn_node` evidence those registrations carry.
+    for _imp_name, _imp_info in list(
+            (getattr(self, 'imported_symbols', None) or {}).items()):
+        try:
+            _imp_fn = _imp_info.get('fn_node') \
+                if isinstance(_imp_info, dict) else None
+        except Exception:
+            _imp_fn = None
+        if _imp_fn is None:
+            continue
+        try:
+            _imp_tested = ginf.param_default_int_tested_names(
+                self, _imp_fn, _as_str(_imp_name))
+        except Exception:
+            _imp_tested = set()
+        if not _imp_tested:
+            continue
+        self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_tested)
+        self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_tested)
+        self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
+            ginf.param_tagged_defaults(_imp_fn, _imp_tested))
+        # The slot alignment `_box_param_call_args` reads the parameter
+        # NAME from: an imported bare name has no `_func_param_names` row
+        # (the module-qualified symbol gets one in
+        # `register_module_member_value`, during body lowering, after this
+        # pass), so without it every slot's name answers None here and the
+        # pad above never matches. An existing row (this unit's own def of
+        # the same name) wins.
+        _fpn_tbl = getattr(self, '_func_param_names', None)
+        if _fpn_tbl is not None and _as_str(_imp_name) not in _fpn_tbl:
+            _fpn_tbl[_as_str(_imp_name)] = [
+                _as_str(_pn) for _pn, _pt in (_imp_fn.params or [])
+                if not _as_str(_pn).startswith('*')]
     # The DECLARATION half of the same rule, applied to the table every
     # signature reader consults. `funcs_shared._param_ctype` overrides a
     # flagged parameter to the tagged word for its OWN readers, but the
@@ -16960,6 +17062,52 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                         signature = (_home_ret_hit + ' ' + safe
                                      + signature[_rt_match.end():])
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
+                # a20n446 (warnings TU): two spellings here are invalid C
+                # in a TU that neither defines the symbol nor typedefs
+                # the struct -- the per-file dylib compile, where the
+                # rebuild above is skipped for variadic symbols and the
+                # defining module's structs are never typedef'd:
+                #
+                # * the `*args` PACKING SENTINEL `...` followed by more
+                #   parameters (`_py_warnings__add_filter (..., int64_t)`:
+                #   "expected ')' before ',' token"). C's `...` must be
+                #   last; truncate the list there, exactly as the rebuild
+                #   block above does for the signatures it owns.
+                _m_var = re.match(
+                    r'^(.*?\b' + re.escape(safe) + r'\s*)\((.*)\)\s*$',
+                    signature)
+                if _m_var:
+                    _vp = [_p.strip() for _p in _m_var.group(2).split(',')]
+                    if '...' in _vp:
+                        _vi = _vp.index('...')
+                        if _vi < len(_vp) - 1:
+                            signature = (_m_var.group(1) + '('
+                                         + ', '.join(_vp[:_vi + 1]) + ')')
+                # * a foreign struct pointer type (`WarningMessage *` in
+                #   the warnings TU, whose typedef lives in _py_warnings):
+                #   "unknown type name". Spell `void *` -- the spelling
+                #   this same TU's other extern section already uses for
+                #   these symbols -- unless the type is typedef'd here
+                #   (`_struct_typedef_texts`), a runtime handle type, or
+                #   the definition itself was declared in this TU
+                #   (`_sym_rec`, whose exact spelling must stand).
+                if _sym_rec is None:
+                    _tu_types = set(self._struct_typedef_texts.keys())
+                    for _ht in ('MojoList', 'MojoDict', 'MojoSet', 'MojoBytes',
+                                'MojoStr', 'MojoGenerator', 'MojoAsync',
+                                'MojoBoundMethod', 'MojoExc', 'MojoTStrTemplate',
+                                'MojoMemoryView', 'MojoStructFmt', 'Span',
+                                'ModuleLoader', 'FILE'):
+                        _tu_types.add(_ht)
+                    _seen_fk_types = set()
+                    for _mt in re.finditer(r'\b([A-Z][A-Za-z0-9_]*) \*', signature):
+                        _tn = _as_str(_mt.group(1))
+                        if (_tn in _tu_types or _tn.startswith('MojoTuple')
+                                or _tn in _seen_fk_types):
+                            continue
+                        _seen_fk_types.add(_tn)
+                        signature = re.sub(
+                            r'\b' + re.escape(_tn) + r' \*', 'void *', signature)
                 parts.append(f"#ifndef {safe}\nextern {signature};  /* from {module} */\n#endif")
                 # A SKIPPED generator (`_gmp_refuse_or_stub_generators` added
                 # it to `_unsupported_generator_names`) has no real C
@@ -19730,7 +19878,7 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
         # every module registers its own pool at process start.
         # Don't emit str_pool registration for generic instances (which have no_mangle set)
         # The template module already emits it
-        if not self._extra_no_mangle:
+        if not self._ctor_no_mangle:
             parts.append(
                 '/* Register the string-literal pool with the runtime '
                 '(mojo_boxed_is_str); runs at startup, before main. */')
@@ -19738,6 +19886,22 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
                 f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) __attribute__((constructor, used));\n'
                 f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) {{'
             )
+            # The register calls themselves. ec65f01d9c's resolution
+            # (eaec095e1's rewritten module_gen taken wholesale) dropped
+            # this loop, leaving an EMPTY constructor body: no literal
+            # was ever registered with mojo_boxed_is_str, so every
+            # string in a word slot repr'd as its raw address
+            # (the 14-failure string-as-address signature in
+            # test_gimple, a20n446). Restored from parent2 b051cb759
+            # (formatted-line sort: the compiled `sorted` ignores a
+            # key= and orders by the dict KEY, diverging from the
+            # reference's _slit_N order). The _slit_N tentative
+            # declarations above (gen_module_impl, before func_parts)
+            # declare every name this body references.
+            _reg_lines = [f'    mojo_str_register({_sname});'
+                          for _escaped, _sname in self._str_pool.items()]
+            for _reg_line in sorted(_reg_lines):
+                parts.append(_reg_line)
             parts.append('}')
             parts.append('')
         # Sort the FORMATTED lines, not `sorted(items, key=lambda kv: kv[1])`:
@@ -20095,7 +20259,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
             # Don't emit registration function calls for generic instances (which have no_mangle set)
-            _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+            _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
             if _emit_reg:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
@@ -20104,7 +20268,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool
-                    and not self._extra_no_mangle):
+                    and not self._ctor_no_mangle):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
             if _emit_reg:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
@@ -21195,7 +21359,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool
-            and not self._extra_no_mangle):
+            and not self._ctor_no_mangle):
         parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
@@ -21269,7 +21433,7 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     define is referenced there.
     """
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     if _emit_reg:
             _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
             # The reader the run-time class table asks for an attribute a class BODY declares:
@@ -21333,7 +21497,7 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
     can call it by name before the module own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     if _emit_reg:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
@@ -30936,14 +31100,18 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-    # Module-object accessor state is initialized UNCONDITIONALLY here:
-    # the no-globals accessor block below (`if _mo_obj_name and not
-    # _mo_acc_emitted`) reads it for modules with no globals of their
-    # own, so assigning it only inside this block left it unbound on
-    # exactly those modules (UnboundLocalError `_mo_obj_name`).
+    globals_list = []
+    _mo_acc_emitted = False
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals). Bound BEFORE the globals block below: the
+    # no-globals arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/
+    # `_mo_obj_safe` unconditionally, and this initialization was deleted
+    # by eaec095e1's module_gen rewrite (213 stdlib modules skipped with
+    # "cannot access local variable '_mo_obj_name'").
     _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
     _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
-    _mo_acc_emitted = False
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
@@ -31025,11 +31193,6 @@ def gen_module_impl(self, stmts: list):
         globals_struct_lines.append("};")
         globals_struct_lines.append("")
 
-        # For sys.modules accessors: the module's actual name (not C-safe)
-        _mo_obj_name = current_mod_str
-        _mo_obj_safe = safe_name
-        _mo_acc_emitted = False
-
         if _mo_obj_name:
             # `sys.modules`: this module's own live-globals accessors (see
             # `_gmp_module_object_accessors`). Ride the same insert as the
@@ -31056,28 +31219,37 @@ def gen_module_impl(self, stmts: list):
                 f'{c_type} {_acc_sym} (void) {{ return {instance_name}.{_c_field_name(gname)}; }}')
         globals_struct_lines.append("")
         # Cross-unit module-global registry (see mojo_register_module_global
-        # in fire_runtime.c): register each CAPITALIZED global's cell (the
-        # classes an importing TU constructs through the marker, e.g.
-        # `argparse.ArgumentParser(...)`) under this modules full name and
-        # its last component, so the importer's lookup by its own spelling
-        # of the module finds it. Lowercase/value globals keep their
-        # existing mirror/constant paths.
+        # in fire_runtime.c): register each global's cell -- the CAPITALIZED
+        # ones (the classes an importing TU constructs through the marker,
+        # e.g. `argparse.ArgumentParser(...)`), AND -- since the warnings
+        # re-export slice -- the lowercase VALUE globals a re-exporting
+        # module's `sys.modules` accessor delegates its from-imported
+        # names to: `warnings.filters` is `_py_warnings.filters`' cell,
+        # read and written through this registry) under this module's
+        # full name and its last component, so the importer's lookup by
+        # its own spelling of the module finds it. The width argument is
+        # the field's C width (4 for a 32-bit `int` cell -- the registry
+        # dereferences at that width); `double` fields are not registered
+        # (their cell holds a double, not the tagged word every consumer
+        # of this registry reads). (ec65f01d9c's resolution narrowed this
+        # to capitalized names only, so lowercase cells like
+        # `_py_warnings._lock` never registered and cross-unit reads
+        # (`_wm._lock` in `_add_filter`) answered 0 -- a20n446 locus H.
+        # The pre-eaec width test also named a predicate TypeLattice
+        # never had (`is_int64`); P2's rule needs no such term.)
         _reg_lines = []
         for _gt in globals_list:
             _rgname = _as_str(_gt[0])
-            if not _rgname[:1].isupper():
+            _rgctype = _as_str(_gt[1])
+            if gimple_ctypes.TypeLattice.is_double(_rgctype):
                 continue
+            _rgwidth = '4' if _rgctype == 'int' else '8'
             _rfield = _c_field_name(_rgname)
-            _rtype = _as_str(_gt[1])
-            # Width: 8 for pointers and 64-bit words, 4 for 32-bit ints
-            _width = '8' if (gimple_ctypes.TypeLattice.ends_with_star(_rtype)
-                            or gimple_ctypes.TypeLattice.is_word(_rtype)
-                            or gimple_ctypes.TypeLattice.is_int64(_rtype)) else '4'
             if '.' in current_mod_str:
-                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_width});')
-                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_width});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')
             else:
-                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_width});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')
         if _reg_lines:
             globals_struct_lines.append(
                 f'__attribute__((constructor)) static void _mojo_reg_modglobals_{safe_name} (void) {{')
@@ -31259,9 +31431,20 @@ def gen_module_impl(self, stmts: list):
         parts.append('static ' + _vret + ' ' + _vdn + ' ('
                      + ''.join(_vps) + ');')
 
-    # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
-    if _emit_reg:
+    # `_emit_reflection_dispatch` rides `emit_struct_defs`, NOT
+    # `emit_registration_functions`: in a whole-program inline compile
+    # the imported-module temp gens carry emit_struct_defs=False and
+    # must not re-emit the block (static redefinitions in one TU);
+    # the root emits once. The dylib's instance recompile passes
+    # emit_registration_functions=False with emit_struct_defs=True --
+    # its bodies still call the static helpers, so they must emit,
+    # with only the registration constructors inside gated (its own
+    # `_emit_reg`, on the construction-time snapshot). Gating the whole
+    # block on the mutated `_extra_no_mangle` set (eaec095e1) suppressed
+    # every definition for any module that lowered a generator,
+    # leaving the argparse dylib TU with used-but-never-defined
+    # helpers (a20n446).
+    if self.emit_struct_defs:
         _emit_reflection_dispatch(self, parts)
 
     # _mojo_classattr_init is called from the toplevel function when emit_struct_defs is True
@@ -31545,7 +31728,7 @@ def gen_module_impl(self, stmts: list):
     _gmp_emit_class_registration(self, all_struct_defs, parts)
 
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._extra_no_mangle
+    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
     _method_entries: list = []
     if _emit_reg:
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)

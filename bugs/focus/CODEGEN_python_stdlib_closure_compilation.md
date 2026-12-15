@@ -2,6 +2,76 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (eighth entry, a20n446): open — the ec65f01d9c
+regression family cleared; dylib builds rc0 from scratch, test_gimple
+515/0.** Branch `work/a20n446-codegen-python-stdlib-closure`, commits
+`5fe576079` (A+B), `b563ef100` (C), `a39b3261e` (D), `b1931a1a9` (E+C
+correction), `dab15d191` (F), `67729ba58` (G), `410600d2f` (H),
+`c0fd599b9` (I), `a3bbd591d` (J), `80b430963` (K), `824001f31` (pin
+shape). Root cause (parent bisect, confirmed in-tree): integrator
+merge `ec65f01d9c` took eaec095e1's rewritten `module_gen.py`
+wholesale, dropping parent2 `b051cb759` fixes; later merges dropped
+more a20n427 hunks (`8d6ab5205`). Owner repro (215 skipped, warnings
+gcc errors, argparse undefined dispatch/virt symbols, ld fixup
+error) reproduced verbatim in-worktree, then fixed locus by locus:
+
+- **A** `_mo_obj_name/_mo_obj_safe/_mo_acc_emitted` bound only inside
+  the module-globals block, read after it: 213 modules skipped with
+  UnboundLocalError. Init restored verbatim (present at
+  `bb634ad82^1` and `bb634ad82`, measured in temp worktrees; deleted
+  by eaec095e1's rewrite lineage). Pin
+  `test_dylib_no_globals_module_object.py`.
+- **B+H** module-global registry: dead `TypeLattice.is_int64` term
+  (never existed; master 788a8e2d0 later added the predicate —
+  merge keeps both, P2's rule needs no term), then ec65's
+  capitalized-only narrowing restored to P2's all-non-double rule
+  (lowercase cells like `_py_warnings._lock` must register).
+- **C** registration gates read the MUTATED `_extra_no_mangle` set
+  (coro body names pollute it), suppressing every static
+  dispatch/virt/repr definition for generator-bearing modules.
+  Snapshot `_ctor_no_mangle` at construction; dispatch block rides
+  `emit_struct_defs` (temp gens carry False), constructors gated
+  inside. Pin in `test_reflection_dispatch_registration_gate.py`.
+- **D** imported-symbol externs spelled invalid C per-file:
+  `(..., int64_t)` mid-list sentinel truncated at `...`; foreign
+  `WarningMessage *` spelled `void *` unless typedef'd/defined
+  in-TU. Pin `test_dylib_warnings_extern_spelling.py`.
+- **E** string-pool registration ctor body empty (register loop
+  dropped): strings in word slots repr'd as raw addresses. Loop
+  restored from P2. Pin `test_str_pool_registration_ctor.py`.
+- **F** `_ctor_sym` candidate order/sanitization restored from P2.
+- **G** `param_default_int_tested_names` union + imported-callee
+  re-apply sweep restored (omitted `lineno=0` padded bare word;
+  `filterwarnings` raised at dylib load).
+- **I** `_mojo_getattr_<S>` `__getattr__` tail (8d6ab5205) restored
+  (`_ColorlessTheme.reset`).
+- **J** vararg method-sig rows (`849` marker) + runtime
+  `mojo_bound_method_call_kw` packing restored (8d6ab5205).
+- **K** dyn bound calls (`mojo_bound_method_call_0..8`) route
+  vararg callees through the packing call via new
+  `mojo_bound_method_is_vararg`; rt_sigs regenerated, header
+  census --fix (1237 total), header scan 102/0.
+
+Verified (memslot gb8, cached path, no --no-cache):
+`python3 build_stdlib_dylib.py` **rc0, 254 modules, 0 skipped**
+(baseline 215 skipped + link fail), export table 1351/1352
+(1 lazy undefined: `HelpFormatter._iter_indented_subactions`);
+`tools/suite.py stdlib-syntax` **exit 0** (peak 4.4 GB);
+`test_gimple.py` **515 passed / 0 failed** (baseline
+788a8e2d0: 499/19 — failure set emptied, not just held);
+header scan **102/0**; all new pins green.
+
+Measured and left (next sequence): the argparse cross-unit factory
+pin (`test_argparse_argumentparser_cross_unit_runs`) now gets past
+construction, `reset` getattr, and vararg packing, and dies at
+`ValueError: unknown action 0` in `_pop_action_class` (registry
+lookup miss — a20n447 round-14 locus, probes p17-p21). Self-host
+fleet-form link undefined-dispatch family (a20n448 relay) is the
+same per-file emission gate as C; not re-run here (no-bootstrap
+lane rule). Umbrella remainder unchanged: `bpayload` (resume
+item 1), `tokenlist`, `unittest.mock`/`asyncio.base_events`/
+`email.headerregistry`, round-2 yield-delegate runtime defect.
+
 **Status 2026-12-13 (seventh entry, resume a20n96): open — partial fix
 landed (resume item 2: the `pdb` mapping-pattern gate cleared on both
 paths).** Branch `work/a20n96-codegen-python-stdlib-closure`: doc move

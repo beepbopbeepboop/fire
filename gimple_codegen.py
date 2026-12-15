@@ -1117,6 +1117,17 @@ class GimpleGen:
         # and asks `name in` with a `char *`; only a typed field puts both
         # under the string tag.
         self._extra_no_mangle: set[str] = set(no_mangle)
+        # CONSTRUCTION-TIME snapshot of `no_mangle`, never mutated: the
+        # registration gates in module_gen ask "is this gen a generic-
+        # instance TU?" and must ask the set as it was handed in.
+        # `_extra_no_mangle` grows during lowering (coro.register adds
+        # every generator body name, elaboration adds mangled instance
+        # names), so testing IT at emission time suppresses the whole
+        # reflection-dispatch block -- dispatch_getattr/virt/repr
+        # definitions included -- for any ordinary module that merely
+        # lowered a generator (argparse in the stdlib dylib). See
+        # `_emit_reg` in module_gen.
+        self._ctor_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
         # Whether to emit registration functions (constructors for class/struct
