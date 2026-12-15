@@ -285,3 +285,100 @@ test_gir_selfhost_worklist_part4_part2.py` 2 tests OK, probe
 the probe `.ci`. No production code touched this round (the tuple pairing
 landed earlier in `2924d6b45`), so no stdlib/test_gimple baseline is owed.
 This umbrella and the remaining parts stay open for their own Done-when.
+
+## Status (2026-12-14, a20n374 round — reconciliation vs master; reference half fresh-green; fleet verdict pending a20n320's landing, no duplicate gb30, doc stays)
+
+Branch `work/a20n374-gir-selfhost-worklist-part4`, base `9ced40c0c`
+(master was `70ef75266` at check time — a20n372's part3 round-2 status,
+not in this branch's base; this round edits only this umbrella doc).
+Verdict: **partial** (reconciliation + fresh reference evidence; the
+three-program self-host acceptance is still unproven).
+
+Reconciliation of the split parts against master:
+
+- part4-part4 (remaining writers/readers audit): doc ABSENT on this
+  tree and on master; its writer audit landed as `5b145633b` (commit
+  verified present). This was the only sub-part doc deleted since the
+  2026-12-11 census.
+- part1: doc live, latest status a20n79 (planning round).
+- part2: doc live, latest status a20n338 round 3 (reference fresh-green,
+  doc stays).
+- part3: doc live, latest status a20n372 round 2 ON MASTER (`70ef75266`,
+  reference fresh-green, fleet pending, doc stays).
+- part3-part3: doc live in `bugs/hard/`, latest status
+  a20n296 round 2 (fresh gb30 RED at a pre-scan-fix base; doc kept).
+- part3-part3-part3: doc live (top-level `bugs/`), latest status a20n341
+  (reference guards green, no gb30, doc retained).
+- part5 (integration): doc live, latest status a20n259 (gb30 build
+  attempt gcc-red at a pre-scan-fix base; doc stays open).
+None of parts 1, 2, 3, 3-part3(-part3) or 5 has a deleted doc or a
+committed fleet-green verdict on master, so the umbrella acceptance
+(above) is not yet met. The scan fix `b4c7e0669` (landed via
+`237042a19`) IS an ancestor of HEAD (`--is-ancestor` verified).
+
+Census refreshed at `9ced40c0c` (grep over `mojo/backend_gimple/*.py`):
+still ZERO unpaired `_RuntimeKinded(` writers. Four constructor sites:
+the helper body `emit_infra.py:9576` (`mark_runtime_kinded_container`
+def `:9564`, `class _RuntimeKinded` `:9555`) and the three paired
+triples in `emit_exprs.py::_lower_tuple_literal` (`:14101`, `:14112`,
+`:14129`, each immediately followed by `_word_mark_slot_kinds(t)` and
+`_word_mark_runtime_kinded(t)` on the same `t` — read in tree this
+round). 17 `mark_runtime_kinded_container(gen, ...)` calls elsewhere.
+Anchors drifted again: `_list_repr_fn` is now `emit_infra.py:9372`,
+`_STRUCT_KIND_BYTE` `:9518` (has `'none': 'n'`, still no `bool`),
+`_LITERAL_SLOT_KIND_LONG` is `emit_exprs.py:13588` (still no `b`/`n`),
+`_list_literal_slot_kind` is `emit_exprs.py:13266`,
+`is_none_literal_expr` is `mojo/middle/exprtypes.py:1013`.
+
+Reference half FRESH PASS this round (each under `tools/memslot.py
+--gb 8` unless noted):
+- `tools/pydiff.py` over strings/17, 19, 20: `3 programs: OK 3`
+  against CPython (peak 0.8 GB).
+- `test_gir_selfhost_worklist_part4.py` with `SELFHOST_OUT` unset:
+  FAILS (exit 1) naming the env var — by design; not yet run against
+  a from-tree binary.
+- `test_gir_selfhost_worklist_part4_part1.py --pins`: 3/3 PASS.
+- `test_gir_selfhost_worklist_part4_part4.py`: all PASS.
+- `test_gir_selfhost_worklist_part4_part3_part1.py`: PASS (agreement
+  pin corrected in the a20n42 round).
+- `test_gir_selfhost_worklist_part4_part3_part2.py`: PASS (`ipnb`/`n`/
+  `bb`/`ii` shapes).
+- `test_rowless_list_repr.py`: PASS.
+- `test_ptr_registry.py --group kinds_table`: 4/4 PASS.
+- `test_gimple_list_repr_precedence.py`: PASS.
+- `test_mixed_kind_name_representation.py`: PASS, all 20 cases —
+  this closes the a20n42 round's unmeasured item (it had sat in the
+  admission queue 20+ minutes then; it admitted and passed here).
+
+Fleet verdict deliberately NOT taken this round (no duplicate gb30):
+the regression lane a20n320's fleet-form gb30 build, running when
+this round started, finished exit 0 with peak 17.7 GB and produced
+`mojo_selfhost` — but on ITS tree (branch tip `237042a19` plus
+uncommitted changes to `module_gen.py` `_ctor_sym` and `test_gimple.py`
+in its worktree; no confirming commit on its branch, and the
+regression doc on master still reads fleet-confirmation-pending).
+A sibling binary on a differently-modified tree is never proof for
+this tree, and a plain gb30 from this tree would most likely stop at
+that same `_ctor_sym` locus. No probe verdict is claimed here.
+
+Exact remaining steps (unchanged bar, integrator/fleet order):
+1. a20n320 lands its `module_gen.py` fix and reports fleet green on
+   master (its regression doc's Done-when: build exit 0, ladder
+   prints 1, one GIR probe `identical`, `stdlib-syntax` exit 0).
+2. Fleet-form gb30 build from THIS tree (absolute out dir, no nested
+   memcap), then `SELFHOST_OUT=<out> python3
+   test_gir_selfhost_worklist_part4.py` requiring all three verdicts
+   `identical` (not merely OK) plus `mojo_repr_list_kinds (` in each
+   self-hosted `.ci` wherever the reference has it; also run the
+   part1/part3 done-when tests against the same binary).
+3. Any compiled-path touch owes `python3 tools/suite.py
+   stdlib-syntax` exit 0 with skip/U counts not increased vs master.
+4. On full pass: delete the still-live sub-part docs (part1, part2,
+   part3, part3-part3(-part3), part5) in the same commit, fix their
+   citations, `--ratchet` to zero-NEW; this umbrella doc itself stays
+   until the owner deletes it (a20n42 step 5).
+
+Blockers: a20n320's unlanded fleet confirmation (above). No code
+blocker is known on the reference path. This doc must not be deleted
+on the reference-path results above alone. No production code changed
+this round (doc only), so no stdlib/test-gimple baseline run is owed.
