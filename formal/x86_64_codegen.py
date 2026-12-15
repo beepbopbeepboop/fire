@@ -6184,7 +6184,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
         reason = M.call_argument_kind_refusal(
             name, list(e.args or ()), [p[1] for p in params],
-            self._printf_arg_conversion_class, TYPE_NAMES)
+            self._printf_arg_conversion_class, TYPE_NAMES,
+            float_names=FLOAT_TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -6228,7 +6229,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if not ann:
             return
         reason = M.return_annotation_kind_refusal(
-            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES)
+            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES,
+            float_names=FLOAT_TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 

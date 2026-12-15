@@ -18174,17 +18174,17 @@ POINTER_DEREF_REFUSALS = [
      "    return store_bad(t)\n",
      "refuse:stores into 'zz' of a P3 this pointer points at, and that struct's",
      None),
-    # A FLOAT pointee.  A formal value has no float kind distinct from an int
-    # (the same absence that refuses `__mlir_bool__`), so a 4-byte float load
-    # would put IEEE binary32 bits in a register the program then treats as an
-    # integer — a wrong answer, not an approximation.
+    # A FLOAT pointee.  A `Float32` VALUE widens to a double in a register,
+    # but a `Float32` POINTEE is four bytes in memory and a load has no
+    # register to widen in: an eight-byte load would read the next four
+    # bytes in as significand — a wrong answer, not an approximation.
     ("deref_refuse_float_pointee",
      "def read_f(p: Pointer[Float32]) -> Int:\n"
      "    return Int(p.value())\n"
      "def main(n: Int) -> Int:\n"
      "    var s = \"ABCDEFGH\"\n"
      "    return read_f(s)\n",
-     "refuse:this path has no float kind distinct from an int", None),
+     "refuse:four bytes of IEEE binary32 in memory", None),
     # A BINARY64 pointee, which now LOADS.  `FLOAT_KIND` landed with the
     # binary64 arithmetic, so a `Pointer[Float64]` dereference is bit-exact —
     # one `LDR` of eight bytes holding the bit pattern — and what was missing
@@ -20965,6 +20965,102 @@ FLOAT_CASES = [
      "def main():\n"
      "    c = 1.5\n"
      "    print(\"%.17g\" % (c * 2.0))\n"),
+    # ── the conversion constructors as OPERANDS (step-22b row 17) ─────────────
+    #
+    # A conversion call used directly in arithmetic classified as an
+    # unestablished kind, so `Float32(i) * 0.0625 - 0.5` — the exact shape
+    # `test_llm/dumb_gemm.mojo`'s value-fill loop writes — refused as a type
+    # MIX on both architectures, and `Float64(2.5)` over a double emitted the
+    # integer conversion over the bit pattern (answered
+    # 4612811918334230528.0). The python twin spells every conversion
+    # `float(...)`: a `Float32` value on this path is the widened double the
+    # interpreter's constructor makes, so the twins agree by construction on
+    # the exact binary values used here.
+    ("float32_conversion_in_float_arithmetic",
+     "def main() -> Int:\n"
+     "    var i: Int = 3\n"
+     "    var x: Float32 = Float32(i) * 0.0625 - 0.5\n"
+     "    printf(\"%.17g\\n\", x)\n"
+     "    return 0\n",
+     "def main():\n"
+     "    i = 3\n"
+     "    x = float(i) * 0.0625 - 0.5\n"
+     "    print(\"%.17g\" % x)\n"),
+    ("float64_conversion_of_a_double_is_the_identity",
+     "def show(a: Float64) -> Int:\n"
+     "    printf(\"[%.1f]\", a)\n"
+     "    return 0\n"
+     "\n"
+     "def main() -> Int:\n"
+     "    return show(Float64(2.5))\n",
+     "def show(a):\n"
+     "    print(\"[%.1f]\" % a, end=\"\")\n"
+     "    return 0\n"
+     "\n"
+     "def main():\n"
+     "    return show(float(2.5))\n"),
+    ("float32_parameter_is_a_double",
+     "def show(a: Float32) -> Int:\n"
+     "    printf(\"[%.17g]\", a)\n"
+     "    return 0\n"
+     "\n"
+     "def main() -> Int:\n"
+     "    return show(1.5)\n",
+     "def show(a):\n"
+     "    print(\"[%.17g]\" % a, end=\"\")\n"
+     "    return 0\n"
+     "\n"
+     "def main():\n"
+     "    return show(1.5)\n"),
+    # A container PARAMETER's declared element kind (step-22b locus (iii)):
+    # `a[0]` over `List[Float64]`/`List[Float32]` classified as unestablished,
+    # so the arithmetic refused as a type mix — and in a product of two such
+    # elements the integer multiply over bit patterns built and trapped.
+    ("list_float64_parameter_element_arithmetic",
+     "def show(a: List[Float64]) -> Int:\n"
+     "    var y: Float64 = a[0] * 0.5\n"
+     "    printf(\"[%.17g]\", y)\n"
+     "    return 0\n"
+     "\n"
+     "def main() -> Int:\n"
+     "    var xs = [1.5] * 4\n"
+     "    return show(xs)\n",
+     "def show(a):\n"
+     "    y = a[0] * 0.5\n"
+     "    print(\"[%.17g]\" % y, end=\"\")\n"
+     "    return 0\n"
+     "\n"
+     "def main():\n"
+     "    xs = [1.5] * 4\n"
+     "    return show(xs)\n"),
+    ("list_float32_parameter_element_arithmetic",
+     "def show(a: List[Float32]) -> Int:\n"
+     "    var y: Float32 = a[0] * 0.5\n"
+     "    printf(\"[%.17g]\", y)\n"
+     "    return 0\n"
+     "\n"
+     "def main() -> Int:\n"
+     "    var xs = [1.5] * 4\n"
+     "    return show(xs)\n",
+     "def show(a):\n"
+     "    y = a[0] * 0.5\n"
+     "    print(\"[%.17g]\" % y, end=\"\")\n"
+     "    return 0\n"
+     "\n"
+     "def main():\n"
+     "    xs = [1.5] * 4\n"
+     "    return show(xs)\n"),
+    # The GPU introspection entry points answer 0 on a path with no device
+    # code (the gimple empty sidecar's semantics), materialised at build
+    # time instead of failing the link audit as undefined symbols.
+    ("gpu_introspection_answers_zero",
+     "def main() -> Int:\n"
+     "    printf(\"%d %d %d %d\\n\", _mojo_gpu_kernel_count(), "
+     "_mojo_gpu_have_device(), _mojo_gpu_dispatch_count(), "
+     "_mojo_gpu_failure_count())\n"
+     "    return 0\n",
+     "def main():\n"
+     "    print(\"%d %d %d %d\" % (0, 0, 0, 0))\n"),
 ]
 
 
@@ -21052,19 +21148,46 @@ FLOAT_REFUSALS = [
     # function call)" — emitted `BL Float32`, and the build failed at the bind
     # audit with a message about a SYMBOL ("the image would bind 1 symbol(s)
     # that nothing provides: Float32") about a fact that is a TYPE's. Measured
-    # on both architectures before the fix, for all thirteen names in
-    # `NARROW_FLOAT_TYPE_NAMES`.
+    # on both architectures before the fix. `Float16` is this row's subject
+    # now: `Float32` GRADUATED out of the narrow table in step-22b round 10 —
+    # its constructor and declared values widen to a double, which is what
+    # the interpreter's `float(x)` constructor and the gimple container arm
+    # already made of one (the positive rows are in `FLOAT_CASES` above),
+    # while its POINTEE stays refused by name in `POINTER_DEREF_REFUSALS`.
     #
     # The needle is the FORMAT clause rather than the phrase "no
     # representation", because the GENERIC text is false of these names: it
-    # says "this image has no declaration of Float32 to construct", and a
-    # `Float32` is a real type with a fixed 32-bit layout. A reader sent to
+    # says "this image has no declaration of Float16 to construct", and a
+    # `Float16` is a real type with a fixed 16-bit layout. A reader sent to
     # declare it finds nothing to declare.
     ("float_refuse_constructing_a_narrow_format_by_its_name",
      "def main() -> Int:\n"
-     "    var a = Float32(1)\n"
+     "    var a = Float16(1)\n"
      "    return 0\n",
      "refuse:a fact about the FORMAT rather than about a symbol", None),
+    # The int→float mirror of the two rows at the head of this list, which
+    # were refused from the day the check landed while this direction was
+    # passed through as the word itself: `f(2)` for `def f(x: Float64)`
+    # printed 9.8813129168249309e-324 (the integer read as a denormal) on
+    # BOTH architectures, and `-> Float64` returning the literal 2 printed
+    # the same denormal through a `%.17g` caller. Measured before the
+    # mirror, step-22b round 10.
+    ("float_refuse_an_integer_argument_to_a_float_parameter",
+     "def show(x: Float64) -> Int:\n"
+     "    printf(\"[%.17g]\", x)\n"
+     "    return 0\n"
+     "\n"
+     "def main() -> Int:\n"
+     "    return show(2)\n",
+     "refuse:declares its parameter 0 a Float64, and `2` is an integer", None),
+    ("float_refuse_an_integer_returned_under_a_float_annotation",
+     "def f() -> Float64:\n"
+     "    return 2\n"
+     "\n"
+     "def main() -> Int:\n"
+     "    printf(\"[%.17g]\", f())\n"
+     "    return 0\n",
+     "refuse:declared to return Float64 and returns `2`", None),
     # `BFloat16` is the fourth of the language's four float type names and was in
     # NO table at all, so it took the same link-audit exit. A separate row
     # because its reason is a different sentence: bfloat16 shares binary32's

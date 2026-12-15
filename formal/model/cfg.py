@@ -3742,7 +3742,8 @@ def float_int_conversion_note() -> str:
             "this path; every other value is exact")
 
 
-#: Type constructors whose VALUE is an IEEE double — `float(x)`, `Float64(x)`.
+#: Type constructors whose VALUE is an IEEE double — `float(x)`, `Float64(x)`,
+#: and `Float32(x)` WIDENED (see below).
 #:
 #: `float` is here for the reason `int` and `str` are in `INT_TYPE_CTORS` /
 #: `IDENTITY_TYPE_CTORS`: it is a name the model compiles rather than a symbol
@@ -3752,7 +3753,32 @@ def float_int_conversion_note() -> str:
 #: spellings of the TYPE are here and `float` the PYTHON spelling, for the
 #: reason `INT_TYPE_CTORS` carries both `int` and `Int`: one declaration written
 #: two ways, and a table that knew one would answer differently for the two.
-FLOAT_TYPE_CTORS = ("float", "Float64", "float64")
+#:
+#: **`Float32` is here as a WIDENED value, and the measurement that decides it
+#: is what the rest of this compiler already does with one.** A formal value
+#: is one 64-bit word, and a `Float32` VALUE in every runnable engine is that
+#: word holding a binary64: the interpreter's constructor is `float(x)`
+#: (`myinterpreter.py`'s `_MojoScalarType.__call__`), the gimple container
+#: constructor stores `Float32` elements as `double`, and on THIS path an
+#: annotated `var x: Float32 = 1.5` already held the binary64 pattern and
+#: printed 1.5 before this row landed — measured on both architectures. What
+#: was missing was only the named spellings: the constructor was refused by
+#: name as a narrow format, an annotation classified as nothing (a `Float32`
+#: PARAMETER printed its caller's double bits as the integer
+#: 4609434218613702656 for 1.5), and a conversion used as a binary operand
+#: classified as an unestablished kind, so `Float32(i) * 0.0625` refused as a
+#: type MIX (step-22b row 17, `test_llm/dumb_gemm.mojo`). So the constructor
+#: converts exactly as `Float64` does — SCVTF/CVTSI2SD over an integer, the
+#: identity over a double — and the value it makes is the widened double.
+#:
+#: **What does NOT widen is a POINTEE.** `Pointer[Float32]` names four bytes
+#: in MEMORY, and loading them as a double would read four bytes of padding
+#: in as significand; that load stays refused by name in
+#: `formal/model/methods.py`'s `POINTEES_REFUSED`, which is a table about
+#: memory layout and not about values. `Float16`/`BFloat16`/`float8_*` stay
+#: narrow-refused constructors: no consumer in this row needs them, and each
+#: graduates the same measurable way when one does.
+FLOAT_TYPE_CTORS = ("float", "Float64", "float64", "Float32")
 
 #: What a conversion between an integer and a double is called, in both
 #: directions.  Named rather than inlined because both backends branch on the
@@ -3798,7 +3824,16 @@ def float_conversion_lowering(callee_name: str, operand_kind, spelled: str,
     if callee_name not in FLOAT_TYPE_CTORS:
         return (None, None)
     if operand_kind == FLOAT_KIND:
-        return (None, None)                     # the identity, per above
+        # The identity — and it is NAMED, not `None`. `None` here used to mean
+        # "not a float conversion", which left the emitter's `kind` at the
+        # callee's `to-float` and emitted the SCVTF/CVTSI2SD over a word that
+        # already held a double's bit pattern: `Float64(2.5)` and `float(2.5)`
+        # answered 4612811918334230528.0 — the pattern read as an integer and
+        # converted — on BOTH architectures, green build, exit 0. Measured
+        # step-22b round 10 (`show(Float64(2.5))`, `show(float(d))` for
+        # `d: Float64`). The emitters read the returned direction as the
+        # lowering kind, so the identity has to say so.
+        return ("identity", None)
     if operand_kind in (INT_KIND, TYPE_KIND, None):
         return (FLOAT_FROM_INT, None)
     return (None,

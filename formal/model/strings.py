@@ -3068,8 +3068,29 @@ def word_annotation_is_int(ann, int_names=None) -> bool:
     return text in names or text in BOOL_TYPE_NAMES
 
 
+def word_annotation_is_float(ann, float_names=None) -> bool:
+    """Whether a type ANNOTATION says the word it names is a float.
+
+    The mirror of `word_annotation_is_int`, over the float vocabulary the
+    backends hand `ValueKinds` as `float_names`
+    (`formal.type_vocab.FLOAT_TYPE_NAMES` — `Float64`, `float64`, and
+    `Float32` as a widened value). Like its sibling it answers only about
+    the annotation's own spelling: `List[Float64]` is a subscript and
+    arrives as a whole string that is in no vocabulary, so a container
+    parameter is never claimed here.
+    """
+    if not isinstance(ann, str):
+        return False
+    text = ann.strip()
+    if not text:
+        return False
+    names = FLOAT_TYPE_NAMES if float_names is None else frozenset(float_names)
+    return text in names
+
+
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
-                               class_of, int_names=None) -> str | None:
+                               class_of, int_names=None,
+                               float_names=None) -> str | None:
     """Why an ARGUMENT's kind disagrees with the callee's own parameter type.
 
     `printf_kind_conversion_refusal`'s twin, and it is the second of the two
@@ -3134,11 +3155,46 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
             f"`Int(x)` truncates toward zero and `float(x)` rounds to the "
             f"nearest double"
         )
+    # The mirror, and it is not symmetric in its history: a double into an
+    # integer parameter was refused above from the day the check landed, but
+    # an integer into a FLOAT parameter was passed through as the word
+    # itself — and the callee reads it as a bit pattern. Measured on BOTH
+    # architectures: `def f(x: Float64)` called `f(2)` and printed with
+    # `%.17g` answered 9.8813129168249309e-324, the integer 2 read as a
+    # denormal double, where the interpreter answers 2.0. Green build, exit
+    # 0. The same evidence discipline governs: `class_of` is the printf
+    # evidence, `None` (a call, an unannotated parameter's name) never
+    # refuses, and only a literal/name the source itself bound to an
+    # integer contradicts the callee's own float annotation.
+    for j, ann in enumerate(declared_params or ()):
+        if j >= len(args):
+            continue
+        if not word_annotation_is_float(ann, float_names):
+            continue
+        if class_of(args[j]) != "int":
+            continue
+        return (
+            f"`{callee}` declares its parameter {j} a "
+            f"{ann.strip()}, and `{spelled(args[j])}` is an integer — one "
+            f"64-bit word holding a value, passed where the callee's own "
+            f"source says it will be read as an IEEE double. There is no "
+            f"implicit conversion between them here, and there is no place "
+            f"for one: a call's parameter list is a WORD position, so the "
+            f"integer's VALUE arrives as a bit pattern and the callee reads "
+            f"an exponent field where a number was meant. Measured on BOTH "
+            f"architectures, `f(2)` for `def f(x: Float64)` printed with "
+            f"`%.17g` answered 9.8813129168249309e-324 — the integer 2 read "
+            f"as a denormal double — where the interpreter answers 2.0. "
+            f"Refused rather than passed, because converting is the source's "
+            f"decision and this path already has it: `{ann.strip()}(n)` / "
+            f"`float(n)` rounds the integer to the nearest double"
+        )
     return None
 
 
 def return_annotation_kind_refusal(func_name: str, declared_return, value,
-                                   class_of, int_names=None) -> str | None:
+                                   class_of, int_names=None,
+                                   float_names=None) -> str | None:
     """Why a returned value's kind disagrees with the function's OWN annotation.
 
     The second consumer, and the reason it is a separate function rather than a
@@ -3175,12 +3231,40 @@ def return_annotation_kind_refusal(func_name: str, declared_return, value,
     **The annotation is the only evidence, and `None` never refuses** — the same
     asymmetry as `call_argument_kind_refusal` and for the same reason: an
     unannotated `return h()` may well be returning an integer this build cannot
-    see, and a function declared `-> Float64` whose body returns an integer is a
-    correct program that this must not refuse. So the check fires only where the
-    source contradicts itself.
+    see, so a call-shaped return is never refused on either annotation. The
+    check fires only where the source contradicts itself — a value the
+    evidence classes as the other numeric kind.
+
+    **The mirror is below it, and the sentence just quoted was the reason it
+    was missing for so long.** `def f() -> Float64: return 2` measured on
+    BOTH architectures printed 9.8813129168249309e-324 through a `%.17g`
+    caller — the integer 2 handed back as a bit pattern a caller reads as a
+    denormal — where the interpreter answers 2.0. The mirror refuses it on
+    the same evidence (`class_of(value) == "int"`), so the two annotations
+    now disagree with a returned integer exactly as they disagree with a
+    returned double.
     """
     if class_of is None or value is None:
         return None
+    if word_annotation_is_float(declared_return, float_names):
+        if class_of(value) != "int":
+            return None
+        return (
+            f"`{func_name}` is declared to return "
+            f"{declared_return.strip()} and returns `{spelled(value)}`, "
+            f"which is an integer — one 64-bit word holding a value, handed "
+            f"back where this function's own source said it would produce a "
+            f"double. The annotation is what a CALLER asks about: every "
+            f"consumer of this call is right to believe it produces a double "
+            f"and wrong about what it is holding. Measured on BOTH "
+            f"architectures, a `-> Float64` function returning the integer "
+            f"literal 2 printed through `%.17g` answered "
+            f"9.8813129168249309e-324 — the integer read as a denormal "
+            f"double — where the interpreter answers 2.0. Refused rather "
+            f"than passed, because the conversion is the source's decision "
+            f"and this path already has it: `float(x)` rounds an integer to "
+            f"the nearest double"
+        )
     if not word_annotation_is_int(declared_return, int_names):
         return None
     if class_of(value) != "float":

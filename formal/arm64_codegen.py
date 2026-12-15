@@ -7994,7 +7994,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             return
         reason = M.call_argument_kind_refusal(
             name, list(e.args or ()), [p[1] for p in params],
-            self._printf_arg_conversion_class, TYPE_NAMES)
+            self._printf_arg_conversion_class, TYPE_NAMES,
+            float_names=FLOAT_TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -8052,7 +8053,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not ann:
             return
         reason = M.return_annotation_kind_refusal(
-            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES)
+            fn.name, ann, value, self._printf_arg_conversion_class, TYPE_NAMES,
+            float_names=FLOAT_TYPE_NAMES)
         if reason is not None:
             raise CodegenError(reason)
 

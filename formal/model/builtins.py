@@ -1406,6 +1406,51 @@ def isinstance_literal_answer(call, fn=None, module_names=()):
     return kind == type_arg.name
 
 
+#: The GPU introspection entry points a program may ASK whether the device
+#: path was taken (`mojo/backend_gimple/device_glue_common.py`'s
+#: `_INTROSPECTION_NAMES`, the gimple side's own table for the same four
+#: names). On the gimple path they are weak runtime definitions — with no
+#: kernels registered they answer 0, which is the empty sidecar's whole
+#: contract: "did anything go to the GPU?" answered honestly, not a build
+#: failure. The formal path compiles no device code at all (there is no
+#: metal/PTX emission in either formal backend), so the honest answer here
+#: is the same 0, materialised by `formal/build.py`'s rewrite beside the
+#: `isinstance` fold. Measured before: `test_llm/dumb_gemm.mojo` printed
+#: `_mojo_gpu_kernel_count()` and reached the LINK AUDIT with three symbols
+#: nothing provides — a fact about the target's device support stated as a
+#: fact about the link line.
+GPU_INTROSPECTION_NAMES = frozenset({
+    "_mojo_gpu_kernel_count",
+    "_mojo_gpu_have_device",
+    "_mojo_gpu_dispatch_count",
+    "_mojo_gpu_failure_count",
+})
+
+
+def gpu_introspection_answer(call, fn=None, module_names=()):
+    """The integer a GPU introspection call folds to on this path, or None.
+
+    Exactly the four `_mojo_gpu_*` entry points above, called bare with no
+    arguments, and not shadowed: a module-level definition or import of the
+    name, or a parameter/local of the enclosing function with that name,
+    means the call is that value's call and keeps whatever refusal or
+    lowering it had. The answer is 0 for all four — no kernel is registered
+    on this path, no device can be present, and no dispatch has happened —
+    which is the gimple empty sidecar's semantics verbatim.
+    """
+    func = getattr(call, "func", None)
+    if not isinstance(func, F.IdentExpr) \
+            or func.name not in GPU_INTROSPECTION_NAMES:
+        return None
+    if getattr(call, "kwargs", None) or (getattr(call, "args", None) or ()):
+        return None
+    if func.name in (module_names or ()):
+        return None
+    if fn is not None and callee_is_a_bound_value(fn, func.name):
+        return None
+    return 0
+
+
 def frame_undefined_callee_refusal(callee: str, struct_names,
                                    imported_from: str = None,
                                    comptime_param_of: str = None,
@@ -5388,6 +5433,17 @@ def _kind_of_call(callee: str, kind_int_call) -> str | None:
         what = tkind[0]
         if what == "int":
             return INT_KIND
+        if what == FLOAT_FROM_INT:
+            # `float(x)` / `Float64(x)` / `Float32(x)` PRODUCE a double: over
+            # an integer the emitters' SCVTF/CVTSI2SD arm makes one, over a
+            # double the conversion is the identity, and over anything else
+            # `float_conversion_lowering` refuses the operand kind — so every
+            # value this call hands back, when it hands one back, is a double.
+            # Returning None here instead classified `Float64(i) * 0.0625` as
+            # an unestablished kind mixed with a double and refused it as a
+            # type mix (measured, both architectures, for `Float64` exactly
+            # as for `Float32` — step-22b row 17's value-fill loop).
+            return FLOAT_KIND
         if what == "identity":
             # `String(s)` is already a char *; `Pointer(p)` is a word, which
             # is not the same claim as "it is a number", so only the string
