@@ -778,3 +778,162 @@ by-reference frame receivers stacked with existential-never-bound.
 Baselines given: `test_formal_run` isolated-verified 1459/0 at
 `27deb359c` (fresh counts per touched file owed; monomorph
 pre-existing 81/3 must not grow), `test_gimple` 529/0 delta if touched.
+
+## 2026-12-15 (round 6, locus 3): demands from instantiated bodies landed (dylib path) — nested pin flips to build-and-run
+
+Round 5's closing step (i), implemented in `formal/imports.py`.
+`build_module_dylib` now grows `mine` to a fixpoint over the concrete
+bodies it publishes (`_nested_instantiated_texts`: publish, walk the
+instantiated texts for own-template demands — bracketed, value and
+bare-inferred — merge, repeat; 32-round bound refused by name),
+BEFORE `dkey` is taken, so a nested own demand is part of the
+artifact's identity. The same final texts are then walked for demands
+on this module's imports (`below`/`below_bare`, merged by the factored
+`_merge_demand_tables`) BEFORE the dep libraries are built and before
+`library_free_edges` reads `below` — so the edge the inner call needs
+is kept, and `check_library_free_calls` no longer refuses the generic
+body for a demand its concrete instantiation states (the generic body
+is in no image; its declaration is dropped at compile). The demap half
+is the same walk read for rewriting: `imported_template_instantiations`'
+loop is factored into `_demap_for_consumer_text`, asked over each
+instantiated text (which carries no import statements — `paths` is the
+attribution), and the combined demap rewrites the extra sources too
+(`statements=` is per-source). Traceback-measured before: the refusal
+was `check_library_free_calls` (imports.py:4359 via :4862 on that base)
+over the generic `wf` body, with `below` empty because the walk read
+`Scalar[dtype]`.
+
+Measured: the round-5 nested shape (`wf[W, dtype]` in `wflib` calling
+bare `probe_nan(value)`, concretely instantiated from `main`) builds
+and prints 9 on arm64 (direct probe) — pin flipped (below). The
+generic-caller neighbour (outer call from a generic `wrap[dtype]` in
+the executable) still refuses at the imported outer template: the
+executable path's demand walk still reads the generic source, and
+threading it is the remaining half of (i) — recorded, not attempted
+here, because `_resolve_imports` build order has the same shape and
+half-threading it would publish outer instantiations whose inner
+demands the dep libraries were never asked for.
+
+Pin flipped: `test_a_concrete_outer_instantiation_demands_an_inner_bare_call`
+(was `..._does_not_demand_...`, the round-5 refusal hold) — concrete
+shape builds and prints 9 both architectures (CPython differential),
+generic neighbour refused at `wf`.
+
+Verification so far (memslot gb8/gb16): flipped pin + 17 neighbours
+PASS (subset driver: locus 1–2 pins, bracket qualification, census ×3,
+imported-struct/dotted/alias demap cases, two-demand-sets,
+literal-display/value-bracket). Full-file counts in the round's final
+verification. No compiled-path file touched.
+
+### Remaining, in order
+
+1. Locus 3 remainder: (i)-executable half (demands from instantiated
+   bodies on the `_resolve_imports` path) and (iii) a concrete `W` for
+   `_write_float` — its `Writer` trait bound plus the existential
+   writer at `simd.mojo`'s call sites. Row 31's file still refuses
+   (generic `_write_float`, no concrete instantiation in the file).
+2. Locus 4 (row 27): comptime `List[Int]` parameter binding.
+3. Locus 5 (row 33): by-reference frame receivers, then existential
+   monomorphisation.
+
+## 2026-12-15 (round 6, locus 4): comptime List-parameter binding landed — `bracket_items` reads a list display as one argument; loop-temp homes for comptime-for fallback
+
+Round 5's closing sequence, first two steps. Measured root cause was a
+reader, not a missing binding: `formal/monomorph.py::bracket_items`
+expanded a `ListExpr` subscript index into its elements, so
+`f[[1, 2, 3]]` (one list-display argument for a `sizes: List[Int]`
+parameter) was read as THREE arguments (`'1', '2', '3'`) and matched no
+declaration — `all_bracketed_calls` measured `{'f': [('1','2','3')]}`,
+`own_demands` `{}`. A comma list is a `TupleExpr`; a `ListExpr` index
+can only be the bracket holding a single display. Now only `TupleExpr`
+expands. `type_arg_text` already reads the display whole
+(`_display_text`), `instantiate` already substitutes it
+(`comptime for s in [1, 2, 3]`), and `supplied_bracket_args` (the third
+`bracket_items` consumer) now passes one list argument instead of
+three scalars.
+
+Second wall, measured by traceback: the instantiated/generic bodies'
+`comptime for` over a non-folding iterable falls back to the runtime
+loop, whose `_fb{d}` temps the register-allocation walk never reserved
+(the walk knew `ForStmt`, not the `ComptimeForStmt` the emitter
+converts) — `f: '_fb0' has no home`. Both backends' walks now treat
+`ComptimeForStmt` as `ForStmt` for temp reservation (arm64
+`walk_for_temps`, x86 `walk`; `else_body` via `getattr`, which the node
+does not carry). Folded loops simply leave the temps unused.
+
+Measured: same-module `f[[1, 2, 3]](10)` prints 16 and imported
+`g[[4, 5]](10)` prints 19, both architectures (direct probes). Pin
+flipped: `test_a_comptime_for_over_a_list_parameter_builds_and_runs`
+(was the round-5 refusal hold) — both spellings build-and-run (CPython
+differential), dynamic-element neighbour (`[x, 2]`, `x` a bound local)
+still refuses at the bracket (no closed spelling). Neighbours PASS:
+literal-display, value-bracket, bare-literal ×2, bracketed-annotation,
+variadic-bracket (subset 7/7).
+
+Row 27's file re-swept (arm64): still CODEGEN, first refusal UNCHANGED
+(`tile: 'tile_size_list' has no home`, classified family, no regression)
+— `tile.mojo` stacks three `tile` overloads (variadic runtime
+`*tile_size_list` in the second), an existential
+`Some[Static1DTileUnitFunc]` workgroup function called bracketed
+(`workgroup_function[tile_size](…)`), and generic bodies with no
+concrete caller in the file. The List-param binding the row named now
+exists and is pinned; the file's remaining walls are the overload/
+variadic name-home and the existential-function lowering.
+
+### Remaining, in order
+
+1. Locus 3 remainder (executable-path instantiated demands; concrete
+   `W` for `_write_float` + existential writer at `simd.mojo` sites).
+2. Row 27 remainder: tile overloads/variadic name-home, then
+   existential workgroup-function lowering.
+3. Locus 5 (row 33): by-reference frame receivers, then existential
+   monomorphisation.
+
+## 2026-12-15 (round 6, locus 5): measured split — by-reference receivers and same-module existentials build; cross-module existential monomorphisation is the remaining programme
+
+Probed end-to-end this round (both architectures where built):
+
+- **Concrete by-reference half: builds.** A two-field struct passed
+  `mut` into a function, mutating method called through the receiver,
+  writeback lands (`use_it(w)` then `w.total()` both 16). The
+  by-reference frame-receiver work (steps 18a–d) already covers the
+  shape row 33 named.
+- **Same-module existential: builds.** A struct method
+  `write_to(mut writer: Some[WriterLike])` called with a concrete `W`
+  in the same image dispatches and mutates (prints 11; direct probe
+  also printed 1 for the free-function form). The existential binds
+  because the concrete implementation is in the image being compiled.
+- **Cross-module existential: refuses** at the defining module's own
+  dylib build, with the writer-method table's sentence (`writer.write_string()`
+  is a method on a Writer — a multi-field struct…). That is row 33's
+  real stack (`none.mojo`'s `Some[Writer]` methods compiled in the
+  builtin's library, concrete writers at call sites in other modules)
+  and locus 3's remainder (iii) (`_write_float`'s existential writer at
+  `simd.mojo` sites): closing it is existential MONOMORPHISATION —
+  instantiate the existential-taking definition per concrete type
+  across the boundary, the same demand shape locus 3 landed for
+  templates, but keyed on the existential's concrete witness rather
+  than a bracket. Next step verbatim: a call `sink(w)` with `w: W`
+  concrete is the witness source, in the caller's module; witness
+  demands would ride the instantiated-body walk locus 3 added, with
+  `Some[Trait]` parameters reading the argument's declared type. No
+  bounded slice separated this round: the sink module's dylib build
+  has no witness to instantiate against, and the demand pipeline has
+  no witness source yet.
+
+Pin: `test_a_by_reference_receiver_and_same_module_existential_writer`
+(both architectures): concrete by-ref builds-and-runs (16/16),
+same-module existential method builds-and-runs (11), cross-module
+existential refused at the writer-method table (holds the programme).
+
+Row 33 re-sweep in the final verification: unchanged CODEGEN.
+
+### Remaining, in order
+
+1. Existential-witness demands (above) — closes locus 5's cross-module
+   half, locus 3's (iii), and row 33.
+2. Locus 3's executable-path half (instantiated-body demands in
+   `_resolve_imports` order).
+3. Row 27 remainder (tile overloads/variadic name-home; existential
+   workgroup function — same witness programme as 1, for a function
+   existential).

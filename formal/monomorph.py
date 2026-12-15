@@ -2860,6 +2860,18 @@ def bracket_items(sub) -> list:
     comptime-parameter names, and a value callee has no declaration — so
     `model.value_call_keyword_refusal` is what a keyword bracket on one of
     those is, rather than a positional guess here.
+
+    **A `ListExpr` index is ONE item, not several** (step-22-c round 6,
+    locus 4).  A comma list is a `TupleExpr` (`f[a, b]`); a `ListExpr` index
+    can only be the bracket holding a single list DISPLAY
+    (`f[[1, 2, 3]]` declaring `sizes: List[Int]`), because the brackets of
+    the specialization are the subscript's own and the display's are the
+    item's.  Expanding it handed the demand readers three arguments
+    (`'1', '2', '3'`) for a one-parameter declaration — no instantiation
+    matched, so `f[[1, 2, 3]]` arrived with no demand at all — and handed
+    `supplied_bracket_args` three leading arguments for a callee expecting
+    one list.  `type_arg_text` already reads the display whole
+    (`_display_text`), which is the spelling `instantiate` substitutes.
     """
     if sub is None or getattr(sub, "attrs", None):
         return []
@@ -2867,7 +2879,7 @@ def bracket_items(sub) -> list:
         return []
     index = sub.index
     return list(index.elements) if isinstance(
-        index, (F.TupleExpr, F.ListExpr)) else [index]
+        index, F.TupleExpr) else [index]
 
 
 def _bracketed_callee_bases(consumer_src: str) -> set:

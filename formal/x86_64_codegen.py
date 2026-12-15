@@ -310,10 +310,14 @@ def _collect_var_names(f: F.FunctionDef) -> list:
         let a range() loop share its parent's depth built the temp list for
         the wrong function and failed at emit time with "no home for _fb1"."""
         for s in stmts or []:
-            if isinstance(s, F.ForStmt):
+            # A ComptimeForStmt that does not fold is emitted as the
+            # ordinary runtime loop (both backends convert it), consuming
+            # the same depth temps — the arm64 half of this fix is beside
+            # its `_fb0 has no home` refusal (step-22-c round 6, locus 4).
+            if isinstance(s, (F.ForStmt, F.ComptimeForStmt)):
                 acc[0] = max(acc[0], depth)
                 walk(s.body, depth + 1, acc)
-                walk(s.else_body, depth + 1, acc)
+                walk(getattr(s, "else_body", None), depth + 1, acc)
             elif isinstance(s, F.IfStmt):
                 walk(s.then_body, depth, acc)
                 for _c, body in (s.elifs or []):

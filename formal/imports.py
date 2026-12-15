@@ -4665,6 +4665,130 @@ def module_dylib_path(out_dir: str, module_identity: str, source_path: str,
         f"{prefix}.{src_digest}.{comp_digest}{dkey_part}.{arch}.dylib")
 
 
+def _merge_demand_tables(dst: dict, extra: dict) -> dict:
+    """`dst` with every `(path: {template: [args]})` of `extra` unioned in.
+
+    The one merge every demand level in `build_module_dylib` performs — the
+    idempotent set-union the recursion has always relied on ("the same demand
+    reached by two routes is still one"), now also over the nested demands an
+    instantiated body states (step-22-c round 6, locus 3) — so the levels
+    cannot drift into different merge rules.
+    """
+    for other, wanted in (extra or {}).items():
+        merged = dict(dst.get(other) or {})
+        for tmpl, args in wanted.items():
+            merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
+        dst[other] = merged
+    return dst
+
+
+def _own_demands_from_instantiated_text(module_src: str, text: str,
+                                        own_names) -> tuple:
+    """`(demands, bare_inferred)` this module's OWN templates are asked for by
+    one INSTANTIATED body `text` — bracketed (type and admitted value) and
+    bare-inferred alike.
+
+    `own_demands` cannot be asked this question: it reads the templates a
+    source DECLARES, and an instantiated body declares none (the mangled
+    definition carries no parameter list to read).  So the text is the
+    consumer and the module's own source is the declaring module, which is
+    the shape `inferred_demands_for`/`value_demands_for` already take.
+    """
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    got = MM.demands_from_calls(MM.all_instantiation_calls(text), own_names)
+    for name, args in MM.value_demands_for(text, module_src, own_names).items():
+        got.setdefault(name, [])
+        for a in args:
+            if a not in got[name]:
+                got[name].append(a)
+    bare = {}
+    try:
+        bare = MM.inferred_demands_for(text, module_src, own_names)
+    except MM.MonomorphError as e:
+        if "does not conform to trait" in str(e):
+            raise
+        bare = {}
+    except Exception:
+        bare = {}
+    for name, args in bare.items():
+        got.setdefault(name, [])
+        for a in args:
+            if a not in got[name]:
+                got[name].append(a)
+    return got, bare
+
+
+def _nested_instantiated_texts(source_path: str, wanted: dict,
+                               bare_inferred: dict) -> tuple:
+    """`(wanted, bare_inferred, [text, …])` — the concrete bodies `wanted`
+    publishes, with `wanted` grown to a fixpoint over those bodies.
+
+    A demand is read off call sites, and a call site inside a template body
+    states its arguments in the template's PARAMETERS: `probe_nan(value)`
+    under `value: Scalar[dtype]` infers nothing, correctly, because `dtype`
+    is the enclosing template's own parameter.  Substituted into a concrete
+    instantiation (`value: Scalar[DType.float32]`) the same call infers
+    `("DType.float32", "1")` (step-22-c round 5, locus 1) — so a demand set
+    read only from the original generic source admits the outer
+    instantiation and misses every demand that only its concrete body can
+    state.  Measured on the nested shape (round 5, locus 3): the outer
+    `wf[Int, DType.float32]` admitted, the inner `probe_nan` arrived with no
+    demand, and the defining module's build refused at the generic body.
+
+    So publish the wanted instantiations, walk THEIR texts for demands on
+    this module's own templates, merge, and repeat until the set stops
+    growing.  The final texts ride along because the caller walks the same
+    texts for demands on this module's IMPORTS, which are built (below)
+    before the instantiations here are compiled — the ordering that made
+    this a programme rather than a line: the dep libraries have to be asked
+    for the inner instantiations before they are built, and only the
+    instantiated bodies know them.
+
+    Bounded at 32 rounds: each round's types are spellings the previous
+    round's bodies wrote, so a source whose nesting grows a type every round
+    (`Box[Box[…]]` without end) does not converge, and refusing that by name
+    beats looping — and beats publishing an unbounded demand set either way.
+    """
+    if not wanted:
+        return wanted, bare_inferred, []
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    module_src = module_source_text(source_path)
+    own_names = set(MM.template_names(module_src))
+    texts: list = []
+    for _round in range(32):
+        made, _failed = MM.instantiate_all(module_src, wanted,
+                                           bare_inferred=bare_inferred or ())
+        texts = []
+        for _t, _m, _a, _p in made:
+            try:
+                with open(_p) as f:
+                    texts.append(f.read())
+            except OSError:
+                continue
+        grew = False
+        for text in texts:
+            got, bare = _own_demands_from_instantiated_text(
+                module_src, text, own_names)
+            for tmpl, args in got.items():
+                cur = wanted.setdefault(tmpl, [])
+                for a in args:
+                    if a not in cur:
+                        cur.append(a)
+                        grew = True
+            for tmpl, args in (bare or {}).items():
+                cur = (bare_inferred or {}).setdefault(tmpl, [])
+                for a in args:
+                    if a not in cur:
+                        cur.append(a)
+        if not grew:
+            return wanted, bare_inferred, texts
+    raise ImportBuildError(
+        f"{os.path.basename(source_path)}: nested instantiation demands did "
+        f"not reach a fixpoint in 32 rounds — an instantiated body keeps "
+        f"demanding a new instantiation of this module's own templates, "
+        f"growing the type arguments without bound")
+
+
 def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                        arch: str = "arm64", project_root: str = None,
                        _stack=(), _parent: str = None,
@@ -4757,6 +4881,14 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     for _tmpl, _args in MM.own_bare_inferred_demands(
             module_source_text(source_path)).items():
         mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
+    # Nested-instantiation fixpoint (step-22-c round 6, locus 3): grow `mine`
+    # over the concrete bodies it publishes, BEFORE `dkey` is taken — a nested
+    # own demand changes what this library publishes exactly as an importer's
+    # does, so it belongs in the artifact's identity — and keep the final
+    # bodies' texts beside it for the import demands below, which are read
+    # off those bodies rather than off the generic source they came from.
+    mine, mine_bare, _nested_texts = _nested_instantiated_texts(
+        source_path, mine, mine_bare)
     dkey = MM.demands_key(mine)
     key = (arch, here, dkey)
     if key in _BUILT:
@@ -4824,20 +4956,33 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             project_root=project_root or source_path,
             own_templates=MM.template_names(module_source_text(source_path)),
             closure=closure)
-    for other, wanted in _below_demands.items():
-        merged = dict(below.get(other) or {})
-        for tmpl, args in wanted.items():
-            merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
-        below[other] = merged
+    _merge_demand_tables(below, _below_demands)
     # The provenance half of the same merge (step-22-c round 5): each level
     # answers for its own call sites, so a bare-inferred demand two levels
     # down reaches the declaring module with its provenance intact, merged
     # by the same idempotent union.
-    for other, wanted in _below_bare.items():
-        merged = dict(below_bare.get(other) or {})
-        for tmpl, args in wanted.items():
-            merged[tmpl] = sorted(set(merged.get(tmpl, [])) | set(args))
-        below_bare[other] = merged
+    _merge_demand_tables(below_bare, _below_bare)
+    # …and the demands the INSTANTIATED bodies state (round 6, locus 3, the
+    # import half of `_nested_instantiated_texts`): a concrete `wf` body
+    # calling bare `probe_nan(value: Scalar[DType.float32])` demands
+    # `probe_nan[DType.float32, 1]` of `nanlib`, which the generic-source
+    # walk above correctly did not.  Asked HERE, before the dep libraries
+    # are built and before the library-free edge rule reads `below`, because
+    # both consume it: the edge is kept (a demanded instantiation — the rule's
+    # fourth reason), so no library is skipped and `check_library_free_calls`
+    # has no exempt bare call to refuse in the generic body either — the
+    # generic body is in no image (its template declaration is dropped at
+    # compile), and the concrete body that IS compiled now binds.
+    for _mod, _dep_path in depends:
+        for _text in _nested_texts:
+            _nd, _nb = _instantiation_demands_with_provenance(
+                    _dep_path, _text,
+                    project_root=project_root or source_path,
+                    own_templates=MM.template_names(
+                        module_source_text(source_path)),
+                    closure=closure)
+            _merge_demand_tables(below, _nd)
+            _merge_demand_tables(below_bare, _nb)
     dep_dylibs = []
     # PER EDGE (`library_free_edges`): an import that binds nothing the
     # dependency could publish as one symbol needs no library, and asking for one
@@ -5051,12 +5196,48 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             borrowed_demap, borrowed = imported_template_instantiations(
                 source_path, module_statements(source_path),
                 project_root=project_root or source_path)
+            # …and the demap the INSTANTIATED bodies state (round 6, locus
+            # 3): the concrete `wf` body above is an extra source of THIS
+            # compile, and its bare `probe_nan(value)` call is rewritten by
+            # the demand only its concrete text infers.  The paths are this
+            # module's imports — the instantiated text carries no import
+            # statements of its own — and the table is the same one
+            # `imported_template_instantiations` produces for the original
+            # source, for the same reason: one demap both halves read.
+            _nested_demap: dict = {}
+            _nested_borrowed: dict = {}
+            if _nested_texts:
+                _dep_paths = [p for _m, p in depends]
+                _nested_closure = template_closure(
+                    _dep_paths, project_root=project_root or source_path)
+                for _text in _nested_texts:
+                    _nd, _no = _demap_for_consumer_text(
+                        _text, _dep_paths,
+                        project_root=project_root or source_path,
+                        closure=_nested_closure)
+                    for _k, _v in _nd.items():
+                        _nested_demap.setdefault(_k, _v)
+                    for _k, _v in _no.items():
+                        _nested_borrowed.setdefault(_k, _v)
+            _combined_demap = {**borrowed_demap, **_nested_demap, **own_demap}
+            # The rewrite reaches the extra sources too: an instantiated
+            # body's call sites are this library's own call sites once the
+            # body is compiled here, and `compile_formal_dylib`'s
+            # `statements=` is per-source, so each extra source is parsed
+            # fresh (never the memoised list — `_rewritten_own_statements`'s
+            # reason) and rewritten by the same combined table.
+            _rewritten = _rewritten_own_statements(
+                source_path, _combined_demap)
+            for _t, _m, _a, _extra_p in extra_sources:
+                _rewritten.update(_rewritten_own_statements(
+                    _extra_p, _combined_demap))
             result = compile_formal_dylib(
                 [source_path] + [p for _t, _m, _a, p in extra_sources],
                 output=out, prove=False, check=False,
-                statements=_rewritten_own_statements(
-                    source_path, {**borrowed_demap, **own_demap}),
-                borrowed_structs=list(borrowed.values()),
+                statements=_rewritten,
+                borrowed_structs=list(borrowed.values()) + [
+                    v for k, v in _nested_borrowed.items()
+                    if k not in borrowed],
                 module_prefixes=dict(
                     {source_path: prefix}, **extra_prefixes),
                 link_dylibs=dep_dylibs, arch=arch,
@@ -5321,12 +5502,33 @@ def imported_template_instantiations(source_path: str, stmts: list,
     # (`_closure_template_slice`, which reproduces the standalone walk's ORDER,
     # which is what `demap.setdefault` below depends on).
     closure = template_closure(paths, project_root=project_root or source_path)
+    return _demap_for_consumer_text(
+        consumer, paths, project_root=project_root or source_path,
+        closure=closure)
+
+
+def _demap_for_consumer_text(consumer_src: str, paths: list,
+                             project_root: str = None, closure=None) -> tuple:
+    """`(demap, {mangled name: StructDef})` for `consumer_src`'s demands on
+    the templates `paths` (and their re-export closures) declare.
+
+    The loop `imported_template_instantiations` ran inline, factored out
+    because a CONCRETE instantiation body is a consumer too (step-22-c
+    round 6, locus 3): the instantiated `wf` body calls bare `probe_nan`
+    with a concrete declared argument, and only walking THAT text produces
+    the demap entry its call site rewrites by.  The consumer need not import
+    anything — `paths` says whose templates are asked about, which is the
+    attribution the original-source walk got from its import statements.
+    """
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    root = project_root
+    if closure is None:
+        closure = template_closure(paths, project_root=root)
     demap: dict = {}
     out: dict = {}
     for dep in paths:
         dep_demands, dep_bare = _instantiation_demands_with_provenance(
-                dep, consumer, project_root=project_root or source_path,
-                closure=closure)
+                dep, consumer_src, project_root=root, closure=closure)
         for owner, wanted in dep_demands.items():
             # Bare-inferred provenance (step-22-c round 5): the subset of
             # this owner's demands a bare call inferred, handed beside the
@@ -5346,8 +5548,7 @@ def imported_template_instantiations(source_path: str, stmts: list,
                 # statements, for `imported_struct_defs`'s reason: the evidence
                 # is "what does this unit write into a field", so the unit that
                 # has to answer is the one that declares the struct.
-                for st in module_struct_defs(gen_path,
-                                             project_root or source_path):
+                for st in module_struct_defs(gen_path, root):
                     _attach_declared_census(st, gen_path)
                     out.setdefault(st.name, st)
     return demap, out
