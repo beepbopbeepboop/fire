@@ -13096,9 +13096,17 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
             _nm_k: str = _gmm_as_str(_names_m[_ni2])
             if _nm_k.startswith('**'):
                 _kw_m = _ni2
+        # `ptypes_override` is passed POSITIONALLY (with the omitted
+        # `kwarg_exprs` as its None default): as a keyword it arrived as
+        # None in the self-hosted binary — the by-name binding of a
+        # keyword at a sibling-module call site did not carry it — and
+        # the binder fell back to the free-function layout lookup, which
+        # misses for a method callee and declined (`_ptypes_raw` empty),
+        # leaving the generic pack to bind the container as one vararg
+        # element (`method_vararg_spread`, traced on the binary).
         return ggc._bind_spread_vararg_call(
             gen, mangled, _fname_raw_m, node, arg_pairs, _kw_m, _names_m,
-            _star_m, arg_kinds, ptypes_override=_exp)
+            _star_m, arg_kinds, None, _exp)
     if _names_m and len(_names_m) == len(_exp):
         return ggc._expand_sole_spread_into_fixed_slots(
             gen, node, mangled, _fname_raw_m, arg_pairs, _exp, arg_kinds,
