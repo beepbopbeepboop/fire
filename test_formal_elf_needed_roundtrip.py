@@ -608,6 +608,84 @@ def test_dynamic_table_has_loader_required_entries():
                   (nbucket, nchain))
 
 
+def test_hash_table_uses_the_loader_chain_layout():
+    """The SysV hash table is sized and indexed the way ld.so reads it.
+
+    The ELF hash table is `nbucket` + `nchain` words followed by
+    `bucket[nbucket]` and `chain[nchain]` — the chain array INCLUDES the slot
+    for symbol 0 (STN_UNDEF). glibc's `_dl_setup_hash` sets
+    `l_chain = hash + 2 + nbuckets` and `do_lookup_x` follows a bucket with
+    `symidx = l_chain[symidx]`; musl's `sysv_lookup` computes the same two
+    pointers. So the table occupies `(2 + nbucket + nchain)` words, `chain[0]`
+    is 0, and the link for symbol index `i` is `chain[i]` — NOT `chain[i-1]`.
+
+    The writer used to declare `nchain = 1 + len(symbols)` but emit only
+    `links[1:]` (nchain - 1 words), with `_layout` reserving accordingly. Two
+    consequences a loader would hit: every `l_chain[symidx]` read the link of
+    the NEXT symbol (so names sharing a bucket were missed, an undefined-symbol
+    lookup error before `main`), and the last index read the word after the
+    table — the first `.dynamic` tag — as a symbol index.
+    """
+    many = ["fflush", "getrlimit", "write", "exit", "mojo_strlen", "printf"]
+    images = list(_kernel_images()) + [
+        ("ET_EXEC with many externs",
+         elf.build_elf(_KERNEL_CODE, external_syms=many, deps=[RUNTIME],
+                       runpaths=[CAS_DIR])),
+    ]
+    for what, image in images:
+        head = elf._read_header(image)
+        phdrs = elf._program_headers(image, head)
+        dyn_phdr = next((p for p in phdrs if p[0] == elf.PT_DYNAMIC), None)
+        if dyn_phdr is None:
+            continue  # a static executable carries no .dynamic/.hash
+        dyn = elf._dyn_entries(image, head)
+        tags = {t: v for t, v in dyn}
+        syms = elf._dynsym_entries(image, head)
+        hash_vaddr = tags[elf.DT_HASH]
+        raw = elf._at_vaddr(image, head, hash_vaddr, 8)
+        nbucket, nchain = struct.unpack_from("<II", raw, 0)
+        check(nchain == len(syms),
+              f"{what}: nchain {nchain} is the .dynsym entry count "
+              f"{len(syms)}", nchain)
+        need = (2 + nbucket + nchain) * 4
+        check(hash_vaddr + need <= dyn_phdr[3],
+              f"{what}: the hash table is (2 + nbucket + nchain) words "
+              f"({need} bytes: buckets plus nchain chain entries INCLUDING "
+              f"chain[0]), so it ends by {dyn_phdr[3]:#x} (PT_DYNAMIC) and "
+              f"never reads into .dynamic as a chain link",
+              f"hash {hash_vaddr:#x} + {need:#x} = {hash_vaddr + need:#x}")
+        chain_vaddr = hash_vaddr + 8 + 4 * nbucket
+        buckets = struct.unpack_from(
+            f"<{nbucket}I",
+            elf._at_vaddr(image, head, hash_vaddr + 8, 4 * nbucket), 0)
+        chain = struct.unpack(
+            f"<{nchain}I",
+            elf._at_vaddr(image, head, chain_vaddr, 4 * nchain))
+        check(nchain >= 1 and chain[0] == 0,
+              f"{what}: chain[0] is the STN_UNDEF slot and is 0",
+              chain[0] if chain else None)
+        strings = elf._at_vaddr(image, head, tags[elf.DT_STRTAB],
+                                tags[elf.DT_STRSZ])
+        syms_iter = [(i, elf._st_name(strings, st_name))
+                     for i, (st_name, _inf, _sh, _val) in enumerate(syms)
+                     if i]
+        for i, name in syms_iter:
+            symidx = buckets[elf._elf_hash(name) % nbucket]
+            seen = set()
+            found = False
+            while symidx != 0 and symidx not in seen and symidx < nchain:
+                seen.add(symidx)
+                if elf._st_name(strings, syms[symidx][0]) == name:
+                    found = True
+                    break
+                symidx = chain[symidx]
+            check(found,
+                  f"{what}: the loader's walk (hash -> bucket -> "
+                  f"l_chain[symidx]) finds symbol {i} {name!r}",
+                  f"bucket {buckets[elf._elf_hash(name) % nbucket]}, "
+                  f"walk {sorted(seen)}, chain {list(chain)}")
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -626,7 +704,8 @@ def main():
                  test_got_addrs_agree_when_interp_present,
                  test_load_segments_are_congruent,
                  test_every_image_is_one_the_kernel_will_load,
-                 test_dynamic_table_has_loader_required_entries):
+                 test_dynamic_table_has_loader_required_entries,
+                 test_hash_table_uses_the_loader_chain_layout):
         try:
             case()
         except Exception:

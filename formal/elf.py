@@ -256,10 +256,16 @@ def _build_dynamic(entries: list[tuple[int, int]]) -> bytes:
 def _build_hash(names: list[str]) -> bytes:
     """A `DT_HASH` table over `names`, whose `.dynsym` indices are 1..len.
 
-    The classic SysV layout: `nbucket`, `nchain`, the bucket heads, then the
-    chain links — chain `i` naming the next index after `i`, 0 for the end, and
-    index 0 being the mandatory undefined symbol. Every name gets a link so the
-    chain always terminates, and the bucket is the ELF hash of the name modulo
+    The classic SysV layout: `nbucket`, `nchain`, the bucket heads, then
+    `nchain` chain links — `chain[i]` naming the next index after symbol `i`,
+    0 for the end, with `chain[0]` the slot for the mandatory undefined symbol
+    0. That slot is NOT optional: the loader computes `l_chain = hash + 2 +
+    nbucket` words (glibc's `_dl_setup_hash`) and follows a bucket with
+    `symidx = l_chain[symidx]` (`do_lookup_x`), and musl's `sysv_lookup`
+    derives the same pointer. Emitting only `links[1:]` shifts every link one
+    slot down and makes the last index read the word after the table (the first
+    `.dynamic` tag) as a symbol index. Every name gets a link so the chain
+    always terminates, and the bucket is the ELF hash of the name modulo
     `nbucket`, which is the function the loader will use to find it.
     """
     nchain = 1 + len(names)
@@ -276,7 +282,7 @@ def _build_hash(names: list[str]) -> bytes:
     buf = bytearray(struct.pack("<II", _HASH_BUCKETS, nchain))
     for h in heads:
         buf.extend(struct.pack("<I", h))
-    for link in links[1:]:
+    for link in links:
         buf.extend(struct.pack("<I", link))
     return bytes(buf)
 
@@ -413,12 +419,15 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     dynamic_size = ((len(_dynamic_tags(needed, soname, bool(init_array_size),
                                        runpaths, dynamic))
                      + 1) * 16 if dynamic else 0)
-    # nbucket + nchain words, the bucket heads, then one chain link per SYMBOL —
-    # the exact shape `_build_hash` writes, and `_assemble` checks the emitted
-    # length against this number before it places the table.  Counted over the
-    # SYMBOLS and not over `.dynstr`: the soname and the `DT_NEEDED` names are
-    # strings the image references and are not symbols, so sizing the hash from
-    # the string table reserves chain links for names no lookup can ask for.
+    # nbucket + nchain words, the bucket heads, then nchain chain links —
+    # `chain[0]` is the STN_UNDEF slot and `chain[i]` is symbol i's next index,
+    # because the loader indexes `l_chain[symidx]` directly (glibc's
+    # `_dl_setup_hash` / `do_lookup_x`). That is the exact shape `_build_hash`
+    # writes, and `_assemble` checks the emitted length against this number
+    # before it places the table. Counted over the SYMBOLS and not over
+    # `.dynstr`: the soname and the `DT_NEEDED` names are strings the image
+    # references and are not symbols, so sizing the hash from the string table
+    # reserves chain links for names no lookup can ask for.
     #
     # EVERY dynamic image gets one, executable included: the loader searches an
     # object's `.dynsym` THROUGH its hash table, and musl's `find_sym`
@@ -427,7 +436,8 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # null check, and a binary with neither DT_HASH nor DT_GNU_HASH has
     # `hashtab == NULL`). GNU ld writes a hash table for an executable too;
     # only a static image, which has no loader and no `.dynamic`, goes without.
-    hash_size = ((2 + _HASH_BUCKETS + len(external_syms) + n_exported)
+    hash_size = ((2 + _HASH_BUCKETS
+                  + (1 + len(external_syms) + n_exported))
                  * _HASH_WORD if dynamic else 0)
     got_size = _GOTSLOT * len(external_syms)
     # NO relocation entries for the globals: their address-valued slots are

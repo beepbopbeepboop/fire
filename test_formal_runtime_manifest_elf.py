@@ -173,9 +173,9 @@ def build_gnu_hash_only_elf(tmpdir, name, symbols, hashed=True):
             break
     check(hash_off is not None, "no PT_LOAD maps the fixture's hash table")
     nbucket, nchain = struct.unpack_from("<II", data, hash_off)
-    # `_build_hash` writes chain links for indices 1..nchain-1, so the
-    # reserved SysV room is (2 + nbucket + nchain - 1) words.
-    sysv_size = (2 + nbucket + nchain - 1) * 4
+    # `_build_hash` writes the full loader-visible SysV table: nbucket+nchain
+    # header, nbucket bucket heads, then nchain chain links INCLUDING chain[0].
+    sysv_size = (2 + nbucket + nchain) * 4
     hashes = [_gnu_hash(s) for s in symbols]
     if hashed:
         symoffset, bucket = 1, 1

@@ -500,3 +500,58 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     doc per the cascade above; a further loader error now has the `.dynamic`
     metadata excluded as well as the segment table, so paste `readelf -l
     -d` plus the stderr into this Status.
+- 2026-12-14 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  root-cause fix in the produced FILE's `DT_HASH` chain layout landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * Follow-on defect found on the Linux loader execution path after the
+    `.dynamic` metadata fix above: `formal/elf.py::_build_hash` declared
+    `nchain = 1 + len(names)` but emitted only `links[1:]` (`nchain - 1`
+    chain words), and `_layout`'s `hash_size` reserved `2 + nbucket +
+    nchain - 1` words accordingly. The SysV `DT_HASH` chain array is
+    `chain[nchain]`, INCLUDING `chain[0]` (the STN_UNDEF slot); glibc's
+    `_dl_setup_hash` sets `l_chain = hash + 2 + nbucket` and `do_lookup_x`
+    follows a bucket with `symidx = l_chain[symidx]`, and musl's
+    `sysv_lookup` computes the same pointers. Because the writer omitted
+    `chain[0]`, every `l_chain[symidx]` read the link meant for symbol
+    `symidx + 1` — so names in the same bucket were unreachable (a glibc
+    "undefined symbol: mojo_strlen" lookup failure while applying the
+    executable's GLOB_DAT relocations, before `main`) — and the last index
+    read the word after the table, the first `.dynamic` tag, as a symbol
+    index. That is exactly the `computed:`/`literal:` run's loader path now
+    that an executable carries `DT_HASH`.
+  * Fix, all in `formal/elf.py`: `_build_hash` writes all `nchain` chain
+    words (`links`, so `chain[0] == 0`); `_layout` reserves `2 + nbucket +
+    nchain` words, which keeps `_assemble`'s length check exact and moves
+    `.dynamic`/`.got`/`.rela.dyn` consistently because `compute_got_addrs`
+    reads the same `_layout`.
+  * Pin, beside the `.dynamic` metadata pin and over the same `_kernel_images()`
+    shape list plus a multi-extern ET_EXEC:
+    `test_formal_elf_needed_roundtrip.py::test_hash_table_uses_the_loader_chain_layout`.
+    It asserts `nchain == len(dynsym)`, that the table occupies
+    `(2 + nbucket + nchain)` words ending by `PT_DYNAMIC` (so no chain read
+    lands in `.dynamic`), that `chain[0] == 0`, and that the loader's own
+    walk (`hash -> bucket -> l_chain[symidx]`) finds every named symbol.
+    Pre-fix on this tree under `tools/memslot.py --gb 8`:
+    `test_formal_elf_needed_roundtrip.py` `181/189` with exactly the eight
+    new failures (5 shapes x the table-bound check, plus on the multi-extern
+    shape `chain[0] == 2` not 0 and the walks missing `getrlimit` and
+    `mojo_strlen`); post-fix `189/189` exit 0. The two existing tests that
+    encoded the off-by-one chain convention
+    (`test_formal_x86_64_dylib.py`'s chain walk and
+    `test_formal_runtime_manifest_elf.py::build_gnu_hash_only_elf`'s SysV
+    room formula) were corrected to the loader layout in the same commit:
+    post-fix `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`,
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`,
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step is
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above; a further loader error now has the segment
+    table, the `.dynamic` metadata and the `DT_HASH` lookup chains excluded,
+    so paste `readelf -l -d --dyn-syms` plus the stderr into this Status.

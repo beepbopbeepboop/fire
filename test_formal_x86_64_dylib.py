@@ -348,11 +348,19 @@ def test_an_elf_module_dylib_is_a_loadable_object(tmpdir, shared):
     check(nbucket >= 1 and nchain >= 2,
           f"a DT_HASH table with {nbucket} bucket(s) and {nchain} chain(s) is "
           f"not one a loader can walk")
+    # The loader reads the table as nbucket+nchain, bucket[nbucket], then
+    # chain[nchain] -- INCLUDING chain[0] for the mandatory undefined symbol 0
+    # -- and follows a bucket with `symidx = l_chain[symidx]` (glibc's
+    # `_dl_setup_hash` / `do_lookup_x`; musl's `sysv_lookup` computes the same
+    # pointers). So the table is (2 + nbucket + nchain) words and the link for
+    # symbol index i is chain[i], not chain[i-1].
     table = elf._at_vaddr(data, head, hash_vaddr,
-                          (2 + nbucket + nchain - 1) * 4)
+                          (2 + nbucket + nchain) * 4)
     _nb, _nc = struct.unpack_from("<II", table, 0)
     heads = struct.unpack_from(f"<{nbucket}I", table, 8)
-    links = struct.unpack_from(f"<{nchain - 1}I", table, 8 + nbucket * 4)
+    links = struct.unpack_from(f"<{nchain}I", table, 8 + nbucket * 4)
+    check(links[0] == 0,
+          f"chain[0] is the STN_UNDEF slot and is 0 (got {links[0]})")
     reachable = set()
     for h in heads:
         i = h
@@ -361,7 +369,7 @@ def test_an_elf_module_dylib_is_a_loadable_object(tmpdir, shared):
                   f"the hash chain for bucket {heads.index(h)} revisits index "
                   f"{i}; a loader would loop rather than stop")
             reachable.add(i)
-            i = links[i - 1]
+            i = links[i]
     found = elf.elf_dylib_exports(out)
     wanted = {e["symbol"] for e in result["exports"]}
     missing = sorted(n for n in wanted if n not in found)
