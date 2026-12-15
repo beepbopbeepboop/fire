@@ -780,6 +780,108 @@ def test_a_bare_inferred_value_function_instantiation_builds_and_runs(tmpdir):
               f"printed {got!r}, expected '7\\n'")
 
 
+def test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters(tmpdir):
+    """Step-22 row 39, locus (i-b) (round 9): `_rng.mojo`'s real shape --
+    a bare `isnan(range)` inside `_RandomState.random_float64`, a struct
+    METHOD whose `Float64` parameters settle `var range = max - min`.
+    The reader half (operator-result types) and the admission half
+    (bare-inferred provenance) both landed for this shape in a FREE
+    function (`test_a_bare_call_over_an_operator_result_...`,
+    `test_a_bare_inferred_value_function_...` above), but the two
+    demand walks read a method body at module scope (`enclosing=None`
+    for every non-`FunctionDef` statement), so the method's parameters
+    were invisible and `_rng.mojo` still refused at `isnan`. Both walks
+    now read a method as its own scope (`_scoped_node_walks`, the scope
+    `_existential_units` already used): the imported shape builds and
+    runs, the own-template shape is a bare-inferred demand, and a
+    method of a GENERIC struct over the struct's own parameter still
+    infers nothing (the struct's parameters join the enclosing-template
+    guard)."""
+    import formal.monomorph as MM
+    lib = ("def probe_nan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+    prog = ("from nanlib import probe_nan\n"
+            "\n"
+            "struct State:\n"
+            "    def __init__(out self):\n"
+            "        pass\n"
+            "    def check(self, lo: Float64, hi: Float64) -> Int:\n"
+            "        var range = hi - lo\n"
+            "        if probe_nan(range):\n"
+            "            return 7\n"
+            "        return 0\n"
+            "\n"
+            "def main():\n"
+            "    var s = State()\n"
+            "    print(s.check(1.0, 2.0))\n")
+    cpython = ("def probe_nan(v):\n"
+               "    return True\n"
+               "\n"
+               "class State:\n"
+               "    def check(self, lo, hi):\n"
+               "        r = hi - lo\n"
+               "        return 7 if probe_nan(r) else 0\n"
+               "\n"
+               "def main():\n"
+               "    print(State().check(1.0, 2.0))\n")
+    demands = MM.inferred_demands_for(prog, lib, ["probe_nan"])
+    check(demands == {"probe_nan": [("DType.float64", "1")]},
+          f"the method-scope bare call demanded {demands!r}, expected "
+          f"probe_nan at ('DType.float64', '1')")
+    own = (lib.replace("probe_nan", "probe_nan")
+           + "\nstruct State:\n"
+             "    def check(self, lo: Float64, hi: Float64) -> Bool:\n"
+             "        var range = hi - lo\n"
+             "        return probe_nan(range)\n")
+    own_demands = MM.bare_inferred_calls(own)
+    check(own_demands.get("probe_nan") == [("DType.float64", "1")],
+          f"the own-template method bare call demanded "
+          f"{own_demands!r}, expected probe_nan at ('DType.float64', '1')")
+    generic_struct = ("from nanlib import probe_nan\n"
+                      "\n"
+                      "struct Box[T]:\n"
+                      "    var v: T\n"
+                      "    def check(self, value: T) -> Bool:\n"
+                      "        return probe_nan(value)\n")
+    gdemands = MM.inferred_demands_for(generic_struct, lib, ["probe_nan"])
+    check(gdemands == {},
+          f"a generic struct's own parameter took a concrete spelling: "
+          f"{gdemands!r}")
+    # The REAL isnan declaration annotates its width `SIMDLength`, not
+    # `Int`: elaborate's scalar allow-list classifies that `type`, so
+    # the bare-inferred `1` refused admission although a SIMDLength is
+    # a comptime length VALUE (`std/builtin/simd_length.mojo`). The
+    # formal supplement admits it under bare-inferred provenance only;
+    # the bracketed default still refuses (the KIND_FN wall).
+    simdlen_lib = ("def probe_nan[dtype: DType, width: SIMDLength, //]"
+                   "(val: SIMD[dtype, width]) -> Bool:\n"
+                   "    return True\n")
+    mangled, concrete = MM.instantiate(
+        simdlen_lib, "probe_nan", ("DType.float64", "1"),
+        bare_inferred=True)
+    check(mangled.startswith("probe_nan_")
+          and "SIMD[DType.float64, 1]" in concrete,
+          f"the SIMDLength width bound {mangled!r}: {concrete[:200]!r}")
+    try:
+        MM.instantiate(simdlen_lib, "probe_nan", ("DType.float64", "1"))
+    except MM.MonomorphError:
+        pass
+    else:
+        raise TestFailure("a bracketed SIMDLength width was admitted "
+                          "without bare-inferred provenance")
+    sdemands = MM.inferred_demands_for(prog, simdlen_lib, ["probe_nan"])
+    check(sdemands == {"probe_nan": [("DType.float64", "1")]},
+          f"the SIMDLength-shaped method bare call demanded "
+          f"{sdemands!r}")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_bare_method", lib, prog,
+                            cpython, libname="nanlib.mojo")
+        check(got == "7\n",
+              f"[{arch}] the method-scope bare call printed {got!r}, "
+              f"expected '7\\n'")
+
+
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -6077,6 +6179,8 @@ TESTS = [
      test_no_sqrt_or_count_leading_zeros_name_exception),
     ("a bare-inferred value function builds and runs (step-22-c locus 1)",
      test_a_bare_inferred_value_function_instantiation_builds_and_runs),
+    ("a bare call in a struct method infers from its parameters (step-22-d locus i-b)",
+     test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",

@@ -780,6 +780,44 @@ def _arg_is_bare_value(text: str) -> bool:
     return bool(text) and _BARE_VALUE_RE.fullmatch(text) is not None
 
 
+#: Bracket annotations that name a compile-time VALUE on THIS (formal)
+#: path, beyond `elaborate._VALUE_BRACKET_ANNOTATIONS`' scalar allow-list.
+#: `SIMDLength` (`std/builtin/simd_length.mojo`, measured): a wrapper
+#: around the MLIR index type with an implicit `IntLiteral` initializer,
+#: used only as a length annotation (`SIMD[dtype, length: SIMDLength]`,
+#: `isnan[dtype: DType, width: SIMDLength, //]`) -- a bare literal width
+#: (`1`) is a value in a value position there, but elaborate's list
+#: deliberately leaves non-scalar annotations classified `type` for its
+#: compiled-path consumers, whose instance reader turns `value` into a
+#: refusal to guess an instance. The formal admission asks the narrower
+#: question (may this bare literal bind here), so the supplement lives
+#: here, next to the one check that asks it; if elaborate's list ever
+#: admits the name, its `value` answer already short-circuits this one.
+_FORMAL_VALUE_BRACKET_ANNOTATIONS = frozenset(("SIMDLength",))
+
+
+def _bracket_annotation_bases(template_src: str) -> list:
+    """The annotation base spelling per bracket parameter of
+    `template_src`, `''` for an unannotated one -- the same head read
+    `elaborate.type_param_kinds` makes (`List[T]` -> `List`), kept beside
+    it so the formal supplement above cannot drift from the names/count
+    the kinds list aligns with."""
+    import elaborate
+    m = elaborate.mm.head_match(template_src)
+    if not m:
+        return []
+    out = []
+    for p in elaborate.split_top_level_commas(m.params):
+        p = p.strip()
+        if not p or elaborate._is_param_marker(p):
+            continue
+        head = elaborate._partition_top_level_eq(p)[0].strip()
+        _name, sep, annot = head.partition(':')
+        out.append(annot.strip().split('[', 1)[0].split('where', 1)[0].strip()
+                   if sep else "")
+    return out
+
+
 def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
@@ -998,8 +1036,12 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
                 f"refusal of the program — the call keeps its brackets and the "
                 f"local machinery answers them")
         kinds = elaborate.type_param_kinds(template_src)
+        ann_bases = _bracket_annotation_bases(template_src)
         for i in bare:
-            if i < len(kinds) and kinds[i] != "value":
+            if (i < len(kinds) and kinds[i] != "value"
+                    and not (i < len(ann_bases)
+                             and ann_bases[i]
+                             in _FORMAL_VALUE_BRACKET_ANNOTATIONS)):
                 raise MonomorphError(
                     f"{name}[{', '.join(args)}] binds the literal `{args[i]}` "
                     f"to `{params[i] if i < len(params) else '?'}`, which its "
@@ -1221,6 +1263,50 @@ def _display_text(expr, values) -> str:
     return f"({body}{',' if len(items) == 1 else ''})"
 
 
+def _scoped_node_walks(stmts):
+    """`(enclosing, nodes, in_function_scope)` per CALLABLE SCOPE in
+    `stmts`: a top-level function, each struct METHOD, and everything
+    else at module scope.
+
+    The one scope walk behind the bare-call demand readers
+    (`_bracketed_calls_pair`'s derive, `inferred_demands_for`).
+    `_existential_units` below already walked methods this way; the
+    bare walks read a method body at MODULE scope only
+    (`enclosing=None` for every non-`FunctionDef` statement), so a
+    method's own parameters were invisible to `_declared_types_in_scope`
+    and a bare call over them inferred nothing -- measured on
+    `_rng.mojo`'s `_RandomState.random_float64` (step-22 row 39):
+    `var range = max - min` over two `Float64` METHOD parameters, bare
+    `isnan(range)`, refused at the export gate although the reader
+    (row 39 locus 1) and the admission (step-22-c locus 1) both land
+    for the same shape in a free function. A method is its own scope
+    here exactly as `_existential_units` states.
+
+    A struct's NON-method nodes (field defaults, comptime aliases)
+    keep the module-scope walk, with the method bodies' nodes excluded
+    by identity so no call is read in two scopes -- the scope a call
+    is read in decides both its value bindings and its declared
+    types, and two answers for one call site is a demand nobody
+    stated.
+    """
+    from formal import model as M                  # lazy — cycle
+    for st in stmts or []:
+        if isinstance(st, F.FunctionDef):
+            yield st, list(M.iter_nodes(st)), True
+        elif isinstance(st, F.StructDef):
+            skip_ids = set()
+            for m in (getattr(st, "methods", None) or []):
+                if not isinstance(m, F.FunctionDef):
+                    continue
+                mnodes = list(M.iter_nodes(m))
+                skip_ids.update(id(n) for n in mnodes)
+                yield m, mnodes, True
+            rest = [n for n in M.iter_nodes(st) if id(n) not in skip_ids]
+            yield None, rest, False
+        else:
+            yield None, list(M.iter_nodes(st)), False
+
+
 def _bracketed_calls_pair(consumer_src: str) -> tuple:
     """`(type-arg map, permissive map, bare-inferred map)` for
     `consumer_src`, derived once.  The third map is the bare-INFERRED subset
@@ -1273,10 +1359,10 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         permissive: dict = {}
         bare_inferred: dict = {}
         tnames = set(template_names(consumer_src))    # once, not per call node
-        for st in stmts:
-            values = _names_bound_in(st) \
-                if isinstance(st, F.FunctionDef) else module_level
-            for node in M.iter_nodes(st):
+        for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
+            values = _names_bound_in(enclosing) \
+                if in_fn else module_level
+            for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
@@ -1295,7 +1381,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
                     if bname in tnames:
                         inferred = _bare_call_demand(
                             consumer_src, bname, stmts,
-                            st if isinstance(st, F.FunctionDef) else None,
+                            enclosing,
                             node, module_level, tolerate_unreadable=False,
                             consumer_src=consumer_src)
                         if inferred:
@@ -1674,14 +1760,35 @@ def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> 
     if not isinstance(enclosing_stmt, F.FunctionDef):
         return set()
     import elaborate
+    out: set = set()
     if isinstance(consumer_src, str) and consumer_src:
         try:
             tmpl = elaborate.extract_fn_source(consumer_src, enclosing_stmt.name)
             if tmpl:
-                return set(elaborate.type_param_names(tmpl))
+                out.update(elaborate.type_param_names(tmpl))
         except Exception:
             pass
-    return set()
+        # A METHOD's enclosing template is also its STRUCT: a method of
+        # `struct Box[T]` binding `T` for a bare call claims a concrete
+        # spelling for the struct's own parameter, which the method's
+        # own (parameterless) source never names -- the guard above
+        # reads only the method. The struct that declares this exact
+        # method node contributes its parameters (step-22 row 39,
+        # locus (i-b): method scopes entered the bare walks here).
+        for st in consumer_stmts or []:
+            if not isinstance(st, F.StructDef):
+                continue
+            if not any(m is enclosing_stmt
+                       for m in (getattr(st, "methods", None) or [])):
+                continue
+            try:
+                ssrc = elaborate.extract_struct_source(
+                    consumer_src, st.name)
+                if ssrc:
+                    out.update(elaborate.type_param_names(ssrc))
+            except Exception:
+                pass
+    return out
 
 
 def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
@@ -2984,9 +3091,8 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
             continue
         module_level.add(name)
 
-    for st in stmts:
-        enclosing = st if isinstance(st, F.FunctionDef) else None
-        for node in M.iter_nodes(st):
+    for enclosing, scope_nodes, _in_fn in _scoped_node_walks(stmts):
+        for node in scope_nodes:
             if not isinstance(node, F.CallExpr):
                 continue
             func = node.func
@@ -3123,8 +3229,10 @@ def _existential_units(stmts):
     `stmts`: top-level functions, struct methods, and everything else at
     module level — the scopes a witness can be read in.  A method is its
     own scope (its parameters declare the witness at a `Some[…]`-forwarding
-    call site, locus 3(iii)'s shape), where `inferred_demands_for` reads
-    method bodies at module scope only."""
+    call site, locus 3(iii)'s shape). The bare-inferred walks read
+    method scopes the same way since step-22 row 39 locus (i-b)
+    (`_scoped_node_walks`); their difference is node coverage, not
+    scope: this reader yields no struct-level remainder walk."""
     for st in stmts or []:
         if isinstance(st, F.FunctionDef):
             yield st, st

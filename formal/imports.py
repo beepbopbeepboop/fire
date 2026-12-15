@@ -1921,6 +1921,12 @@ def _reexport_defining_module(module_spelled: str, name: str,
 
     One hop per call and cycle-safe on the module, not the name: a package
     that re-exports through itself stops rather than looping.
+
+    A RELATIVE `module_spelled` is composed by file path, not by string
+    (step-22 row 38, round 9): `..` + `.pathlike` is `...pathlike`, a
+    different package. The answer stays in the CONSUMER's relative
+    spelling (`..pathlike` from `std/os/path/path.mojo`), which every
+    caller here resolves against the consumer's own path.
     """
     if module_spelled in _seen:
         return None
@@ -1943,17 +1949,57 @@ def _reexport_defining_module(module_spelled: str, name: str,
         return _reexport_defining_module(spelled, name, project_root,
                                         _seen | {module_spelled},
                                         path) or spelled
-    if spelled.startswith('..'):
-        # Two or more leading dots climb out of the package; the module-name
-        # arithmetic for that is a second question and this reader does not
-        # guess at it, so it declines and the caller keeps the module it had.
-        return None
-    rest = spelled.lstrip('.')
+    entry_dots = len(spelled) - len(spelled.lstrip('.'))
+    rest = spelled[entry_dots:]
     if not rest:
         return None
-    return _reexport_defining_module(module_spelled + '.' + rest, name,
-                                    project_root, _seen | {module_spelled},
-                                    path) or (module_spelled + '.' + rest)
+    if not module_spelled.startswith('.'):
+        # An ABSOLUTE consumer spelling (`std.os`): the entry's dots climb
+        # `entry_dots - 1` components out of it (`..foo` from `std.os` is
+        # `std.foo`), the one-dot case being the plain concatenation.
+        parts = module_spelled.split('.')
+        if entry_dots - 1 > len(parts):
+            return None
+        target = '.'.join(parts[:len(parts) - (entry_dots - 1)]
+                          + rest.split('.'))
+        return _reexport_defining_module(target, name, project_root,
+                                        _seen | {module_spelled},
+                                        path) or target
+    # A RELATIVE consumer spelling (`from .. import PathLike` in
+    # `std/os/path/path.mojo`, step-22 row 38 at round-9 census): string
+    # concatenation `..` + `.pathlike` fabricates `...pathlike` -- THREE
+    # dots, the GRANDPARENT package, which has no such module -- and the
+    # build stopped at an import spelling that exists nowhere. Compose by
+    # FILE PATH instead, the one arithmetic both spellings share: the
+    # defining module's file sits in `path`'s package directory (ascended
+    # `entry_dots - 1` levels for a climbing entry), and the answer is
+    # that file's path spelled relative to the CONSUMER, the context every
+    # caller resolves the answer in (`_from_path` stays the consumer
+    # across the recursion, so a second re-export hop relativizes
+    # against the same file). No consumer path, no answer: declining
+    # keeps the module the caller had rather than inventing a spelling.
+    if not _from_path:
+        return None
+    import os as _os
+    pkg_dir = _os.path.dirname(_os.path.abspath(path))
+    for _ in range(entry_dots - 1):
+        _parent = _os.path.dirname(pkg_dir)
+        if _parent == pkg_dir:
+            break
+        pkg_dir = _parent
+    defining_base = _os.path.join(pkg_dir, rest.replace('.', _os.sep))
+    consumer_dir = _os.path.dirname(_os.path.abspath(_from_path))
+    rel_parts = _os.path.relpath(defining_base, consumer_dir).split(_os.sep)
+    ups = 0
+    while ups < len(rel_parts) and rel_parts[ups] == '..':
+        ups += 1
+    tail = [p for p in rel_parts[ups:] if p not in ('', '.')]
+    if not tail:
+        return None
+    target = '.' * (ups + 1) + '.'.join(tail)
+    return _reexport_defining_module(target, name, project_root,
+                                    _seen | {module_spelled},
+                                    _from_path) or target
 
 
 def imported_modules_with_reexports(stmts, project_root: str = None,

@@ -6,8 +6,8 @@
 | 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15); lowering the trait's method set per concrete instantiation remains the programme |  |
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template: __mlir | module-level concrete `comptime ImmStaticOrigin = Origin[_mlir_origin=__mlir_attr[...]]()`: an MLIR attribute template, no MLIR on this path. The parametric `AnyOrigin[*, mut]` template is exempt at the binding walk (round 7, 2026-12-15) -- it was never the blocker; opaque origin tokens vs MLIR-attribute lowering remains the row-37 decision gating row 40 |  |
-| 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | path.mojo imports '...pathlike', which is not a stdlib or sibling module, and no such file exists | MOVED at round-9 census (2026-12-15): the re-export-following lands (`3ff355d82`/`6b4b850ae`/`ce44d244f`, all ancestors) now compute the defining module for `from .. import PathLike` (`path.mojo:25`) as `..` + `.pathlike` = `...pathlike` in `formal/imports.py::_reexport_defining_module`, so the build stops at the import spelling before round 1's `getpwnam` re-export message (f62e67127, still correct behind it). `stat` (generic, `os/fstat.mojo:179`) is still behind the whole chain -- see Status round 9 | f62e67127 |
-| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`): the reader half landed round 6 (2026-12-15) -- `range` now reads `Float64` off `max - min` (operator-result arm) and `Float64` decomposes as `Scalar[DType.float64]`, so the bare call infers `("DType.float64", "1")`; admission of that bare-inferred value-parameter tuple is chunk c's provenance programme (see Status round 6). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
+| 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fstat` exports (both archs, round 10) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status round 10 | f62e67127 |
+| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a builtin origin alias (`std/origin/__init__.mojo` binds it to `Origin[_mlir_origin=__mlir_attr[...]]()`), now NAMED as such with the builtin-origin gap (rows 37/40) instead of an undecidable bare name (round 4, 25fc064bc). The refusal itself is unchanged: making the file build needs builtin origin bindings (opaque origin tokens) or the row-37 MLIR-attribute lowering. Size M, gated on row 37 | 25fc064bc |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
 
@@ -743,3 +743,92 @@ touched file at close): `test_formal_run` isolated 1459/0 at
 reports its own tree's numbers), `test_formal_monomorph` 83/3 (same
 three pre-existing names, chunk c round 6). No code touched this
 census commit.
+
+## 2026-12-15 (round 10): locus (i) landed -- relative re-export composition by path (row 38 advances to `stat`); method-scope bare demands + SIMDLength admission (row 39 advances past `isnan`)
+
+**(i-a) Row 38's import spelling.** `_reexport_defining_module`
+(`formal/imports.py`) concatenated the consumer-relative spelling
+with the defining package's re-export entry (`..` + `.pathlike` =
+`...pathlike`). A relative `module_spelled` now composes by FILE
+PATH: the defining file (its package directory ascended by the
+entry's dots) relativized against the CONSUMER, returned in the
+consumer's own relative spelling (`..pathlike` from
+`std/os/path/path.mojo`), recursing with the consumer path fixed so
+multi-hop chains relativize against the same file. An absolute
+consumer spelling composes by component ascent (`..top` from `pkg`
+is `top`), and no consumer path declines rather than fabricating.
+Measured live (both architectures): `path.mojo` now builds past
+BOTH the `PathLike` import and round 1's `getpwnam` re-export chain
+(`std.pwd` followed to its defining module by the ancestor lands)
+and stops at the row's original construct --
+`getsize: \`stat\` is called, and it is imported from \`..fstat\`` --
+where `getsize[PathLike: stdPathLike]` (`path.mojo:383`) calls the
+generic `stat[PathLike]` (`os/fstat.mojo:179`) bare on
+`path.__fspath__()`: the argument's type is a trait-method return
+and the caller is itself generic with no concrete instantiation in
+the file, so no demand is stated (chunk c locus 3's
+instantiated-body machinery needs a concrete `getsize` caller;
+recorded under locus (iii) below).
+
+**(i-b) Row 39's method scope + the `SIMDLength` width.** Two
+measured walls stood between chunk c's landed admission
+(`bf325383b`) and `_rng.mojo`'s bare `isnan(range)`:
+
+1. Both bare walks read a struct method at MODULE scope:
+   `inferred_demands_for` passed `enclosing=None` for every
+   non-`FunctionDef` statement, so `random_float64`'s `Float64`
+   parameters were invisible to `_declared_types_in_scope` --
+   direct measurement: `infer_bare_call` with enclosing=the method
+   binds `("DType.float64", "1")`, `inferred_demands_for` over the
+   same file stated `{}`. Fix: `_scoped_node_walks`
+   (`formal/monomorph.py`), the one scope walk behind both readers
+   (the scope `_existential_units` already used): a method is its
+   own scope, struct-level non-method nodes keep the module walk
+   with method-body nodes excluded by identity (no call read in
+   two scopes), and `_enclosing_template_params` gains the
+   enclosing STRUCT's parameters (text read) so a method of a
+   generic struct cannot bind the struct's own parameter.
+2. The real `isnan` annotates `width: SIMDLength`, which
+   elaborate's scalar allow-list classifies `type`, so the
+   bare-inferred literal `1` refused admission as "a value in a
+   type's position" (measured on the real declaration; the pin's
+   `width: Int` shape never hit it). `SIMDLength`
+   (`std/builtin/simd_length.mojo`: MLIR-index wrapper, implicit
+   `IntLiteral` init, used only as a length annotation) is a
+   comptime VALUE type; `instantiate`'s kind check now admits it
+   via a formal-local supplement
+   (`_FORMAL_VALUE_BRACKET_ANNOTATIONS`) -- formal-local because
+   elaborate's list also serves the compiled path's instance
+   reader, whose conservative `value -> refuse-to-guess` answer
+   this lane does not change. Bracketed provenance still refuses.
+
+Measured live (both architectures, identical): `_rng.mojo` now
+advances PAST `isnan` and stops at a dependency wall --
+`_rng.mojo imports 'std.os.os', which cannot be built either:
+Slice.write_to: \`FormatStruct\` is called ...` -- locus (iii)'s
+existential, shared with row 36. Row 39's named construct is
+resolved; the file's verdict stays open on that wall.
+
+**Tests run 2026-12-15 (round 10, memslot gb8).** New pins
+`test_formal_imports.py::test_a_relative_reexport_spelling_composes_by_path`
+(relative `..impl`, absolute `pkg.impl`, climbing `top.impl`,
+no-consumer decline; registered) and
+`test_formal_monomorph.py::test_a_bare_call_in_a_struct_method_infers_from_the_method_parameters`
+(imported method shape builds-and-runs both archs, unit demands
+for both walks, generic-struct neighbour empty, `SIMDLength`
+admission + bracketed refusal; registered): PASS. Neighbours
+direct, all PASS: `test_a_reexported_name_is_not_reported_absent`,
+`test_the_refusal_says_a_module_declares_no_such_name`,
+`test_a_callee_the_module_declares_nowhere_names_that`,
+`test_a_bare_call_over_an_operator_result_binds_the_element_dtype`,
+`test_a_bare_inferred_value_function_instantiation_builds_and_runs`,
+`test_bare_inferred_provenance_admits_a_value_function_uniformly`,
+`test_no_sqrt_or_count_leading_zeros_name_exception`,
+`test_the_bracket_workaround_is_qualified_to_types`,
+`test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs`.
+Live spot-checks both architectures: `path.mojo` at `stat`
+(above), `_rng.mojo` past `isnan` at `std.os.os`/`Slice.write_to`
+(above). No compiled-path file was touched (`formal/imports.py`,
+`formal/monomorph.py` are formal-path tooling; elaborate's
+allow-list deliberately unchanged), so no stdlib-suite run is owed
+for this locus. Full-file counts are re-run once at lane close.
