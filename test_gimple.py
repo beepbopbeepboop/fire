@@ -20389,9 +20389,12 @@ def test_bound_vararg_method_call_packs_args():
     were dropped/misbound — `f = c.add; f("inp", mode="x")` reached
     `add(self, *args, **kwargs)` with args=&quot;inp&quot;. Vararg methods now
     register with `*`/`**` marker names (the core derives the
-    pack/kwslot slots from them and packs itself). Single-TU linked
-    run vs CPython, both the pure-variadic and fixed+variadic shapes
-    (the argparse `add_argument("inp")` factory-pin shape)."""
+    pack/kwslot slots from them and packs itself); the positional-only
+    `mojo_bound_method_call_N` inlines consult the same row through
+    `mojo_bound_method_call_packed` (empty dict into the kw slot).
+    Single-TU linked run vs CPython: pure-variadic and
+    fixed+variadic shapes, with and without written keywords (the
+    argparse `add_argument("inp")` factory-pin shape)."""
     global _PASS, _FAIL
     name = "bound_vararg_method_call_packs_args"
     src = (
@@ -20413,6 +20416,8 @@ def test_bound_vararg_method_call_packs_args():
         '    print(f("inp", mode="x"))\n'
         '    g = c.add2\n'
         '    g("a", "b", "c", mode="y")\n'
+        '    h = c.add\n'
+        '    print(h("only"))\n'
         '\n'
         'main()\n')
     problems = []

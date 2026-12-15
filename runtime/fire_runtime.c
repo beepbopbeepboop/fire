@@ -27458,6 +27458,64 @@ int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, 
     }
 }
 
+static _MethodSig *_method_sig_lookup(void *fn)
+{
+    _MethodSig *s;
+    if (!fn || !_method_sig_tab) return 0;
+    s = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
+    return s->fn == fn ? s : 0;
+}
+
+int mojo_sig_is_vararg(void *fn)
+{
+    _MethodSig *e = _method_sig_lookup(fn);
+    return e && (e->vararg_at >= 0 || e->kwslot_at >= 0);
+}
+
+int64_t mojo_bound_method_call_packed(MojoBoundMethod *bm, int64_t n_pos, int64_t *pos)
+{
+    /* No kwargs dict on this path: the `**kwargs` slot (when the row has
+     * one) receives a fresh empty dict, surplus positionals pack exactly
+     * as in `mojo_bound_method_call_kw`'s variadic branch. */
+    _MethodSig *e = _method_sig_lookup(bm->fn);
+    int64_t v[25];
+    int64_t total;
+    if (!e || (e->vararg_at < 0 && e->kwslot_at < 0)) {
+        v[0] = (int64_t)(intptr_t)bm->self;
+        for (int64_t i = 0; i < n_pos && i < 24; i++) v[i + 1] = pos[i];
+        total = n_pos + 1;
+        if (total > 9) total = 9;
+    } else {
+        total = e->n_params;
+        if (total > 24) total = 24;
+        MojoList *pack = mojo_list_new();
+        if (e->vararg_at >= 0)
+            for (int64_t i = e->vararg_at; i < n_pos && i < 24; i++)
+                mojo_list_append_word(pack, pos[i]);
+        v[0] = (int64_t)(intptr_t)bm->self;
+        for (int64_t i = 0; i < total; i++) {
+            if (i == e->vararg_at) { v[i + 1] = (int64_t)(intptr_t)pack; continue; }
+            if (i == e->kwslot_at) { v[i + 1] = (int64_t)(intptr_t)mojo_dict_new(); continue; }
+            if (i < n_pos && (e->vararg_at < 0 || i < e->vararg_at)) v[i + 1] = pos[i];
+            else if (e->has_default[i]) v[i + 1] = e->defaults[i];
+            else v[i + 1] = 0;
+        }
+        total += 1;
+        if (total > 9) total = 9;
+    }
+    switch (total) {
+    case 1: return ((int64_t (*)(int64_t))bm->fn)(v[0]);
+    case 2: return ((int64_t (*)(int64_t, int64_t))bm->fn)(v[0], v[1]);
+    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2]);
+    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3]);
+    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4]);
+    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5]);
+    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    case 8: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
+    }
+}
+
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;

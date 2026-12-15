@@ -236,35 +236,53 @@ void mojo_closure_free(void *bm);
  * (fn, env) and calls `fn(env, ...)` exactly as mojo_bound_method_call_N does. */
 static inline void *mojo_bound_method_fn(MojoBoundMethod *bm) { return bm->fn; }
 static inline void *mojo_bound_method_self(MojoBoundMethod *bm) { return bm->self; }
+/* Variadic bound calls WITHOUT a kwargs dict (`f("inp")` through a bound
+ * `add_argument`): the `mojo_bound_method_call_N` inlines below consult
+ * this predicate and pack through `mojo_bound_method_call_packed`
+ * (surplus positionals into the `*args` list, empty dict into the
+ * `**kwargs` slot) when the callee registered a variadic signature row;
+ * unregistered callees keep the direct positional call. */
+int mojo_sig_is_vararg(void *fn);
+int64_t mojo_bound_method_call_packed(MojoBoundMethod *bm, int64_t n_pos,
+                                      int64_t *pos);
 static inline int64_t mojo_bound_method_call_0(MojoBoundMethod *bm) {
+    if (mojo_sig_is_vararg(bm->fn)) return mojo_bound_method_call_packed(bm, 0, (int64_t *)0);
     return ((int64_t (*)(void *))bm->fn)(bm->self);
 }
 static inline int64_t mojo_bound_method_call_1(MojoBoundMethod *bm, int64_t a) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[1] = { a }; return mojo_bound_method_call_packed(bm, 1, _v); }
     return ((int64_t (*)(void *, int64_t))bm->fn)(bm->self, a);
 }
 static inline int64_t mojo_bound_method_call_2(MojoBoundMethod *bm, int64_t a, int64_t b) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[2] = { a, b }; return mojo_bound_method_call_packed(bm, 2, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t))bm->fn)(bm->self, a, b);
 }
 static inline int64_t mojo_bound_method_call_3(MojoBoundMethod *bm, int64_t a, int64_t b, int64_t c) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[3] = { a, b, c }; return mojo_bound_method_call_packed(bm, 3, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t))bm->fn)(bm->self, a, b, c);
 }
 static inline int64_t mojo_bound_method_call_4(MojoBoundMethod *bm, int64_t a, int64_t b, int64_t c, int64_t d) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[4] = { a, b, c, d }; return mojo_bound_method_call_packed(bm, 4, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, a, b, c, d);
 }
 
 static inline int64_t mojo_bound_method_call_5(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[5] = { _a0, _a1, _a2, _a3, _a4 }; return mojo_bound_method_call_packed(bm, 5, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4);
 }
 
 static inline int64_t mojo_bound_method_call_6(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[6] = { _a0, _a1, _a2, _a3, _a4, _a5 }; return mojo_bound_method_call_packed(bm, 6, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4, _a5);
 }
 
 static inline int64_t mojo_bound_method_call_7(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[7] = { _a0, _a1, _a2, _a3, _a4, _a5, _a6 }; return mojo_bound_method_call_packed(bm, 7, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
 }
 
 static inline int64_t mojo_bound_method_call_8(MojoBoundMethod *bm, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6, int64_t _a7) {
+    if (mojo_sig_is_vararg(bm->fn)) { int64_t _v[8] = { _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7 }; return mojo_bound_method_call_packed(bm, 8, _v); }
     return ((int64_t (*)(void *, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(bm->self, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
 }
 
