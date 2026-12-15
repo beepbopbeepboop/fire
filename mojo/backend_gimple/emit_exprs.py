@@ -9313,6 +9313,27 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         if not _maybe_none and _member_word_none_evidence(
                 gen, _other_node.member):
             _maybe_none = True
+        # Erased-receiver arm (a20n458 locus 1, union with the a20n427
+        # evidence above): an untyped word receiver read through dispatch
+        # getattr asks every known struct's stores by member name.
+        # Unknown receiver struct (an untyped word parameter read through
+        # dispatch getattr, e.g. `action.nargs`): no per-struct answer
+        # exists, so ask every known struct's stores for this member
+        # name (`member_may_be_none_box`, emit_infra). A field some
+        # struct stores None/a mixed value into -- `Action.nargs` from
+        # its `nargs` parameter, padded with the shared None box by the
+        # bound-method signature registry -- reads back as that box, and
+        # the raw compare against `mojo_box_word(None)` (bare 0) answered
+        # "not None" for it, sending `_format_args` into
+        # `range(action.nargs)` with the box address as the bound.
+        _recv_name_sb2 = (_as_str(_other_node.obj.name)
+                         if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
+        if _recv_name_sb2 != 'self':
+            try:
+                if ginf.member_may_be_none_box(gen, _as_str(_other_node.member)):
+                    _maybe_none = True
+            except Exception:
+                pass
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
