@@ -19385,6 +19385,72 @@ ISINSTANCE_LITERAL_CASES = [
      "refuse:`isinstance(...)` is not lowered on this path", None),
 ]
 
+# A repetition count over names the function binds EXACTLY ONCE at top
+# level to literal values folds (`model.folded_repetition_count`, asked by
+# both backends' repetition arms): the reservation is still made before
+# anything runs, from a value proved in the source — `m = 64; k = 64` then
+# `[0.0] * (m * k)` is `test_llm/dumb_gemm.mojo`'s shape. Every other
+# binding shape keeps the REPETITION refusal beside it above: a second
+# write on any path, a write in a branch, a loop target, an augmented
+# write. The needle is the construct, as there.
+REPEAT_FOLD_CASES = [
+    ("repeat_count_from_a_literal_assignment",
+     "def main() -> Int:\n"
+     "    n = 3\n"
+     "    var xs = [7] * n\n"
+     "    printf(\"%d %d\", len(xs), xs[2])\n"
+     "    return 0\n",
+     0, "3 7"),
+    ("repeat_count_from_a_product_of_assignments",
+     "def main() -> Int:\n"
+     "    m = 2\n"
+     "    k = 3\n"
+     "    var xs = [0] * (m * k)\n"
+     "    printf(\"%d\", len(xs))\n"
+     "    return 0\n",
+     0, "6"),
+    ("repeat_count_from_a_var_assignment",
+     "def main() -> Int:\n"
+     "    var n = 4\n"
+     "    var xs = [5] * n\n"
+     "    printf(\"%d\", len(xs))\n"
+     "    return 0\n",
+     0, "4"),
+    ("repeat_refuses_a_reassigned_count",
+     "def main() -> Int:\n"
+     "    n = 3\n"
+     "    n = 4\n"
+     "    var xs = [0] * n\n"
+     "    return len(xs)\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+    ("repeat_refuses_a_count_assigned_in_a_branch",
+     "def main() -> Int:\n"
+     "    n = 0\n"
+     "    if n == 0:\n"
+     "        n = 3\n"
+     "    var xs = [0] * n\n"
+     "    return len(xs)\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+    ("repeat_refuses_a_for_target_count",
+     "def main() -> Int:\n"
+     "    for n in [3]:\n"
+     "        var xs = [0] * n\n"
+     "        printf(\"%d\", len(xs))\n"
+     "    return 0\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+    ("repeat_refuses_an_augmented_count",
+     "def main() -> Int:\n"
+     "    n = 3\n"
+     "    n += 1\n"
+     "    var xs = [0] * n\n"
+     "    return len(xs)\n",
+     "refuse:is a REPETITION, and this path can only lower one whose count "
+     "it can read while emitting", None),
+]
+
 COMPREHENSION_ELEMENT_CASES = [
     # A comprehension ELEMENT that opens a container. The element site reserves
     # through the single frame ledger (`_reserve_blob` against `_list_cursor`)
@@ -28163,7 +28229,7 @@ def main():
                   + CROSS_MODULE_CASES + WAVE5_POSITION_CASES
                   + CONSTRUCTION_CASES + CONSTRUCTION_REFUSALS
                   + REPEAT_REFUSALS + ISINSTANCE_LITERAL_CASES \
-                  + COMPREHENSION_ELEMENT_CASES
+                  + REPEAT_FOLD_CASES + COMPREHENSION_ELEMENT_CASES
                   + SOLE_FIELD_CTOR_STORE_CASES
                   + SPREAD_CONSTRUCTION_CASES + SPREAD_REFUSALS
                   + POINTER_DEREF_CASES + POINTER_DEREF_REFUSALS
