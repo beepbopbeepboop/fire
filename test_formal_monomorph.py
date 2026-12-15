@@ -1643,6 +1643,68 @@ def test_a_variadic_for_loop_instantiates_same_module_and_imported(tmpdir):
         check(got == "300\n303\n", f"[{arch}] tile1 printed {got!r}")
 
 
+def test_a_mixed_list_display_bracket_on_an_imported_function_builds(tmpdir):
+    """Step-22-c round 8, row 27 overload 3 (locus A): a MIXED bracket —
+    a list DISPLAY beside a bare Int literal — on an imported FUNCTION
+    template (`tile3[[4, 2], 1](…)`) is a boundary demand. The display
+    element is the shape display-only brackets already publish for
+    (overload 1); the bare literal beside it binds a VALUE parameter or
+    refuses in the declaration-kind check, and an all-literal bracket
+    (`widen[3]`) carries no display and stays a non-demand. Unit half
+    pins the admission and both neighbours; the build half prints 17
+    imported and same-module, both architectures (CPython
+    differential)."""
+    import formal.monomorph as MM
+    lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + cleanup\n")
+    mangled, concrete = MM.instantiate(lib, "tile3", ("[4, 2]", "1"))
+    check(mangled.startswith("tile3_")
+          and "comptime for s in [4, 2]:" in concrete
+          and "return acc + 1" in concrete,
+          f"the mixed bracket was not admitted by default provenance: "
+          f"{mangled!r} {concrete!r}")
+    prog = ("from tlib import tile3\n"
+            "\n"
+            "def main():\n"
+            "    print(tile3[[4, 2], 1](10))\n")
+    check(MM.value_demands_for(prog, lib, ["tile3"])
+          == {"tile3": [("[4, 2]", "1")]},
+          f"the mixed bracket is not a value demand: "
+          f"{MM.value_demands_for(prog, lib, ['tile3'])!r}")
+    widen = "def widen[x: Int32](v: Int32) -> Int32:\n    return v * x\n"
+    wprog = ("from wlib import widen\n"
+             "\n"
+             "def main():\n"
+             "    var y = widen[3](5)\n")
+    check(MM.value_demands_for(wprog, widen, ["widen"]) == {},
+          "an all-literal bracket became a demand beside the display rule")
+    bad = ("def bad[sizes: List[Int], dtype: DType](v: Int) -> Int:\n"
+           "    return v\n")
+    try:
+        MM.instantiate(bad, "bad", ("[1]", "2"))
+    except MM.MonomorphError as e:
+        check("TYPE parameter" in str(e),
+              f"a literal in a type position beside a display refused "
+              f"for the wrong reason: {e}")
+    else:
+        raise TestFailure("a bare literal bound a TYPE parameter beside "
+                          "a display element")
+    imp_py = "def main():\n    print(17)\n"
+    same = lib + "\n\ndef main():\n    print(tile3[[4, 2], 1](10))\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile3_mixed_imp", lib,
+                            prog, imp_py, libname="tlib.mojo")
+        check(got == "17\n", f"[{arch}] imported printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_tile3_mixed_same", None,
+                            same, imp_py)
+        check(got == "17\n", f"[{arch}] same-module printed {got!r}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6093,6 +6155,8 @@ TESTS = [
      test_existential_witness_demands_and_instantiation),
     ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
      test_a_variadic_for_loop_instantiates_same_module_and_imported),
+    ("mixed list-display bracket on an imported function (step-22-c row 27 o3)",
+     test_a_mixed_list_display_bracket_on_an_imported_function_builds),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
