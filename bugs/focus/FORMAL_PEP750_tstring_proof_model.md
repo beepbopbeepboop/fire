@@ -2499,6 +2499,28 @@ return over a computed-argument call (`mk(n * 2)` with field
 x86_64 generates the correctly-substituted term — the walk
 family of locus (3), not this locus.
 
+Locus (5) param-evidence emitter classification landed
+(a20n494 r27): shared doors `param_template_base` (bare rewritten
+base of a parameter annotated with a one-field struct whose sole
+field is declared `Template`) and `param_field_template_base`
+(MemberExpr twin, any field count) in `formal/model/structs.py`,
+wired into both emitters' `_template_base_by_construction`
+IdentExpr/MemberExpr arms.  Evidence is the parameter's declared
+struct type (the multi-field param door's class; the caller's
+word, not an uninitialized frame slot), with a rebinding
+tombstone.  Measured: one-field param holder
+(`get(s: S)` reading `s.t`, construction in caller) builds,
+runs (`[n=]`, value `10`), and PROVES on both archs with the
+callee field readback (two new both-arch run rows; layer 23's
+one-field pin flips).  Param-as-entry (`def main(s: S)`):
+the image builds on both archs (classification landed; the
+emitter's field-of-field refusal is gone, pinned by its
+absence); x86_64 proves with the field readback, arm64 stops
+at the universal walk's CFG-decomposition refusal for the
+struct-param entry shape — the walk family, recorded, not the
+emitter.  No-construction stores keep their pinned `has no
+home` refusal both archs (unchanged).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

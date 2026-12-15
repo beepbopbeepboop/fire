@@ -2390,9 +2390,10 @@ class TestGeneratorSource(unittest.TestCase):
         # readback on both backends (layer 16 flips the framed pin);
         # a struct PARAMETER holder's gated field read ties with
         # the callee field readback on both backends.  Boundaries
-        # pinned by name: a one-field param holder refuses at the
-        # emitter (no construction door for a bare param base), a
-        # param-as-entry holder refuses at the emitter, a store
+        # pinned by name: a one-field param holder nor a
+        # param-as-entry holder refuses at the emitter any more
+        # (round 27, locus 5 param-evidence doors; arm64's entry
+        # proof stops at the walk instead, pinned below), a store
         # with no holder binding refuses at the emitter ('has no
         # home'), and a plain alias (`x = u`) refuses at the fold
         # (sentinel word read) on both backends.
@@ -2430,11 +2431,16 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_ph1,
-                                    f"tstring_paramholder1_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("field access through", err)
+                # Round 27, locus 5 flips this pin: the one-field
+                # param holder classifies from the parameter's
+                # declared struct type and ties with the callee
+                # field readback on both backends.
+                p, err = _generate(tmp, _src_ph1,
+                                   f"tstring_paramholder1_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem get_template_field_read_s_t_0",
+                              open(p).read())
         _src_entry = ('struct S:\n    var t: Template\n'
                       '    var n: Int\n'
                       'def main(s: S) -> Int:\n'
@@ -2442,11 +2448,23 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_entry,
-                                    f"tstring_holderentry_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("field of a field", err)
+                p, err = _generate(tmp, _src_entry,
+                                   f"tstring_holderentry_{arch}",
+                                   arch=arch)
+                if arch == "arm64":
+                    # Round 27, locus 5: the emitter classification
+                    # lands (the image builds --no-prove); arm64
+                    # proof generation stops at the universal walk's
+                    # CFG-decomposition refusal for the struct-param
+                    # entry shape (the walk family of locus 3),
+                    # NOT at the emitter's field-of-field refusal.
+                    self.assertIsNotNone(err)
+                    self.assertIn("CFG decomposition unsupported", err)
+                    self.assertNotIn("field of a field", err)
+                else:
+                    self.assertIsNone(err, err)
+                    self.assertIn("theorem main_template_field_read_s_t_0",
+                                  open(p).read())
         _src_nc = ('struct S:\n    var t: Template\n'
                    '    var n: Int\ndef main(n) -> Int:\n'
                    '    s.t = t"n={n}"\n'
