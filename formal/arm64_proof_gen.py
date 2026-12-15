@@ -994,6 +994,250 @@ def _tstring_value_term(e, env, scope, typed=False):
     return r[3]["interps"][r[1]]["term"]
 
 
+def _tstring_call_value_parts(e):
+    """`(index, call)` when `e` is `call(…).interpolations[i].value`
+    over a LITERAL index, else None — the direct-call `.value` shape
+    (round 27, locus 4), matched structurally like the gated read."""
+    if not isinstance(e, F.MemberExpr) or e.member != "value":
+        return None
+    sub = e.obj
+    if not isinstance(sub, F.SubscriptExpr) \
+            or not isinstance(sub.index, Int) \
+            or not isinstance(sub.index.value, int):
+        return None
+    m = sub.obj
+    if not isinstance(m, F.MemberExpr) or m.member != "interpolations":
+        return None
+    if not isinstance(m.obj, Call):
+        return None
+    return (sub.index.value, m.obj)
+
+
+def _register_tstring_call_bases(fn, tc, scope, typed):
+    """Register direct-call `.value` field nodes for `fn` on `scope`.
+
+    For every `.value` read in `fn` whose Template base is a direct
+    call to a helper with a UNANIMOUS literal/bound Template return
+    (`_fn_return_template_shape` — the strict predicate the
+    instantiation companions read), store under `(typed, id(call))`
+    the callee's field EXPRESSION nodes and parameter names.  No term
+    is rendered here: the fold renders the field node in the caller's
+    env (callee params bound to the call's argument terms), so the
+    registration is rendering-independent and one node's identity
+    serves both models through the `typed` key.  Runs at the head of
+    `_tstring_template_plan`, before that plan's own fold, so a later
+    binding whose field names a direct-`.value` result resolves.
+    Forwarded-parameter and field returns name no concrete field
+    nodes here and keep their refusal (recorded remainder)."""
+    if scope is None or not isinstance(scope, dict):
+        return
+    fns_by_name = {k: v for k, v in scope.items() if hasattr(v, "body")}
+    if not fns_by_name:
+        return
+    from formal import model as M
+    sb = (tc or {}).get("structs_by_name") or (tc or {}).get("structs") \
+        or getattr(scope, "structs_by_name", None) \
+        or getattr(scope, "structs", None) or {}
+    ret_fns = {n for n, g in fns_by_name.items()
+               if _fn_returns_template_value(g, sb)}
+    if not ret_fns:
+        return
+    inprog = getattr(scope, "_tstring_callbase_inprog", None)
+    if inprog is None:
+        inprog = set()
+        try:
+            scope._tstring_callbase_inprog = inprog
+        except Exception:
+            return
+    if id(fn) in inprog:
+        return
+    inprog.add(id(fn))
+    cache = {}
+
+    def callee_infos(callee):
+        if callee.name not in cache:
+            try:
+                cache[callee.name] = \
+                    _tstring_template_plan(callee, tc, scope,
+                                           _instantiate=False)[1]
+            except Exception:
+                cache[callee.name] = []
+        return cache[callee.name]
+
+    def field_nodes_for(callee):
+        """The callee's field EXPRESSION nodes when its unanimous
+        return shape is literal/bound and its plan info names them,
+        else None — the one shape computation both registrations
+        below read."""
+        shape = _fn_return_template_shape(callee, sb)
+        if shape is None or shape[0] not in ("literal", "bound"):
+            return None
+        info = None
+        for inf in callee_infos(callee):
+            if shape[0] == "literal" and inf.get("literal") \
+                    and inf["node"] is shape[1]:
+                info = inf
+                break
+            if shape[0] == "bound" and not inf.get("literal") \
+                    and inf["target"] == shape[1]:
+                info = inf
+                break
+        if info is None:
+            return None
+        try:
+            nodes = [M.tstring_expr_node(p["expr"], info["node"])
+                     for p in info["interps"]]
+        except Exception:
+            return None
+        if any(f is None for f in nodes):
+            return None
+        return nodes
+
+    try:
+        reg = getattr(scope, "tstring_call_bases", None)
+        if reg is None:
+            reg = {}
+            scope.tstring_call_bases = reg
+
+        def walk(node_):
+            if node_ is None or isinstance(node_, (str, int, float, bool)):
+                return
+            if isinstance(node_, (list, tuple)):
+                for x in node_:
+                    walk(x)
+                return
+            if isinstance(node_, dict):
+                for x in node_.values():
+                    walk(x)
+                return
+            parts = _tstring_call_value_parts(node_)
+            if parts is not None:
+                idx, call = parts
+                cname = _resolve_template_callee(call, fns_by_name, sb,
+                                                 ret_fns)
+                if cname is not None:
+                    callee = fns_by_name[cname]
+                    field_nodes = field_nodes_for(callee)
+                    if field_nodes is not None \
+                            and 0 <= idx < len(field_nodes):
+                        reg[(typed, id(call))] = {
+                            "call": call,
+                            "callee_params": [p[0] for p in
+                                              (callee.params or [])],
+                            "field_nodes": field_nodes,
+                        }
+            for f in getattr(node_, "__dataclass_fields__", {}):
+                walk(getattr(node_, f))
+
+        walk(getattr(fn, "body", None) or [])
+        # Call-arrived list elements (round 27, locus 6): the same
+        # registrations keyed by (typed, list name, literal index),
+        # over the element map the gated scan reads.
+        reg_list = getattr(scope, "tstring_list_call_bases", None)
+        if reg_list is None:
+            reg_list = {}
+            scope.tstring_list_call_bases = reg_list
+        for _key, (_cname, _call) in _list_call_element_map(
+                fn, fns_by_name, sb, ret_fns).items():
+            _callee = fns_by_name[_cname]
+            _nodes = field_nodes_for(_callee)
+            if _nodes is not None:
+                reg_list[(typed, _key[0], _key[1])] = {
+                    "call": _call,
+                    "callee_params": [p[0] for p in
+                                      (_callee.params or [])],
+                    "field_nodes": _nodes,
+                }
+    finally:
+        inprog.discard(id(fn))
+
+
+def _tstring_call_value_term(e, param, env, vtypes, call_types, scope,
+                             typed, render):
+    """The model term for a bound/returned direct-call `.value` read
+    (`x = mk(n).interpolations[0].value`, `return mk(n)….value`),
+    or None when `e` is not a registered one.
+
+    The field EXPRESSION node (from the callee's unanimous literal/
+    bound Template info) rendered in the CALLER's env with each
+    callee parameter bound to its call argument's term — the value
+    the interpolation was constructed with, which is what the loaded
+    word holds; `_tstring_direct_call_sites`' value site is the
+    readback tie for the load itself.  Any rendering failure answers
+    None and the fold keeps its struct-field-read refusal by name."""
+    parts = _tstring_call_value_parts(e)
+    if parts is None or scope is None or env is None:
+        return None
+    idx, call = parts
+    reg = (getattr(scope, "tstring_call_bases", None) or {}).get(
+        (typed, id(call)))
+    return _registered_field_term(reg, idx, param, env, vtypes,
+                                  call_types, scope, render)
+
+
+def _registered_field_term(reg, idx, param, env, vtypes, call_types,
+                           scope, render):
+    """Render a registered call's field node `idx` in the CALLER's
+    env (callee params bound to the call's argument terms), or None
+    when the registration/arity does not answer — the one rendering
+    both the direct-call and list-element `.value` resolvers read."""
+    if reg is None or not (0 <= idx < len(reg["field_nodes"])):
+        return None
+    params = reg["callee_params"]
+    args = getattr(reg["call"], "args", None) or []
+    if len(args) != len(params):
+        return None
+    try:
+        env2 = dict(env)
+        for pname, arg in zip(params, args):
+            env2[pname] = render(arg, param, env, vtypes, call_types, scope)
+        return render(reg["field_nodes"][idx], param, env2, vtypes,
+                      call_types, scope)
+    except Exception:
+        return None
+
+
+def _tstring_list_value_parts(e):
+    """`(index, list_name, element_index)` when `e` is
+    `<list>[k].interpolations[i].value` over literal indices, else
+    None — the bound list-element `.value` shape (round 27, locus
+    6), matched like `_tstring_call_value_parts`."""
+    if not isinstance(e, F.MemberExpr) or e.member != "value":
+        return None
+    sub = e.obj
+    if not isinstance(sub, F.SubscriptExpr) \
+            or not isinstance(sub.index, Int) \
+            or not isinstance(sub.index.value, int):
+        return None
+    m = sub.obj
+    if not isinstance(m, F.MemberExpr) or m.member != "interpolations":
+        return None
+    base = m.obj
+    if not isinstance(base, F.SubscriptExpr) \
+            or not isinstance(base.obj, Var) \
+            or not isinstance(base.index, Int) \
+            or not isinstance(base.index.value, int):
+        return None
+    return (sub.index.value, base.obj.name, base.index.value)
+
+
+def _tstring_list_call_value_term(e, param, env, vtypes, call_types,
+                                  scope, typed, render):
+    """The model term for a bound/returned call-arrived list-element
+    `.value` read (`x = xs[0].interpolations[0].value` with
+    `xs = [mk(n)]`), or None — the list twin of
+    `_tstring_call_value_term`; `_tstring_list_call_sites`' value
+    site is the readback tie for the loaded element word."""
+    parts = _tstring_list_value_parts(e)
+    if parts is None or scope is None or env is None:
+        return None
+    idx, lname, k = parts
+    reg = (getattr(scope, "tstring_list_call_bases", None) or {}).get(
+        (typed, lname, k))
+    return _registered_field_term(reg, idx, param, env, vtypes,
+                                  call_types, scope, render)
+
+
 #: The env term a via-name `.conversion` binding carries: the helper's
 #: returned `char *` has no model word (its address is the runtime's
 #: immortal table/literal, unpublished), so the binding carries this
@@ -2125,9 +2369,12 @@ def _tstring_direct_call_sites(fn, fns_by_name, sb=None):
     callee's own return readback restated `TemplateAt` itself and
     no caller projection was stated).  `r` is a per-callee site
     counter in encounter order, so theorem names are unique per
-    (callee, site).  Gated positions only (printf/print arguments
-    and str/repr see-throughs): a direct `.value` in value position
-    has no registered term and keeps its refusal.  A nested direct
+    (callee, site).  Gated positions (printf/print arguments
+    and str/repr see-throughs) record as before; a direct `.value`
+    in VALUE position records a `("value", i)` site too (round 27,
+    locus 4 — its term is the callee field rendered over the call's
+    arguments, `_tstring_call_value_term`), so the bound/returned
+    shape carries the same readback tie as the gated one.  A nested direct
     call inside a recorded base call's arguments is not separately
     recorded (the outer base's site is the tie; literal events in
     those arguments are collected by `_tstring_stmt_events`)."""
@@ -2176,6 +2423,10 @@ def _tstring_direct_call_sites(fn, fns_by_name, sb=None):
             if g is not None:
                 record(g[2], (g[0], g[1]))
                 return
+        elif ctx is None:
+            _parts = _tstring_call_value_parts(node_)
+            if _parts is not None and resolve(_parts[1]) is not None:
+                record(_parts[1], ("value", _parts[0]))
         if isinstance(node_, ExprStmt):
             v = node_.value
             if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
@@ -2201,26 +2452,19 @@ def _tstring_direct_call_sites(fn, fns_by_name, sb=None):
     return [(c, cn, sites) for c, cn, sites in entries]
 
 
-def _tstring_list_call_sites(fn, fns_by_name, sb=None):
-    """`[(list_name, index, callee_name, call_node, [(r, read), ...])]`
-    for gated reads of a CALL-ARRIVED list element
-    (`xs = [mk(n)]; xs[0].strings[0]`, round 26 locus 6).
-
-    The list-element twin of `_tstring_direct_call_sites`: the
-    element word is loaded from the list storage, so the tie is a
-    generic conditional over that loaded word
-    (`<fn>_template_list_read_<list>_<k>_<r>`).  The binding rule
-    mirrors the emitter's `list_element_template_base` door:
-    single binding of the list name to a `ListExpr`, literal
-    index, element a call resolving to a Template-returning
-    helper, and no element store/append through the name anywhere
-    in `fn` (a replaced element is not the call's result)."""
+def _list_call_element_map(fn, fns_by_name, sb=None, ret_fns=None):
+    """`{(list_name, index): (callee_name, call_node)}` — the
+    call-arrived list elements of `fn` under the emitter door's
+    binding rule (single ListExpr binding, element a call resolving
+    to a Template-returning helper, no element store/append through
+    the name).  The ONE computation both `_tstring_list_call_sites`
+    (gated readbacks) and `_register_tstring_call_bases` (bound
+    `.value` registrations, round 27 locus 6) read, so the two
+    cannot accept different element sets."""
     fns_by_name = fns_by_name or {}
-    ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_template_value(g, sb)}
-    if not ret_fns:
-        return []
-    # Single ListExpr bindings + element-write tombstones.
+    if ret_fns is None:
+        ret_fns = {n for n, g in fns_by_name.items()
+                   if _fn_returns_template_value(g, sb)}
     lists, counts, tombstoned = {}, {}, set()
 
     def collect(node_):
@@ -2257,6 +2501,39 @@ def _tstring_list_call_sites(fn, fns_by_name, sb=None):
             collect(getattr(node_, f))
 
     collect(getattr(fn, "body", None) or [])
+    out = {}
+    for lname, lexpr in lists.items():
+        if counts.get(lname, 0) != 1 or lname in tombstoned:
+            continue
+        for idx, elt in enumerate(lexpr.elements or []):
+            if not isinstance(elt, Call):
+                continue
+            callee = _resolve_template_callee(elt, fns_by_name, sb, ret_fns)
+            if callee is not None:
+                out[(lname, idx)] = (callee, elt)
+    return out
+
+
+def _tstring_list_call_sites(fn, fns_by_name, sb=None):
+    """`[(list_name, index, callee_name, call_node, [(r, read), ...])]`
+    for gated reads of a CALL-ARRIVED list element
+    (`xs = [mk(n)]; xs[0].strings[0]`, round 26 locus 6).
+
+    The list-element twin of `_tstring_direct_call_sites`: the
+    element word is loaded from the list storage, so the tie is a
+    generic conditional over that loaded word
+    (`<fn>_template_list_read_<list>_<k>_<r>`).  The binding rule
+    mirrors the emitter's `list_element_template_base` door:
+    single binding of the list name to a `ListExpr`, literal
+    index, element a call resolving to a Template-returning
+    helper, and no element store/append through the name anywhere
+    in `fn` (a replaced element is not the call's result)."""
+    fns_by_name = fns_by_name or {}
+    ret_fns = {n for n, g in fns_by_name.items()
+               if _fn_returns_template_value(g, sb)}
+    if not ret_fns:
+        return []
+    _elem_map = _list_call_element_map(fn, fns_by_name, sb, ret_fns)
 
     def element_call(b):
         """`(callee_name, call_node)` when `b` is `<list>[<k>]` over a
@@ -2265,32 +2542,23 @@ def _tstring_list_call_sites(fn, fns_by_name, sb=None):
                 or not isinstance(getattr(b, "obj", None), Var):
             return None
         lname = b.obj.name
-        if counts.get(lname, 0) != 1 or lname in tombstoned \
-                or lname not in lists:
-            return None
         idx = getattr(b.index, "value", None)
         if not isinstance(idx, int) or isinstance(idx, bool) \
                 or type(b.index).__name__ not in ("Int", "IntLiteral",
                                                   "IntExpr"):
             return None
-        elements = lists[lname].elements or []
-        if not (0 <= idx < len(elements)):
+        hit = _elem_map.get((lname, idx))
+        if hit is None:
             return None
-        elt = elements[idx]
-        if not isinstance(elt, Call):
-            return None
-        callee = _resolve_template_callee(elt, fns_by_name, sb, ret_fns)
-        if callee is None:
-            return None
-        return (lname, idx, callee, elt)
+        return (lname, idx, hit[0], hit[1])
 
     def base_interps(b):
         return _TSTRING_ARRIVAL if element_call(b) is not None else None
 
     entries, by_key, counters = [], {}, {}
 
-    def record(b, read):
-        lname, idx, callee, call = element_call(b)
+    def record_parts(lname, idx, read):
+        callee, call = _elem_map[(lname, idx)]
         key = (lname, idx)
         ent = by_key.get(key)
         if ent is None:
@@ -2300,6 +2568,10 @@ def _tstring_list_call_sites(fn, fns_by_name, sb=None):
         r = counters.get(key, 0)
         counters[key] = r + 1
         ent[4].append((r, read))
+
+    def record(b, read):
+        lname, idx, _callee, _call = element_call(b)
+        record_parts(lname, idx, read)
 
     def walk(node_, ctx):
         if node_ is None or isinstance(node_, (str, int, float, bool)):
@@ -2320,6 +2592,14 @@ def _tstring_list_call_sites(fn, fns_by_name, sb=None):
             if g is not None:
                 record(g[2], (g[0], g[1]))
                 return
+        elif ctx is None:
+            # Bound/returned element `.value` (round 27, locus 6):
+            # the list twin of the direct-call value site.
+            _parts = _tstring_list_value_parts(node_)
+            if _parts is not None \
+                    and (_parts[1], _parts[2]) in _elem_map:
+                record_parts(_parts[1], _parts[2],
+                             ("value", _parts[0]))
         if isinstance(node_, ExprStmt):
             v = node_.value
             if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
@@ -2579,37 +2859,40 @@ def _tstring_field_arrivals(fn, structs_by_name):
     return out
 
 
-def _template_arrival_conclusion(tmpl, addr, kind, i):
+def _template_arrival_conclusion(tmpl, addr, kind, i, mem="mem"):
     """The conclusion text of one ARRIVAL readback (and of its
     instantiation compositions, which specialise `tmpl` to a concrete
     term): the loaded words and the projection they name, over memory
-    `mem` (bound by every caller of this helper).  One spelling for
-    both, so they cannot disagree about what a read states."""
+    `mem` (bound by every caller of this helper; the entry-state
+    transport companions pass the ENTRY memory's binder here, so the
+    conclusion is stated at the callee's entry state, not the
+    constructor's returned state).  One spelling for both, so they
+    cannot disagree about what a read states."""
     default = '(mojo_interpolation_new 0 "" Conversion.none "")'
     getd = f"({tmpl}.interpolations.getD {i} {default})"
     if kind in ("print", "return"):
-        return f"TemplateAt mem {addr} {tmpl}"
+        return f"TemplateAt {mem} {addr} {tmpl}"
     if kind == "strings":
-        return (f"∃ sa p : UInt64, mem_read_u64 mem {addr} = sa ∧\n"
-                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
-                f"      cstringBytes_at mem p.toNat "
+        return (f"∃ sa p : UInt64, mem_read_u64 {mem} {addr} = sa ∧\n"
+                f"      mem_read_u64 {mem} (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at {mem} p.toNat "
                 f"(utf8Bytes ({tmpl}.strings.getD {i} \"\"))")
-    tail = (f"∃ ia rec : UInt64, mem_read_u64 mem ({addr} + 8) = ia ∧\n"
-            f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    tail = (f"∃ ia rec : UInt64, mem_read_u64 {mem} ({addr} + 8) = ia ∧\n"
+            f"      mem_read_u64 {mem} (ia.toNat + 8 * {i}) = rec ∧\n")
     if kind == "value":
-        return tail + f"      mem_read_u64 mem rec.toNat = {getd}.value"
+        return tail + f"      mem_read_u64 {mem} rec.toNat = {getd}.value"
     if kind in ("expression", "format_spec"):
         off = 8 if kind == "expression" else 24
         field = "expression" if kind == "expression" else "format_spec"
         return (f"∃ ia rec e : UInt64, "
-                f"mem_read_u64 mem ({addr} + 8) = ia ∧\n"
-                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
-                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
-                f"      cstringBytes_at mem e.toNat "
+                f"mem_read_u64 {mem} ({addr} + 8) = ia ∧\n"
+                f"      mem_read_u64 {mem} (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 {mem} (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at {mem} e.toNat "
                 f"(utf8Bytes {getd}.{field})")
     # conversion: the struct byte, through the arrival's own projection.
     return (tail +
-            f"      mem (rec.toNat + 16) = conversionByte {getd}.conversion")
+            f"      {mem} (rec.toNat + 16) = conversionByte {getd}.conversion")
 
 
 def _template_param_readback_text(fname, pname, r, params, read,
@@ -2843,6 +3126,68 @@ def _template_discharge_text(inst_name, caller_params, sig_callee_params,
         f"  exact {inst_name} {' '.join(apply_args)}")
 
 
+def _template_carry_text(inst_name, caller_params, sig_callee_params,
+                         read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_carries_*` companion to an `_instantiates_*`
+    theorem (round 27, locus 1): the discharge transported to the
+    callee ENTRY state.  GIVEN `TemplateAt` for the concrete term at
+    the constructor chain's returned memory (`mem`, the chain
+    conclusion's form) AND `TemplatePinned mem memEntry w.toNat <term>`
+    (the two memories agree on every byte `TemplateAt` reads — the
+    argument-setup segment's frame stores lie outside the pinned set,
+    or they do not, and the hypothesis is where that fact sits), THEN
+    the readback's conclusion over `memEntry` — the ENTRY state's
+    memory, instantiated with the callee-entry state's `mem` (and
+    `mem` with the chain theorem's returned state's).  Proved by
+    `templatePinned` (lib/Extern.lean: pinned byte agreement
+    transports `TemplateAt`) feeding the `_discharges_*` companion —
+    no `sorry`, and no claim beyond its hypotheses: discharging
+    `TemplatePinned` itself from a walked argument-setup segment is
+    the call-step composition's remaining half, stated in the doc
+    Status, not smuggled here."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_carries_", 1)
+    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
+    h_pin = _fresh_binder("hPin", taken + [w, mem, mem_entry])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
+                                         mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [w, mem_entry, "hT'"]
+    return (
+        f"/-- Entry-state transport for {subject}: GIVEN `TemplateAt` "
+        f"for the concrete term at the constructor chain's returned "
+        f"memory and `TemplatePinned` agreement between that memory "
+        f"and the callee ENTRY state's memory, THEN the readback's "
+        f"conclusion at the ENTRY memory — proved by `templatePinned` "
+        f"feeding the `_discharges_*` companion, no `sorry`.  The "
+        f"pinned agreement is the hypothesis: discharging it from the "
+        f"walked argument-setup segment is the call-step composition's "
+        f"remaining half (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
+        f"({mem_entry} : Nat → UInt8)\n"
+        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
+        f"    ({h_pin} : TemplatePinned {mem} {mem_entry} "
+        f"{w}.toNat {tmpl_app}) :\n"
+        f"    {concl} := by\n"
+        f"  have hT' : TemplateAt {mem_entry} {w}.toNat {tmpl_app} :=\n"
+        f"    templatePinned {h_pin} hT\n"
+        f"  exact {disch_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -2957,6 +3302,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_discharge_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_carry_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3039,6 +3387,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_discharge_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_carry_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3066,6 +3417,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 f"{fn.name}_template_call_read_{callee_name}_{r}",
                 "return", bound_decl, _subj_c))
             out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_carry_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3097,6 +3451,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 f"{fn.name}_template_list_read_{_lname}_{_k}_{r}",
                 "return", bound_decl, _subj_l))
             out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_carry_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out
@@ -3145,6 +3502,11 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
     call_types = (tc or {}).get("call_types") or {}
     typed = bool(tc and tc.get("typed"))
     render = _expr_go_t if typed else _expr_go
+    # Direct-call `.value` registrations (round 27, locus 4) BEFORE
+    # this plan's own fold: a later binding's field (or the fold's
+    # `_bind_one` below) naming a direct-`.value` result resolves
+    # through them.
+    _register_tstring_call_bases(fn, tc, scope, typed)
     # Dead bindings and readback bindings term the same way (a `Template`
     # def the chains instantiate); they differ only in `reads` — empty for
     # dead, the gated sites for readback, each of which also gets its
@@ -3861,6 +4223,17 @@ class _Scope(dict):
         # program with no gated read, like `admitted` above.
         self.tstring_templates: dict = {}
         self.tstring_literals: dict = {}
+        # Direct-call `.value` registrations (round 27, locus 4), keyed
+        # by (typed, id(call node)): the callee's field EXPRESSION nodes
+        # for a unanimous literal/bound Template return, resolved at
+        # fold time by rendering them in the CALLER's env with the
+        # callee's parameters bound to the call's argument terms — the
+        # call-base twin of the literal/bound registrations above.
+        self.tstring_call_bases: dict = {}
+        # Call-arrived list-element `.value` registrations (round 27,
+        # locus 6), keyed by (typed, list name, literal index): the
+        # element call's field nodes, rendered like the direct twin.
+        self.tstring_list_call_bases: dict = {}
 
 
 def _call_arg_term(a, idx, sym, scope, param, env, render) -> str:
@@ -5043,6 +5416,19 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
         _vt = _tstring_value_term(e, env, scope, typed=False)
         if _vt is not None:
             return _vt
+        # Bound/returned direct-call `.value` (round 27, locus 4):
+        # the callee field's term rendered over this call's arguments.
+        _ct = _tstring_call_value_term(e, param, env, vtypes, call_types,
+                                       scope, typed=False, render=_expr_go)
+        if _ct is not None:
+            return _ct
+        # Call-arrived list-element `.value` (round 27, locus 6):
+        # the element call's field over its own arguments.
+        _lt = _tstring_list_call_value_term(
+            e, param, env, vtypes, call_types, scope, typed=False,
+            render=_expr_go)
+        if _lt is not None:
+            return _lt
         try:
             structs_by_name = None
             if scope is not None:
@@ -5729,6 +6115,17 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
         _vt = _tstring_value_term(e, env, scope, typed=True)
         if _vt is not None:
             return _vt
+        # The typed twin of the direct-call `.value` arm above.
+        _ct = _tstring_call_value_term(e, param, env, vtypes, call_types,
+                                       scope, typed=True, render=_expr_go_t)
+        if _ct is not None:
+            return _ct
+        # The typed twin of the list-element `.value` arm above.
+        _lt = _tstring_list_call_value_term(
+            e, param, env, vtypes, call_types, scope, typed=True,
+            render=_expr_go_t)
+        if _lt is not None:
+            return _lt
         try:
             structs_by_name = None
             if scope is not None:
@@ -25048,6 +25445,9 @@ def generate_arm64_proof(prog, code, info) -> str:
                        or "_template_field_read_" in go_defs
                        or "_template_return_read_" in go_defs
                        or "_template_call_read_" in go_defs
+                       or "_discharges_" in go_defs
+                       or "_carries_" in go_defs
+                       or "TemplatePinned" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}

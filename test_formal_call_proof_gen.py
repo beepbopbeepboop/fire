@@ -2358,11 +2358,16 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_dv,
-                                    f"tstring_direct_boundval_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("struct field read", err)
+                # Round 27, locus 4 flips this pin: a bound direct
+                # `.value` now terms (the callee field rendered over
+                # the call's arguments) with its call readback tie —
+                # layer 27 below pins the shape in full.
+                p, err = _generate(tmp, _src_dv,
+                                   f"tstring_direct_boundval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_call_read_mk_0",
+                              open(p).read())
         # The direct strings full file Lean-checks at 0 sorries.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(
@@ -2385,9 +2390,10 @@ class TestGeneratorSource(unittest.TestCase):
         # readback on both backends (layer 16 flips the framed pin);
         # a struct PARAMETER holder's gated field read ties with
         # the callee field readback on both backends.  Boundaries
-        # pinned by name: a one-field param holder refuses at the
-        # emitter (no construction door for a bare param base), a
-        # param-as-entry holder refuses at the emitter, a store
+        # pinned by name: a one-field param holder nor a
+        # param-as-entry holder refuses at the emitter any more
+        # (round 27, locus 5 param-evidence doors; arm64's entry
+        # proof stops at the walk instead, pinned below), a store
         # with no holder binding refuses at the emitter ('has no
         # home'), and a plain alias (`x = u`) refuses at the fold
         # (sentinel word read) on both backends.
@@ -2425,11 +2431,16 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_ph1,
-                                    f"tstring_paramholder1_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("field access through", err)
+                # Round 27, locus 5 flips this pin: the one-field
+                # param holder classifies from the parameter's
+                # declared struct type and ties with the callee
+                # field readback on both backends.
+                p, err = _generate(tmp, _src_ph1,
+                                   f"tstring_paramholder1_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem get_template_field_read_s_t_0",
+                              open(p).read())
         _src_entry = ('struct S:\n    var t: Template\n'
                       '    var n: Int\n'
                       'def main(s: S) -> Int:\n'
@@ -2437,11 +2448,23 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_entry,
-                                    f"tstring_holderentry_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("field of a field", err)
+                p, err = _generate(tmp, _src_entry,
+                                   f"tstring_holderentry_{arch}",
+                                   arch=arch)
+                if arch == "arm64":
+                    # Round 27, locus 5: the emitter classification
+                    # lands (the image builds --no-prove); arm64
+                    # proof generation stops at the universal walk's
+                    # CFG-decomposition refusal for the struct-param
+                    # entry shape (the walk family of locus 3),
+                    # NOT at the emitter's field-of-field refusal.
+                    self.assertIsNotNone(err)
+                    self.assertIn("CFG decomposition unsupported", err)
+                    self.assertNotIn("field of a field", err)
+                else:
+                    self.assertIsNone(err, err)
+                    self.assertIn("theorem main_template_field_read_s_t_0",
+                                  open(p).read())
         _src_nc = ('struct S:\n    var t: Template\n'
                    '    var n: Int\ndef main(n) -> Int:\n'
                    '    s.t = t"n={n}"\n'
@@ -2537,6 +2560,190 @@ class TestGeneratorSource(unittest.TestCase):
                     self.assertIsNotNone(err)
                     self.assertIn("an f-string literal on line", err)
                     self.assertIn("INTERPOLATED text", err)
+
+        # ── 26. Entry-state transport companions (round 27, locus 1) ──
+        # Every `_discharges_*` gains a `_carries_*` companion: GIVEN
+        # the chain-conclusion `TemplateAt` and `TemplatePinned`
+        # agreement to the callee ENTRY memory, THEN the readback's
+        # conclusion at the ENTRY memory (lib/Extern.lean's
+        # `templatePinned` lemma feeding the discharge).  Pinned at
+        # all four supply shapes (param literal, helper return,
+        # forwarding, direct call, list element), both archs; the
+        # param full file Lean-checks at 0 sorries (arm64).
+        _src_c1 = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_c1,
+                                   f"tstring_carry_param_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_carries_f_t_0", text)
+                self.assertIn("(hPin : TemplatePinned mem memEntry "
+                              "w.toNat (main_template_0 n))", text)
+                self.assertIn("mem_read_u64 memEntry w.toNat = sa", text)
+                _seg = text.split("theorem main_carries_f_t_0", 1)[1]
+                _seg = _seg.split("\ntheorem ", 1)[0].split("\ndef ", 1)[0]
+                self.assertIn("templatePinned hPin hT", _seg)
+                self.assertIn("exact main_discharges_f_t_0", _seg)
+        _src_c2 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n    u = mk(n)\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_c3 = ('def fwd(t: Template) -> Template:\n    return t\n'
+                   'def main(n) -> Int:\n    u = fwd(t"n={n}")\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_c4 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n'
+                   '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_c5 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                   '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src_c, _want in (
+                ("ret", _src_c2, "theorem main_carries_mk_return_u_0"),
+                ("fwd", _src_c3, "theorem main_carries_fwd_return_u_0"),
+                ("fwdparam", _src_c3, "theorem main_carries_fwd_t_0"),
+                ("direct", _src_c4, "theorem main_carries_mk_call_0"),
+                ("list", _src_c5,
+                 "theorem main_carries_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_c,
+                                       f"tstring_carry_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    self.assertIn("TemplatePinned mem memEntry", text, _tag)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_c1, "tstring_carry_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the carry text checks ran, "
+                    "but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+        # ── 27. Bound/returned direct `.value` (round 27, locus 4) ──
+        # `x = mk(n).interpolations[0].value` and
+        # `return mk(n).interpolations[0].value` term as the callee
+        # field rendered over the call's arguments (the literal-base
+        # `.value` twin for a call base), both archs, with the call
+        # readback + instantiation + discharge + carry companions.
+        # The returned model's answer IS the field term (`n`); the
+        # x86_64 placeholder degradation (identity model, claims
+        # nothing) is gone for this shape.  A forwarded-parameter
+        # callee names no concrete field nodes and keeps its refusal.
+        _src_bdv = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n'
+                    '    x = mk(n).interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        _src_rdv = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n'
+                    '    return mk(n).interpolations[0].value\n')
+        for _tag, _src_v in (("bound", _src_bdv), ("return", _src_rdv)):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_v,
+                                       f"tstring_directval27_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("theorem main_template_call_read_mk_0",
+                                  text, _tag)
+                    self.assertIn("theorem main_instantiates_mk_call_0",
+                                  text, _tag)
+                    self.assertIn("theorem main_discharges_mk_call_0",
+                                  text, _tag)
+                    self.assertIn("theorem main_carries_mk_call_0",
+                                  text, _tag)
+                    if _tag == "return":
+                        self.assertIn(
+                            "def main_go (n : UInt64) : UInt64 :=\n  n",
+                            text)
+                        self.assertNotIn("model below is the identity",
+                                         text)
+        _src_fdv = ('def fwd(t: Template) -> Template:\n    return t\n'
+                    'def main(n) -> Int:\n'
+                    '    x = fwd(t"n={n}").interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_fdv,
+                                    f"tstring_fwd_boundval_{arch}",
+                                    arch=arch)
+                # Both archs refuse at the fold: a forwarded
+                # parameter return names no concrete field nodes.
+                self.assertIsNotNone(err)
+                self.assertIn("struct field read", err)
+        # The bound direct file Lean-checks at 0 sorries (arm64).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_bdv, "tstring_directval27_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the direct-value text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+        # ── 28. Bound call-element `.value` (round 27, locus 6) ──
+        # `xs = [mk(n)]; x = xs[0].interpolations[0].value` and the
+        # returned twin term as the element call's field over its
+        # arguments (locus 4's list twin), both archs, with the
+        # generic list readback + instantiation + discharge + carry.
+        _src_ble = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                    '    x = xs[0].interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        _src_rle = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                    '    return xs[0].interpolations[0].value\n')
+        for _tag, _src_e2 in (("bound", _src_ble), ("return", _src_rle)):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_e2,
+                                       f"tstring_listval28_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(
+                        "theorem main_template_list_read_xs_0_0",
+                        text, _tag)
+                    self.assertIn(
+                        "theorem main_instantiates_mk_list_xs_0_0",
+                        text, _tag)
+                    self.assertIn(
+                        "theorem main_discharges_mk_list_xs_0_0",
+                        text, _tag)
+                    self.assertIn(
+                        "theorem main_carries_mk_list_xs_0_0",
+                        text, _tag)
+                    if _tag == "return":
+                        self.assertIn(
+                            "def main_go (n : UInt64) : UInt64 :=\n  n",
+                            text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_ble, "tstring_listval28_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the list-value text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
