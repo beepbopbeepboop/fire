@@ -1732,6 +1732,9 @@ int mojo_str_isprintable(char *s);
 int mojo_str_isnumeric(char *s);
 int mojo_str_startswith_char(char *s, char c);
 int mojo_str_endswith_char(char *s, char c);
+/* Codepoint-order comparison of two strs (<0, 0, >0), with the NUL character
+ * (modified-UTF-8 C0 80) ordered at codepoint 0 like CPython. */
+int mojo_str_cmp(char *a, char *b);
 int mojo_cstr_cmp(char *a, char *b);
 /* `mojo_cstr_cmp` with ONE side an int64_t slot that holds either a boxed
  * string or a byte code; 0 means equal, as in its twin. See the comment on the

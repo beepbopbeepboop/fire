@@ -7987,10 +7987,38 @@ int mojo_str_eq(MojoStr *a, MojoStr *b)
     return a->len == b->len && memcmp(a->data, b->data, (size_t)a->len) == 0;
 }
 
+/* Codepoint-order comparison of two `char *` strs, for RELATIONAL operators
+ * and every sort/min/max comparator. A str stores its NUL character as the
+ * two-byte modified-UTF-8 pair C0 80 (see mojo_str_put_n), so a raw strcmp
+ * orders NUL at byte 0xC0 -- after every ASCII byte -- where CPython orders
+ * codepoint 0 first. Valid UTF-8's byte order already equals its codepoint
+ * order, so decoding only the C0 80 pair to codepoint 0 and comparing the
+ * rest as unsigned leading bytes is exact. Bytes at the string terminator are
+ * the END of the sequence, not codepoint 0: an empty string sorts before
+ * "\0" (a length-1 string), which a 0-for-terminator loop would confuse with
+ * the decoded pair. */
+int mojo_str_cmp(char *a, char *b)
+{
+    const unsigned char *pa = (const unsigned char *)a;
+    const unsigned char *pb = (const unsigned char *)b;
+    for (;;) {
+        if (!*pa) return *pb ? -1 : 0;
+        if (!*pb) return 1;
+        int ca = *pa, cb = *pb;
+        int adva = 1, advb = 1;
+        if (ca == 0xC0 && pa[1] == 0x80) { ca = 0; adva = 2; }
+        if (cb == 0xC0 && pb[1] == 0x80) { cb = 0; advb = 2; }
+        if (ca != cb) return ca < cb ? -1 : 1;
+        pa += adva;
+        pb += advb;
+    }
+}
+
 /* Null-safe strcmp: mirrors Python's None-vs-str comparison semantics
    (never crashes; None == None, None != any real string). Needed because
    a `str = None` default parameter lowers to a genuine NULL char *, and
-   raw strcmp() on NULL segfaults. */
+   raw strcmp() on NULL segfaults. Content comparison goes through
+   mojo_str_cmp, so its sign is codepoint order (and 0 is still equality). */
 int mojo_cstr_cmp(char *a, char *b)
 {
     /* A mixed-kind value can reach this `char *` signature still tagged as a
@@ -8009,7 +8037,7 @@ int mojo_cstr_cmp(char *a, char *b)
         return (intptr_t)a - (intptr_t)b;
     if (a == NULL || b == NULL)
         return a == b ? 0 : 1;
-    return strcmp(a, b);
+    return mojo_str_cmp(a, b);
 }
 
 /* `mojo_cstr_cmp(a, b)` for the case where ONE side is an int64_t slot whose
@@ -15851,7 +15879,7 @@ static int _slot_cmp(int64_t x, int64_t y, int ea, int eb, char ka, char kb,
             return MOJO_CMP_UNORDERABLE;
         char *sx = (char *)(intptr_t)x, *sy = (char *)(intptr_t)y;
         if (!sx || !sy) return MOJO_CMP_UNORDERABLE;   /* a NULL slot is None */
-        int r = strcmp(sx, sy);
+        int r = mojo_str_cmp(sx, sy);
         return r < 0 ? -1 : (r > 0 ? 1 : 0);
     }
     if (ea == MOJO_EQ_BYTES) {
@@ -22075,7 +22103,7 @@ static int _mojo_sorted_str_cmp(int64_t a_raw, int64_t b_raw) {
     if (!a_ok && !b_ok) return 0;
     if (!a_ok) return -1;
     if (!b_ok) return 1;
-    return strcmp((const char *)(uintptr_t)a_raw, (const char *)(uintptr_t)b_raw);
+    return mojo_str_cmp((char *)(uintptr_t)a_raw, (char *)(uintptr_t)b_raw);
 }
 
 /* The ONE comparator. `kind` is a MOJO_KIND_* byte; the default arm is the
@@ -28723,7 +28751,7 @@ int mojo_pyobject_cmp(char op, int64_t a, int64_t b) {
     }
     if (ca != cb) _pyobj_raise_mixed("<", a, b);
     if (ca == 2) {
-        int c = strcmp((char *)(uintptr_t)a, (char *)(uintptr_t)b);
+        int c = mojo_str_cmp((char *)(uintptr_t)a, (char *)(uintptr_t)b);
         return op == '<' ? c < 0 : op == 'L' ? c <= 0
              : op == '>' ? c > 0 : c >= 0;
     }
