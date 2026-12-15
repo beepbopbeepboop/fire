@@ -507,3 +507,25 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   round-12 Status; execute it there without re-investigating.
   Done-when unchanged: full run-side p13 green observed, then delete
   this doc and the LAND doc together with the ratchet.
+- 2026-12-14 (lane a20n445-land-codegen-stdlib-dylib-typi, round 13, branch
+  `work/a20n445-land-codegen-stdlib-dylib-typi`): STEP-7 ATTEMPT — NOT
+  executed; sole remaining blocker is a20n427-owned in-flight work; this
+  doc and the LAND doc both stay. No code landed this round.
+  Ancestor-verified on master at this base: loci (1) `17f7dd49e`, (2)
+  `b849c423b`, (2b) `809dd0876`, (2c) `c5ae3d950`, (2d) `37dbbde04`,
+  (3) `d7ff88511`/`36937d0cb`/`519b2c5ad`/`7fcc52487`/`4ac6e391b`, a20n427
+  interims via `bb634ad82`. Fresh (memslot gb8, cached builds only):
+  factory pin `test_argparse_argumentparser_cross_unit_runs` FAILED with
+  verbatim `Unhandled exception: AttributeError: reset` (`_check_help` <-
+  `add_argument` <- `ArgumentParser___init__`): the colourless theme's
+  `__getattr__` must answer `""` for `t.reset`; `conflict_handler` is
+  gone. Probes p13/p15/p17/p18/p19/p20/p21: 7 passed. Sole blocker:
+  branch `work/a20n427-compile-fail-tools-scripts-sum` commit
+  `8d6ab5205` (typed-getattr `__getattr__` fallback + bound vararg
+  packing), not an ancestor of master at measurement time, lane still
+  running — do not duplicate. Closing sequence: (1) parent lands
+  `8d6ab5205` and follow-ons to master; (2) factory pin re-run gb8 must
+  print `hello` (record any next locus verbatim); (3) the 7 probes
+  re-run green; (4) only then delete this doc and the LAND doc together
+  + ratchet zero-NEW with citations fixed by symptom/closing commit.
+  Done-when unchanged.
