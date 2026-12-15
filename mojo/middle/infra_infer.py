@@ -6000,7 +6000,79 @@ def _build_global_callable_names(stmts: list, methods: dict = None, extra_fns: d
                 _changed = True
     return out
 
-def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:
+def _build_str_field_table(stmts: list, structs: dict) -> dict:
+    """`{struct name: {field names proven string-typed}}` for the structs in
+    `structs` (the `_build_analysis_structs` table: uniquely named, no base,
+    no `__new__`). A field is proven iff it is declared `str`/`char *` in the
+    struct's field list or stored at least once, EVERY `self.<field>` store
+    in EVERY method of the StructDef (decorated/async/generator methods
+    included -- the full `s.methods` list is scanned, not the analysable
+    subset) is provably string against that method's `str` parameters or is
+    itself annotated `str`/`char *`, and no method augments the field or
+    calls `setattr`. Anything else declines: a member `encode()` credit
+    frees the encode result in the caller, which is a use-after-free if the
+    field can hold bytes (whose encode lowering returns the receiver)."""
+    out = {}
+    if not structs:
+        return out
+    for s in stmts:
+        if not isinstance(s, StructDef):
+            continue
+        sn = _as_str(s.name)
+        if sn not in structs:
+            continue
+        stores_ok: dict[str, bool] = {}
+        stores_n: dict[str, int] = {}
+        poisoned = set()
+        declared: set = set()
+        for _fd in (s.fields or []):
+            if isinstance(_fd, VarDecl) and _fd.type_ann in ('str', 'char *'):
+                declared.add(_as_str(_fd.name))
+        setattr_seen = False
+        for _m0 in (s.methods or []):
+            _mm = _as_funcdef_node(_m0)
+            _mstr = set()
+            for _pnn, _paa in (_mm.params or []):
+                if _paa in ('str', 'char *'):
+                    _mstr.add(_as_str(_pnn).lstrip('*'))
+            for _st in gimple_exprtypes._walk_ast(_mm.body):
+                if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
+                        and isinstance(_st.target.obj, IdentExpr) \
+                        and _as_str(_st.target.obj.name) == 'self':
+                    _fld = _as_str(_st.target.member)
+                    _prov = _st.type_ann in ('str', 'char *') or ownership_destruct._provably_str_expr(
+                        _st.value, _mstr)
+                    _prev_ok = True
+                    if _fld in stores_ok:
+                        _prev_ok = bool(stores_ok[_fld])
+                    stores_ok[_fld] = _prev_ok and bool(_prov)
+                    _prev_n = 0
+                    if _fld in stores_n:
+                        _prev_n = int(stores_n[_fld])
+                    stores_n[_fld] = _prev_n + 1
+                elif isinstance(_st, AugAssignStmt) and isinstance(_st.target, MemberExpr) \
+                        and isinstance(_st.target.obj, IdentExpr) \
+                        and _as_str(_st.target.obj.name) == 'self':
+                    poisoned.add(_as_str(_st.target.member))
+                elif isinstance(_st, CallExpr) and isinstance(_st.func, IdentExpr) \
+                        and _as_str(_st.func.name) == 'setattr':
+                    setattr_seen = True
+        proven = set()
+        for _fld2 in stores_ok:
+            if _fld2 in poisoned or setattr_seen:
+                continue
+            if stores_ok[_fld2] and stores_n[_fld2] > 0:
+                proven.add(_fld2)
+        for _fld3 in declared:
+            if _fld3 in poisoned or setattr_seen:
+                continue
+            if _fld3 not in stores_ok or stores_ok[_fld3]:
+                proven.add(_fld3)
+        out[sn] = proven
+    return out
+
+
+def _build_fresh_returning(funcs: dict, structs: dict = None, str_fields: dict = None) -> set:
     """Names in the analysis table whose every call provably returns a
     brand-new container (ownership_destruct.analyze_returns_fresh). A failure
     inside the analysis drops the name: an optional optimisation must never
@@ -6008,7 +6080,7 @@ def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:
     out = set()
     for name in funcs:
         try:
-            if ownership_destruct.analyze_returns_fresh(funcs[name], funcs, {}, structs):
+            if ownership_destruct.analyze_returns_fresh(funcs[name], funcs, {}, structs, str_fields):
                 out.add(name)
         except Exception:
             pass
