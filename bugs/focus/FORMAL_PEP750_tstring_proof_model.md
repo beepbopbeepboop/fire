@@ -2161,6 +2161,25 @@ arm64, its bound twin's pinned shape.  A BOUND direct `.value`
 both archs (struct-field-read word, no registered term) —
 recorded remainder.  Tests: layer 22.
 
+Locus (5) name-valued stores + param-arrived holders landed
+(a20n491 r26): a store of a single-binding t-string literal NAME
+(`s.t = u`, framed or rewritten one-field) is gated evidence in
+both field scans (the literal store's twin), the readback scan's
+new store arm tags `u` (its store read gated, site `("store",
+None)`), the arrivals count excludes the name store as a holder
+rebinding, and `_bind_one`'s intercept binds the store target the
+sentinel instead of rendering the Var — framed and one-field
+name stores tie with the field readback (and a `.value` read
+after the store) on both archs, full file Lean-checked 0
+sorries; layer 16's var pins flip.  A struct-PARAMETER holder's
+gated field read ties callee-side on both archs (new arrivals
+arm: declared Template field + gated sites; the emitter's
+image-wide unanimity is the classification half).  Boundaries
+pinned by name (layer 23): one-field param holder and
+param-as-entry refuse at the emitter, a no-construction store
+refuses `has no home`, and a plain alias `x = u` refuses at the
+fold (sentinel word read) — the alias is not a store to a field.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

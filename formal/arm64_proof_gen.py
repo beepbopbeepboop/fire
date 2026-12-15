@@ -571,6 +571,25 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             if name in env and _is_tstring(value):
                 return {**env,
                         name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
+            # A name-valued STORE of a sentinel-bound Template
+            # (round 26, locus 5): `s.t = u` framed (MemberExpr
+            # target) or `s = u` rewritten one-field (target already
+            # in env from its construction).  The readback scan's
+            # store arm tagged `u` (every read of it gated, this
+            # store included), so the target binds the sentinel
+            # under its spelled name instead of rendering the Var,
+            # which the Var arms refuse as a Template word.  A first
+            # plain alias (`x = u`, target neither in env nor a
+            # member) is NOT intercepted and keeps that refusal.
+            if isinstance(value, Var):
+                _vt = env.get(value.name)
+                if isinstance(_vt, str) \
+                        and _vt.startswith(_TSTRING_SENTINEL_PREFIX) \
+                        and (name in env
+                             or isinstance(getattr(st, "target", None),
+                                           F.MemberExpr)):
+                    return {**env,
+                            name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
             # A list literal holding t-string elements binds the
             # template sentinel (the ListExpr model has no value):
             # gated element reads resolve through the plan's
@@ -1055,6 +1074,24 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                 if not seen[0]:
                     return False
                 out.append((g[0], g[1]))
+                return True
+            if isinstance(node_, Assign) \
+                    and isinstance(getattr(node_, "target", None),
+                                   (F.MemberExpr, Var)) \
+                    and not (isinstance(getattr(node_, "target", None), Var)
+                             and node_.target.name == name) \
+                    and isinstance(getattr(node_, "value", None), Var) \
+                    and node_.value.name == name:
+                # A name-valued FIELD store (`s.t = u`, round 26):
+                # gated like the callarg supply — the fold binds the
+                # store target the sentinel (the `_bind_one`
+                # intercept), never rendering `u` as a word, and
+                # the field scan's store arm vets the target as a
+                # declared Template field.  A plain alias (`x = u`)
+                # is not this arm and stays ungated.
+                if not seen[0]:
+                    return False
+                out.append(("store", None))
                 return True
             if isinstance(node_, Var) and node_.name == name:
                 return False
@@ -1575,7 +1612,17 @@ def _tstring_field_sites(fn, root, field):
     refuses earlier in the fold (the name is read in value position,
     measured both backends), and any other stored value — or an
     augmented store, which the generic walk still reads as a use —
-    vetoes to None, preserving the halt-only outcome for that shape."""
+    vetoes to None, preserving the halt-only outcome for that shape.
+
+    Round 26: a name-valued store of a SINGLE-binding t-string
+    literal name qualifies the same way — the readback scan's store
+    arm tags that name (its store read is gated there), the fold's
+    intercept binds the store target the sentinel, and the field
+    readback emitted for the reads after it is the same generic
+    conditional.  Any other name (rebound, non-literal, a call
+    result) still vetoes."""
+    _b_all, _c_all = _tstring_all_bindings(fn)
+    _binds_lit = {nm for _s, nm, _n in _b_all if _c_all.get(nm, 0) == 1}
     out = []
 
     def is_base(b):
@@ -1607,8 +1654,13 @@ def _tstring_field_sites(fn, root, field):
             # Store-established (see the docstring): a t-string literal
             # store qualifies, its value walked in value position so a
             # field read spelled inside it stays ungated; every other
-            # stored value vetoes the scan to None.
-            if not _is_tstring(getattr(node_, "value", None)):
+            # stored value vetoes the scan to None.  Round 26: a
+            # name-valued store of a single t-string literal binding
+            # qualifies identically.
+            _val = getattr(node_, "value", None)
+            if not _is_tstring(_val) \
+                    and not (isinstance(_val, Var)
+                             and _val.name in _binds_lit):
                 return False
             return walk(node_.value, None)
         elif is_base(node_):
@@ -1650,7 +1702,13 @@ def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
     is the bare holder name (`s.t` arrives as `s`).  The binding
     statement is skipped (encounter gating like the readback scan:
     a read before it is ungated); every other bare occurrence of
-    `root` outside a gated member read is ungated."""
+    `root` outside a gated member read is ungated.
+
+    Round 26: a name-valued store of a single-binding t-string
+    literal name qualifies as store evidence exactly as the
+    literal store does (the framed twin's arm)."""
+    _b_all, _c_all = _tstring_all_bindings(fn)
+    _binds_lit = {nm for _s, nm, _n in _b_all if _c_all.get(nm, 0) == 1}
     out = []
     seen = [seen0]
 
@@ -1692,8 +1750,11 @@ def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
                     and isinstance(_tgt.obj, Var)
                     and _tgt.obj.name == root)
             if _is_store:
+                _val = getattr(node_, "value", None)
                 if not seen[0] \
-                        or not _is_tstring(getattr(node_, "value", None)):
+                        or not (_is_tstring(_val)
+                                or (isinstance(_val, Var)
+                                    and _val.name in _binds_lit)):
                     return False
                 return walk(node_.value, None)
         if ctx is not None:
@@ -2198,11 +2259,19 @@ def _tstring_field_arrivals(fn, structs_by_name):
     # bound name is a store, not a rebinding of the holder — the
     # ident scan's store arm is what vets its value (a non-literal
     # store vetoes there); every other binding still counts.
+    _b_all_a, _c_all_a = _tstring_all_bindings(fn)
+    _binds_lit_a = {nm for _s, nm, _n in _b_all_a
+                    if _c_all_a.get(nm, 0) == 1}
     for nm, stmts_ in bind_list.items():
+        # Round 26: a name-valued store of a single t-string literal
+        # binding is a store too (the scans' store arms vet it), so
+        # it does not count as a holder rebinding either.
         binds[nm] = sum(
             1 for _s in stmts_
             if not (nm in ctors
-                    and _is_tstring(getattr(_s, "value", None))))
+                    and (_is_tstring(getattr(_s, "value", None))
+                         or (isinstance(getattr(_s, "value", None), Var)
+                             and getattr(_s, "value").name in _binds_lit_a))))
         bind_stmts.setdefault(nm, stmts_[0] if stmts_ else None)
     out = []
 
@@ -2267,6 +2336,44 @@ def _tstring_field_arrivals(fn, structs_by_name):
                     sites = _tstring_field_sites_ident(fn, recv, seen0=True)
                     if sites:
                         out.append((recv, sole, owner, None, sites))
+    # Parameter-arrived holders (round 26, locus 5): a struct-typed
+    # PARAMETER whose declared Template fields are read only gated.
+    # No in-fn construction exists to cite — the emitter's
+    # classification of the base is image-wide unanimity over the
+    # callers' constructions (`template_field_base_established`),
+    # and the readback emitted is the same generic conditional
+    # (`hslot` + `TemplateAt` hypotheses over the loaded word), so
+    # the gate kept is declared-field + gated-sites, matching the
+    # receiver arm above.  A param holder with no construction
+    # anywhere in the image still refuses at the emitter (pinned).
+    for _p in (getattr(fn, "params", None) or []):
+        _pname = _p[0] if isinstance(_p, (list, tuple)) \
+            else getattr(_p, "name", None)
+        if not _pname:
+            continue
+        _base_ann = M.annotation_base_name(
+            M.param_annotation(fn, _pname))
+        _stt = sb.get(_base_ann) if _base_ann else None
+        if _stt is None or type(_stt).__name__ != "StructDef":
+            continue
+        if any(r == _pname for r, _f, _s, _sl, _si in out):
+            continue
+        if not M.struct_is_framed(_stt):
+            sole = M.struct_sole_field_name(_stt)
+            if sole and M.struct_field_declared_type(_stt, sole)[0] == "Template":
+                sites = _tstring_field_sites_ident(fn, _pname, seen0=True)
+                if sites:
+                    out.append((_pname, sole, _stt, None, sites))
+            continue
+        for field in M.struct_field_names(_stt):
+            if M.struct_field_declared_type(_stt, field)[0] != "Template":
+                continue
+            slot = M.struct_frame_slot(_stt, field)
+            if slot is None:
+                continue
+            sites = _tstring_field_sites(fn, _pname, field)
+            if sites:
+                out.append((_pname, field, _stt, slot, sites))
     return out
 
 

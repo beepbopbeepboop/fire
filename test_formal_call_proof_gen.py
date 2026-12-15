@@ -1790,12 +1790,17 @@ class TestGeneratorSource(unittest.TestCase):
         # Vetoes preserved, each measured: a non-Template store
         # (`s.t = 42`) keeps the scan at None and generation
         # halt-only; an augmented store keeps it at None; a
-        # name-valued store (`s.t = u`) refuses in the fold; a
         # store with no construction binding establishes no
         # arrival.  The one-field store (last tuple below) flips
         # in round 25: the ident scan's store arm + the fold's
         # rebind intercept + the arrivals gate relaxation tie it
         # with the word-form field readback on both backends.
+        # Round 26 flip: a name-valued store (`s.t = u`, `u` a
+        # single t-string literal binding) ties the same way —
+        # the readback scan's store arm tags `u`, the scans' store
+        # arms accept the name, and the fold intercept binds the
+        # target the sentinel; the "var" tuple and the generation
+        # pin below flip from the fold refusal to the readback.
         _items_st = parse_module(src_field_store)
         _fn_st = [f for f in _items_st if isinstance(f, F.FunctionDef)
                   and f.name == "main"][0]
@@ -1823,7 +1828,7 @@ class TestGeneratorSource(unittest.TestCase):
                         '    u = t"n={n}"\n    s = S(t"x", 1)\n'
                         '    s.t = u\n'
                         '    printf("[%s]", s.t.strings[0])\n'
-                        '    return 0\n', None),
+                        '    return 0\n', "sites"),
                 ("one", 'struct S:\n    var t: Template\n'
                         'def main(n) -> Int:\n'
                         '    s = S(t"x")\n    s.t = t"n={n}"\n'
@@ -1842,6 +1847,13 @@ class TestGeneratorSource(unittest.TestCase):
             if _want is None:
                 self.assertIsNone(G._tstring_field_sites(_fn_v, "s", "t"),
                                   _tag)
+            elif _want == "sites":
+                self.assertEqual(G._tstring_field_sites(_fn_v, "s", "t"),
+                                 [("strings", 0)], _tag)
+                self.assertEqual(
+                    [(r, fld, slot, sites) for r, fld, _s, slot, sites
+                     in G._tstring_field_arrivals(_fn_v, _sb_v)],
+                    [("s", "t", 0, [("strings", 0)])], _tag)
             elif _want == "arrival":
                 self.assertEqual(
                     [(r, fld, slot, sites) for r, fld, _s, slot, sites
@@ -1871,10 +1883,14 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, src_store_var,
-                                    f"tstring_store_var_{arch}", arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("no proof was generated", err)
+                p, err = _generate(tmp, src_store_var,
+                                   f"tstring_store_var_{arch}", arch=arch)
+                # Round 26 flip: the name-valued store ties with
+                # the field readback on both backends (was the fold
+                # refusal pinned here through round 25).
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
         src_store_one = ('struct S:\n    var t: Template\n'
                          'def main(n) -> Int:\n'
                          '    s = S(t"x")\n    s.t = t"n={n}"\n'
@@ -2363,6 +2379,86 @@ class TestGeneratorSource(unittest.TestCase):
             ok, detail, n = got
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
+
+        # ── 23. Name-valued stores + param-arrived holders (round 26, locus 5) ──
+        # Framed and one-field name-valued stores tie with the field
+        # readback on both backends (layer 16 flips the framed pin);
+        # a struct PARAMETER holder's gated field read ties with
+        # the callee field readback on both backends.  Boundaries
+        # pinned by name: a one-field param holder refuses at the
+        # emitter (no construction door for a bare param base), a
+        # param-as-entry holder refuses at the emitter, a store
+        # with no holder binding refuses at the emitter ('has no
+        # home'), and a plain alias (`x = u`) refuses at the fold
+        # (sentinel word read) on both backends.
+        _src_ons = ('struct S:\n    var t: Template\n'
+                    'def main(n) -> Int:\n    u = t"n={n}"\n'
+                    '    s = S(t"x")\n    s.t = u\n'
+                    '    printf("[%s]", s.t.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_ons,
+                                   f"tstring_onestore_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
+        _src_ph = ('struct S:\n    var t: Template\n'
+                   '    var n: Int\n'
+                   'def get(s: S) -> Int:\n'
+                   '    printf("[%s]", s.t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
+                   '    return get(s)\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_ph,
+                                   f"tstring_paramholder_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem get_template_field_read_s_t_0",
+                              open(p).read())
+        _src_ph1 = ('struct S:\n    var t: Template\n'
+                    'def get(s: S) -> Int:\n'
+                    '    printf("[%s]", s.t.strings[0])\n    return 0\n'
+                    'def main(n) -> Int:\n    s = S(t"n={n}")\n'
+                    '    return get(s)\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_ph1,
+                                    f"tstring_paramholder1_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("field access through", err)
+        _src_entry = ('struct S:\n    var t: Template\n'
+                      '    var n: Int\n'
+                      'def main(s: S) -> Int:\n'
+                      '    printf("[%s]", s.t.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_entry,
+                                    f"tstring_holderentry_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("field of a field", err)
+        _src_nc = ('struct S:\n    var t: Template\n'
+                   '    var n: Int\ndef main(n) -> Int:\n'
+                   '    s.t = t"n={n}"\n'
+                   '    printf("[%s]", s.t.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_nc,
+                                    f"tstring_noconstr_{arch}", arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("has no home", err)
+        _src_al = ('def main(n) -> Int:\n    u = t"n={n}"\n    x = u\n'
+                   '    printf("[%s]", x.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, _src_al, "tstring_alias_plain")
+            self.assertIsNotNone(err)
+            self.assertIn("Template value read as a word", err)
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
