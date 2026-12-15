@@ -555,3 +555,62 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     doc per the cascade above; a further loader error now has the segment
     table, the `.dynamic` metadata and the `DT_HASH` lookup chains excluded,
     so paste `readelf -l -d --dyn-syms` plus the stderr into this Status.
+- 2026-12-14 (branch `work/bug-x86-formal-elf-runtime-not-built-par-3`,
+  continuation round; root-cause fix for the next loader-execution defect
+  on the same path, in `build_elf_dylib`'s `.init_array`; doc stays open,
+  sole remainder still Linux x86_64 execution):
+  * The defect: a shared object's `.init_array` entries were stored as
+    link-time (0x400000-based) function addresses with NO relocation,
+    under a comment claiming "a pointer written here is one the loader
+    will not touch". A real loader does touch them, at load, before
+    `main`: glibc's `elf/dl-init.c` `call_init` and musl's `call_init`
+    (`ldso/dynlink.c`) call each stored pointer after adding the load
+    bias to the ARRAY's address from `DT_INIT_ARRAY` — and to the
+    stored addresses only through an `R_X86_64_RELATIVE` relocation
+    (`*slot = l_addr + r_addend`), which is what `ld` emits for every
+    `.init_array` entry of a shared object. With none, the call went to
+    the unrelocated link-time address (into the executable's own
+    mapping, or to nothing) under ASLR: a load-time crash before
+    `main`, on exactly this part's execution path for any program whose
+    imported module carries a body (`DT_NEEDED` dylib built by
+    `build_elf_dylib` with `mod_init_addrs`). The Mach-O twin never had
+    the defect: `__init_offsets` stores image-relative offsets dyld
+    slides.
+  * Fix, all in `formal/elf.py`: `R_X86_64_RELATIVE = 8`;
+    `_build_rela_dyn` gains `relative_slots` (emitted after the
+    GLOB_DAT entries, whose order readers count on is unchanged);
+    `_layout`'s `rela_size` now includes one entry per `.init_array`
+    pointer; `build_elf_dylib` pairs each slot
+    (`base_addr + init_array_off + i*8`) with its stored address as the
+    addend. The stored words are unchanged — they ARE the addends, so
+    `test_formal_x86_64_dylib.py`'s stored-word pin holds unmodified.
+    Both comments that rationalized the missing relocation now describe
+    the mechanism. `_assemble`'s existing length check keeps the
+    written `.rela.dyn` and the reservation in agreement.
+  * Pin, beside the `.dynamic`-metadata and hash-chain pins:
+    `test_formal_elf_needed_roundtrip.py::
+    test_init_array_entries_carry_relative_relocations`. It builds an
+    ET_DYN with two initializers plus an extern, and asserts the stored
+    words, one RELATIVE (symbol 0, addend = stored word) per slot, the
+    extern's single GLOB_DAT still present, and — control — that an
+    image with no initializers carries neither `DT_INIT_ARRAY` nor a
+    RELATIVE entry. Pre-fix on this tree under `tools/memslot.py
+    --gb 8`: `194/197`, exactly the three new failures (0 of 2 RELATIVE
+    entries; both slots unrelocated); post-fix `197/197` exit 0.
+    Neighbours re-run post-fix, all exit 0:
+    `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0` (its ELF
+    `.init_array` stored-word checks included);
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin
+    arm64` worker does not have, so the doc is kept (not deleted).
+    Next step unchanged: run `python3 tools/memslot.py --gb 8 --label
+    formal-elf-run -- python3 test_formal_elf_runtime_run.py` on Linux
+    x86_64 and record its `uname -srm`, command, exit status and output
+    tail in part1's Status; green (no SKIP, `computed:` checks
+    passing) voids/deletes this doc per the cascade above; a further
+    loader error now additionally has the `.init_array` relocations
+    excluded, so paste `readelf -l -d -r --dyn-syms` plus the stderr
+    into this Status.

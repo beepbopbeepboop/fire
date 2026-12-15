@@ -93,6 +93,7 @@ STT_NOTYPE = 0
 STT_FUNC = 2
 STT_OBJECT = 1
 R_X86_64_GLOB_DAT = 6
+R_X86_64_RELATIVE = 8
 
 
 # Default virtual address of .text. Fixed rather than derived from the image
@@ -307,12 +308,26 @@ def _elf_hash(name: str) -> int:
 
 
 def _build_rela_dyn(got_slots: list[tuple[str, int]],
-                    sym_index_map: dict[str, int]) -> bytes:
-    """One R_X86_64_GLOB_DAT per GOT slot: fill the slot with the symbol."""
+                    sym_index_map: dict[str, int],
+                    relative_slots: list[tuple[int, int]] = ()) -> bytes:
+    """One R_X86_64_GLOB_DAT per GOT slot, then one R_X86_64_RELATIVE each.
+
+    The GLOB_DATs come first (readers count them in order) and fill each
+    slot with the symbol the loader binds. A RELATIVE entry
+    `(slot_vaddr, addend)` instead says "add the load bias to the word
+    already at `slot_vaddr`" (`*slot = l_addr + addend`, symbol index
+    0) — the mechanism a loader uses for a pointer stored in the FILE
+    that it must call through an address ASLR chose, which in this
+    image is every `.init_array` entry of a shared object. Without it
+    the stored link-time address is called unrelocated.
+    """
     buf = bytearray()
     for sym_name, got_vaddr in got_slots:
         r_info = (sym_index_map.get(sym_name, 0) << 32) | R_X86_64_GLOB_DAT
         buf.extend(struct.pack("<QQq", got_vaddr, r_info, 0))
+    for slot_vaddr, addend in relative_slots:
+        buf.extend(struct.pack("<QQq", slot_vaddr, R_X86_64_RELATIVE,
+                               addend))
     return bytes(buf)
 
 
@@ -444,8 +459,12 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # filled by CODE in the startup stub (`x86_64_codegen._emit_global_init`),
     # not by the loader. That is the same mechanism the Mach-O side uses and
     # for the same reason — it needs no cooperation from the dynamic linker, and
-    # it is the one already proven against a real loader on this target.
-    rela_size = _RELASZ * len(external_syms)
+    # it is the one already proven against a real loader on this target. The
+    # `.init_array` entries are the opposite case: no code runs before the
+    # loader calls them, so each one DOES carry a relocation — an
+    # R_X86_64_RELATIVE whose addend is the stored link-time address.
+    rela_size = _RELASZ * (len(external_syms)
+                           + init_array_size // _PTRSZ)
 
     off = code_size
     # `.interp` sits between the code and `.dynstr`, inside the code segment:
@@ -472,12 +491,18 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # without being claimed twice: a loader reads the array, it does not write
     # it, and this image's second PT_LOAD starts at the globals.
     #
-    # An ABSOLUTE address, like the `st_value` of an export and for the same
-    # reason: this is an `ET_DYN` whose `p_vaddr` is `base_addr` and whose
-    # relocations cover the `.got` and nothing else, so a pointer written here is
-    # one the loader will not touch — and the emitters hand over addresses
-    # already expressed in this image's space (`Assembler.label` records
-    # `org + len(text)`), so nothing is added to them.
+    # A LINK-TIME address, like the `st_value` of an export: the emitters hand
+    # over addresses already expressed in this image's space
+    # (`Assembler.label` records `org + len(text)`), and the word written here
+    # is that address verbatim. Unlike an export's `st_value`, which the
+    # loader itself biases when it binds the name, a word in this array is
+    # called through as stored — so each slot ALSO carries an
+    # R_X86_64_RELATIVE relocation (sized into `rela_size` above, written by
+    # `build_elf_dylib`), and applying it (`l_addr + addend`) is what makes
+    # the stored address the function's runtime address under the loader's
+    # chosen slide. This is the ELF mechanism `ld` emits for a shared
+    # object's `.init_array`, and the counterpart of the Mach-O side's
+    # image-relative `__init_offsets`.
     init_array_off = off
     off += init_array_size
     # The .globals CONTENT sits at the end of the image but is MAPPED at
@@ -1274,7 +1299,9 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
     `mod_init_addrs` are the ADDRESSES of the functions the LOADER must run when
     it loads this object — the module body's wrapper, one per source file that
     had one, in that order — and they become the `.init_array` the
-    `DT_INIT_ARRAY`/`DT_INIT_ARRAYSZ` pair points at. This is the ELF counterpart
+    `DT_INIT_ARRAY`/`DT_INIT_ARRAYSZ` pair points at, each entry with an
+    R_X86_64_RELATIVE relocation so the loader's load bias is added to the
+    stored link-time address before it calls through it. This is the ELF counterpart
     of the `__TEXT,__init_offsets` array
     `formal/macho_linker.py::build_macho_dylib` writes, and it exists for the
     same reason: a library with a module body needs an entry point that runs at
@@ -1296,9 +1323,11 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
     needed = elf_needed(deps, bool(external_syms))
     gblob = b"" if globals_image is None else bytes(globals_image.blob)
     # One pointer per entry, in the order given, verbatim: the emitters report
-    # ADDRESSES (`Assembler.label` records `org + len(text)`), and this image's
-    # relocations cover the `.got` and nothing else, so an address written here
-    # is one the loader will not touch.
+    # ADDRESSES (`Assembler.label` records `org + len(text)`), and the word
+    # written here is that link-time address. The loader calls through the
+    # stored word, so `relative_slots` below gives every slot its
+    # R_X86_64_RELATIVE relocation (addend = the word) — the bias is added
+    # by the loader when it applies the relocation, before it calls.
     init_array = b"".join(struct.pack("<Q", int(addr))
                           for addr in (mod_init_addrs or []))
 
@@ -1320,7 +1349,10 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
     sym_index = {s: i + 1 for i, s in enumerate(external_syms)}
     got_slots = [(sym, base_addr + lay["got_off"] + i * _GOTSLOT)
                  for i, sym in enumerate(external_syms)]
-    rela_data = _build_rela_dyn(got_slots, sym_index)
+    relative_slots = [(base_addr + lay["init_array_off"] + i * _PTRSZ,
+                       int(addr))
+                      for i, addr in enumerate(mod_init_addrs or [])]
+    rela_data = _build_rela_dyn(got_slots, sym_index, relative_slots)
     dynamic_data = _dynamic_for(lay, str_offsets, base_addr, needed, soname)
     lay["vaddr"] = base_addr
     return _assemble(lay, code, dynstr_data, dynsym_data, dynamic_data,

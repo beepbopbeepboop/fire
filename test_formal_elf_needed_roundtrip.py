@@ -686,6 +686,111 @@ def test_hash_table_uses_the_loader_chain_layout():
                   f"walk {sorted(seen)}, chain {list(chain)}")
 
 
+def test_init_array_entries_carry_relative_relocations():
+    """Every `.init_array` slot in an ET_DYN has an R_X86_64_RELATIVE reloc.
+
+    The loader calls the pointers in `.init_array` while it brings the
+    object up (glibc `elf/dl-init.c` `call_init`, musl `call_init` in
+    `dynlink.c`), at an address it chose under ASLR — it adds the load
+    bias (`l_addr`) to the ARRAY's address named by `DT_INIT_ARRAY`, and
+    to each stored function pointer only through an `R_X86_64_RELATIVE`
+    relocation (`*slot = l_addr + r_addend`), which is what `ld` emits
+    for every `.init_array` entry of a shared object. The writer used to
+    store the link-time (0x400000-based) addresses with no relocation at
+    all — its comment said the loader "will not touch" them — so on a
+    real Linux loader the call went to the unrelocated link-time
+    address: into the executable's own mapping, or to nothing, before
+    `main` ran. That is the ELF counterpart of the Mach-O
+    `__init_offsets` section, whose 32-bit image-relative offsets exist
+    for exactly this reason (dyld adds the slide to them).
+
+    The stored word stays the link-time address (it is the relocation's
+    addend, and `test_formal_x86_64_dylib.py` pins that agreement); what
+    was missing is the relocation that tells the loader to add its bias
+    to it. The GLOB_DAT entries keep their places first in `.rela.dyn`
+    (the GOT cases above read them in order), and an image with no
+    initializers carries neither the array nor a RELATIVE entry, so
+    every shape built before this pin existed is unchanged.
+    """
+    # R_X86_64_RELATIVE (x86-64 ABI relocation type 8, symbol index 0).
+    r_relative = 8
+    entry = elf.DYLIB_BASE + 0x1000
+    addrs = [entry, entry + 0x40]
+    image = elf.build_elf_dylib(
+        _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"],
+        deps=[RUNTIME], runpaths=[CAS_DIR], mod_init_addrs=addrs)
+    head = elf._read_header(image)
+    dyn = elf._dyn_entries(image, head)
+    tags = {t: v for t, v in dyn}
+    arr = tags.get(elf.DT_INIT_ARRAY)
+    asize = tags.get(elf.DT_INIT_ARRAYSZ)
+    check(arr is not None and asize == 8 * len(addrs),
+          f"DT_INIT_ARRAY/DT_INIT_ARRAYSZ name an array of "
+          f"{len(addrs)} initializer(s)",
+          (arr, asize))
+    if arr is not None:
+        words = struct.unpack(
+            f"<{len(addrs)}Q",
+            elf._at_vaddr(image, head, arr, 8 * len(addrs)))
+        check(list(words) == addrs,
+              "the stored .init_array words are the link-time addresses "
+              "of the initializers (the RELATIVE addends)",
+              [hex(w) for w in words])
+        rela = elf._at_vaddr(image, head, tags[elf.DT_RELA],
+                             tags[elf.DT_RELASZ])
+        entries = [struct.unpack_from("<QQq", rela, i * elf._RELASZ)
+                   for i in range(len(rela) // elf._RELASZ)]
+        relatives = [(off, info, add) for off, info, add in entries
+                     if info & 0xFFFFFFFF == r_relative]
+        check(len(relatives) == len(addrs),
+              f".rela.dyn carries one R_X86_64_RELATIVE per "
+              f".init_array entry ({len(relatives)} of {len(addrs)}), "
+              f"which is the only mechanism by which the loader adds "
+              f"its load bias to a stored initializer address",
+              [(hex(o), hex(i), hex(a)) for o, i, a in entries])
+        for i, want in enumerate(addrs):
+            slot = arr + i * 8
+            hits = [(info, add) for off, info, add in entries
+                    if off == slot]
+            check(len(hits) == 1
+                  and hits[0][0] >> 32 == 0
+                  and hits[0][0] & 0xFFFFFFFF == r_relative
+                  and hits[0][1] == want,
+                  f".init_array[{i}] at {slot:#x} carries one "
+                  f"R_X86_64_RELATIVE (symbol 0) whose addend is the "
+                  f"stored link-time address {want:#x}, so "
+                  f"l_addr + addend is the function's runtime address",
+                  hits)
+        glob = [e for e in entries
+                if e[1] & 0xFFFFFFFF == elf.R_X86_64_GLOB_DAT]
+        check(len(glob) == 1,
+              "the extern's GLOB_DAT relocation is still present, "
+              "once, alongside the RELATIVE entries",
+              [(hex(o), hex(i)) for o, i, _a in entries])
+
+    plain = elf.build_elf_dylib(
+        _KERNEL_CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"],
+        deps=[RUNTIME], runpaths=[CAS_DIR])
+    phead = elf._read_header(plain)
+    pdyn = elf._dyn_entries(plain, phead)
+    ptags = {t: v for t, v in pdyn}
+    check(elf.DT_INIT_ARRAY not in ptags,
+          "an image with no initializers carries no DT_INIT_ARRAY")
+    prela = elf._at_vaddr(plain, phead, ptags[elf.DT_RELA],
+                          ptags[elf.DT_RELASZ])
+    pentries = [struct.unpack_from("<QQq", prela, i * elf._RELASZ)
+                for i in range(len(prela) // elf._RELASZ)]
+    check(all(info & 0xFFFFFFFF != r_relative
+              for _off, info, _add in pentries),
+          "an image with no initializers carries no R_X86_64_RELATIVE "
+          "entry, so its .rela.dyn is unchanged",
+          [(hex(o), hex(i)) for o, i, _a in pentries])
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -705,7 +810,8 @@ def main():
                  test_load_segments_are_congruent,
                  test_every_image_is_one_the_kernel_will_load,
                  test_dynamic_table_has_loader_required_entries,
-                 test_hash_table_uses_the_loader_chain_layout):
+                 test_hash_table_uses_the_loader_chain_layout,
+                 test_init_array_entries_carry_relative_relocations):
         try:
             case()
         except Exception:
