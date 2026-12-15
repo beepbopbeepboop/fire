@@ -133,26 +133,16 @@ DICT_TYPE_NAMES = frozenset({"Dict", "dict"})
 # table that answers differently for two spellings of the same program.
 BOOL_TYPE_NAMES = frozenset({"Bool", "bool"})
 
-# Annotations that name a FLOAT VALUE this path holds as a `double` word.
+# Annotations that name an IEEE-754 BINARY64 — a `double` — and nothing else.
 #
-# **`Float64`/`float64` name binary64. `Float32` names a WIDENED value** —
-# one word holding the binary64 pattern of the value, which is what every
-# runnable engine in this tree already makes of a `Float32` (the
-# interpreter's `float(x)` constructor, the gimple container arm storing
-# `double`, and this path's own annotated locals before this row: measured,
-# `var x: Float32 = 1.5; print(x)` answered 1.5 on both architectures while
-# `def f(x: Float32)` printed the bit pattern as an integer). The annotation
-# therefore classifies as `FLOAT_KIND` exactly as `Float64` does
-# (`formal/model/cfg.py`'s `FLOAT_TYPE_CTORS` comment carries the full
-# measurement). This vocabulary answers "what kind is a VALUE of this
-# declared type", and it is deliberately NOT the pointee vocabulary:
-# `Pointer[Float32]` is four bytes in memory and its load stays refused by
-# name (`formal/model/methods.py`'s `POINTEES_REFUSED`), so
-# `POINTEE_FLOAT_NAMES` is spelled out there rather than derived from this
-# set any more.
-#
-# `Float16`/`BFloat16` and the `float8_*`/`float4_*`/`float6_*` dtypes are
-# therefore NOT here: they stay unclassified, which routes them into the
+# **binary64 only, and the exclusion is the interesting half.**  `Float32` is
+# four bytes with a different exponent bias and `float16`/`bfloat16` are two
+# bytes each; their bit patterns are not sub-patterns of a double's, so a 64-bit
+# word holding one is not a `double` and reading it as one is a wrong answer
+# rather than an approximation.  This path has one FP instruction family
+# (scalar double), so the honest vocabulary is the spellings that MEAN that
+# family.  `Float16`/`Float32` and the `float8_*`/`float4_*`/`float6_*` dtypes
+# are therefore NOT here: they stay unclassified, which routes them into the
 # pre-existing refusal with a reason about their declared type rather than
 # producing an integer where a half-precision value should be.
 #
@@ -160,7 +150,7 @@ BOOL_TYPE_NAMES = frozenset({"Bool", "bool"})
 # `Int` and `STRING_TYPE_NAMES` both `String` and `str`: they are one
 # declaration written two ways, and a vocabulary that knew one of them would
 # give two different answers to the same program.
-FLOAT_TYPE_NAMES = frozenset({"Float64", "float64", "Float32"})
+FLOAT_TYPE_NAMES = frozenset({"Float64", "float64"})
 
 # Function and closure type vocabulary
 # Function types: (ParamTypes...) -> ReturnType

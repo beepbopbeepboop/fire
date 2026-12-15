@@ -437,6 +437,78 @@ def _cpp_is_struct_ctor_call(gen, e) -> bool:
             and len(e.kwargs or []) == 0)
 
 
+_CPP_WORD_LAMBDA_WRAP_SHAPES = (
+    # (std::function ctype, trampoline params after `void *_self`,
+    #  trampoline call arguments, vararg kind or None for a bound-method
+    #  wrap). The runtime's `_mojo_vararg_invoke` kinds: 0 = `*args` only,
+    #  1 = `*args` + `**kwargs`, 2 = `**kwargs` only (fire_runtime.c).
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_STARARGS, 'MojoList *_a', '_a', 0),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_KWARGS, 'MojoDict *_k', '_k', 2),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_STAR_KW,
+     'MojoList *_a, MojoDict *_k', '_a, _k', 1),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE, '', '', None),
+    (gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG, 'int64_t _a0', '_a0', None),
+)
+
+
+def _cpp_lambda_word_wrap_text(val: str):
+    """The heap word for a `std::function` lambda VALUE (`val` is its
+    lowered text) that must travel in an `int64_t` slot, or None when
+    `val` is not one of the callable-family lambda spellings.
+
+    A `std::function<...>` object cannot be cast to `int64_t` (g++:
+    "invalid cast from type 'std::function<...>' to type 'int64_t'"), so
+    a lambda passed to a word-typed parameter of a struct constructor or
+    method in a coroutine body — summarize_stats' `Table(cols, lambda
+    *_: pred_rows)`, whose `calc_rows` slot is the word a C-unit caller
+    dispatches through `mojo_fnptr_call_N` — needs the same heap wrap
+    the word-assignment arm below builds for a STAR_KW lambda assigned
+    to a word local: a captureless trampoline over a heap copy of the
+    `std::function`, behind `mojo_vararg_fn_new` for the variadic family
+    (kind per `_mojo_vararg_invoke`) or `mojo_bound_method_new` for the
+    fixed-arity flavors, whose dispatch passes the heap copy as the
+    leading `self` word. The `[&]` captures the copy holds by reference,
+    exactly as the stored `std::function` value itself did."""
+    for _sf, _params, _call, _kind in _CPP_WORD_LAMBDA_WRAP_SHAPES:
+        if val.startswith('((' + _sf + ')'):
+            _tparams = 'void *_self' + (', ' + _params if _params else '')
+            _tramp = (f"+[]({_tparams}) -> int64_t "
+                      f"{{ return (*({_sf} *)_self)({_call}); }}")
+            _heap = f"(void *)(new {_sf}({val}))"
+            if _kind is None:
+                return (f"(int64_t)(intptr_t)mojo_bound_method_new("
+                        f"(void *)({_tramp}), {_heap})")
+            return (f"(int64_t)(intptr_t)mojo_vararg_fn_new("
+                    f"(void *)({_tramp}), {_heap}, 0, {_kind}, 1)")
+    return None
+
+
+def _cpp_classattr_default_text(gen, dv):
+    """The coroutine-body lowering of a padded default that reads a
+    class attribute off its class NAME (`join_mode=JoinMode.SIMPLE`), or
+    None for any other default shape.
+
+    `_default_expr_to_pair` answers a MemberExpr default through the
+    C-unit unavailable-callable machinery (`gen._new_val` temps whose
+    declaring statements land in the .c stream), so the text it returns
+    for the .cpp padder names a temp (`_t2`) no .cpp scope declares —
+    g++: "'_t2' was not declared in this scope". The coroutine body's
+    own read of the same expression (`_cpp_expr`'s ClassName arm) is
+    self-contained (the class-attribute global, registered in the
+    preamble there, or `mojo_class_getattr`), so pad with that. The
+    gate mirrors that arm's exactly."""
+    if (isinstance(dv, gimple_ctypes.MemberExpr)
+            and isinstance(dv.obj, gimple_ctypes.IdentExpr)
+            and (gen._cpp_declared is None
+                 or dv.obj.name not in gen._cpp_declared)
+            and dv.obj.name in gen.struct_field_types
+            and dv.member not in gen._struct_method_names.get(dv.obj.name, ())
+            and dv.member not in gen.struct_field_types.get(dv.obj.name, {})):
+        _t = gen._cpp_expr(dv)
+        return _t.show() if isinstance(_t, Ex) else _t
+    return None
+
+
 def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
                                      args: list) -> list:
     """Pad a coroutine-body struct-method call's argument list out to the
@@ -493,11 +565,15 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
             if dv is None:
                 out.append('0')
             else:
-                _dt, dval = gen._default_expr_to_pair(
-                    dv, cxx=True,
-                    param_ctype=(expected[pos + _recv_slots]
-                                 if pos + _recv_slots < len(expected) else None))
-                out.append(dval)
+                _cat = _cpp_classattr_default_text(gen, dv)
+                if _cat is not None:
+                    out.append(_cat)
+                else:
+                    _dt, dval = gen._default_expr_to_pair(
+                        dv, cxx=True,
+                        param_ctype=(expected[pos + _recv_slots]
+                                     if pos + _recv_slots < len(expected) else None))
+                    out.append(dval)
     # Cast every supplied argument to its positional parameter's real C
     # type (the SAME registry `expected` comes from — slot 0 is the
     # receiver, hence the +1, except a @staticmethod's entry which has
@@ -514,6 +590,14 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
         casted = []
         for i, a in enumerate(out):
             pt = expected[i + _recv_slots]
+            if pt == 'int64_t':
+                # A lambda VALUE reaching a word slot: its lowered text
+                # is a `std::function<...>` cast, which no C++ cast to
+                # int64_t can carry — heap-wrap it as the word every
+                # other path stores (see _cpp_lambda_word_wrap_text).
+                _lw = _cpp_lambda_word_wrap_text(a)
+                if _lw is not None:
+                    a = _lw
             if (gimple_ctypes.TypeLattice.is_c_scalar(pt)
                     or (isinstance(pt, str) and gimple_ctypes.TypeLattice.ends_in_star(pt))):
                 # `_Bool` is not a C++ type name (summarize_stats'
@@ -642,7 +726,9 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
                 raise gimple_exprtypes._UnsupportedGeneratorShape(
                     f"call omits required argument '{names[_i]}' of a "
                     "variadic callee in a compiled generator/coroutine body")
-            _slots[_i] = gen._default_expr_to_pair(_dv, cxx=True)[1]
+            _cat = _cpp_classattr_default_text(gen, _dv)
+            _slots[_i] = (_cat if _cat is not None
+                          else gen._default_expr_to_pair(_dv, cxx=True)[1])
     if star_i is not None:
         _slots[star_i] = _cpp_async_star_list_expr(gen, _tail_nodes)
     if kw_i is not None:
@@ -2949,20 +3035,6 @@ def _cpp_reads_unknown_kind_object(gen, value) -> bool:
             if _struct and value.member in (gen.struct_field_types.get(_struct) or {}):
                 return False
         return _word_read()
-    if isinstance(value, gimple_ctypes.AwaitExpr):
-        # `f = await factory(...)` (reassignment path; the first
-        # declaration is recorded in `_cpp_stmt`'s declaration
-        # chain): the result word's kind is known only at run time,
-        # exactly like the slot reads above.
-        return (isinstance(value.value, gimple_ctypes.CallExpr)
-                and _word_read())
-    if isinstance(value, gimple_ctypes.IdentExpr):
-        # `f = inner` (reassignment path): a nested async def value
-        # materialized as that unit's closure word by
-        # `_cpx_ident_expr`'s nested arm -- a callable by
-        # construction, kind unknown to this emitter.
-        return (_cpp_nested_async_value_api(gen, value.name) is not None
-                and _word_read())
     return False
 
 
@@ -4273,22 +4345,6 @@ def _cpp_build_container_from_iterable(gen, kind: str, iter_node, target_name: s
     return _cfi
 
 
-def _cpp_nested_async_value_api(gen, name):
-    """The `_nested_async_api` registration of the async def nested
-    directly in the coroutine unit currently being emitted (`outer`'s
-    `inner`, keyed `<unit>::<nested>` by
-    `cpp_async._compile_nested_async_functions`), or None. The
-    qualified key is the only spelling that tells two enclosing
-    functions' same-named nested defs apart, and the enclosing unit
-    name is the side channel `_gen_cpp_async_unit` already threads
-    for the direct-await qualified lookup (`_cpx_await_expr`)."""
-    _unit = getattr(gen, '_cpp_async_unit_name', None)
-    if not _unit:
-        return None
-    return (getattr(gen, '_nested_async_api', None) or {}).get(
-        f"{_unit}::{name}")
-
-
 def _cpx_ident_expr(gen, e) -> Ex:
     """`IdentExpr` in `_cpp_expr`: names, literals spelled as names, `self` in generator methods, and captured-pointer reads.
 
@@ -4348,35 +4404,6 @@ def _cpx_ident_expr(gen, e) -> Ex:
         _gw = gen._cpp_sig_default_word(e)
         if _gw is not None:
             return ex_text(_gw)
-    # A CAPTURING async def nested directly in this coroutine's own
-    # function, read as a VALUE (`f = inner`, `return inner`): the
-    # generic FNVALUE arm below resolves to the bare `<base>_start`,
-    # whose signature takes the captures as trailing arguments a
-    # call through the value cannot supply -- the word would build
-    # a coroutine frame with garbage capture slots. The nested
-    # unit's own emission provides `{base}_make_closure(captures...)`
-    # (a bound-method word re-supplying the captures; variadic units
-    # wrap themselves there), so spell that constructor here with
-    # the capture names read in THIS scope (`_cpp_async_capture_args`,
-    # the same forwarding a direct await of the nested def uses;
-    # mutating captures refuse loudly there). A capture-free
-    # VARIADIC nested def has no make_closure either: its packed
-    # `_start` must travel as a `MojoVarargFn` wrap (the shape
-    # registered in `_variadic_func_shape` at the same site), never
-    # the bare address generic dispatch would feed loose scalars.
-    # Capture-free non-variadic falls through to FNVALUE below.
-    if gen._cpp_declared is not None and e.name not in gen._cpp_declared:
-        _napi = _cpp_nested_async_value_api(gen, e.name)
-        if _napi is not None:
-            if _napi.get('captures'):
-                _caps = _cpp_async_capture_args(gen, _napi)
-                return ex_text(
-                    f"(int64_t)(intptr_t)(void *){_napi['base']}_make_closure({', '.join(_caps)})")
-            _vshape = (getattr(gen, '_variadic_func_shape', None)
-                       or {}).get(f"{_napi['base']}_start")
-            if _vshape:
-                return ex_text(
-                    f"(int64_t)(intptr_t)mojo_vararg_fn_new((void *){_napi['base']}_start, (void *)0, {_vshape[0]}, {_vshape[1]}, 0)")
     # A compiled ASYNC function referenced as a value inside a coroutine body
     # (`f = known_cb`): neither spelling the arms below would answer is the
     # function. The bare csym is defined nowhere (an async function's only C
@@ -11260,10 +11287,8 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _pset = gimple_ctypes.presence_set_stmt(
                 gen._struct_name_owner.get(gen._cpp_gen_self_struct),
                 s.target.member, 'self', '->')
-            _ln = _cpp_assign_line(f"self->{gimple_ctypes._safe_field(s.target.member)}", val, indent)
-            if _pset:
-                _ln.note = f" {_pset}"
-            return [_ln]
+            return [_cpp_assign_line(f"self->{gimple_ctypes._safe_field(s.target.member)}", val, indent)
+                    + (f" {_pset}" if _pset else '')]
         # `cls.<attr> = val` / `ClassName.<attr> = val` — the write-side
         # analogue of the class-level-attribute READ support just above
         # (`_cpp_expr`'s `cls.<attr>`/`ClassName.<attr>` MemberExpr
@@ -11681,22 +11706,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             gen._cpp_word_locals.add(name)
         elif (isinstance(s.value, gimple_ctypes.IdentExpr)
                 and s.value.name not in declared
-                and _cpp_nested_async_value_api(gen, s.value.name) is not None):
-            # `f = inner` binds an async def nested directly in this
-            # coroutine's own function as a value: the local holds
-            # that unit's closure word (make_closure for a capturing
-            # def, the bare `_start` otherwise -- see
-            # `_cpx_ident_expr`'s nested arm), so a later
-            # `await f(...)` is a call through a callable word
-            # (`_cpp_dyn_call_expr`'s gate), exactly like `w = mul`
-            # above. Without this arm the alias spelling found no
-            # `_async_api` hit under `f` and the await refused by
-            # name while the identical direct `await inner(...)`
-            # compiled.
-            ctype = 'int64_t'
-            gen._cpp_word_locals.add(name)
-        elif (isinstance(s.value, gimple_ctypes.IdentExpr)
-                and s.value.name not in declared
                 and _cpp_global_callable_word(gen, s.value.name)):
             # `gg = g`: a proven module-global callable word rebound to a
             # local (contextlib inner part11) — same word treatment, so
@@ -11794,21 +11803,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                     fn_return_types=_cpp_trusted_fn_return_types(gen),
                     module_global_types=getattr(
                         gen, '_cpp_module_global_ctypes', None))
-        elif (isinstance(s.value, gimple_ctypes.AwaitExpr)
-                and isinstance(s.value.value, gimple_ctypes.CallExpr)):
-            # `f = await factory(...)`: the local holds the awaited
-            # call's result WORD, produced by this body's own drive
-            # -- the async-factory twin of the call-bound arms above
-            # (`anon = anonymous_names()`), and the same provenance
-            # the SS dyn-value eligibility admits. Recorded as a
-            # callable word so a later `await f(...)` dispatches
-            # through `mojo_dyn_call` + DynAwaiter
-            # (`_cpp_dyn_call_expr`'s gate) instead of refusing by
-            # name; a result that is not a callable word at run time
-            # faults in that same dispatch, exactly as a call-bound
-            # word that is not callable already does.
-            ctype = 'int64_t'
-            gen._cpp_word_locals.add(name)
         else:
             ctype = gimple_exprtypes._infer_simple_expr_ctype(
                 s.value, declared, getattr(gen, '_cpp_gen_self_fields', None),

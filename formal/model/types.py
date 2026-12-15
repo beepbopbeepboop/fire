@@ -188,19 +188,9 @@ BYTE_BLOB_TYPE_CTORS = ("bytearray", "bytes")
 #: which formats exist.  **`Float64` is deliberately NOT here**: it is the one
 #: float this path represents, so it is in neither the narrow list nor
 #: `POINTEES_REFUSED` — a `Pointer[Float64]` LOADS.
-# `Float32` is NOT here any more: its constructor and its declared VALUE
-# widen to a double on this path (`FLOAT_TYPE_CTORS` in
-# `formal/model/cfg.py` carries the measurement — the interpreter's
-# `float(x)` constructor and the gimple container arm), so routing it to
-# the narrow refusal would refuse a value this path already held. What
-# stays narrow about it is the POINTEE (`Pointer[Float32]` is four bytes
-# in memory), which is `formal/model/methods.py`'s `POINTEES_REFUSED` row
-# and not this table's question. Its dtype TAG stays nameable — see
-# `TYPE_VALUE_NAMES` below, where it is spelled explicitly now that this
-# list no longer carries it into the union.
 NARROW_FLOAT_TYPE_NAMES = (
     "BFloat16",
-    "Float16",
+    "Float16", "Float32",
     "Float4_e2m1fn", "Float6_e2m3fn", "Float6_e3m2fn",
     "Float8_e3m4", "Float8_e4m3fn", "Float8_e4m3fnuz", "Float8_e5m2",
     "Float8_e5m2fnuz", "Float8_e8m0fnu",
@@ -811,14 +801,7 @@ TYPE_VALUE_NAMES = frozenset(
     # is the enclosing declaration — which is a fact about the read, not about
     # the name. It is still a type, and `t == Self` is a question a program
     # can ask, so it gets a tag like every other.
-    #
-    # `Float32` is spelled here for the same reason `Self` is: it WAS carried
-    # into this union by `NARROW_FLOAT_TYPE_NAMES`, and it graduated out of
-    # that list when its constructor started widening to a double — but
-    # `DType.float32` is still a type tag two programs compare, and a tag
-    # that vanished because the VALUE became representable would refuse
-    # `DType.float32 == DType.float32` over a fact about a different table.
-    ("Self", "Float32",
+    ("Self",
      # `bool` beside `Bool`; `Int` and `UInt` are already in POINTEE_WIDTHS.
      # `bool` is the SPELLING Python and CPython use for the same type, so a
      # program written in the shared subset (`f(bool)`) has to have an answer

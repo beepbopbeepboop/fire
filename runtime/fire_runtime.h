@@ -454,6 +454,7 @@ static inline int mojo_fp_is_tag_construct(void *fp) {
     return fp && (uintptr_t)fp < (1ULL << 31)
         && mojo_tag_construct_registered((int64_t)(intptr_t)fp);
 }
+
 /* A struct instance called as a callable dispatches to its type's
  * `__call__` (argparse's `action(parser, namespace, values, option)` in
  * `take_action`): when `word` is a tagged-struct instance whose class
@@ -3604,11 +3605,6 @@ char *mojo_str_zfill(char *s, int64_t width);
 /* f"{x:spec}" for an int / float / str value: Python's format-spec mini-language. */
 char *mojo_fmt_int(int64_t v, char *spec);
 char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
-/* `%c` of a str %-format: a code point rendered as UTF-8, padded by code
- * point; the _str entry point takes a statically-typed char * operand and
- * _word inspects a tagged word's runtime kind. Both return a fresh string. */
-char *mojo_percent_c_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
-char *mojo_percent_c_str(const char *spec, int64_t dyn1, int64_t dyn2, char *s);
 char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
 char *mojo_str_strip_chars(char *str, char *chars);
