@@ -307,6 +307,39 @@ main()
     assert stdout.strip().splitlines() == ['x', '1234567'], stdout
 
 
+def test_pop_struct_dict_keeps_same_type_default():
+    # `dict.pop(k, default)` on a struct-valued dict with a default of the
+    # dict's OWN value type (`Type *` on both sides) must answer the stored
+    # object on a hit and the default object on a miss. The pop lowering
+    # refused EVERY untagged default (`_pop_tagged_ok` is False for a struct
+    # pointer) without asking whether the default's domain matches the
+    # slot's, even though the word path below the refusal already pops the
+    # raw int64_t slot and casts it back to the struct type -- the one path
+    # that can carry a struct pointer. Same-domain, so no tagged word is
+    # needed and no second domain has to ride in the result.
+    from test_gimple import program_stdout_linked
+    src = '''
+class Type:
+    def __init__(self, name: str):
+        self.name: str = name
+
+def _elem_name(elem) -> str:
+    if isinstance(elem, Type):
+        return elem.name
+    return str(elem)
+
+def main():
+    var_types = {}
+    var_types['x'] = Type('hitname')
+    print(_elem_name(var_types.pop('x', Type('fallback'))))
+    print(_elem_name(var_types.pop('z', Type('fallback'))))
+main()
+'''
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip().splitlines() == ['hitname', 'fallback'], stdout
+
+
 def test_runtime_get_and_pop_read_the_same_values_as_cpython():
     # The freed displays are read by the lookup/pop before the free: a linked
     # 1000-iteration run prints the CPython answers, including a pop that

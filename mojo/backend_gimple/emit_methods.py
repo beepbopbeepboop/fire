@@ -9022,7 +9022,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             f"type is not statically known)")
     if (val_known and not _pop_spread_done and not _container_vt
             and _dflt_given and not dflt_is_none
-            and not _pop_tagged_ok(dflt_ty)):
+            and not _pop_tagged_ok(dflt_ty)
+            and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty)):
         # The same refusal for the other half: a DEFAULT with no tagged
         # spelling (a dict or set default — see `_pop_tagged_ok`) on a dict
         # whose slot is in another domain. Refused rather than tagged because
@@ -9032,6 +9033,17 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         # takes the int-word path below and keeps working through dynamic
         # dispatch, so `val_known` gates this exactly as it gates the refusal
         # above.
+        #
+        # A default in the slot's OWN domain needs neither refusal: when
+        # both sides are the same struct pointer (`Type *` values with a
+        # `Type *` default), no tagged word is needed to tell the halves
+        # apart, and the word path below (pop the raw int64_t slot word,
+        # cast it back to the value type) already carries a struct pointer
+        # on both the hit and the miss. The domain test is therefore part
+        # of the condition, exactly as in the refusal above: without it a
+        # same-type struct default was refused even though the refusal
+        # above's own suggested remedy ("use a default of the dict's own
+        # value type") was the thing being written.
         raise RuntimeError(
             f"d.pop(key, default) with a {dflt_ty} default on a dict whose "
             f"values are {val_type}: this runtime has no way to answer that "
