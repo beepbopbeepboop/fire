@@ -41,7 +41,6 @@ deleted in the same commit, as for any bug.
 | `GATE_recover_land_remainder.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
 | `GIR_selfhost_compiled_output_diverges.md` | see doc | workers |
-| `GIR_selfhost_worklist-part2-part1-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part3.md` | see doc | workers |

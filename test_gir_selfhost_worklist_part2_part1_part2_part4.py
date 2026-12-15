@@ -2,7 +2,7 @@
 """GIR self-host worklist part 2 part 1 part 2 part 4: the runtime reading of the
 unknown-arity `add3(*args)` pair on a self-hosted binary, as turnkey apparatus.
 
-Split from `GIR_selfhost_worklist-part2-part1-part2` (hard). The parent's static
+Split from the unknown-arity pair static-pin part. That part's static
 half (sibling part 2, `test_gir_selfhost_worklist_part2_part1_part2.py`) predicts a
 healthy pair at HEAD: the producer in `lower_call_arg_pairs`
 (`mojo/backend_gimple/emit_calls.py`, pair arm `out.append((_st, _sv))`) stores the
