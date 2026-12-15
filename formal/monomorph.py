@@ -627,7 +627,70 @@ def _layout_independent_struct(src: str, name: str) -> bool:
     return not any(re.search(rf"\b{re.escape(p)}\b", code) for p in params)
 
 
-def without_template_bodies(stmts: list, src: str, keep=()) -> list:
+def _dead_fn_template_names(stmts: list, src: str) -> set:
+    """The FUNCTION-template names declared in `src` that no statement in
+    `stmts` binds — the dead originals of step-22-c round 10 (the
+    executable half of round 5 locus 3(ii)'s uninstantiated-body decision).
+
+    `stmts` is the POST-REWRITE statement list of the image being compiled
+    (the call sites a demand rewrote now name the mangled clones; the
+    clones themselves were appended to the same list), so the question is
+    read off what is LEFT: a name a remaining `IdentExpr` still spells is
+    bound by something in the image and its original stays; a name nobody
+    spells is compiled by no call site, and analysing its body is the
+    refusal the W1 pin measured — the same-module spelling refused at
+    `comptime n = len(sizes)` though its clone (the only definition any
+    call reached) folded, and standalone `tile.mojo` refused at
+    `'primary_tile_size_list' has no home` in a body no caller in the
+    file reached.
+
+    Liveness is a reachability fixpoint over NAMES, not a one-pass scan:
+    a template called only from another template that is itself unbound
+    is dead too (the imported-callee check on the OUTER generic body was
+    locus 3(ii)'s second half), so edges are collected per top-level
+    definition and only names reachable from a ROOT — a non-template
+    function, a struct's methods, or a module-level statement — stay
+    live.  Any `IdentExpr` spelling counts as a binding (a call callee,
+    a bracket base, a function passed as a value), which over-keeps
+    rather than under-keeps: a shadowed local of the same spelling keeps
+    its template alive, and that costs a wasted body, never a stranded
+    call.  Overloads share a name and share its verdict: the name is
+    what a call site binds.
+    """
+    import fire_compiler as F                        # lazy — the AST classes
+    from formal import model as M                    # lazy — cycle
+    candidates = set()
+    for name in template_names(src):
+        try:
+            if template_kind(src, name) == KIND_FN:
+                candidates.add(name)
+        except MonomorphError:
+            continue
+    if not candidates:
+        return set()
+    edges: dict = {}
+    roots: set = set()
+    for s in stmts or ():
+        hits = {n.name for n in M.iter_nodes(s)
+                if isinstance(n, F.IdentExpr) and n.name in candidates}
+        if not hits:
+            continue
+        if isinstance(s, F.FunctionDef) and s.name in candidates:
+            edges.setdefault(s.name, set()).update(hits)
+        else:
+            roots |= hits
+    live = roots & candidates
+    frontier = list(live)
+    while frontier:
+        for nxt in edges.get(frontier.pop(), ()):
+            if nxt in candidates and nxt not in live:
+                live.add(nxt)
+                frontier.append(nxt)
+    return candidates - live
+
+
+def without_template_bodies(stmts: list, src: str, keep=(),
+                            drop_dead_fn_templates: bool = False) -> list:
     """`stmts` with this source's GENERIC TEMPLATE declarations removed.
 
     **A template's own body is not in any image, so compiling it is work with no
@@ -668,6 +731,15 @@ def without_template_bodies(stmts: list, src: str, keep=()) -> list:
     in the process, and a template removed from one build's view of them would be
     gone from the next build's too.
 
+    **Function templates drop only when dead, and only where the caller
+    asks** (`drop_dead_fn_templates`, the executable path): the original
+    of a function template this image binds locally (`widen[3]`) is the
+    body the backends emit and stays; one no remaining call spells —
+    rewritten to its clone, or never called — is dropped unanalysed
+    (`_dead_fn_template_names`).  Struct templates above drop
+    unconditionally because no backend emits a struct template's body
+    under its own name; a function template has no such blanket answer.
+
     **A struct template whose type parameters are all PHANTOM need not be
     dropped, and an executable keeps it** — via `keep=concrete_struct_templates(
     src)`. Its body mentions none of the parameters, so dropping the `[…]` from
@@ -687,11 +759,31 @@ def without_template_bodies(stmts: list, src: str, keep=()) -> list:
             if template_kind(src, n) == KIND_STRUCT
             and not (n in bare and n not in bracketed
                      and _layout_independent_struct(src, n))} - set(keep or ())
-    if not drop:
+    # The FUNCTION-template twin, on the executable path only
+    # (`drop_dead_fn_templates`, step-22-c round 10): a function template
+    # this image still binds through the local-specialization machinery
+    # (`widen[3](…)`, an all-literal bracket no demand rewrote) MUST keep
+    # its original — that body is the one the backends emit — while one
+    # every call site was rewritten away from (its clone is in the image)
+    # or none reaches is analysed to no consumer and refuses there
+    # instead (`'primary' has no home` in the same-module joint shape).
+    # `_dead_fn_template_names` reads the post-rewrite list, so the two
+    # populations are told apart by what the calls say now, not by which
+    # reader ran earlier.  The library path does not pass this: its
+    # per-source statement lists are not the whole image (a dylib compiles
+    # several sources, and a call in a sibling source is invisible here),
+    # and its demanded originals already drop by name in
+    # `build_module_dylib` (round 8's W1); an undemanded original there
+    # is a later importer's question, not this source's silence.
+    fn_drop = (_dead_fn_template_names(stmts, src) - set(keep or ())
+               if drop_dead_fn_templates else set())
+    if not drop and not fn_drop:
         return stmts
     return [s for s in stmts
-            if not (isinstance(s, F.StructDef)
-                    and getattr(s, "name", None) in drop)]
+            if not ((isinstance(s, F.StructDef)
+                     and getattr(s, "name", None) in drop)
+                    or (isinstance(s, F.FunctionDef)
+                        and getattr(s, "name", None) in fn_drop))]
 
 
 def concrete_struct_templates(src: str) -> set:
@@ -2791,8 +2883,111 @@ def own_demands(module_src: str) -> dict:
         for a in args:
             if a not in want[name]:
                 want[name].append(a)
+    # The dynamic-display slice (step-22-c round 10, locus W2-d's build
+    # half): an all-literal bracket on a function template whose BODY
+    # brackets a call with a display element naming the template's own
+    # comptime parameter (`wrap[w]` calling ``tile3[[w, 2], 1]``).  The
+    # local machinery answers `wrap[9]` by emitting the generic body
+    # with `w` in a register, where the display element is a runtime
+    # word and no closed `[9, 2]` spelling exists — measured: the
+    # consumer refused at the explicit-parameter list.  Admitted under
+    # bare-inferred provenance the same call publishes the closed
+    # clone (`tile3[[9, 2], 1]`), whose inner demand the
+    # instantiated-body walks already read.  Templates without that
+    # body shape (`widen[x]`) keep the plain rule: no demand, the
+    # local machinery's body is the compiled form.
+    for name, args in _dynamic_display_own_demands(module_src).items():
+        want.setdefault(name, [])
+        for a in args:
+            if a not in want[name]:
+                want[name].append(a)
     drop_plain_bracket_demands(want)
     return want
+
+
+def _dynamic_display_fn_templates(module_src: str) -> set:
+    """The FUNCTION-template names in `module_src` whose body brackets a
+    call with a list-display element naming one of the template's own
+    comptime parameters — the shape the local-specialization machinery
+    cannot answer closed (step-22-c round 10).
+
+    Read off the AST of each template definition: a `CallExpr` whose
+    callee is a subscript whose index subtree holds a `ListExpr` with
+    an `IdentExpr` element (at any depth inside that display) naming
+    one of the enclosing template's `type_param_names`.  A bare
+    bracket argument naming a parameter (`wg[sec]`, `Pair[T]()`)
+    carries no display and does not trigger — its concrete demand
+    arrives from the instantiated body by the walks that already
+    exist.  Overloads are judged per definition and unioned by name,
+    which is the granularity every demand table here uses.
+    """
+    import elaborate                                # lazy — module docstring
+    from formal import model as M                   # lazy — cycle
+    names = set()
+    for name in template_names(module_src):
+        try:
+            if template_kind(module_src, name) == KIND_FN:
+                names.add(name)
+        except MonomorphError:
+            continue
+    if not names:
+        return set()
+    out: set = set()
+    for st in _consumer_statements(module_src):
+        if not isinstance(st, F.FunctionDef) or st.name not in names:
+            continue
+        try:
+            params = set(elaborate.type_param_names(
+                _template_source(module_src, st.name, KIND_FN)))
+        except Exception:
+            continue
+        if not params:
+            continue
+        for node in M.iter_nodes(st):
+            if not isinstance(node, F.CallExpr):
+                continue
+            fn = node.func
+            if not isinstance(fn, F.SubscriptExpr):
+                continue
+            for sub in M.iter_nodes(fn.index):
+                if isinstance(sub, F.ListExpr) and any(
+                        isinstance(e, F.IdentExpr) and e.name in params
+                        for e in M.iter_nodes(sub)):
+                    out.add(st.name)
+                    break
+    return out
+
+
+def _dynamic_display_own_demands(module_src: str) -> dict:
+    """`{template: [(arg, …), …]}` — the all-literal bracket calls to
+    `_dynamic_display_fn_templates(module_src)` that `instantiate`
+    admits under bare-inferred provenance.
+
+    The admission test is `instantiate` itself, called with the
+    provenance flag: a literal in a TYPE parameter's position still
+    refuses there and states no demand, exactly as under the bare
+    reader, so a call the local machinery would have answered badly
+    is not traded for a clone the declaration rejects.  Bracketed
+    provenance is untouched — `value_demands_for` still asks with the
+    default and all-literal function brackets stay non-demands across
+    a module boundary (`widen[3]`, `tile[2, 3]` pins hold).
+    """
+    names = _dynamic_display_fn_templates(module_src)
+    if not names:
+        return {}
+    loose = all_bracketed_calls(module_src)
+    out: dict = {}
+    for name in sorted(names):
+        for args in loose.get(name, ()):
+            try:
+                instantiate(module_src, name, tuple(args),
+                            bare_inferred=True)
+            except MonomorphError:
+                continue
+            entries = out.setdefault(name, [])
+            if tuple(args) not in entries:
+                entries.append(tuple(args))
+    return out
 
 
 def own_bare_inferred_demands(module_src: str) -> dict:
@@ -2805,8 +3000,21 @@ def own_bare_inferred_demands(module_src: str) -> dict:
     value parameter is admitted.  A subset by construction —
     `bare_inferred_calls` is read off the same walk `demands` merges into
     `own_demands`, and only ever names this module's own templates.
+
+    The dynamic-display bracket demands (round 10) ride the same subset:
+    they are in `own_demands` and are admitted by `instantiate` ONLY
+    under this provenance, so a caller handing the subset to
+    `instantiate_all` must carry them or the demand it publishes from
+    would be refused as a bracketed value specialization.
     """
-    return bare_inferred_calls(module_src)
+    out = {n: [tuple(a) for a in aa]
+           for n, aa in bare_inferred_calls(module_src).items()}
+    for n, aa in _dynamic_display_own_demands(module_src).items():
+        entries = out.setdefault(n, [])
+        for a in aa:
+            if tuple(a) not in entries:
+                entries.append(tuple(a))
+    return out
 
 
 def demap_from(made) -> dict:

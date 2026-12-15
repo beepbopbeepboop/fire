@@ -1065,8 +1065,12 @@ def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
     `var x = func(); keep(x)` with a CONCRETE function-typed parameter
     (`func: def() thin -> Int`): the return-type read gives `x` its `Int`.
     The generic twin (`-> T_out`, the enclosing template's own parameter)
-    still refuses, as does forwarding an enclosing `ref[origin]` parameter
-    — both measured in the unit pin below."""
+    still infers NOTHING (unit pin below), as does forwarding an
+    enclosing `ref[origin]` parameter.  Its build half flipped in
+    step-22-c round 10 for the dead-body reason, not an inference one:
+    that program never calls `run`, so the executable drops the dead
+    generic original unanalysed (`_dead_fn_template_names`) and builds
+    (prints 1) instead of refusing inside a body no call reached."""
     lib = ("def keep[T: AnyType, origin: Origin, //]"
            "(ref[origin] value: T) -> Int:\n    return 7\n")
     prog = ("from keeplib import keep\n"
@@ -1122,12 +1126,10 @@ def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
         check(got == "7\n", f"[{arch}] nested printed {got!r}, "
               f"expected '7\\n'")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
-                             generic, cpython, expect_ok=False,
-                             libname="keeplib.mojo")
-        check("does not export it" in text and "keep" in text,
-              f"[{arch}] the generic T_out caller no longer refuses at "
-              f"the imported template: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
+                            generic, "def main():\n    print(1)\n",
+                            libname="keeplib.mojo")
+        check(got == "1\n", f"[{arch}] generic-neighbour printed {got!r}")
 
 
 def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
@@ -2163,11 +2165,12 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
     the `_drop_var` rule's twin and rides `mine` in the artifact
     identity. An own-module bracketed call to the same template is
     rewritten to the mangled name by the combined demap, so dropping
-    the original strands no call site. The SAME-MODULE spelling still
-    refuses at the fold sentence: the executable path compiles the
-    original template body beside its clone (round 5 locus 3's
-    uninstantiated-body decision, still open there). Both
-    architectures, CPython differential for the building halves."""
+    the original strands no call site. The SAME-MODULE spelling builds
+    too (step-22-c round 10): the executable twin drops a function
+    template's original when no remaining call in the image binds its
+    name (`monomorph._dead_fn_template_names`, read off the
+    post-rewrite list), so the clone is the only body compiled there
+    as well. Both architectures, CPython differential."""
     lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
            "    comptime n = len(sizes)\n"
@@ -2200,12 +2203,10 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
         check(got == "15\n", f"[{arch}] own-call printed {got!r}, "
               f"expected '15\\n'")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
-                             same, "def main():\n    print(18)\n",
-                             expect_ok=False)
-        check("does not fold to a compile-time constant" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the fold: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
+                            same, "def main():\n    print(18)\n")
+        check(got == "18\n", f"[{arch}] same-module printed {got!r}, "
+              f"expected '18\\n'")
 
 
 def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
@@ -2220,10 +2221,10 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
     (the defining-library clone, where `sizes[i]` became `[4, 2][i]`),
     both architectures, CPython differential: `acc` gains `4*1` then
     `2*2` over `[4, 2]` from 10, printing 18. The same-module spelling
-    still refuses at the fold sentence: the executable path compiles
-    the original generic body, whose `range(len(sizes))` over the
-    parameter does not fold to a loop at all (W1's executable half,
-    held in the W1 pin above)."""
+    builds too (step-22-c round 10): the executable drops the dead
+    original — whose `range(len(sizes))` over the parameter does not
+    fold to a loop at all — when no remaining call binds its name, so
+    only the folded clone is compiled."""
     lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
            "    comptime for i in range(len(sizes)):\n"
@@ -2242,11 +2243,9 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
                             prog, py, libname="tlib.mojo")
         check(got == "18\n", f"[{arch}] imported printed {got!r}")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
-                             same, py, expect_ok=False)
-        check("does not fold to a compile-time constant" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the fold: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
+                            same, py)
+        check(got == "18\n", f"[{arch}] same-module printed {got!r}")
 
 
 def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
@@ -2519,20 +2518,20 @@ def test_a_joint_bracket_and_variadic_instantiation_composes(tmpdir):
                             two_prog, two_py, libname="tlib.mojo")
         check(got == "28\n38\n",
               f"[{arch}] two-arity printed {got!r}")
-        # Same-module neighbour HELD: the executable compiles the
-        # original generic body beside its clone (W1's executable
-        # half, round 5 locus 3(ii)'s uninstantiated-body decision) —
-        # refused at the original body's bare variadic name, both
-        # architectures.  This is the generic-body axis; the imported
-        # axis above is what W2 closes.
+        # Same-module neighbour (step-22-c round 10): the executable
+        # drops the original generic body when no remaining call binds
+        # its name — the joint call rewrote to the clone, so the
+        # original's bare variadic name (`'primary' has no home`) is
+        # never analysed and the clone alone is compiled, printing 26
+        # like the imported axis above.  A template a remaining call
+        # still binds (the local machinery's all-literal bracket)
+        # keeps its original; that neighbour is pinned by the
+        # specialization cases in the full file.
         same = arith_lib + "\ndef main():\n    print(tile3[[4, 2], 1](10, 99, 3, 5, 7))\n"
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_o3real_same", None, same,
-                             "def main():\n    print(26)\n",
-                             expect_ok=False)
-        check("'primary' has no home" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the original body: {text.strip()[:400]}")
+        got = run_pair_case(tmpdir, arch, "mm_o3real_same", None, same,
+                            "def main():\n    print(26)\n")
+        check(got == "26\n", f"[{arch}] same-module printed {got!r}")
 
 
 def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
@@ -2548,17 +2547,21 @@ def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
     library, and refused there (`'w' has no home`).  The display-scope
     guard (`_display_element_text`) now spells such an element as
     nothing: `value_demands_for` from the generic source is `{}`.
-    The program then refuses in the CONSUMER at the
-    explicit-parameter-list sentence on both architectures — never a
-    free-`w` clone in the defining library, never a tuple index.
-    Making it BUILD is a further slice, recorded in the doc: the
-    concrete `[[9, 2], 1]` demand would have to arrive from the
-    locally-specialized `wrap[9]` body the backends emit, which no
-    demand walk reads (an all-literal own FN bracket is the local
-    machinery's by design, so `wrap` is in no `own_demands` set whose
-    instantiated texts could be walked).  A bare bracket argument
-    naming an enclosing parameter keeps today's reading
-    (display-only guard), pinned by the neighbours in the full file."""
+    Round 9 held the build there as a refusal-hold (the consumer
+    refused at the explicit-parameter-list sentence — never a
+    free-`w` clone in the defining library, never a tuple index).
+    Round 10 builds it: `wrap`'s body brackets a call with a display
+    element naming its own parameter, so the local machinery cannot
+    answer `wrap[9]` closed — `_dynamic_display_own_demands` admits
+    that all-literal own bracket under bare-inferred provenance
+    (`instantiate` still gates it), the `wrap[9]` clone publishes
+    `tile3[[9, 2], 1]`, and the instantiated-body walks demand the
+    closed display from it.  The generic-source guard above is
+    unchanged; a template without that body shape (`widen[x]`)
+    states no such demand and keeps the local machinery's body,
+    pinned below.  A bare bracket argument naming an enclosing
+    parameter keeps today's reading (display-only guard), pinned by
+    the neighbours in the full file."""
     import formal.monomorph as MM
     lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
@@ -2586,16 +2589,30 @@ def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
           == {"tile3": [("[9, 2]", "1")]},
           f"the concrete body did not read closed: "
           f"{MM.all_bracketed_calls(concrete)!r}")
+    # The narrow admission (round 10): `wrap`'s body shape triggers,
+    # its all-literal call is demanded under bare-inferred provenance,
+    # and a `widen`-shaped template (no display element) is not.
+    check(MM._dynamic_display_fn_templates(prog) == {"wrap"},
+          f"the dynamic-display template set read wrong: "
+          f"{MM._dynamic_display_fn_templates(prog)!r}")
+    check(MM.own_demands(prog).get("wrap") == [("9",)],
+          f"the wrap[9] demand was not formed: "
+          f"{MM.own_demands(prog)!r}")
+    widen_prog = ("def widen[x: Int](v: Int) -> Int:\n"
+                  "    return v * x\n"
+                  "\n"
+                  "def main():\n"
+                  "    var y: Int = widen[3](5)\n"
+                  "    print(y)\n")
+    check(MM.own_demands(widen_prog) == {},
+          f"a widen-shaped template stated a demand: "
+          f"{MM.own_demands(widen_prog)!r}")
     py = "def main():\n    print(22)\n"
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_dyn_disp_imp", lib, prog,
-                             py, expect_ok=False, libname="tlib.mojo")
-        check("explicit-parameter list" in text
-              and "'w' has no home" not in text
-              and "index is a tuple" not in text,
-              f"[{arch}] the dynamic display refused with the wrong "
-              f"sentence: {text.strip()[:400]}")
+        got = run_pair_case(tmpdir, arch, "mm_dyn_disp_imp", lib, prog,
+                            py, libname="tlib.mojo")
+        check(got == "22\n", f"[{arch}] dynamic display printed {got!r}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):

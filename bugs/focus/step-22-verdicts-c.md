@@ -1563,3 +1563,136 @@ overload 3 real — is closed). No compiled-path (gimple) file was
 touched — `formal/monomorph.py` and `formal/imports.py` are
 formal-path tooling — so no stdlib compile is owed, as in rounds
 2–8. No gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 10): census on base `af53f0a5e` — W2 stack ancestry verified, tile standalone + same-module joint + dynamic neighbour re-measured both architectures verbatim, generic-body axis and dynamic-display build slice owned in doc order
+
+Lane `a20n508-step-22-verdicts-c` (branch
+`work/a20n508-step-22-verdicts-c`, base `af53f0a5e`). Census before code.
+Ancestry (`git merge-base --is-ancestor` against HEAD, all True):
+W2-a `63ac79dab`; W2-b `80a0bab47`; W2-c `1f6c8e654`; W2-d
+`c58824cc7`; W2-c pin extension `276be919c`; round-9 final Status
+`95e09ed90` via landing `af53f0a5e`. Siblings censused, not edited/
+duplicated: a DONE (doc gone), b and d docs present and their lanes
+running (census only this round).
+
+Re-measured (`memslot --gb 8` per arch/action, both architectures
+identical): standalone `tile.mojo` (`tools/formal_sweep.py -j1`, gb8):
+CODEGEN both archs, classified family (a name has no home), no
+other-refusal shape, no sweep regression, first refusal verbatim:
+`tile: 'primary_tile_size_list' has no home: this module declares
+no module-level name by that spelling, and the reading function
+declares no local or parameter by it either. …` — UNCHANGED.
+Same-module joint neighbour (round 9 arith miniature in ONE file,
+`tile3[[4, 2], 1](10, 99, 3, 5, 7)`, imported form prints 26):
+REFUSED both architectures at the ORIGINAL generic body:
+`build: tile3: 'primary' has no home: …` Dynamic-display neighbour
+(`wrap[w]` calling imported `tile3[[w, 2], 1]`, `wrap[9](10)` —
+W2-d pin): REFUSED both architectures in the CONSUMER at the
+explicit-parameter-list sentence (`tile3[ListExpr, 1] is a
+compile-time explicit-parameter list on a generic, not a
+subscript: … element 1 ListExpr is a bare name this image cannot
+resolve …`) — never a free-`w` clone in `tlib`, never a tuple
+index. No row moved since round 9.
+
+Owned this round, in doc order: (1) generic-body/W1-executable
+half (round-5 locus 3(ii) decision; W1 pin's same-module neighbour
+and W3a pin's same-module neighbour are its other minimal starts —
+the imported axis drops demanded FN-template originals in the
+defining library, the executable image still compiles the original
+beside its clone); (2) dynamic-display build slice (demands from
+backend-specialized own bodies — assess closable or record
+precisely); rows 23–25/28/30/32 true limits stay documented.
+Baselines (given; fresh counts owed at close, deltas only, zero-
+delta via disposable clean-wt compares removed after):
+`test_formal_run` 1481/1 (sole FAIL pre-existing on clean base),
+`test_formal_monomorph` 100/2 same names, `test_formal_imports`
+89/13 identical names. No code touched this census commit.
+
+## 2026-12-15 (round 10, loci 1–2): generic-body/W1-executable axis and dynamic-display build slice landed — standalone tile.mojo PASSes both architectures, same-module joint builds, dynamic-display builds
+
+**Locus 1 — the executable drops dead function-template originals
+(`3fd352266`).** Round 5 locus 3(ii)'s decision, taken: an
+uninstantiated FN template body is not checked when no call in the
+image binds it. `monomorph.without_template_bodies` gains
+`drop_dead_fn_templates`, backed by `_dead_fn_template_names`: a
+liveness fixpoint over the POST-REWRITE statement list (roots are
+non-template defs, struct methods and module statements; any
+`IdentExpr` spelling binds; overloads share a name's verdict), so a
+template every call rewrote to its clone — or none reaches — leaves
+unanalysed, while a template a remaining call still binds keeps its
+original. The build seam passes it EXECUTABLE-only: the executable's
+list is the whole image by then (clones appended, calls rewritten in
+`_imported_structs`), a library's per-source lists are not, and the
+library's demanded originals already drop by name (W1). Measured:
+same-module W1 (`len(sizes)` fold) builds 18, W3a nested builds 18,
+same-module joint builds 26 — pins flipped to build-and-run, both
+architectures, CPython differential; the local-machinery neighbour
+(`widen[3]`, all-literal bracket no demand rewrites) keeps its
+original and still prints 15 (probed direct, both archs); standalone
+`tile.mojo` PASSes the sweep on BOTH architectures (was CODEGEN
+`'primary_tile_size_list' has no home…`; sweep moved-other-way, 0
+sideways). Two consequent pin flips, both the decision and not a
+regression: the keep pin's generic neighbour (`run[T_out]` never
+called there) now builds prints 1 with inference unchanged (its
+unit pin still PASSes — generic caller still infers `None`), and
+`test_formal_run`'s trait-bound case now calls `show(5)` so the
+trait wording pin exercises the LIVE template (called shape probed
+refusing verbatim both archs; the uncalled shape builds via the
+dead-drop).
+
+**Locus 2 — dynamic-display build slice (`ae5e86846`).** Assessed
+closable with a narrow admission, landed. Unit probe first:
+`instantiate(wrap, ("9",), bare_inferred=True)` admits and
+substitutes the closed display (`tile3[[9, 2], 1]`) while default
+(bracketed) provenance still refuses, and `widen` admits under the
+flag too — so the gate is the BODY shape, not the flag alone.
+`_dynamic_display_fn_templates` names FN templates whose body
+brackets a call with a list-display element naming their own
+comptime parameter; `_dynamic_display_own_demands` admits their
+all-literal own bracket calls under bare-inferred provenance
+(`instantiate` still refuses a literal in a type position, stating
+no demand), merged into `own_demands` and carried in
+`own_bare_inferred_demands`. Measured: `wrap[w] -> tile3[[w, 2], 1]`
+called `wrap[9](10)` builds imported and prints 22 both
+architectures (was the W2-d refusal-hold at the explicit-parameter
+list); the generic-source guard is unchanged
+(`value_demands_for` from `wrap[w]` source still `{}`), a
+widen-shaped control states no demand (`own_demands {}` pinned),
+and bracketed provenance is untouched so `widen[3]`/`tile[2, 3]`
+cross-module non-demands hold. W2-d pin flipped to build-and-run
+with narrowness controls.
+
+Row 27's imported axis (W2, round 9) and now its generic-body axis
+are both closed; the dynamic-display neighbour is closed as a
+build, not a hold.
+
+### Round 10 final verification (memslot gb8/gb16 throughout)
+
+First full runs surfaced exactly the two consequent flips above
+(monomorph 99/3 = keep neighbour; formal_run 1480/2 = trait case +
+the pre-existing sole FAIL) — both flipped deliberately with
+reasons stated in their pins, then recounted. Final:
+`test_formal_monomorph.py` PASS=100 FAIL=2 — disposable clean
+worktree at census base `af53f0a5e` measures 100/2 with identical
+FAIL names (non-conforming-struct refusal wording, constants-only
+module; removed after), zero delta. `test_formal_imports.py`
+PASS=89 FAIL=13 — identical 13 names on the same clean worktree.
+`test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_run.py`
+PASS=1481 FAIL=1 (gb16, `--minutes 90`) — the sole FAIL
+(`sub_multi_index_comptime_params_names_the_culprit_when_a_builtin_type_is_spelled`)
+reproduces IDENTICALLY on the clean worktree (subset run, removed
+after): pre-existing, zero delta. Rows 27/29/31/33 re-swept both
+architectures: row 27 PASS both (1 moved other way, 0 sideways);
+29/31/33 CODEGEN with census messages verbatim (`keep` imported
+template, `isnan` imported template, writer-method table), no
+other-refusal shape. `tools/dangling_doc_refs.py --ratchet` exit 0
+(no file gained a citation; 539 + 90 at/below baseline). This doc
+stays: rows 29/31/33 still refuse standalone (concrete-instantiation
+programmes and the existential chain, as recorded in rounds 5–7)
+and rows 23–25/28/30/32 are true limits, all documented above; the
+generic-body axis and the dynamic-display build slice are closed.
+No compiled-path (gimple) file was touched — `formal/monomorph.py`
+and `formal/build.py` are formal-path tooling — so no stdlib
+compile is owed, as in rounds 2–9. No gate/bootstrap/native/
+full-check run (lane rules).
