@@ -24,7 +24,7 @@ function) in the hard doc.
 - The generated `.ci` for a list holding `None`/`bool` calls `mojo_repr_list_kinds`, not
   `_mojo_repr_list` (asserted from the probe output for all three programs, the hard
   doc's second bullet).
-- `bugs/hard/GIR_selfhost_worklist-part4.md` carries a dated Status entry recording the
+- `bugs/focus/GIR_selfhost_worklist-part4.md` carries a dated Status entry recording the
   tag-loss sites: where `_RuntimeKinded` is set in the reference (per producer site
   fixed by parts 1, 2 and 4) and where it was dropped compiled (the sentinel lowering
   read by `emit_infra.py::_list_repr_fn`'s `isinstance` branch, and any `b`/`n` byte
@@ -67,7 +67,7 @@ open solely for the built-binary run below. Branch
 that carries it.
 
 Landed this round (Acceptance bullet 3, in substance): the tag-loss census in
-`bugs/hard/GIR_selfhost_worklist-part4.md` is refreshed to master `310193c80` —
+`bugs/focus/GIR_selfhost_worklist-part4.md` is refreshed to master `310193c80` —
 zero unpaired `_RuntimeKinded` writers (4 constructor sites: the
 `emit_infra.mark_runtime_kinded_container` helper body plus the three paired
 open-coded triples in `emit_exprs._lower_tuple_literal`; 17 helper calls
@@ -133,7 +133,7 @@ Exact remaining plan (integrator, in order):
    do not touch `_LITERAL_SLOT_KIND_LONG` / `_STRUCT_KIND_BYTE` unless the
    runtime row alone cannot carry a shape).
 4. If (2) passes in full: delete THIS doc in the same commit, fix the two
-   citations of it (`bugs/hard/GIR_selfhost_worklist-part4.md` SPLIT line and
+   citations of it (`bugs/focus/GIR_selfhost_worklist-part4.md` SPLIT line and
    `bugs/hard/README.md`) to name the bug/commit instead of the path, and run
    `python3 tools/dangling_doc_refs.py --ratchet` until zero NEW citations
    (the 14 `bugs/xhard/` park-drift files pre-exist and are not to be
