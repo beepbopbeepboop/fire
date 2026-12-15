@@ -17091,7 +17091,21 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 #   (`_struct_typedef_texts`), a runtime handle type, or
                 #   the definition itself was declared in this TU
                 #   (`_sym_rec`, whose exact spelling must stand).
-                if _sym_rec is None:
+                #
+                # Per-file compiles ONLY (`not self.do_imports`): in a
+                # whole-program INLINE compile every sibling's definition
+                # lands in this TU and spells the struct itself (the
+                # `_def_in_this_tu` switch above), and this gen's
+                # `_struct_typedef_texts` is EMPTY on every temp_gen
+                # (`emit_struct_defs=False` -- typedefs are emitted by
+                # the root gen), so the typedef test misfires there and
+                # rewrote 233 `GimpleGen *` first parameters to `void *`
+                # in the self-host TU -- gcc `conflicting types` against
+                # the definitions in the same TU (a20n464; measured on
+                # a20n459's sole gb30 build: 415 errors / 233 symbols).
+                # Inline, the definition's own spelling is valid C in
+                # this TU (its typedef is emitted here); keep it verbatim.
+                if _sym_rec is None and not self.do_imports:
                     _tu_types = set(self._struct_typedef_texts.keys())
                     for _ht in ('MojoList', 'MojoDict', 'MojoSet', 'MojoBytes',
                                 'MojoStr', 'MojoGenerator', 'MojoAsync',
