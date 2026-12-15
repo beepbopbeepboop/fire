@@ -1,4 +1,4 @@
-SPLIT: none open — part1 closed by the reference marker pin (`test_gir_selfhost_worklist_part2_part4_part2_part1.py`), part2 closed by probe-identical in the a20n420 round (this commit); both child docs deleted.
+SPLIT: none open — part1 closed by the reference marker pin (`test_gir_selfhost_worklist_part2_part4_part2_part1.py`), part2 closed by probe-identical in the a20n420 round, closing commit `db05136e3`; both child docs deleted.
 
 # GIR self-host worklist part 2 part 4 part 2: binder literal-`*` expansion for `**dict` spreads
 
