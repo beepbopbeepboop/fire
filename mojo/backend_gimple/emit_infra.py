@@ -1959,13 +1959,36 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             # gcc "conflicting types for 'dup'/'pipe'" in the stdlib dylib's
             # std_io_io/std_os_process units). Pin the recorded + emitted
             # signature to the same libc truth so every declaration path for
-            # these names agrees.
+            # these names agrees — but ONLY when this import binds the plain
+            # libc symbol. When the name will be overload-mangled (a real
+            # Mojo wrapper definition in the named home module, e.g. this
+            # very `dup`), the definition's own prototype is the mangled
+            # symbol at the EXPORT types (`int64_t
+            # std_sys__libc_mojo_dup_9f63a2 (int64_t)`): pinning the libc
+            # types here recorded `func_param_types[sym] = ['int']`, which
+            # the suffix hash then read as `_0197ef` against the
+            # definition's `_9f63a2`, and declared the mangled name `int
+            # ...(int)` against its `int64_t ...(int64_t)` definition.
+            # `_func_mangleable` is asked now (any pre-existing entry/tier
+            # answers) and again on the export evidence alone (a signature
+            # from a real named module) because this block's own
+            # `imported_symbols` registration below is what the signature
+            # tier reads at the mangle gate (line ~2007) — both must agree
+            # before the pin may overwrite the recorded types.
+            _pin_applies = False
             if sym in gen._NEEDS_SELF_EXTERN:
                 _pin = gen._LIBC_SIGS.get(sym)
                 if _pin:
-                    ret = _pin[0]
-                    ptypes = list(_pin[1])
-                    sig = f"{ret} {name} ({', '.join(ptypes)})"
+                    _will_mangle = gen._func_mangleable(sym) or (
+                        bool(sig) and bool(mod) and mod != 'unknown'
+                        and sym not in gen._NO_OVERLOAD_MANGLE
+                        and sym not in gen._extra_no_mangle
+                        and sym not in gen.struct_field_types)
+                    _pin_applies = not _will_mangle
+                    if _pin_applies:
+                        ret = _pin[0]
+                        ptypes = list(_pin[1])
+                        sig = f"{ret} {name} ({', '.join(ptypes)})"
             if isinstance(ret, str) and ret.startswith('MojoTuple_'):
                 # Part 4 (measured 2026-10-21 integration, `split`'s
                 # `-> Tuple[String, String]`): the export text scan resolves a
@@ -1984,7 +2007,7 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
                     _tail = sig.split(None, 1)
                     if len(_tail) == 2:
                         sig = ret + ' ' + _tail[1]
-            if not (sym in gen._NEEDS_SELF_EXTERN and gen._LIBC_SIGS.get(sym)):
+            if not _pin_applies:
                 # Only the C++-only callable spelling is rewritten. Rebuilding the whole signature from `c_params`
                 # (as an earlier version did) dropped every parameter of an export that carries only a `signature`
                 # text and no `c_parameters`: `std_bit_mask_splat(int64_t)` became `(void)`, and 208 stdlib files
