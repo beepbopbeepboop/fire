@@ -1126,3 +1126,126 @@ doc in the same commit, fix the then-live citers above, and
 run `python3 tools/dangling_doc_refs.py --ratchet` to
 zero-NEW.
 
+## Status 2026-12-15 (a20n514): walls STAND re-checked on master `61705e74a` (emit_loops x13 zero commits since `b44d5772e`; int-len fixed4 verdict owed, sibling gb30 cc1 live untouched); `_mojo_dup` CLEARED; `_fwg_children` landed; pin PASS 20/20 + reference dump clean fresh; no gb30 burned; doc stays (partial)
+
+Resume lane `a20n514-codegen-selfhost-stage2-attrib`, branch
+`work/a20n514-codegen-selfhost-stage2-attrib`, base HEAD
+`61705e74a828fde0f517b4f0aa86f9c1205c5784` (= `master` at claim
+and at the pre-decision re-check; `HEAD == master` both times).
+No production code is changed in this lane (bugs/focus only).
+
+Ancestry checks first, with `git merge-base --is-ancestor <h>
+HEAD`, repeated immediately before the build decision (verdicts
+unchanged):
+
+- `_mojo_dup` **CLEARED**, as briefed: fix `f08fd5e7d` (landed
+  `a7e7ae49a`) is an ancestor of HEAD/master.
+- `_fwg_children` **landed**: `1bc63a1c6` (a20n493 locus1) is an
+  ancestor, as are `38352a9bb` (locus2), `576045936` (locus3,
+  int-len), `85bff83a3` (locus4) and `dee12e47b` (interim).
+- a20n493 follow-ons: **none**. Branch tip is still
+  `85bff83a32fb0f3932db5acb9ca5b6fd4332769f`;
+  `git log 85bff83a3..work/a20n493-gir-selfhost-compiled-output-d`
+  is empty (count 0), and the tip is 0-ahead of HEAD/master.
+- emit_loops x13 char* wall (a20n499 measured at `b44d5772e`):
+  `mojo/backend_gimple/emit_loops.py` has **ZERO commits** in
+  `b44d5772e..HEAD` (count 0, re-checked pre-decision) and
+  zero in `b44d5772e..work/a20n493-gir-selfhost-compiled-output-d`,
+  so the wall STANDS unaddressed on master; lane a20n493 owns it.
+- int-len fixed-rebuild binary verdict: **still OWED, not
+  cleared**. In the a20n493 worktree
+  (`/Users/mrs/net/chatgpt/claude/a20-a20n493-gir-selfhost-compiled-output-d`):
+  `build/selfhost-a20n493-fixed4/` is EMPTY (total 0) and
+  `build/selfhost-a20n493-fixed4-build.log` is still 2 lines
+  (memslot-wait line + memcap header only, no binary, no
+  verdict) — identical to the a20n507 measurement. New this
+  round: that fixed4 gb30 build is still LIVE in that lane,
+  identified read-only by `ps` (elapsed 43:14 at the last
+  measure: bash pid 35565 -> memslot 35578 -> memcap 48282 /
+  `selfhost_probe.py build` 48284, RSS 5,789,584 KB -> gcc
+  69376 -> cc1 69377, elapsed 16:46, 100% CPU, RSS
+  10,118,096 KB, compiling
+  `.../tmpg_uac5l5/.fire.build/fire.ci`; cc1 had already
+  shown 15:08 elapsed at the first measure). It was NOT
+  killed, waited on, or claimed here (exact-pid rule; another
+  lane's work), and its eventual verdict is not a master-tree
+  verdict until recorded as such. The fixed3 binary there
+  remains pre-locus4 (a20n507 reading), not proof.
+
+Per the brief and the a20n507 closing sequence, **no gb30
+build was burned in this lane**: the walls were re-checked
+immediately before the build decision and stand by ancestry,
+so steps (c)-(d) are not attempted on this base. No
+`--no-cache` used; no cas.py bug proven or claimed.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py` (run as
+`--label a20n514-pin`): **PASS, 20 shapes** ("a function VALUE
+read through a module alias is a real function value in the
+per-file compile (20 shapes)"), peak 0.3 GB, exit 0. 20/20 is
+the current green expectation (the a20n493 locus1 growth
+18->20) and it is met.
+
+Reference half re-measured fresh this round (memslot gb8,
+scratch cwd outside the worktree): `python3 <tree>/fire.py
+--dump <tree>/fire_compiler.py` -> exit 0, peak 0.3 GB,
+`fire_compiler.ci` **10,652,385 bytes** (non-empty; same size
+as a20n507's fresh measure at `c03e7d778`),
+`fire_compiler.ast` 2,191,171 bytes, `fire_compiler.tok`
+3,248,471 bytes, 0 `KeyError` lines. Locus 3's reference half
+stays CLEAN at `61705e74a`. Binary half remains unmeasured
+from this base: no binary was built here, and no sibling/CAS
+binary is claimed as proof.
+
+Gate clause (criterion 2), state-checked read-only (nothing
+outside bugs/focus edited): `bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py` (fanout registration at `:3598`, disabled at
+`:3608`), and that doc (bugs/ root) still records its
+2026-12-13 blockers (`fire.py`: `object is not
+subscriptable`; `myinterpreter.py`: `object is not an
+iterator` in the stage2 binary). Criterion 2 is therefore
+still externally gated; no verdict is claimed for it here.
+
+Citers re-verified live (this doc stays, so none are edited):
+`bugs/hard/README.md:32`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
+`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102`.
+Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
+--ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
+bare across 46 files, all at or below baseline); re-run after
+this edit.
+
+Verdict this round: **partial** (pin locus green at 20/20,
+reference-half locus clean and fresh, `_mojo_dup` and
+`_fwg_children` / the four a20n493 loci discriminated landed
+at ancestry; binary locus blocked by the standing emit_loops
+x13 wall and the owed int-len fixed-rebuild verdict, gate
+clause still disabled). This doc is NOT deleted: Done-when
+criterion 2 (full bootstrap chain) is unmet and criterion 1's
+binary half is unmeasured. No production code changed, so no
+stdlib/`test_gimple` delta is owed or claimed.
+
+Exact closing sequence, updated: (a) the compiled-output
+loci land on master under their owner docs — concretely an
+emit_loops x13 fix AND the int-len fixed-rebuild (fixed4 or
+successor) binary verdict recorded on a master tree;
+re-verify ancestry against the then-base first, do not
+duplicate fixes here; (b) re-run the pin (exact Done-when
+command, gb8) — must stay green (20/20 at this base), plus
+the trivial ladder on the new binary; (c) sole gb30
+fleet-form build, absolute out dir
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <ABS-out>`) — binary must
+appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
+fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
+plus `selfhost_probe.py probe` `identical` verdicts; (e)
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
+runs `make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete this
+doc in the same commit, fix the then-live citers above, and
+run `python3 tools/dangling_doc_refs.py --ratchet` to
+zero-NEW.
+
