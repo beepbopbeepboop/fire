@@ -1137,6 +1137,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_str_center': ['char *', 'char *', 'int64_t', 'char *'],
     'mojo_str_char_at': ['char', 'MojoStr *', 'int64_t'],
     'mojo_str_chars': ['MojoList *', 'char *'],
+    'mojo_str_cmp': ['int', 'char *', 'char *'],
     'mojo_str_codepoint_len': ['int64_t', 'char *'],
     'mojo_str_concat': ['MojoStr *', 'MojoStr *', 'MojoStr *'],
     'mojo_str_contains': ['int', 'char *', 'char *'],
