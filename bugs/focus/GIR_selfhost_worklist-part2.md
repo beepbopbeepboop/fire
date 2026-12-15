@@ -487,8 +487,8 @@ The tuple-slot spread shapes — `add3(*(1, 2), 3)`, the in-function tuple
 variable spread `t = (1, 2, 3); print(add3(*t))`, and the call-returned
 tuple spread `add3(*pair(), 3)` with `pair() -> tuple[Int, Int]` — are
 probe-identical on a binary built from this tree, so that part's doc is
-deleted in its closing commit on lane
-`a20n443-gir-selfhost-worklist-part2-pa`. Evidence on this tree (base
+deleted in closing commit `0fc68eebc` (lane
+`a20n443-gir-selfhost-worklist-part2-pa`). Evidence on this tree (base
 `908efc772`; fleet green `3169f082c` verified ancestor with
 `git merge-base --is-ancestor`): sole from-tree fleet-form build
 (`tools/memslot.py --gb 30 --minutes 240 -- python3
