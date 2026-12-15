@@ -343,3 +343,109 @@ before/after + temp-worktree baseline line-diff described -- only row
 40's line differs. No compiled-path file was touched
 (`formal/model/layout.py` refusal text + its pins), so no stdlib-suite
 run was owed.
+
+## 2026-12-15 (round 5): census at `40c294dfa` -- ancestry verified, all 8 rows re-measured both architectures, no row moved (census commit, before any code)
+
+Lane `a20n466-step-22-verdicts-d` (branch
+`work/a20n466-step-22-verdicts-d`, base `40c294dfa`). Ancestry of
+every prerequisite this doc and the step-22 context name, verified
+with `git merge-base --is-ancestor` against HEAD (not trusted from
+the table above): `f62e67127` (row 38's re-export message),
+`400ce6db0` (row 39's field-type inference), `d37f7d208` (row 41's
+function-param classification), `25fc064bc` (row 40's origin-alias
+classification), `116b86409` (a20n455 landing: row 22's
+literal-isinstance fold `260c9cc8e` + row 17's fold-locals
+`eb82935c5`, both ancestors), and `dc5c085f8` (a20n450 interim
+landing: step22a locus 1 mixed-key dict refusal `f6b62cce0` +
+locus 3 name-bound tuple needles `8bd16be82`, both ancestors).
+Step22a locus 2 (parameter string concat) is NOT on this base: it is
+green only in a20n450's still-running lane, per chunk a's own
+"What remains" -- not a prerequisite this doc may assume. Chunk c's
+round-4 landing `5d4423980` (the `sqrt`/`count_leading_zeros` name
+exception dropped in `formal/monomorph.py::instantiate`) is likewise
+an ancestor; chunk c's remaining item 1 (provenance-threaded
+bare-inferred value-function admission) is still open there and is
+the same machinery row 39's `isnan` needs (see loci below).
+
+Siblings censused on this base (their docs not edited here): chunk a
+rows 1-11 stand as its table + locus 1/3 landings record; chunk b
+rows 12-22 stand with rows 17/22 advanced to their named walls
+(row 17: the `Float32` explicit-conversion programme; row 22:
+function-local imports, then tree-valued `ast`); chunk c rows 23-33
+stand with the round-4 remaining list (provenance threading, origin
+inference for row 29, row 31's concrete `_write_float`
+instantiation, row 27 comptime-parameter iteration, row 33
+by-reference frame receivers).
+
+**All eight rows re-measured fresh** on this tree with `fire.py
+build --formal --no-prove --backend=arm64` and `--backend=x86_64`,
+all sixteen builds inside ONE `tools/memslot.py --gb 8` reservation
+(peak 0.2 GB). Every row refuses on both architectures, and within
+each row the arm64 and x86_64 refusal lines are byte-identical.
+Every first construct is identical to round 4's reading; no row
+advanced and none regressed, so no new code locus is implied by the
+measurement itself -- the open loci are round 4's, restated precisely
+below as the work list for the code rounds that follow this census.
+
+| row | both-arch first construct (unchanged from round 4) |
+|---|---|
+| 34 | module-level comptime binding `Never` initialized from an MLIR type template (`__mlir_type.\`!kgen.never\``) |
+| 35 | `value.write_repr_to()` method call on a `T: Writable` generic receiver (`std/format/repr.mojo:29`) |
+| 36 | `_alloc_bytes`: `abort` binds `std.os` only by re-export (round 1's message); behind it `FormatStruct(writer, ...)` with `writer: Some[Writer]` (`alloc.mojo:741`) |
+| 37 | module-level comptime binding `AnyOrigin` initialized from an MLIR attribute template (`__mlir_attr[...]`) |
+| 38 | `_user_home_path`: `getpwnam` binds `std.pwd` only by re-export (round 1's message); chain `std.pwd` -> `._linux` -> `_DLCallable`'s `Pointer` (`std.memory` re-export); behind it the generic `stat[PathLike]` bare call (`os/fstat.mojo:179`) |
+| 39 | `_RandomState.random_float64`: bare `isnan(range)`, `range = max - min` with both operands `Float64` parameters -- type unwritten (round 3's doctrine locus) |
+| 40 | `Span[StaticString, ImmStaticOrigin]`, element 2 `ImmStaticOrigin` a builtin origin alias with no binding (row 37's gap) |
+| 41 | `_serialize_elements[serialize_fn, True]`, element 1 a function-valued comptime parameter (round 3's classification) |
+
+**Open loci, in the order the code rounds will take them.**
+
+1. Row 39 (and, sharing the machinery, row 38's `stat` and chunk
+   c's row 31): settle `range`'s type for the bare-call inference
+   reader. Exact locus: `formal/monomorph.py::_declared_types_in_scope`
+   Pass 2 + `_declared_type_of_expr` (the R1 "declarations only --
+   never from a body" doctrine round 3 recorded). The slice is an
+   operator-result arm restricted to operands whose declared types
+   are already in scope (same-typed arithmetic preserves the type;
+   comparison yields `Bool`; mixed widths refuse), with
+   positive/negative pins and a sweep baseline over the bare-call
+   programme's files. Admission of the resulting bare-inferred
+   demand must still go through chunk c's provenance rule (no
+   name-keyed exemption; the reader only *states* the demand).
+2. Rows 37/40: builtin origin bindings -- opaque origin tokens for
+   the `BUILTIN_ORIGIN_ALIASES` table's aliases (round 4,
+   `formal/model/layout.py`) so `ImmStaticOrigin` &c. fold as known
+   comptime tokens instead of missing words, vs the row-37
+   MLIR-attribute lowering. The decision is recorded in round 4;
+   the opaque-token arm is the bounded slice, and it must refuse
+   (not fold) wherever a token would have to materialize as a
+   runtime word.
+3. Row 34: the same opaque-token question for `Never`
+   (`__mlir_type.\`!kgen.never\``) at the module-level `comptime`
+   binding walk in `formal/model/layout.py` -- an opaque MLIR type
+   token binding vs lowering. Must refuse at every use that needs
+   a runtime word.
+4. Row 41: forward a function-valued comptime parameter through
+   the monomorph instantiation pipeline
+   (`_serialize_elements[serialize_fn=serialize_fn, compact=True]`
+   in `_serialize`) -- a comptime-parameter binding with no runtime
+   word, in `formal/monomorph.py`'s specialization machinery.
+5. Row 35: trait-bound generic-receiver lowering -- instantiate the
+   `Writable` method set (`write_repr_to`) per concrete receiver
+   type at `repr.mojo:29`, in the backend method tables both
+   architectures share.
+6. Row 36: the existential `Some[Writer]` is never bound (16e Q2,
+   B1) -- `FormatStruct(writer, ...)` at `alloc.mojo:741` needs
+   existential monomorphisation at its callers, behind the
+   `std.os`/`abort` re-export chain (round 1's message locus,
+   `formal/model/module.py` + `formal/build.py::_export_rule_for`).
+7. Row 38 remainder: the `std.pwd` -> `._linux` -> `_DLCallable`
+   `Pointer` chain publishes nothing on this path; behind
+   `getpwnam`, the `stat[PathLike]` bare call is locus 1's
+   programme at `os/fstat.mojo:179`.
+
+Rows 34/35/37 classification was verified precise in round 4 and
+re-confirmed by this census's first-construct readings; nothing in
+this round changes a table row. Baselines for this lane's deltas:
+`test_gimple` 517/0 and `test_formal_run` PASS=1451 FAIL=0 on this
+base; every code locus below is measured against those.
