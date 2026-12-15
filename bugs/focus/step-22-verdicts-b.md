@@ -350,3 +350,84 @@ round 5, now with their census preconditions measured and answered
 census if root test drivers are re-scoped into the sweep, which
 `e66a345f1` deliberately ended.
 
+## 2026-12-15 round 7: census at master `077615337` — ancestry verified, all 11 rows re-measured, knock-on walls probed (census round, commits before any code)
+
+Branch `work/a20n455-step-22-verdicts-b` at `077615337`. Every
+prerequisite commit this doc names is an ancestor of this base:
+`afe54a437` (round 1 parser), `96ab5174c` (round 2 skipped sources),
+`2201eacd9` (round 3 local import), `4c8bc9e7f` (round 4 `path_get`),
+`3484a6f6e` / `2c0f32aaf` (original verdict rows), `e66a345f1` (root
+tests out of sweep scope) — and the round 5/6 doc commits. Nothing
+below redoes them. Sibling chunk a (lane a20n450, not edited here):
+its census commit `a14737672` is an ancestor; its locus-1
+(`f6b62cce0`) and locus-3 (`8bd16be82`) commits are not ancestors of
+this base — lane a is in flight on its own branch, and no locus
+below depends on it.
+
+Known external block, pre-registered: gb30 self-host builds fail at
+link on undefined `__mojo_dispatch_*`/`__mojo_repr_*`/
+`__mojo_elem_repr_*` prelude symbols (67 undefined, from `fire.o`;
+`ec65f01d9c` merge-resolution regression, mechanism pinned by
+a20n449). The fix commits `b563ef100` + `b1931a1a9` (lane a20n446)
+are NOT ancestors of this base and are not duplicated here. This
+doc's loci are interpreter-driven formal builds
+(`fire.py build --formal --no-prove`), which need no self-host
+binary, so the block touches no locus below. If a future locus grew
+a binary-probe clause, its closing sequence is: re-check ancestry
+of `b563ef100`/`b1931a1a9` → sole gb30 fleet-form build
+(`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py
+build <abs out_dir>`, no nested memcap, sibling/CAS binaries never
+proof) → probe `identical` → Done-when → delete doc + ratchet.
+
+Re-measured today (all 11 rows × arm64+x86_64, one gb8 reservation,
+peak 0.2 GB): every row still refuses (exit 1) on both
+architectures, and every measured message has the table's string as
+a prefix — T=11 M=0 S=0 C=0 unchanged. Full texts captured for rows
+13/14/15/17/20 and audited against their producers: row 13's four
+blockers (`exec_budget.py`, `fire_compiler.py`, `imports.py`,
+`reflect.py`) are each in `SKIP_FILES` (verified by membership);
+row 14's second blocker is `socket`, named as a host module needing
+a host process this image does not have; row 20's tail still lists
+exactly `path_get` among `path_*` (round 4's wording; `sys.mojo`
+publishes no `path_insert`); row 17's tail still offers literal /
+run-time-append / split-function. No remaining false sentence was
+found in any measured message.
+
+Census re-run (round 6's scan, same method): `default_roots()` +
+`find_source_files()` enumerate 379 files; no row file is among
+them. `isinstance(` appears only in `formal/hostmods/ast.mojo`'s
+docstring (lines 31, 43 — examples of what the hostmod cannot do);
+the exact sentence "`isinstance(...)` is not lowered" has zero hits
+in `bugs/sweeps/*.txt`. `]\s*\*` candidates: 16 lines, all subscript
+multiplies, comments or docstring examples — no census file writes
+a list repetition. Both round-5 preconditions still answer "no
+census consumer today".
+
+Behind-the-wall probes (temp copies, both architectures, gb8): row
+17 with its three counts written as literals — at 4096, arm64
+advances past the repetition to a `Float32(...)` mixing refusal in
+the value-fill loop and x86_64 refuses at the frame blob budget;
+at 4, both architectures refuse at the same `Float32` mixing. So
+the fold-locals slice would move row 17's refusal, not close it
+(measured, not assumed — round 5's arm64 spill question answered:
+arm64 admits the 4096 reservations and stops later). Row 22 with
+its `isinstance` calls replaced by `True` refuses next at the
+local-import refusal for `os` (row 18's shape), before any
+tree-valued `ast` question is reached. Neither file is one slice
+from building.
+
+Remaining loci, in the order this lane attacks them: (1) row 22's
+sequenced first slice — build-time `isinstance` fold for a
+receiver proven single-valued at the call with the type argument a
+plain builtin name, refusing with today's sentence otherwise
+(round 5's sequence, pins in `test_formal_run.py`); it moves row
+22's first wall (measured above: local imports, then tree-valued
+`ast`) and is not claimed to close the row. (2) Row 17's
+fold-locals reader — one shared reader in `formal/model/` beside
+`integer_literal_value`, asked by both repetition arms, with a
+conservative literal-assignment environment (round 5's sequence);
+measured above to advance arm64 to the `Float32` wall and to refuse
+at x86_64's blob budget at 4096 — not claimed to close the row.
+Rows 12-16, 18, 19, 20, 21 stand as rounds 1-4 left them: honestly
+classified refusals, out of sweep scope since `e66a345f1`.
+
