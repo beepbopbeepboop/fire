@@ -1563,3 +1563,47 @@ overload 3 real — is closed). No compiled-path (gimple) file was
 touched — `formal/monomorph.py` and `formal/imports.py` are
 formal-path tooling — so no stdlib compile is owed, as in rounds
 2–8. No gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 10): census on base `af53f0a5e` — W2 stack ancestry verified, tile standalone + same-module joint + dynamic neighbour re-measured both architectures verbatim, generic-body axis and dynamic-display build slice owned in doc order
+
+Lane `a20n508-step-22-verdicts-c` (branch
+`work/a20n508-step-22-verdicts-c`, base `af53f0a5e`). Census before code.
+Ancestry (`git merge-base --is-ancestor` against HEAD, all True):
+W2-a `63ac79dab`; W2-b `80a0bab47`; W2-c `1f6c8e654`; W2-d
+`c58824cc7`; W2-c pin extension `276be919c`; round-9 final Status
+`95e09ed90` via landing `af53f0a5e`. Siblings censused, not edited/
+duplicated: a DONE (doc gone), b and d docs present and their lanes
+running (census only this round).
+
+Re-measured (`memslot --gb 8` per arch/action, both architectures
+identical): standalone `tile.mojo` (`tools/formal_sweep.py -j1`, gb8):
+CODEGEN both archs, classified family (a name has no home), no
+other-refusal shape, no sweep regression, first refusal verbatim:
+`tile: 'primary_tile_size_list' has no home: this module declares
+no module-level name by that spelling, and the reading function
+declares no local or parameter by it either. …` — UNCHANGED.
+Same-module joint neighbour (round 9 arith miniature in ONE file,
+`tile3[[4, 2], 1](10, 99, 3, 5, 7)`, imported form prints 26):
+REFUSED both architectures at the ORIGINAL generic body:
+`build: tile3: 'primary' has no home: …` Dynamic-display neighbour
+(`wrap[w]` calling imported `tile3[[w, 2], 1]`, `wrap[9](10)` —
+W2-d pin): REFUSED both architectures in the CONSUMER at the
+explicit-parameter-list sentence (`tile3[ListExpr, 1] is a
+compile-time explicit-parameter list on a generic, not a
+subscript: … element 1 ListExpr is a bare name this image cannot
+resolve …`) — never a free-`w` clone in `tlib`, never a tuple
+index. No row moved since round 9.
+
+Owned this round, in doc order: (1) generic-body/W1-executable
+half (round-5 locus 3(ii) decision; W1 pin's same-module neighbour
+and W3a pin's same-module neighbour are its other minimal starts —
+the imported axis drops demanded FN-template originals in the
+defining library, the executable image still compiles the original
+beside its clone); (2) dynamic-display build slice (demands from
+backend-specialized own bodies — assess closable or record
+precisely); rows 23–25/28/30/32 true limits stay documented.
+Baselines (given; fresh counts owed at close, deltas only, zero-
+delta via disposable clean-wt compares removed after):
+`test_formal_run` 1481/1 (sole FAIL pre-existing on clean base),
+`test_formal_monomorph` 100/2 same names, `test_formal_imports`
+89/13 identical names. No code touched this census commit.
