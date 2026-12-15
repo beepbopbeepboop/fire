@@ -5212,10 +5212,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # arm64's twin arm: a direct call base.
                 return M.call_expr_template_base(
                     expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # arm64's twin arm: a call-arrived list element base.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
