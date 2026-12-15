@@ -5643,6 +5643,8 @@ def _gmi_hoist_nested_structs(self, stmts: list) -> list:
             _fn_scoped.add(_h_bare)
             out.append(_h_node)
             _gmi_record_fn_scoped_param_types(self, _h_bare, found[_h_i][2])
+            if len(found[_h_i]) > 4 and found[_h_i][4]:
+                self._nested_struct_parent[_h_bare] = _as_str(found[_h_i][4])
             continue
         _h_base = _h_bare + '__' + _h_encl
         _h_new = _h_base
@@ -5657,6 +5659,8 @@ def _gmi_hoist_nested_structs(self, stmts: list) -> list:
         _h_node.name = _h_new
         out.append(_h_node)
         _gmi_record_fn_scoped_param_types(self, _h_new, found[_h_i][2])
+        if len(found[_h_i]) > 4 and found[_h_i][4]:
+            self._nested_struct_parent[_h_new] = _as_str(found[_h_i][4])
     # The alias keys need the FINAL struct names, because a method's enclosing
     # key contains the name of the class it belongs to — so they are computed
     # on a SECOND walk, after the renames above have landed. The two walks
@@ -12352,6 +12356,15 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                     if _sd_d is not None:
                         for _m_d in (_sd_d.methods or ()):
                             _inh_method_names.add(_as_str(_m_d.name))
+            # This struct's OWN nested classes (`class _Section` inside
+            # HelpFormatter, retained on `nested_structs`): a
+            # `self._Section(...)` read is the nested class VALUE, not a
+            # field — minting a phantom slot for it made the read raise
+            # AttributeError on the never-set presence bit. The nested
+            # class is hoisted to module scope and answered by the
+            # nested-struct read/call arms (`_nested_struct_parent`).
+            for _nn_s in (getattr(s, 'nested_structs', None) or []):
+                _inh_method_names.add(_as_str(getattr(_nn_s, 'name', '')))
             for method in s.methods:
                 read_fields = {}
                 _gmi_collect_self_reads(_method_names, method.body, read_fields)
@@ -19545,6 +19558,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             # Read by the compiled path's `_merge_struct_inheritance`.
             'base_qualifiers': 'MojoList *',
             'keywords': 'MojoList *',
+            'nested_structs': 'MojoList *',
             # `where_clause` is the same shape as FunctionDef's (None / one
             # expression / a list) and takes the same boxed word.
             'where_clause': 'int64_t',

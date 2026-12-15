@@ -2283,6 +2283,14 @@ class GimpleGen:
         # use: an attribute the class never declares reads as the erased word in
         # the compiled compiler, and `... or {}` on it handed `.get` a non-dict.
         self._nested_struct_names: dict[str, str] = {}
+        # Struct-nested classes (`class _Section` inside
+        # `class HelpFormatter`, retained by the parser on
+        # `StructDef.nested_structs` and hoisted like function-nested
+        # ones): final nested name -> enclosing struct name, so
+        # `self.<Nested>(...)` / `self.<Nested>` reads resolve to the
+        # nested class's tag instead of a phantom minted field
+        # (a20n427). Declared up front for the same reason as above.
+        self._nested_struct_parent: dict[str, str] = {}
         # Final names of those classes (class attributes of one are per EXECUTION
         # of its `class` statement, see `_gmi_hoist_nested_structs`).
         self._fn_scoped_structs: set = set()

@@ -4871,6 +4871,20 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         gen._asdict_dispatch_needed.add(1)
         return 'MojoDict *', gen._call_expr(
             'MojoDict *', '_mojo_dispatch_asdict', [(ot, ov)])
+    # A nested class of this struct (`self._Section` where
+    # `class _Section` is declared in the class body): the class VALUE
+    # is its type tag, exactly what a bare class name lowers to. Without
+    # this arm the read fell through to the phantom presence-checked
+    # FIELD the self-reads mint created for the name and raised
+    # AttributeError on the never-set slot (the mint now skips nested
+    # names; the hoisted struct is registered like any module struct).
+    if (getattr(gen, '_nested_struct_parent', None) or {}).get(node.member) == struct_name:
+        gen._struct_allocs_needed.add(_as_str(node.member))
+        t = gen._new_temp('int64_t')
+        build.assign(gen, f'{t}',
+                     f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
+                     f'  /* nested class {struct_name}.{node.member} as value */')
+        return 'int64_t', t
     # Span/StringSlice's `mut` bracket-parameter isn't a real field of the
     # erased fat-pointer struct (see struct_field_types['Span'] and
     # _param_ctype's _span_mut_params bookkeeping) — resolve it from the

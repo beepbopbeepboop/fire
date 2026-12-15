@@ -1002,6 +1002,16 @@ class StructDef:
     # dropped PEP 728's `extra_items`/`closed` before any consumer could see
     # them — the root cause of PYTHON3.15_typeddict_extra_items.
     keywords: list = field(default_factory=list)
+    # StructDefs declared in this struct's own body (`class _Section`
+    # inside `class HelpFormatter`): retained since 2026-12-14 (a20n427)
+    # instead of dropped — the parser's fields/methods comprehensions
+    # recognized only VarDecl/AssignStmt/FunctionDef body statements, so
+    # a nested class vanished and `self._Section(...)` read a phantom
+    # minted field. The codegen hoists each entry to module scope like
+    # a function-nested class (`_gmi_hoist_nested_structs`); the
+    # interpreter does not consume this list yet (parity with the prior
+    # drop), it simply never sees them as fields.
+    nested_structs: list = field(default_factory=list)
     # The `where` clauses after the parameter list, parsed the same way as
     # FunctionDef.where_clause: None when absent, one expression, or a list.
     # A `(cond, "message")` entry is a TupleExpr. See _parse_where_clauses.
@@ -6373,6 +6383,13 @@ class Parser:
             self._lazy_import_blockers.pop()
         fields  = param_fields + [s for s in body if isinstance(s, (VarDecl, AssignStmt))]
         methods = [s for s in body if isinstance(s, FunctionDef)]
+        # Nested class/struct declarations in the body: retained on the
+        # StructDef (see `nested_structs`) instead of dropped — a nested
+        # `class _Section` in HelpFormatter vanished entirely, and the
+        # `self._Section(...)` call that constructs it read a phantom
+        # minted field (a20n427). Direct body statements only; a nested
+        # class inside a conditional branch is still dropped, as before.
+        nested_structs = [s for s in body if isinstance(s, StructDef)]
 
         # Methods defined inside CLASS-BODY CONDITIONAL blocks were
         # silently dropped here (an `if`/`elif`/`else` statement in a
@@ -6557,6 +6574,7 @@ class Parser:
         self._validate_align_decorators(decs)
         align_expr = self._extract_struct_align_expr(decs)
         return StructDef(name=name, fields=fields, methods=methods, decorators=decs,
+                         nested_structs=nested_structs,
                          align_expr=align_expr,
                          comptime_aliases=aliases,
                          comptime_member_types=comptime_member_types,

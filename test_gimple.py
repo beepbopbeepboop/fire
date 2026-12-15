@@ -19092,6 +19092,8 @@ main()
                   'subclass_only_method_dispatches_from_base_call')
     _run_isolated(test_field_none_store_is_none_test_answers_by_box_kind,
                   'field_none_store_is_none_test_answers_by_box_kind')
+    _run_isolated(test_nested_class_constructible_via_self_member,
+                  'nested_class_constructible_via_self_member')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20171,6 +20173,96 @@ def test_field_none_store_is_none_test_answers_by_box_kind():
             return
         c_file = os.path.join(td, 'none.c')
         exe = os.path.join(td, 'none.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_nested_class_constructible_via_self_member():
+    """A class declared in a class body is retained, hoisted, and
+    constructible through `self.<Nested>(...)`.
+
+    The parser dropped nested class statements entirely (fields/
+    methods comprehensions recognized only VarDecl/AssignStmt/
+    FunctionDef body statements), so argparse's
+    `HelpFormatter._Section` had no layout, no methods, and
+    `self._Section(self, None)` read a phantom minted field and raised
+    AttributeError. The parser now retains nested StructDefs on
+    `StructDef.nested_structs`; the hoist walk collects them and lifts
+    them to module scope like function-nested classes, recording the
+    parent in `_nested_struct_parent`; the self-reads mint skips their
+    names; the member-read and method-call arms answer the nested
+    class's tag (construction rides the alloc-by-tag + __init__-bind
+    path, with the alloc registration seeded at the call site).
+    Residuals: a bare `Outer.Inner` classattr read still misses (no
+    classattr registration for nested structs), and the interpreter
+    ignores `nested_structs` (parity with the prior drop).
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "nested_class_constructible_via_self_member"
+    src = (
+        'class Outer(object):\n'
+        '    class Inner(object):\n'
+        '        def __init__(self, val, scale=2):\n'
+        '            self.val = val\n'
+        '            self.scale = scale\n'
+        '\n'
+        '        def total(self):\n'
+        '            return self.val * self.scale\n'
+        '\n'
+        '    def make(self):\n'
+        '        return self.Inner(21, scale=3)\n'
+        '\n'
+        'def main():\n'
+        '    o = Outer()\n'
+        '    inner = o.make()\n'
+        '    print(inner.val)\n'
+        '    print(inner.total())\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nest.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if '_alloc_Inner' not in c_src:
+            problems.append('generated C has no _alloc_Inner: the nested '
+                            'class was not hoisted/registered')
+        c_file = os.path.join(td, 'nest.c')
+        exe = os.path.join(td, 'nest.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(

@@ -8732,6 +8732,24 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         if _sub_def:
             return 'int64_t', _lmc_dyn_object_call(
                 gen, node, method, gen._to_int64(ot, ov))
+    # A nested class of the receiver's struct called through `self`
+    # (`self._Section(self, None)` in HelpFormatter.__init__): the class
+    # value is its type tag, and the tag-construct arm in the fnptr-call
+    # helpers allocates + binds `__init__` by name. Without this arm the
+    # callable-field rule below read the phantom minted field instead.
+    if (_recv_struct is not None
+            and (getattr(gen, '_nested_struct_parent', None) or {}).get(method) == _recv_struct):
+        # Seed the alloc-by-tag registration: construction through the
+        # tag word needs `_alloc_<Nested>` registered, and in program
+        # mode that set is seeded only by direct constructions — this
+        # call IS the construction site (library units register every
+        # struct regardless).
+        gen._struct_allocs_needed.add(_as_str(method))
+        _tag_t = gen._new_temp('int64_t')
+        build.assign(gen, f'{_tag_t}',
+                     f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(method))}LL",
+                     f'  /* nested class {_recv_struct}.{method} as value */')
+        return gen._lower_fnptr_call_value('int64_t', _tag_t, node, 'int64_t')
     if (_recv_struct is not None and _recv_struct in gen.struct_field_types
             and method in gen.struct_field_types[_recv_struct]
             and f'{_recv_struct}_{method}' not in gen.func_return_types
