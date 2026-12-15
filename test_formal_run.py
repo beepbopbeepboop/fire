@@ -2340,6 +2340,29 @@ CASES = [
       "    return 0\n",
       "refuse:is a `comptime` binding declared at module level, and it "
       "does not fold to a compile-time constant on this path", None),
+     # A trait-bound generic receiver is not "'int'" (step-22 row 35,
+     # `std/format/repr.mojo:29`): `value.write_repr_to(string)` on
+     # `repr[T: Writable](value: T)` reached the generic method refusal,
+     # which classified the uninstantiated template parameter by its
+     # default kind and said adding the method to a table "would be a
+     # guess about what it means on 'int'" -- a concrete type the source
+     # never wrote. The refusal now names the declaration the source DID
+     # write (`receiver_trait_bound` in `formal/model/methods.py`, fed by
+     # both backends): the receiver is the enclosing template's own
+     # trait-bound parameter, and the method set is the bound's,
+     # instantiated per concrete type. `refuse_without:` pins the 'int'
+     # guess absent, so the default-kind claim cannot quietly come back.
+     ("trait_bound_generic_receiver_method_refusal_names_the_trait",
+      "def show[T: Writable](value: T) -> Int:\n"
+      "    var s = String()\n"
+      "    value.write_repr_to(s)\n"
+      "    return 0\n"
+      "\n"
+      "def main(n: Int) -> Int:\n"
+      "    return 0\n",
+      "refuse_without:its receiver is the trait-bound generic parameter "
+      "`T`, bounded by `Writable`:would be a guess about what it means on",
+      None),
 
     # ── wave 5 (E1): two OVER-refusals, and a reworded reason ───────────────
     #

@@ -3,7 +3,7 @@
 | # | file | verdict | message (first 100 chars) | reason / fix | commit |
 |---|------|---------|---------------------------|-------------|--------|
 | 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | the module-level comptime binding 'Never' is initialized from an MLIR type template: __mlir_type.`!k | module-level `comptime Never = __mlir_type.`!kgen.never``: an MLIR type, not a value |  |
-| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` is a method call on a generic value; the backend lowers a fixed set of methods and a trait-bound generic receiver has none |  |
+| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15); lowering the trait's method set per concrete instantiation remains the programme |  |
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template: __mlir | module-level concrete `comptime ImmStaticOrigin = Origin[_mlir_origin=__mlir_attr[...]]()`: an MLIR attribute template, no MLIR on this path. The parametric `AnyOrigin[*, mut]` template is exempt at the binding walk (round 7, 2026-12-15) -- it was never the blocker; opaque origin tokens vs MLIR-attribute lowering remains the row-37 decision gating row 40 |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
@@ -565,3 +565,96 @@ unchanged text (above). No compiled-path file was touched
 was owed for this locus; the lane baselines (`test_gimple`,
 `test_formal_run`) are re-run once at the end of the lane's remaining
 loci, per the amortized-gate rule.
+
+## 2026-12-15 (round 8): locus 5 classification half landed (row 35 names the trait-bound receiver); remaining rows assessed to their genuine blockers; lane verification tallies
+
+**Locus 5, bounded arm (row 35).** The refusal for
+`value.write_repr_to(string)` (`std/format/repr.mojo:29`, receiver
+`value: T` of `repr[T: Writable]`) ended "...would be a guess about
+what it means on `'int'`" -- the kind machinery's default classification
+of an uninstantiated template parameter, asserted about a receiver the
+source declared as trait-bound generic. Fix: `receiver_trait_bound(fn,
+expr)` in `formal/model/methods.py`
+reads the declaration the AST carries (`comptime_params` +
+`comptime_param_annotations` + the parameter's annotation) and answers
+`(type_param, bound)` for a direct parameter receiver; both backends
+pass it (`receiver_trait=M.receiver_trait_bound(self._cur_fn, obj)`,
+arm64 and x86_64 alike) into the shared `value_method_refusal`, whose
+generic arm now names "the trait-bound generic parameter `T`, bounded
+by `Writable`" and states the method set is the bound's, instantiated
+per concrete type this path does not here have. Direct parameters
+only (a field/local derived from one is a different missing fact, not
+claimed); `AnyType`-only bounds say so. Live on both architectures:
+`repr.mojo` refuses with the trait-bound wording, no `'int'` guess.
+**What remains for row 35 is the lowering itself:** instantiating the
+`Writable` method set per concrete receiver type at the trait-bound
+call sites -- the programme, not a message slice.
+
+**Remaining rows, assessed this round to their named blockers (no
+bounded slice separated; each is recorded so the next round starts
+from measurement, per round 5's loci 3/4/6/7).**
+
+* Row 34 (`Never`/`EllipsisType`, concrete `__mlir_type` bindings):
+  same concrete-token programme as rows 37/40's remainder -- admitting
+  MLIR type/attribute bindings as opaque compile-time tokens that
+  refuse wherever a runtime word would be needed. Round 7 landed the
+  template half; the concrete half is the one remaining decision
+  (opaque tokens vs MLIR lowering), gating rows 34/37/40 together.
+  Message verified precise at census (round 5).
+* Row 41 (`_serialize_elements[serialize_fn=serialize_fn,
+  compact=True]`, `_serialize.mojo:132`): forwarding a function-valued
+  comptime parameter through specialization cloning
+  (`mojo/middle/comptime.py::specialization_name` is the recogniser
+  both backends ask; the clone must substitute the caller's comptime
+  parameter for the callee's, ultimately the concrete function at
+  `_serialize`'s instantiation site). Compiled-path-adjacent
+  (`mojo/middle/*`) -- a programme, correctly refused and precisely
+  classified since round 3.
+* Row 36: stops at `_alloc_bytes`'s `abort` (round 1's correct
+  `std.os` re-export message); behind it `FormatStruct(writer, ...)`
+  with `writer: Some[Writer]` (`alloc.mojo:741`) -- the existential is
+  never bound at `ThinAllocation.write_to`'s definition (16e Q2, B1);
+  binding it needs caller-side existential monomorphisation.
+* Row 38: stops at `_user_home_path`'s `getpwnam` (round 1's correct
+  message); the chain `std.pwd` -> `.pwd` -> `._linux` ->
+  `std.ffi` `_DLCallable`'s `Pointer` call publishes nothing on this
+  path, and behind `getpwnam` the generic `stat[PathLike]` bare call
+  (`os/fstat.mojo:179`) is admission-blocked by the same chunk-c
+  provenance programme as row 39 (its reader half is locus 1).
+
+**Lane verification (2026-12-15, one memslot gb8 reservation for the
+batch; tallies re-measured for formal-run/gimple the same day).**
+`test_formal_run.py` full: **PASS=1455 FAIL=0** -- baseline 1451 + 4,
+the four being this lane's new pins (3 parametric-template cases,
+round 7; 1 trait-bound receiver case, round 8), FAIL delta 0.
+`test_gimple.py` full: exit 0, 540 `PASS` lines / 0 `FAIL` measured on
+this tree (spawn baseline 517/0; no compiled-path file was touched by
+this lane -- `formal/*` tooling only -- and `test_gimple.py` imports
+only `formal.diagnostics` of the `formal/` tree, so the FAIL delta is
+0 by construction and by measurement). Neighbours: `test_formal_specialization.py`
+PASS=23 FAIL=0; `test_refusal_taxonomy.py` PASS (366/366 checks);
+`test_formal_monomorph.py` named neighbours 12/12 incl. locus 1's pin
+(list in round 6); selected `test_formal_run` cases for rounds 7-8
+PASS with FAIL=0 in both runs (127 and 122 including the always-run
+sub-suites). Live spot-checks both
+architectures: `repr.mojo` trait-bound wording (above),
+`origin/__init__.mojo` at `ImmStaticOrigin` (round 7), `_rng.mojo` at
+`isnan` admission (round 6). No `fire_compiler.py`/`gimple_codegen.py`/
+`module_loader.py`/`mojo/backend_gimple/*`/`mojo/middle/*` file was
+touched in any round of this lane, so no stdlib-suite run was owed;
+no gate/bootstrap/native/full-check was run (lane rules).
+
+**Doc disposition: stays open.** Rows 34/35/36/37/38/40/41 remain
+refused at their named blockers above, and row 39 at chunk c's
+provenance admission. This lane landed: locus 1 (row 39 reader:
+operator-result types + scalar-alias decomposition), locus 2 template
+half (rows 37/40: parametric MLIR bindings exempt, row 37 now names
+`ImmStaticOrigin`), locus 5 classification half (row 35 names the
+trait-bound receiver). The remaining work is three named programmes,
+in dependency order: (i) chunk c's provenance-threaded bare-inferred
+admission (unblocks row 39's build advance and row 38's `stat`
+behind its chain); (ii) the concrete MLIR-token decision -- opaque
+origin/type tokens vs lowering (rows 34/37/40); (iii) existential /
+trait-bound method-set instantiation (rows 35/36), with row 41's
+function-valued specialization forwarding beside (iii). Census,
+baseline and per-locus evidence are in rounds 5-8 above.

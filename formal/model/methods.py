@@ -767,7 +767,8 @@ def is_string_method(method: str) -> bool:
 
 
 def value_method_refusal(method: str, receiver_kind, dotted: str, *,
-                         receiver_is_fd=None, receiver_shape=None) -> str | None:
+                         receiver_is_fd=None, receiver_shape=None,
+                         receiver_trait=None) -> str | None:
     """Why `recv.method()` cannot be lowered here, or None when it can.
 
     Shared by both backends so the two architectures cannot disagree about
@@ -832,7 +833,8 @@ def value_method_refusal(method: str, receiver_kind, dotted: str, *,
                 f"{LENGTH_DEPENDENT_METHODS[method]}. "
                 f"{string_method_remedy(method)}")
     return _shape_guarded_refusal(method, receiver_kind, dotted,
-                                  receiver_is_fd, receiver_shape)
+                                  receiver_is_fd, receiver_shape,
+                                  receiver_trait)
 
 
 # The names whose missing half is a CODE POINT rather than a LENGTH, and so
@@ -2936,6 +2938,43 @@ def _receiver_declared_annotation(fn, expr, decls: dict):
     return (ann, False)
 
 
+def receiver_trait_bound(fn, expr):
+    """`(type_param, bound_text_or_None)` when `expr` is a direct parameter of
+    `fn` annotated with one of `fn`'s own template parameters, else None.
+
+    The receiver-kind half of row 35 (`std/format/repr.mojo:29`:
+    `value.write_repr_to(string)` on `repr[T: Writable](value: T)`). The
+    kind machinery classifies an uninstantiated template parameter's receiver
+    by its default, so `value_method_refusal`'s generic arm used to end
+    "...would be a guess about what it means on 'int'" about a receiver the
+    source declared as a trait-bound generic -- a claim about a concrete
+    type nobody wrote. This reader answers the narrower question from the
+    declarations the AST already carries (`comptime_params` +
+    `comptime_param_annotations` + the parameter's own annotation): the
+    receiver IS the enclosing template's parameter, and its bound text --
+    if the parser recorded one -- is what names the method set it could
+    be called through once instantiated per concrete type. Direct
+    parameters only: a field or a local derived from one is a different
+    question with a different missing fact, and is not claimed here.
+    """
+    if fn is None or not isinstance(expr, F.IdentExpr):
+        return None
+    cps = getattr(fn, "comptime_params", None) or ()
+    if not cps:
+        return None
+    for p in (list(getattr(fn, "params", None) or [])):
+        if isinstance(p, (tuple, list)) and p and p[0] == expr.name \
+                and len(p) > 1 and isinstance(p[1], str):
+            ann = p[1].strip()
+            if ann in cps:
+                bound = (getattr(fn, "comptime_param_annotations", None)
+                         or {}).get(ann)
+                return (ann, bound.strip()
+                        if isinstance(bound, str) and bound.strip() else None)
+            return None
+    return None
+
+
 def _parameter_position(fn, name):
     """`fn`'s 0-based position of the parameter spelled `name`, or None.
 
@@ -4202,7 +4241,7 @@ def is_open_call(expr) -> bool:
 
 
 def _shape_guarded_refusal(method, receiver_kind, dotted, receiver_is_fd,
-                           receiver_shape):
+                           receiver_shape, receiver_trait=None):
     """The receiver-kind half of `value_method_refusal`, or None when honest.
 
     Reached only for a method that is in NEITHER string table, so everything
@@ -4280,6 +4319,34 @@ def _shape_guarded_refusal(method, receiver_kind, dotted, receiver_is_fd,
                 return None
             return list_clear_refusal(dotted, receiver_kind, receiver_shape)
         return None
+    if receiver_trait is not None:
+        # Row 35 (`value.write_repr_to()` on `repr[T: Writable](value: T)`):
+        # the receiver is the enclosing template's own parameter, so the
+        # kind it was classified as ('int' by default) is a guess about a
+        # concrete type the source never wrote. Say what the declaration
+        # actually states: a generic parameter, whose method set -- if its
+        # bound names a trait -- exists only per concrete instantiation.
+        param, bound = receiver_trait
+        who = (f"the trait-bound generic parameter `{param}`, bounded by "
+               f"`{bound}`" if bound and bound != "AnyType" else
+               f"the generic parameter `{param}`" + (
+                   f", bounded only by `{bound}`, which names no method "
+                   f"set" if bound else ""))
+        return (f"{dotted}() is a method call on a value, and this backend "
+                f"lowers only "
+                f"{', '.join(sorted(BUILTIN_VALUE_METHODS))} (on "
+                f"{_article_join(sorted({v[0] for v in VALUE_METHOD_RECEIVERS.values()}))}"
+                f") and the string methods "
+                f"{', '.join(sorted(POINTER_BOUNDED_METHODS))}"
+                f" — the receiver is "
+                f"{receiver_shape or 'a plain word'} on this path, and "
+                f"its receiver is {who}, so there is no concrete receiver "
+                f"type for either table to key {method!r} on: the method "
+                f"set is the bound's, instantiated per concrete type this "
+                f"path does not here have. Refused rather than emitted as "
+                f"a call to a symbol spelled {dotted!r}, which is what "
+                f"this used to do: the image built and then died in the "
+                f"loader")
     holds = repr(receiver_kind) if receiver_kind else "a word of unknown contents"
     return (f"{dotted}() is a method call on a value, and this backend "
             f"lowers only "
