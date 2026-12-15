@@ -1,7 +1,11 @@
 SPLIT: GIR_selfhost_worklist-part4-part3-part3-part1, GIR_selfhost_worklist-part4-part3-part3-part2, GIR_selfhost_worklist-part4-part3-part3-part3
 # GIR self-host worklist part4-part3, part 3: self-hosted `None`/bool slots emit `'i'` instead of `'n'`/`'b'`
 
-Split from `GIR_selfhost_worklist-part4-part3` (hard).
+Split from GIR self-host worklist part 4, part 3 (hard) — that part closed
+2026-12-14 (a20n414 lane): `strings/19` probed `identical` from a from-tree
+gb30 build, the self-hosted `.ci` carrying kinds rows `ipnb` and `n`, and its
+doc was deleted in that commit. This part stays open on its own Done-when;
+no verdict for its shapes is claimed here.
 
 ## Goal
 
