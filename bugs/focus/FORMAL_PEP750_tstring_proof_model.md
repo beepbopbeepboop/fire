@@ -2702,6 +2702,38 @@ refusal on both archs.  Tests: readback layers 1–29 PASS (one
 gb8 run, peak 4.4 GB; layer 27's forwarded refusal pin flips,
 bound forwarded file Lean-checked 0 sorries at layer 29).
 
+Locus (1) `TemplatePinned` composition toolkit landed, segment
+discharge premise named (a20n498 r28): `lib/Extern.lean` gains
+`TemplatePinnedAddr`/`InterpolationPinnedAddr` (the pinned bytes
+one at a time, named through `mem`'s pointer words exactly as
+`TemplatePinned` names them), `templatePinned_of_pinnedAddr_agree`
++ `templatePinned_pinnedAddr` (the two readings of pointwise
+agreement), `templatePinned_refl`, `templatePinned_trans`
+(pointer-word agreement at the middle memory makes the hops pin
+the same bytes), and `templatePinned_mem_write_u64_outside` /
+`templateAt_mem_write_u64_outside` (one 8-byte store disjoint
+from every pinned byte preserves both facts, via ProofLib's
+`memw_untouched`) — all proved, no `sorry`, library rebuilt and
+probe-checked (the new names resolve in the built `Extern.olean`
+at 0 sorries).  Every `_carries_*` gains a `_pins_*` companion
+(all four supply shapes, both archs): the structured
+`TemplatePinned` hypothesis replaced by pointwise agreement
+`∀ x, TemplatePinnedAddr mem w.toNat <term> x → memEntry x =
+mem x`, discharged through `templatePinned_of_pinnedAddr_agree`
+into the carry.  NOT claimed, precisely: supplying that
+pointwise agreement FROM a walked argument-setup segment.  The
+per-store lemmas compose a segment whose stores are each proved
+disjoint from the pinned set, but disjointness itself (frame
+store addresses vs the heap bytes `TemplateAt` pins — a
+heap-vs-frame freshness fact no constructor contract states:
+`TemplateNewReturns.res` names the address, never its range) is
+the remaining premise, now isolated to that one fact; a walk
+certificate discharging it per store is the call-step remainder.
+Tests: readback layers 1–30 PASS (one gb8 run, peak 4.4 GB;
+layer 30 new — pins text at param/return/direct shapes both
+archs, library source pins, Lean coverage through layer 26's
+param full-file check of the same generated file).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

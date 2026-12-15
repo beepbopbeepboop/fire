@@ -3271,6 +3271,67 @@ def _template_carry_text(inst_name, caller_params, sig_callee_params,
         f"  exact {disch_name} {' '.join(apply_args)}")
 
 
+def _template_pins_text(inst_name, caller_params, sig_callee_params,
+                        read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_pins_*` companion to a `_carries_*` theorem
+    (round 28, locus 1): the carry with its structured `TemplatePinned`
+    hypothesis replaced by POINTWISE agreement on the pinned bytes
+    (`∀ x, TemplatePinnedAddr mem w.toNat <term> x → memEntry x =
+    mem x`), discharged by `templatePinned_of_pinnedAddr_agree`
+    (lib/Extern.lean) into the carry's own hypothesis.  The pointwise
+    form is the interface a byte-wise walked argument-setup segment
+    supplies — per-store preservation is
+    `templatePinned_mem_write_u64_outside` composed by
+    `templatePinned_trans` — and it is still a hypothesis here: the
+    segment's stores lying outside the pinned heap bytes (a
+    heap-vs-frame freshness fact) is the call-step composition's
+    remaining premise, stated in the signature, not smuggled."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_pins_", 1)
+    carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
+    h_agree = _fresh_binder("hAgree", taken + [w, mem, mem_entry])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
+                                         mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [w, mem, mem_entry, "hT", "hPin"]
+    return (
+        f"/-- Pointwise pinned agreement for {subject}: GIVEN "
+        f"`TemplateAt` for the concrete term at the constructor "
+        f"chain's returned memory AND pointwise agreement "
+        f"(`{h_agree}`) between that memory and the callee ENTRY "
+        f"state's memory on every byte `TemplateAt` reads, THEN the "
+        f"readback's conclusion at the ENTRY memory — proved by "
+        f"`templatePinned_of_pinnedAddr_agree` feeding the "
+        f"`_carries_*` companion, no `sorry`.  The pointwise "
+        f"agreement is the hypothesis a walked argument-setup segment "
+        f"supplies byte-wise (per-store preservation composed); it is "
+        f"not discharged here (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
+        f"({mem_entry} : Nat → UInt8)\n"
+        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
+        f"    ({h_agree} : ∀ x, TemplatePinnedAddr {mem} {w}.toNat "
+        f"{tmpl_app} x → {mem_entry} x = {mem} x) :\n"
+        f"    {concl} := by\n"
+        f"  have hPin : TemplatePinned {mem} {mem_entry} "
+        f"{w}.toNat {tmpl_app} :=\n"
+        f"    templatePinned_of_pinnedAddr_agree {h_agree}\n"
+        f"  exact {carry_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -3388,6 +3449,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_carry_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_pins_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3473,6 +3537,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_carry_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_pins_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3503,6 +3570,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
             out.append(_template_carry_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_pins_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3537,6 +3607,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
             out.append(_template_carry_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_pins_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out

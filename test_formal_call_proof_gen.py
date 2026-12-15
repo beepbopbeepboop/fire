@@ -2853,6 +2853,54 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+        # ── 30. Pointwise pinned-agreement companions (round 28, locus 1) ──
+        # Every `_carries_*` gains a `_pins_*` companion whose
+        # structured `TemplatePinned` hypothesis is replaced by
+        # pointwise agreement on the pinned bytes, discharged by
+        # `templatePinned_of_pinnedAddr_agree` (lib/Extern.lean's
+        # walked-segment toolkit: `TemplatePinnedAddr`, refl/trans,
+        # single-store preservation).  The agreement itself remains
+        # the hypothesis — a walked segment supplies it byte-wise;
+        # the pins theorem is Lean-checked as part of layer 26's
+        # param full-file check above (same generated file).
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("theorem templatePinned_of_pinnedAddr_agree",
+                       "theorem templatePinned_pinnedAddr",
+                       "theorem templatePinned_refl",
+                       "theorem templatePinned_trans",
+                       "theorem templatePinned_mem_write_u64_outside",
+                       "theorem templateAt_mem_write_u64_outside",
+                       "def TemplatePinnedAddr"):
+            self.assertIn(_lemma, _extern_src)
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_c1,
+                                   f"tstring_pins_param_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_pins_f_t_0", text)
+                self.assertIn("(hAgree : ∀ x, TemplatePinnedAddr mem "
+                              "w.toNat (main_template_0 n) x → "
+                              "memEntry x = mem x)", text)
+                _seg = text.split("theorem main_pins_f_t_0", 1)[1]
+                _seg = _seg.split("\ntheorem ", 1)[0].split("\ndef ", 1)[0]
+                self.assertIn("templatePinned_of_pinnedAddr_agree hAgree",
+                              _seg)
+                self.assertIn("exact main_carries_f_t_0", _seg)
+        for _tag, _src_p, _want in (
+                ("ret", _src_c2, "theorem main_pins_mk_return_u_0"),
+                ("direct", _src_c4, "theorem main_pins_mk_call_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_p,
+                                       f"tstring_pins_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    self.assertIn(_want, open(p).read(), _tag)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
