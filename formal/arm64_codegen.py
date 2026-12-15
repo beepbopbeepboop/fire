@@ -10634,6 +10634,13 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # unanimous-return evidence, asked of the call itself.
                 return M.call_expr_template_base(
                     expr, self._structs, self._functions, _kind_of)
+            if isinstance(expr, F.SubscriptExpr):
+                # A call-arrived list element base
+                # (`xs = [mk(n)]; xs[0].strings[0]`, round 26): the
+                # single-binding ListExpr whose element at the
+                # literal index is itself a unanimous Template call.
+                return M.list_element_template_base(
+                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):

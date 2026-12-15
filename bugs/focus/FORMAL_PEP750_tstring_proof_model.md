@@ -2180,6 +2180,26 @@ param-as-entry refuse at the emitter, a no-construction store
 refuses `has no home`, and a plain alias `x = u` refuses at the
 fold (sentinel word read) — the alias is not a store to a field.
 
+Locus (6) name- and call-arrived list elements landed (a20n491
+r26): `xs = [t]` (element a single t-string literal NAME) ties
+exactly as the literal element does — the readback scan's element
+arm tags the name, the plan aliases its binding info under the
+element index (no second def/chain), the fold binds the list the
+sentinel on a sentinel-valued element, and bound `.value` reads
+resolve through the alias; ungated element loads still refuse by
+name.  `xs = [mk(n)]` (element by call) builds and runs on both
+archs through the new shared emitter door
+(`list_element_template_base`: single ListExpr binding, literal
+index, unanimous Template call element, element-store/append
+tombstones) and ties at proof level by generic list readbacks
+over the loaded element word
+(`<fn>_template_list_read_<list>_<k>_<r>`) plus
+instantiation/discharges to the callee's concrete def — full
+files Lean-checked 0 sorries; a bound direct `.value` element
+read has no registered term and keeps its refusal (recorded,
+the locus-4 bound-direct remainder's container twin).  Tests:
+layer 24 + two both-arch run rows.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

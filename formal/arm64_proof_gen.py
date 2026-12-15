@@ -596,9 +596,43 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             # per-element registrations, every other use refuses
             # at the Var arms by name.  A list with no t-string
             # element keeps the ordinary ListExpr refusal.
+            _list_call_tmpl = False
             if isinstance(value, F.ListExpr) \
-                    and any(_is_tstring(_e)
-                            for _e in (value.elements or [])):
+                    and isinstance(scope, dict):
+                # Round 26: a call-arrived element (`xs = [mk(n)]`)
+                # resolving to a Template-returning helper binds
+                # the list sentinel too (the emitter's
+                # `list_element_template_base` door is the
+                # classification half; the generic list readbacks
+                # tie the gated element reads).
+                try:
+                    from formal import model as _M3
+                    _sb3 = getattr(scope, "structs_by_name", None) \
+                        or getattr(scope, "structs", None) or {}
+                    for _e in (value.elements or []):
+                        if isinstance(_e, Call):
+                            _callee3 = _M3.resolve_call_callee(
+                                _e, scope, _sb3) \
+                                if hasattr(_M3, "resolve_call_callee") \
+                                else None
+                            if _callee3 is not None \
+                                    and _fn_returns_template_value(
+                                        _callee3, _sb3):
+                                _list_call_tmpl = True
+                                break
+                except Exception:
+                    _list_call_tmpl = False
+            if isinstance(value, F.ListExpr) \
+                    and (_list_call_tmpl or any(
+                            _is_tstring(_e)
+                            or (isinstance(_e, Var)
+                                and isinstance(env.get(_e.name), str)
+                                and env[_e.name].startswith(
+                                    _TSTRING_SENTINEL_PREFIX))
+                            for _e in (value.elements or []))):
+                # Round 26: a name-arrived element (`xs = [u]`,
+                # `u` sentinel-bound) binds the list sentinel too;
+                # a non-sentinel name element keeps the refusal.
                 return {**env,
                         name: f"{_TSTRING_SENTINEL_PREFIX}list_{name}"}
         return {**env, name: value_of(value, name)}
@@ -1075,6 +1109,21 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                     return False
                 out.append((g[0], g[1]))
                 return True
+            if isinstance(node_, F.ListExpr) \
+                    and any(isinstance(_e, Var) and _e.name == name
+                            for _e in (node_.elements or [])):
+                # Name-arrived list element (`xs = [u]`, round 26):
+                # gated supply like the field store — the plan
+                # aliases this binding's info under the element
+                # index, and the fold binds the list the sentinel.
+                # Other elements are walked ungated below via the
+                # generic recursion's own checks per element.
+                if not seen[0]:
+                    return False
+                out.append(("element", None))
+                return all(walk(_e, None) for _e in (node_.elements or [])
+                           if not (isinstance(_e, Var)
+                                   and _e.name == name))
             if isinstance(node_, Assign) \
                     and isinstance(getattr(node_, "target", None),
                                    (F.MemberExpr, Var)) \
@@ -1237,9 +1286,17 @@ def _tstring_stmt_events(st, bindings):
             # BL order), registered by index so a gated element read
             # resolves.  The walk still descends the value below for
             # any nested gated read.
+            _bound_names = {_nm for _nm, _nd, _st_ in bindings.values()}
             for _k, _elt in enumerate(node_.value.elements or []):
                 if _is_tstring(_elt):
                     out.append(("element", _elt, _k, node_.target.name))
+                elif isinstance(_elt, Var) and _elt.name in _bound_names:
+                    # Name-arrived element (round 26, locus 6): the
+                    # element's Template was built at its BINDING,
+                    # so this event aliases that binding's info (no
+                    # second def/chain) under this list index.
+                    out.append(("element_name", _elt.name, _k,
+                                node_.target.name))
         if isinstance(node_, Return) \
                 and _is_tstring(getattr(node_, "value", None)):
             # A RETURNED literal: the callee-side tie for helper-return
@@ -2144,6 +2201,151 @@ def _tstring_direct_call_sites(fn, fns_by_name, sb=None):
     return [(c, cn, sites) for c, cn, sites in entries]
 
 
+def _tstring_list_call_sites(fn, fns_by_name, sb=None):
+    """`[(list_name, index, callee_name, call_node, [(r, read), ...])]`
+    for gated reads of a CALL-ARRIVED list element
+    (`xs = [mk(n)]; xs[0].strings[0]`, round 26 locus 6).
+
+    The list-element twin of `_tstring_direct_call_sites`: the
+    element word is loaded from the list storage, so the tie is a
+    generic conditional over that loaded word
+    (`<fn>_template_list_read_<list>_<k>_<r>`).  The binding rule
+    mirrors the emitter's `list_element_template_base` door:
+    single binding of the list name to a `ListExpr`, literal
+    index, element a call resolving to a Template-returning
+    helper, and no element store/append through the name anywhere
+    in `fn` (a replaced element is not the call's result)."""
+    fns_by_name = fns_by_name or {}
+    ret_fns = {n for n, g in fns_by_name.items()
+               if _fn_returns_template_value(g, sb)}
+    if not ret_fns:
+        return []
+    # Single ListExpr bindings + element-write tombstones.
+    lists, counts, tombstoned = {}, {}, set()
+
+    def collect(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                collect(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                collect(x)
+            return
+        if isinstance(node_, (Assign, VarDecl)):
+            try:
+                nm = _target_name(node_)
+            except Exception:
+                nm = None
+            if nm and isinstance(getattr(node_, "target", None), Var):
+                counts[nm] = counts.get(nm, 0) + 1
+                if isinstance(getattr(node_, "value", None), F.ListExpr):
+                    lists[nm] = node_.value
+            _tgt = getattr(node_, "target", None)
+            if isinstance(_tgt, F.SubscriptExpr) \
+                    and isinstance(getattr(_tgt, "obj", None), Var):
+                tombstoned.add(_tgt.obj.name)
+        if isinstance(node_, Call) \
+                and isinstance(getattr(node_, "func", None), F.MemberExpr) \
+                and isinstance(getattr(node_.func, "obj", None), Var) \
+                and getattr(node_.func, "member", "") in (
+                    "append", "extend", "insert"):
+            tombstoned.add(node_.func.obj.name)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            collect(getattr(node_, f))
+
+    collect(getattr(fn, "body", None) or [])
+
+    def element_call(b):
+        """`(callee_name, call_node)` when `b` is `<list>[<k>]` over a
+        single-bound list whose element `k` is a Template call."""
+        if not isinstance(b, F.SubscriptExpr) \
+                or not isinstance(getattr(b, "obj", None), Var):
+            return None
+        lname = b.obj.name
+        if counts.get(lname, 0) != 1 or lname in tombstoned \
+                or lname not in lists:
+            return None
+        idx = getattr(b.index, "value", None)
+        if not isinstance(idx, int) or isinstance(idx, bool) \
+                or type(b.index).__name__ not in ("Int", "IntLiteral",
+                                                  "IntExpr"):
+            return None
+        elements = lists[lname].elements or []
+        if not (0 <= idx < len(elements)):
+            return None
+        elt = elements[idx]
+        if not isinstance(elt, Call):
+            return None
+        callee = _resolve_template_callee(elt, fns_by_name, sb, ret_fns)
+        if callee is None:
+            return None
+        return (lname, idx, callee, elt)
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if element_call(b) is not None else None
+
+    entries, by_key, counters = [], {}, {}
+
+    def record(b, read):
+        lname, idx, callee, call = element_call(b)
+        key = (lname, idx)
+        ent = by_key.get(key)
+        if ent is None:
+            ent = [lname, idx, callee, call, []]
+            by_key[key] = ent
+            entries.append(ent)
+        r = counters.get(key, 0)
+        counters[key] = r + 1
+        ent[4].append((r, read))
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x, ctx)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x, ctx)
+            return
+        if ctx is not None:
+            # A bare element load (`print(xs[0])`) is not a member
+            # read: `_tstring_gated_read` answers None for it and it
+            # keeps its refusal downstream — only member reads tie.
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                record(g[2], (g[0], g[1]))
+                return
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
+                callee = _call_name(v)
+                for a in (v.args or []):
+                    walk(a, callee)
+                for kw in (getattr(v, "kwargs", None) or []):
+                    walk(kw.value if hasattr(kw, "value") else kw, None)
+                return
+            walk(v, None)
+            return
+        if isinstance(node_, Call):
+            walk(node_.func, None)
+            _actx = _str_call_ctx(node_, ctx)
+            for a in (node_.args or []):
+                walk(a, _actx)
+            walk(getattr(node_, "kwargs", None) or [], None)
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f), None if ctx is None else ctx)
+
+    walk(getattr(fn, "body", None) or [], None)
+    return [(ln, k, cn, call, sites)
+            for ln, k, cn, call, sites in entries]
+
+
 def _tstring_call_result_bindings(fn, fns_by_name, sb=None):
     """`[(stmt, name, callee_name, sites)]` for names bound once from
     a call to a helper that returns a Template (a t-string literal,
@@ -2866,6 +3068,37 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_discharge_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
+    # (d) Call-arrived element supply (round 26, locus 6): the same
+    # shape computation over the ELEMENT's call node, specialised
+    # from the generic list readback.
+    for _lname, _k, callee_name, _call, _rsites in \
+            _tstring_list_call_sites(fn, fns_by_name, _sb_inst):
+        callee = fns_by_name.get(callee_name)
+        if callee is None or callee is fn:
+            continue
+        shape = _fn_return_template_shape(callee, _sb_inst)
+        if shape is None:
+            continue
+        _st_term = shape_term(callee, shape, _call)
+        if _st_term is None:
+            continue
+        tmpl_app, bound_decl, sig_callee_params = _st_term
+        for r, read in _rsites:
+            name = (f"{fn.name}_instantiates_{callee_name}_list"
+                    f"_{_lname}_{_k}_{r}")
+            if name in emitted:
+                continue
+            emitted.add(name)
+            _subj_l = (f"`{fn.name}`'s Template element "
+                       f"`{_lname}[{_k}]` arrived by "
+                       f"`{callee_name}(...)`")
+            out.append(_template_instantiation_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                f"{fn.name}_template_list_read_{_lname}_{_k}_{r}",
+                "return", bound_decl, _subj_l))
+            out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
     return out
 
 
@@ -3028,6 +3261,25 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
                         _reg[(typed, ev[3], ev[2])] = infos[-1]
                     except Exception:
                         pass
+            elif ev[0] == "element_name":
+                # Name-arrived element: alias the element NAME's
+                # binding info (built at its own statement, already
+                # in `infos`) under this list index — no second
+                # Template def or chain site for one built Template.
+                _src_info = next(
+                    (inf for inf in infos
+                     if inf.get("target") == ev[1]
+                     and not inf.get("literal")), None)
+                if _src_info is not None and scope is not None:
+                    try:
+                        _reg = getattr(scope, "tstring_list_elements",
+                                       None)
+                        if _reg is None:
+                            _reg = {}
+                            scope.tstring_list_elements = _reg
+                        _reg[(typed, ev[3], ev[2])] = _src_info
+                    except Exception:
+                        pass
             elif ev[0] == "store":
                 # The rewritten one-field store: registered under
                 # the holder NAME as well as by node identity, so a
@@ -3131,6 +3383,21 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
                          f"`{_callee}(...)`"),
                 given=("at the returned word (the callee-side tie; "
                        "the direct base binds no name)")))
+    # Call-arrived list elements (round 26, locus 6): generic
+    # readbacks over the loaded element word
+    # (`<fn>_template_list_read_<list>_<k>_<r>`).
+    for _lname, _k, _callee, _call, _rsites in _tstring_list_call_sites(
+            fn, _fns_by_name, _sb):
+        for r, read in _rsites:
+            chunks.append(_template_param_readback_text(
+                fn.name, f"{_lname}_{_k}", r, params, read,
+                addr="w.toNat",
+                pre_binders=" (w : UInt64)",
+                name_kind="list",
+                subject=(f"`{fn.name}`'s Template element "
+                         f"`{_lname}[{_k}]` arrived by `{_callee}(...)`"),
+                given=("at the loaded element word (the element "
+                       "arrived by a call; no binding names it)")))
     if _instantiate:
         chunks.extend(_tstring_instantiation_chunks(fn, tc, scope, infos))
     return chunks, infos

@@ -1105,6 +1105,9 @@ def generate_x86_64_proof(prog, code, info) -> str:
                         tc.get("structs_by_name") or tc.get("structs") or {}))
                     or bool(AP._tstring_direct_call_sites(
                         fn, _fns_by_name_x86,
+                        tc.get("structs_by_name") or tc.get("structs") or {}))
+                    or bool(AP._tstring_list_call_sites(
+                        fn, _fns_by_name_x86,
                         tc.get("structs_by_name") or tc.get("structs") or {})))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 

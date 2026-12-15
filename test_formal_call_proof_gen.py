@@ -2460,6 +2460,61 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIsNotNone(err)
             self.assertIn("Template value read as a word", err)
 
+        # ── 24. Name- and call-arrived list elements (round 26, locus 6) ──
+        # A name-arrived element (`xs = [t]`) ties exactly as the
+        # literal element does: the binding's info aliased under
+        # the element index (no second def/chain), bound `.value`
+        # resolving through it.  A call-arrived element
+        # (`xs = [mk(n)]`) ties by the generic list readback over
+        # the loaded element word plus instantiation/discharges to
+        # the callee's literal def; the emitter door builds and
+        # runs it (test_formal_run rows).  An ungated element load
+        # (`y = xs[0].strings[0]`) still refuses by name.
+        _src_ne = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    xs = [t]\n'
+                   '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        _src_nev = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                    '    xs = [t]\n'
+                    '    x = xs[0].interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        for _tag, _src_e in (("strings", _src_ne), ("value", _src_nev)):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_e,
+                                       f"tstring_nameelem_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("def main_template_0", text)
+                    self.assertIn("theorem main_template_read_0_0", text)
+                    # One built Template: no second def for the element.
+                    self.assertNotIn("def main_template_1", text)
+        _src_ce = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                   '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_ce,
+                                   f"tstring_callelem_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_template_list_read_xs_0_0",
+                              text)
+                self.assertIn("theorem main_instantiates_mk_list_xs_0_0",
+                              text)
+                self.assertIn("theorem main_discharges_mk_list_xs_0_0",
+                              text)
+        _src_ul = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    xs = [t]\n'
+                   '    y = xs[0].strings[0]\n'
+                   '    printf("[%s]", y)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, _src_ul, "tstring_elem_ungated")
+            self.assertIsNotNone(err)
+            self.assertIn("list subscript has no value", err)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
