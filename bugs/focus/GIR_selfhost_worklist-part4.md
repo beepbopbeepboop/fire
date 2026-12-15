@@ -933,3 +933,87 @@ PASS. Only then delete this doc in the same commit, drop its
 name the bug and the closing commit, and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW. This doc
 must not be deleted on reference-path results alone.
+
+## Status (2026-12-15, a20n487 second entry: sole gb30 build GREEN but probes crash DIFFERENT on the merged tree — master-side regression in `418c53a7e`, doc stays)
+
+Sole from-tree fleet-form build (`tools/memslot.py --gb 30
+--minutes 240 --label a20n487-build -- python3
+tools/selfhost_probe.py build <abs-out>`, no nested memcap, no
+sibling/CAS binary, no `--no-cache`): **exit 0, peak 16.9 GB,
+`mojo_selfhost` produced** (21 MB). Memslot queue waited behind 11
+ahead at 88/96 GB before admission; no second build was taken
+(sole-build rule).
+
+Probes on that binary are **DIFFERENT (rc=1 crashes)**, deterministically
+(repeated plain and under memslot gb8, same diff counts):
+`17_str_repr_bool_none DIFFERENT (1796 diff lines)`, stderr
+`TypeError: object of type 'int' has no len()`;
+`19_repr_containers DIFFERENT (2369)`, same TypeError;
+`20_tuple_repr DIFFERENT (2345)`, stderr
+`AttributeError: value_ctype` in `GimpleGen_gen_mo...`. No self-hosted
+`.ci` is produced (reference `.ci` kinds counts 1/2/4 stand; the
+self-hosted side never writes one). Done-when
+(`SELFHOST_OUT=<abs-out> python3 test_gir_selfhost_worklist_part4.py`,
+memslot gb8): FAIL exit 1 on the 17 verdict, same three crashes in
+the report. Minimal repro: trivial `print(1)` — binary
+`--dump-full` crashes rc=1 `AttributeError: _fwg_children` in
+`GimpleGen_gen_module +140` (DIFFERENT, 1447 diff lines), while the
+reference dump of the same program is clean. So this is a general
+compiled-compiler crash on the merged tree, not a strings/17-20
+kinds verdict.
+
+Reconciliation with a20n470's identical claim: production tree here
+(`f1e74b1f8` + the interim doc commit `3071d2b81`) is identical to
+`c9de66bc4` (`git diff c9de66bc4..f1e74b1f8` = 2 doc files only), but
+`c9de66bc4` is a merge whose lane parent `91944e3ef` (a20n470's
+measured tree: base `63123f506` + `ac0b60267` + `126e6bd29`) differs
+from the merge result by the master-side range `63123f506..7b60d3190`
+(92 files, 6489 insertions). The identical verdict was measured on
+the lane tree, not re-measured on the merged tree; the merged tree
+crashes. No contradiction in the lane measurement is claimed — the
+regression arrived with the master side of the merge.
+
+Locus, named precisely (first crash): `418c53a7e` (own-module global
+bool, master-side in `63123f506..7b60d3190`; the ONLY `_fwg_children`
+addition in that range per `git diff`) added
+`_gmp_seed_own_global_bools` in
+`mojo/backend_gimple/module_gen.py`. Its nested closure `_walk_b`
+accesses the imported module attribute directly —
+`for _child in _gex_ogb._fwg_children(_node):` (`:18691`, import at
+`:18660`) — and the compiled binary raises
+`AttributeError: _fwg_children` there (via `gen_module_impl`'s call
+at `:30176`). The compiled-safe precedent in the same file is the
+dict-read twin (`_gmp_seed_global_dict_read_records`, landed
+`4766b6f51`, pre-`63123f506`): it pre-binds
+`_gex_gdr_children = _gex_gdr._fwg_children` at `:18535` BEFORE
+defining its walk closure and calls the bound local inside it
+(`:18583`); that binary ran at `63123f506` (a20n460's probes wrote
+`.ci`). Reference side of the new locus is green:
+`test_codegen_own_global_bool_print.py` PASS 16 shapes (memslot gb8,
+peak 0.2 GB) this round. The `17`/`19` `int has no len()` and `20`
+`value_ctype` crashes are downstream/second compiled loci on the
+same merged tree (different shapes reach gen_module differently);
+they are recorded verbatim above, not attributed beyond the
+`_fwg_children` frame evidence.
+
+Exact next steps (owning lane — this lane is bugs/focus-only and its
+sole gb30 build is spent, so no fix or rebuild here): (1) pre-bind
+`_fw_children = _gex_ogb._fwg_children` before `_walk_b` in
+`_gmp_seed_own_global_bools` and call the local in the closure,
+mirroring `:18535`; re-run the own-global-bool pin + `test_gimple.py`
+(529/0 baseline) on the reference. (2) One fresh sole gb30 build
+from that tree; trivial `print(1)` probe must be `identical` first
+(cheap discriminator), then strings/17, 19, 20 all `identical` with
+`mojo_repr_list_kinds (` counts 1/2/4; if `int has no len()` /
+`value_ctype` survive, bisect `63123f506..7b60d3190` on the owning
+lane, one gb30 per step. (3) Done-when
+`SELFHOST_OUT=<out> python3 test_gir_selfhost_worklist_part4.py`
+PASS, and only then the deletion sequence: delete this doc, drop
+its `bugs/hard/README.md` row and its token in the parent
+`GIR_selfhost_worklist.md` SPLIT line, rewrite inbound citations
+(incl. `bugs/focus/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:465`)
+to name the bug and the closing commit, `--ratchet` zero-NEW.
+Verdict: **partial** (ancestry + reference half + build-green
+measurement landed; binary clause blocked by the merged-tree
+compiled crash above). This doc must not be deleted on a green
+build alone. No production code touched this round.
