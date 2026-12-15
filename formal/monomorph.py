@@ -378,6 +378,126 @@ def variadic_demands(consumer_src: str, arities: dict, skip=()) -> dict:
     return out
 
 
+def joint_variadic_demands(consumer_src: str, module_src: str, templates,
+                           own=()) -> dict:
+    """`{name: [(bracket arg, …, arity tag), …]}` — the JOINT
+    bracket×variadic demands `consumer_src` states on the variadic
+    templates `module_src` declares (step-22-c round 9, row 27
+    overload 3).
+
+    A bracketed call to a variadic template (`tile3[[4, 2], 1](0, 6,
+    3, 1, 9, wg=work_on)`) states TWO axes at one call site: the
+    bracket arguments and the call's variadic arity.  Neither demand
+    reader sees the other axis — `variadic_demands` reads only bare
+    calls (`{}` here, measured), and the bracket readers carry no
+    arity — so no joint demand existed at any level and the bracket
+    clone published still-variadic.  This reader pairs them per call
+    site: extras are what remains of the positional arguments after
+    the fixed parameters and the trailing parameters not supplied by
+    keyword (`extras = len(args) - fixed - (trailing - trailing_kw)`);
+    a keyword naming anything but a trailing parameter states no
+    joint demand here (the shape keeps today's refusal), as does a
+    negative extras count.  Admission is `instantiate` itself on the
+    joint tuple — the same declaration-side test `value_demands_for`
+    applies to a bracket — so an all-literal bracket (no display)
+    stays the local machinery's non-demand exactly as before.
+
+    The tag states extras, fixed and trailing counts
+    (`__variadic_<e>_<f>_<t>__`); `instantiate` re-checks fixed and
+    trailing against the declaration it reads, and the consumer
+    rewrite matches a call site's total supplied arguments against
+    them.  `own` excludes the caller's own templates, as in
+    `demands`.
+    """
+    wanted = {n for n in (templates or ()) if n} - {n for n in (own or ()) if n}
+    if not wanted or not consumer_src or not module_src:
+        return {}
+    arities = {n: fx for n, fx in variadic_arities(module_src).items()
+               if n in wanted}
+    if not arities:
+        return {}
+    from formal import model as M                  # lazy — cycle
+    from formal.build import _names_bound_in       # lazy — cycle
+    stmts = _consumer_statements(consumer_src)
+    defining = local_defining_names(stmts)
+    syms = M.collect_module_symbols(stmts) or {}
+    module_level = {name for name, sym in syms.items()
+                    if not (getattr(sym, "site", None) == "comptime"
+                            and getattr(sym, "literal", None) is None)}
+    trailing_by_name: dict = {}
+    seen: set = set()
+    out: dict = {}
+    for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
+        values = _names_bound_in(enclosing) if in_fn else module_level
+        # The display-scope guard (round 9, W2-d), as in the bracket
+        # derive: a display element naming this scope's own template
+        # parameter states no closed demand from generic source.
+        display_scope = _enclosing_template_params(
+            stmts, enclosing, consumer_src) if in_fn else set()
+        for node in scope_nodes:
+            if not isinstance(node, F.CallExpr):
+                continue
+            base = _callee_base(node)
+            if base is None:
+                continue
+            base = defining.get(base, base)
+            if base not in arities:
+                continue
+            bracket_args = tuple(_bracket_all_args(
+                node.func, values, display_scope))
+            if not bracket_args:
+                continue
+            if base not in trailing_by_name:
+                trailing_by_name[base] = variadic_trailing_params(
+                    module_src, base)
+            trailing = trailing_by_name[base]
+            kw_names = [kw[0] for kw in (getattr(node, "kwargs", None) or [])
+                        if isinstance(kw, (list, tuple)) and len(kw) >= 2]
+            if any(k not in trailing for k in kw_names):
+                continue
+            trailing_kw = sum(1 for k in kw_names if k in trailing)
+            extras = len(getattr(node, "args", None) or []) \
+                - arities[base] - (len(trailing) - trailing_kw)
+            if extras < 0:
+                continue
+            tag = (f"__variadic_{extras}_{arities[base]}"
+                   f"_{len(trailing)}__")
+            joint = bracket_args + (tag,)
+            if (base, joint) in seen:
+                continue
+            seen.add((base, joint))
+            try:
+                instantiate(module_src, base, joint)
+            except MonomorphError:
+                continue
+            got = out.setdefault(base, [])
+            if joint not in got:
+                got.append(joint)
+    return out
+
+
+def drop_plain_bracket_demands(got: dict) -> dict:
+    """`got` with a plain bracket demand removed wherever a JOINT
+    demand for the same name carries the same bracket prefix
+    (step-22-c round 9).
+
+    The plain bracket clone of a variadic template is still-variadic
+    (`*primary`, body reading `primary[i]`) and refuses in the
+    defining image for want of a home — publishing it beside the
+    joint clone would refuse the build on a body no call site binds.
+    The joint demand subsumes it: every call site the plain demand
+    rewrote is rewritten by the joint key instead (the rewrite
+    matches prefix + arity tag).  Bare tag-only demands are untouched.
+    """
+    for name, lst in list((got or {}).items()):
+        prefixes = {tuple(a[:-1]) for a in lst
+                    if len(a) >= 2
+                    and _variadic_tag_parts(str(a[-1])) is not None}
+        if prefixes:
+            got[name] = [a for a in lst if tuple(a) not in prefixes]
+    return got
+
+
 def template_struct_names(src: str) -> list:
     """The names in `template_names(src)` that are STRUCT templates.
 
@@ -836,6 +956,129 @@ def _arg_is_list_display(text: str) -> bool:
     return len(t) >= 2 and t.startswith("[") and t.endswith("]")
 
 
+def _variadic_tag_parts(text):
+    """`(extras, fixed, trailing)` for a `__variadic_…__` arity spelling,
+    or None when `text` is not one.
+
+    The spellings in the tree: `__variadic_<extras>__` (the oldest bare
+    form), `__variadic_<extras>_<fixed>__` (`variadic_demands`'s), and —
+    step-22-c round 9, locus W2 — `__variadic_<extras>_<fixed>_<trailing>__`
+    for a JOINT bracket×variadic demand, where the trailing count is what
+    lets the consumer rewrite pick the one clone a call's total supplied
+    arguments name.  `fixed`/`trailing` are None for the shorter spellings;
+    a non-numeric spelling is not a tag at all.
+    """
+    t = str(text).strip()
+    if not (t.startswith("__variadic_") and t.endswith("__")):
+        return None
+    inner = t[len("__variadic_"):-len("__")]
+    try:
+        nums = [int(p) for p in inner.split("_")]
+    except ValueError:
+        return None
+    if len(nums) == 1:
+        return (nums[0], None, None)
+    if len(nums) == 2:
+        return (nums[0], nums[1], None)
+    if len(nums) == 3:
+        return (nums[0], nums[1], nums[2])
+    return None
+
+
+def _expand_variadic_fn(source_text: str, fn_name: str, extras: int,
+                        out_name: str, expect_fixed=None,
+                        expect_trailing=None) -> str:
+    """The variadic clone of `fn_name` in `source_text`, rendered under
+    `out_name` with `extras` variadic parameters spelled out.
+
+    The one expansion both variadic shapes share (step-22-c round 9,
+    locus W2-b): the bare variadic specialization below, and the JOINT
+    bracket×variadic form, which expands the BRACKET clone (already
+    substituted, still variadic) under the joint mangled name.  Fixed
+    and trailing counts, when the demand's tag states them, are checked
+    against the declaration this expansion actually read — a tag that
+    disagrees is a demand formed against a different declaration, and
+    publishing its clone would bind a body under the wrong arity.
+    """
+    try:
+        from formal.build import parse_module
+        import fire_compiler as F
+        stmts = parse_module(source_text)
+        fn = None
+        for st in stmts:
+            if isinstance(st, F.FunctionDef) and st.name == fn_name:
+                fn = st
+                break
+        if fn is None:
+            raise MonomorphError(f"could not find function {fn_name}")
+        var_name = None
+        var_ann = None
+        fixed_params = []
+        trailing_params = []
+        for pentry in getattr(fn, 'params', []) or []:
+            if isinstance(pentry, (list, tuple)) and pentry:
+                pname = pentry[0]
+                if isinstance(pname, str):
+                    if pname.startswith('**'):
+                        break
+                    elif pname.startswith('*') and not pname.startswith('**'):
+                        var_name = pname[1:] if len(pname) > 1 else pname
+                        var_ann = pentry[1] if len(pentry) > 1 else None
+                    elif var_name is not None:
+                        # A parameter AFTER the star (`tile2(…, *sizes,
+                        # wg)` — tile overload 2): it follows the extras
+                        # in the clone, bound by name at the rewritten
+                        # call.  Dropping it (the old `break`) published
+                        # a clone whose body named a parameter its
+                        # signature never declared.
+                        trailing_params.append(pentry)
+                    else:
+                        fixed_params.append(pentry)
+        if var_name is None:
+            raise MonomorphError(f"{fn_name} is not variadic")
+        if expect_fixed is not None and len(fixed_params) != expect_fixed:
+            raise MonomorphError(
+                f"{fn_name}: the variadic demand's tag states "
+                f"{expect_fixed} fixed parameter(s) but the declaration "
+                f"read here has {len(fixed_params)} before the star — the "
+                f"demand was formed against a different declaration")
+        if expect_trailing is not None \
+                and len(trailing_params) != expect_trailing:
+            raise MonomorphError(
+                f"{fn_name}: the variadic demand's tag states "
+                f"{expect_trailing} trailing parameter(s) after the star "
+                f"but the declaration read here has "
+                f"{len(trailing_params)} — the demand was formed against "
+                f"a different declaration")
+        new_params = list(fixed_params)
+        for i in range(extras):
+            new_params.append((f'{var_name}_{i}', var_ann))
+        new_params.extend(trailing_params)
+        new_fn = F.FunctionDef(
+            name=out_name,
+            params=new_params,
+            body=list(fn.body or []),
+            return_type=getattr(fn, 'return_type', None),
+            kwonly=getattr(fn, 'kwonly', None),
+            param_has_default=getattr(fn, 'param_has_default', None),
+            param_defaults=getattr(fn, 'param_defaults', None),
+            decorators=getattr(fn, 'decorators', None),
+            # Conversions (`mut`/`ref` prefixes) are the parameter's
+            # meaning, not decoration: the clone drops none of them
+            # (step-22-c round 7 — the renderer keys on this table).
+            param_convs=getattr(fn, 'param_convs', None),
+            line=getattr(fn, 'line', 0),
+            col=getattr(fn, 'col', 0),
+        )
+        new_fn.body = [_rewrite_variadic_node(node, var_name, extras)
+                       for node in new_fn.body]
+        return _render_function(new_fn)
+    except MonomorphError:
+        raise
+    except Exception as e:
+        raise MonomorphError(str(e))
+
+
 def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
@@ -873,26 +1116,48 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
     asks it and then checks what it left. The refusal that survives is the one
     that is still true: too FEW arguments is a bracket that cannot bind the
     declaration, whatever the declaration says.
+
+    **A JOINT bracket×variadic demand** (step-22-c round 9, row 27
+    overload 3) appends the variadic arity tag AFTER the bracket
+    arguments (`args == (bracket…, "__variadic_<e>_<f>_<t>__")`): the
+    bracket clone is composed first, then its variadic parameter is
+    spelled out under the joint mangled name.  A trailing element that
+    merely looks like a tag on a NON-variadic template refuses in the
+    expansion (`is not variadic`), never publishing a clone.
     """
     import elaborate, monomorphize                 # lazy — module docstring
     args_list = [str(a) for a in args]
+    # JOINT bracket×variadic demand (step-22-c round 9, locus W2-b):
+    # the bracket arguments followed by ONE variadic arity tag
+    # (`tile3[[4, 2], 1, __variadic_2_2_2__](…)` in demand spelling,
+    # never in source).  Neither axis alone publishes a compilable
+    # clone — the bracket clone keeps `*primary` and its body reads
+    # `primary[i]` with no home in any image, the variadic clone alone
+    # leaves the bracket parameters free — so the composition expands
+    # the BRACKET clone: bracket-substitute first (the existing
+    # admission, display rule and declaration-kind check included),
+    # then spell the variadic extras out under a joint mangled name
+    # (the bracket mangling plus the arity field, injective in both
+    # axes).  The tag's fixed/trailing counts were read off the
+    # declaration when the demand was formed and are re-checked
+    # against the clone read here.
+    if len(args_list) >= 2:
+        _joint = _variadic_tag_parts(args_list[-1])
+    else:
+        _joint = None
+    if _joint is not None:
+        _extras, _fixed_tag, _trailing_tag = _joint
+        _b_mangled, _b_concrete = instantiate(
+            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred)
+        _mangled = monomorphize.mangle(
+            _b_mangled, {"__variadic_arity": str(_extras)})
+        _concrete = _expand_variadic_fn(
+            _b_concrete, _b_mangled, _extras, _mangled,
+            expect_fixed=_fixed_tag, expect_trailing=_trailing_tag)
+        return _mangled, _concrete
     # Check if this is a variadic function specialization request
-    if args_list and len(args_list) == 1 and args_list[0].startswith('__variadic_') and args_list[0].endswith('__'):
-        try:
-            arity_str = args_list[0][len('__variadic_'):-len('__')]
-            # Could be just extras, or extras_fixed
-            if '_' in arity_str:
-                extras_str, fixed_str = arity_str.split('_')
-                extras = int(extras_str)
-                fixed_orig = int(fixed_str)
-            else:
-                extras = int(arity_str)
-                fixed_orig = None
-        except Exception:
-            extras = 0
-            fixed_orig = None
-        arity = extras
-        # Handle variadic function specialization
+    if args_list and len(args_list) == 1 and _variadic_tag_parts(args_list[0]) is not None:
+        extras, _fixed_tag, _trailing_tag = _variadic_tag_parts(args_list[0])
         try:
             kind = template_kind(src, name)
         except Exception:
@@ -901,81 +1166,11 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
             template_src = _template_source(src, name, KIND_FN)
         except Exception:
             raise MonomorphError(f"no fn template {name!r} for variadic specialization")
-        # Use monomorphize.mangle for the mangled name
         mangled = monomorphize.mangle(name, {"__variadic_arity": str(extras)})
-        # Parse and rewrite the function
-        try:
-            from formal.build import parse_module
-            import fire_compiler as F
-            from formal import model as M
-            stmts = parse_module(template_src)
-            # Find the function
-            fn = None
-            for st in stmts:
-                if isinstance(st, F.FunctionDef) and st.name == name:
-                    fn = st
-                    break
-            if fn is None:
-                raise MonomorphError(f"could not find function {name}")
-            # Determine variadic param name and fixed params
-            var_name = None
-            var_ann = None
-            fixed_params = []
-            trailing_params = []
-            for pentry in getattr(fn, 'params', []) or []:
-                if isinstance(pentry, (list, tuple)) and pentry:
-                    pname = pentry[0]
-                    if isinstance(pname, str):
-                        if pname.startswith('**'):
-                            break
-                        elif pname.startswith('*') and not pname.startswith('**'):
-                            var_name = pname[1:] if len(pname) > 1 else pname
-                            var_ann = pentry[1] if len(pentry) > 1 else None
-                        elif var_name is not None:
-                            # A parameter AFTER the star (`tile2(…, *sizes,
-                            # wg)` — tile overload 2): it follows the extras
-                            # in the clone, bound by name at the rewritten
-                            # call.  Dropping it (the old `break`) published
-                            # a clone whose body named a parameter its
-                            # signature never declared.
-                            trailing_params.append(pentry)
-                        else:
-                            fixed_params.append(pentry)
-            if var_name is None:
-                raise MonomorphError(f"{name} is not variadic")
-            # Create new function with fixed + extra + trailing params
-            new_params = list(fixed_params)
-            for i in range(extras):
-                new_params.append((f'{var_name}_{i}', var_ann))
-            new_params.extend(trailing_params)
-            new_fn = F.FunctionDef(
-                name=mangled,
-                params=new_params,
-                body=list(fn.body or []),
-                return_type=getattr(fn, 'return_type', None),
-                kwonly=getattr(fn, 'kwonly', None),
-                param_has_default=getattr(fn, 'param_has_default', None),
-                param_defaults=getattr(fn, 'param_defaults', None),
-                decorators=getattr(fn, 'decorators', None),
-                # Conversions (`mut`/`ref` prefixes) are the parameter's
-                # meaning, not decoration: the clone drops none of them
-                # (step-22-c round 7 — the renderer keys on this table).
-                param_convs=getattr(fn, 'param_convs', None),
-                line=getattr(fn, 'line', 0),
-                col=getattr(fn, 'col', 0),
-            )
-            # Rewrite body: len(var_name) -> extras, var_name[i] -> var_name_i
-            new_body = []
-            for node in new_fn.body:
-                new_body.append(_rewrite_variadic_node(node, var_name, extras))
-            new_fn.body = new_body
-            # Render back to source (simple approach)
-            concrete = _render_function(new_fn)
-            return mangled, concrete
-        except MonomorphError:
-            raise
-        except Exception as e:
-            raise MonomorphError(str(e))
+        concrete = _expand_variadic_fn(template_src, name, extras, mangled,
+                                       expect_fixed=_fixed_tag,
+                                       expect_trailing=_trailing_tag)
+        return mangled, concrete
     kind = template_kind(src, name)
     template_src = _template_source(src, name, kind)
     params = elaborate.type_param_names(template_src)
@@ -1158,7 +1353,7 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
 # ── which instantiations a consumer asks for ───────────────────────────
 
 
-def type_arg_text(expr, values=()) -> str:
+def type_arg_text(expr, values=(), display_scope=()) -> str:
     """The ABI spelling of a bracket ARGUMENT, or "" when there is not one.
 
     "" is the answer for everything that is not a spelling, and it is a refusal
@@ -1262,21 +1457,21 @@ def type_arg_text(expr, values=()) -> str:
     if isinstance(expr, F.IdentExpr):
         return "" if expr.name in (values or ()) else (expr.name or "")
     if isinstance(expr, F.MemberExpr):
-        obj = type_arg_text(expr.obj, values)
+        obj = type_arg_text(expr.obj, values, display_scope)
         return f"{obj}.{expr.member}" if obj and expr.member else ""
     if isinstance(expr, F.SubscriptExpr):
-        obj = type_arg_text(expr.obj, values)
-        inner = type_arg_text(expr.index, values)
+        obj = type_arg_text(expr.obj, values, display_scope)
+        inner = type_arg_text(expr.index, values, display_scope)
         if not obj or not inner:
             return ""
         import monomorphize                         # lazy — module docstring
         return f"{obj}_{monomorphize.safe_suffix(inner)}"
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
-        return _display_text(expr, values)
+        return _display_text(expr, values, display_scope)
     return ""
 
 
-def _display_element_text(expr, values) -> str:
+def _display_element_text(expr, values, display_scope=()) -> str:
     """One ELEMENT of a literal display: a literal, or a type spelling.
 
     Deliberately not `type_arg_text`, which refuses a bare literal because a
@@ -1290,10 +1485,28 @@ def _display_element_text(expr, values) -> str:
     instantiated body. `f(1)`, `a + b` and `x.y()` have no closed form here and
     would be a second question (what is the value of this expression) asked by
     a function whose whole job is to name one.
+
+    **Scope guard (step-22-c round 9, locus W2-d):** an element naming
+    one of the READING scope's own template parameters
+    (`display_scope` — the enclosing function's bracket parameters,
+    type or value) spells NOTHING here.  Such a name is not a closed
+    spelling: `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `w` as
+    if it were a type name nothing binds, published a clone with free
+    `w` in the defining library, and refused there (`'w' has no
+    home`) — measured.  The guard is DISPLAY-only on purpose: a bare
+    bracket argument naming an enclosing type parameter
+    (`Pair[T]()`) keeps today's reading, whose concrete demand
+    arrives from the instantiated body.  For a display element the
+    same arrival works: the concrete `wrap[9]` body's `[[9, 2], 1]`
+    is read by the instantiated-body walks with no enclosing scope,
+    and demands the closed display there.
     """
+    if isinstance(expr, F.IdentExpr) \
+            and expr.name in (display_scope or ()):
+        return ""
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
-        return _display_text(expr, values)
-    spelled = type_arg_text(expr, values)
+        return _display_text(expr, values, display_scope)
+    spelled = type_arg_text(expr, values, display_scope)
     if spelled:
         return spelled
     if isinstance(expr, F.IntLiteral):
@@ -1307,12 +1520,12 @@ def _display_element_text(expr, values) -> str:
     if isinstance(expr, F.NoneLiteral):
         return "None"
     if isinstance(expr, F.UnaryOp) and expr.op in ("-", "+"):
-        inner = _display_element_text(expr.operand, values)
+        inner = _display_element_text(expr.operand, values, display_scope)
         return f"{expr.op}{inner}" if inner else ""
     return ""
 
 
-def _display_text(expr, values) -> str:
+def _display_text(expr, values, display_scope=()) -> str:
     """A list or tuple display as one bracket-argument spelling, or "".
 
     `""` when ANY element has no spelling, and all-or-nothing on purpose: a
@@ -1325,7 +1538,8 @@ def _display_text(expr, values) -> str:
     tuple the source wrote — and the same character is what keeps it a
     different symbol from the list `[1]` and from the bare `1`.
     """
-    items = [_display_element_text(e, values) for e in (expr.elements or ())]
+    items = [_display_element_text(e, values, display_scope)
+             for e in (expr.elements or ())]
     if not items or not all(items):
         return ""
     body = ", ".join(items)
@@ -1433,16 +1647,23 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
             values = _names_bound_in(enclosing) \
                 if in_fn else module_level
+            # The display-scope guard (round 9, W2-d): a display element
+            # naming this scope's own template parameter is not a
+            # closed spelling — see `_display_element_text`.
+            display_scope = _enclosing_template_params(
+                stmts, enclosing, consumer_src) if in_fn else set()
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
                 if base is not None:
                     base = defining.get(base, base)
-                    loose = _bracket_all_args(node.func, values)
+                    loose = _bracket_all_args(node.func, values,
+                                              display_scope)
                     if loose:
                         permissive.setdefault(base, set()).add(tuple(loose))
-                    args = _bracket_type_args(node.func, values)
+                    args = _bracket_type_args(node.func, values,
+                                              display_scope)
                     if args:
                         typed.setdefault(base, set()).add(tuple(args))
                 elif isinstance(node.func, F.IdentExpr):
@@ -2560,6 +2781,17 @@ def own_demands(module_src: str) -> dict:
         for a in args:
             if a not in want[name]:
                 want[name].append(a)
+    # The JOINT bracket×variadic calls to its own variadic templates
+    # (step-22-c round 9): a bracketed call states both axes, and the
+    # plain bracket demand it also produced is subsumed by the joint
+    # one — the plain clone is still-variadic and uncompilable.
+    for name, args in joint_variadic_demands(
+            module_src, module_src, names).items():
+        want.setdefault(name, [])
+        for a in args:
+            if a not in want[name]:
+                want[name].append(a)
+    drop_plain_bracket_demands(want)
     return want
 
 
@@ -2714,6 +2946,42 @@ def instantiations_by_base(demap: dict) -> dict:
     return out
 
 
+def _joint_dematch(demap: dict, base: str, bracket_args, node):
+    """The mangled name of the JOINT demand at one bracketed call site,
+    or None (step-22-c round 9, locus W2-c).
+
+    A joint demap key is `(base, bracket_args + (arity tag,))`; the
+    call site spells only the bracket, so the tag is recovered from
+    the call itself: total supplied arguments (positional + keyword)
+    must equal fixed + extras + trailing from the tag — exact for the
+    three-count tag, so two arities of one bracket in one program
+    each bind their own clone.  A two-count tag (no trailing stated)
+    matches on positional count alone.  Zero or several matches bind
+    nothing: the call keeps its brackets and the bracketed scan
+    refuses it with the sentence true of it.
+    """
+    total = len(getattr(node, "args", None) or []) + sum(
+        1 for kw in (getattr(node, "kwargs", None) or [])
+        if isinstance(kw, (list, tuple)) and len(kw) >= 2)
+    hits = []
+    for (b, a), mangled in (demap or {}).items():
+        if b != base or len(a) != len(bracket_args) + 1 \
+                or tuple(a[:-1]) != tuple(bracket_args):
+            continue
+        parts = _variadic_tag_parts(str(a[-1]))
+        if parts is None:
+            continue
+        extras, fixed, trailing = parts
+        if fixed is None:
+            continue
+        if trailing is not None:
+            if total == fixed + extras + trailing:
+                hits.append(mangled)
+        elif len(getattr(node, "args", None) or []) >= fixed + extras:
+            hits.append(mangled)
+    return hits[0] if len(hits) == 1 else None
+
+
 def rewrite_instantiation_uses(stmts, demap: dict) -> int:
     """Rewrite every USE of a generic template to the mangled instantiation, in
     place: `Base[Args](…)` and `Base.<attr>` alike."""
@@ -2781,6 +3049,11 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
                 args = tuple(_bracket_all_args(node.func, values))
                 mangled = demap.get((base, args))
                 if mangled is None:
+                    # The JOINT form (step-22-c round 9): the demap key
+                    # carries the arity tag the bracket does not spell;
+                    # recover it from this call's supplied arguments.
+                    mangled = _joint_dematch(demap, base, args, node)
+                if mangled is None:
                     continue
                 node.func = F.IdentExpr(name=mangled,
                                         line=getattr(node.func.obj, "line", 0),
@@ -2809,23 +3082,24 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
                     for _args_cand, mangled in candidates:
                         try:
                             if _args_cand and len(_args_cand) == 1:
-                                s = str(_args_cand[0])
-                                if s.startswith('__variadic_') and s.endswith('__'):
-                                    inner = s[len('__variadic_'):-len('__')]
-                                    if '_' in inner:
-                                        extras_s, fixed_s = inner.split('_')
-                                        fixed_c = int(fixed_s)
-                                        extras_c = int(extras_s)
-                                        if fixed_c + extras_c == nargs:
-                                            node.func = F.IdentExpr(name=mangled,
-                                                                    line=getattr(func, "line", 0),
-                                                                    col=getattr(func, "col", 0))
-                                            n += 1
-                                            break
+                                _parts = _variadic_tag_parts(
+                                    str(_args_cand[0]))
+                                if _parts is not None:
+                                    extras_c, fixed_c, trailing_c = _parts
+                                    if fixed_c is None:
+                                        _match = True
+                                    elif trailing_c is not None:
+                                        _total = nargs + sum(
+                                            1 for kw in (getattr(
+                                                node, "kwargs", None) or [])
+                                                if isinstance(kw, (list, tuple))
+                                                and len(kw) >= 2)
+                                        _match = (
+                                            _total
+                                            == fixed_c + extras_c + trailing_c)
                                     else:
-                                        extras_c = int(inner)
-                                        # try to match if extras_c == nargs - something
-                                        # or just use it
+                                        _match = fixed_c + extras_c == nargs
+                                    if _match:
                                         node.func = F.IdentExpr(name=mangled,
                                                                 line=getattr(func, "line", 0),
                                                                 col=getattr(func, "col", 0))
@@ -2952,7 +3226,7 @@ def local_defining_names(stmts) -> dict:
             if isinstance(defining, str) and "." not in defining}
 
 
-def _bracket_type_args(sub, values=()) -> list:
+def _bracket_type_args(sub, values=(), display_scope=()) -> list:
     """The bracket's items as concrete type-argument spellings, or [].
 
     A COMMA LIST is several arguments and not one: `Pair[Int, Bool]` is `Pair`
@@ -2978,7 +3252,7 @@ def _bracket_type_args(sub, values=()) -> list:
     literals at all.
     """
     items = bracket_items(sub)
-    spelled = [type_arg_text(i, values) for i in items]
+    spelled = [type_arg_text(i, values, display_scope) for i in items]
     if not spelled or any(s == "" for s in spelled):
         return []
     return spelled
@@ -3012,7 +3286,7 @@ def _value_literal_arg_text(expr) -> str:
     return ""
 
 
-def _bracket_all_args(sub, values=()) -> list:
+def _bracket_all_args(sub, values=(), display_scope=()) -> list:
     """Like `_bracket_type_args`, but a bare literal is a spelling too.
 
     The permissive twin `all_bracketed_calls`'s walk reads.  Each item is a
@@ -3032,7 +3306,8 @@ def _bracket_all_args(sub, values=()) -> list:
     """
     out = []
     for item in bracket_items(sub):
-        text = type_arg_text(item, values) or _display_element_text(item, values)
+        text = type_arg_text(item, values, display_scope) \
+            or _display_element_text(item, values, display_scope)
         if not text:
             return []
         out.append(text)
@@ -3956,6 +4231,28 @@ def _rewrite_variadic_node(node, var_name, arity):
                         return F.IdentExpr(name=f'{var_name}_{i}', line=getattr(node, 'line', 0), col=getattr(node, 'col', 0))
                     elif arity == 0:  # original function stub case
                         return F.IntLiteral(value=0, line=getattr(node, 'line', 0), col=getattr(node, 'col', 0))
+                elif arity > 0 and idx is not None:
+                    # A NON-literal index (`primary[i]` under a `comptime
+                    # for i`, tile overload 3's shape — step-22-c round 9,
+                    # locus W2-a): the bare name has no home in the clone
+                    # (its parameters are `primary_0 … primary_{n-1}`), so
+                    # the subscript becomes a tuple subscript over the
+                    # extras.  A comptime-folded index then folds through
+                    # the tuple (measured both architectures, round 9
+                    # census probe: `(p0, p1)[i]` sums 26).  Arity 0 keeps
+                    # today's reading (no extras to subscript).
+                    return F.SubscriptExpr(
+                        obj=F.TupleExpr(
+                            elements=[F.IdentExpr(
+                                name=f'{var_name}_{j}',
+                                line=getattr(node, 'line', 0),
+                                col=getattr(node, 'col', 0))
+                                for j in range(arity)],
+                            line=getattr(node, 'line', 0),
+                            col=getattr(node, 'col', 0)),
+                        index=_rewrite_variadic_node(idx, var_name, arity),
+                        line=getattr(node, 'line', 0),
+                        col=getattr(node, 'col', 0))
             new_node = copy.copy(node)
             if getattr(node, 'obj') is not None:
                 new_node.obj = _rewrite_variadic_node(node.obj, var_name, arity)
@@ -4194,6 +4491,22 @@ def _render_stmt(stmt, indent=0):
         # `for`/`while`/`var` rendered as `pass` published a clone whose
         # locals had no home — the refusal named the local, not the loop.
         # Shapes still unhandled fall through to `pass` as before.
+        if isinstance(stmt, F.ComptimeVarStmt):
+            # `comptime n = len(sec)` (tile overload 3's shape): the node
+            # carries `target`/`value`/`type_ann` and no renderer arm —
+            # every such statement in a variadic clone rendered as
+            # `pass`, silently dropping the binding the loop below it
+            # reads (step-22-c round 9, locus W2-a; measured).
+            _tgt = stmt.target if isinstance(
+                getattr(stmt, 'target', None), str) \
+                else _render_expr(getattr(stmt, 'target', None))
+            _ann = getattr(stmt, 'type_ann', None)
+            _head = f"comptime {_tgt}"
+            if isinstance(_ann, str) and _ann.strip():
+                _head += f": {_ann}"
+            if getattr(stmt, 'value', None) is None:
+                return sp + _head
+            return sp + f"{_head} = {_render_expr(stmt.value)}"
         if isinstance(stmt, F.VarDecl):
             ann = getattr(stmt, 'type_ann', None)
             head = f"var {stmt.name}"
@@ -4211,7 +4524,10 @@ def _render_stmt(stmt, indent=0):
                      f"{_render_expr(stmt.iterable)}:"]
             for s in getattr(stmt, 'body') or []:
                 lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'else_body'):
+            # `ComptimeForStmt` carries no `else_body` attribute (measured:
+            # the bare getattr raised AttributeError, the blanket except
+            # rendered the whole loop as `pass` — step-22-c round 9).
+            if getattr(stmt, 'else_body', None):
                 lines.append(sp + 'else:')
                 for s in stmt.else_body:
                     lines.append(_render_stmt(s, indent+1))
@@ -4220,7 +4536,7 @@ def _render_stmt(stmt, indent=0):
             lines = [sp + f"while {_render_expr(stmt.condition)}:"]
             for s in getattr(stmt, 'body') or []:
                 lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'else_body'):
+            if getattr(stmt, 'else_body', None):
                 lines.append(sp + 'else:')
                 for s in stmt.else_body:
                     lines.append(_render_stmt(s, indent+1))
