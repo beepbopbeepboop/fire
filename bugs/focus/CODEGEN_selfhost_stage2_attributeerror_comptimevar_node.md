@@ -766,3 +766,101 @@ and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 doc in the same commit and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
 
+## Status 2026-12-15 (a20n481): pin 18/18 PASS and reference dump clean at `fe0e2e9a3`; sole gb30 build RED on exactly the 7 `_is_instance` errors — binary half and criterion 2 remain external, doc stays (partial)
+
+Resume lane `a20n481-codegen-selfhost-stage2-attrib`, branch
+`work/a20n481-codegen-selfhost-stage2-attrib`, base HEAD `fe0e2e9a3c`.
+No production code is changed in this lane (bugs/focus only); this
+entry is the closable measurement + the exact remainder.
+
+Ancestry, re-verified with `git merge-base --is-ancestor <h> HEAD`
+before the build AND again after it (master had moved to
+`f1578972a` by then; the verdicts are unchanged): `f08ffd1dd`
+(ec65 fix landing) YES, `c4450e721` (prototype-spelling fix) YES,
+`ac0b60267` (a20n470 ctor locus) YES. The `_is_instance` wall fix
+`126e6bd29` ("annotate `Interpreter._is_instance` `class_name: str`")
+is **NOT** an ancestor of HEAD or of master — it is the sole commit
+ahead of master on `work/a20n470-gir-selfhost-compiled-output-d`.
+At this base `myinterpreter.py:8110` is still
+`def _is_instance(self, obj, class_name):` (unannotated), and
+`git diff HEAD..master -- myinterpreter.py` is empty.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py`: **PASS 18/18**,
+peak 0.3 GB, exit 0 — unchanged from a20n462.
+
+Sole gb30 fleet-form build from this tree (bonus: base `fe0e2e9a3c`,
+doc-only delta; no nested memcap, no sibling/CAS binary as proof,
+no `--no-cache`):
+`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n481-build -- python3 tools/selfhost_probe.py build
+<abs-worktree>/build/selfhost-a20n481`
+(log `build/selfhost-a20n481-build.log` in this worktree,
+608,675 lines). **BUILD_RC=1, peak 17.3 GB, no `mojo_selfhost`
+produced** (out dir empty). The foreground shell was interrupted
+by a server restart mid-build; the build tree itself (memslot →
+memcap → `selfhost_probe.py`, identified by exact pid) survived,
+was awaited to completion, and was NOT re-run — this remains the
+sole build.
+
+Discrimination of the failure, counted from the log this round:
+the only gcc diagnostics carrying an absolute worktree path are
+**exactly 7**, every one
+`passing argument 3 of 'myinterpreter_Interpreter__is_instance'
+makes pointer from integer without a cast [-Wint-conversion]` at
+`myinterpreter.py:4706` (x2), `:4752`, `:4775` (x3), `:6061` —
+the `126e6bd29` wall verbatim. Zero actual conflicting-types
+errors (the 3 `conflicting types for` hits are source comments in
+the TU) and zero ec65 dispatch-family symbols: both earlier walls
+(`c4450e721` prototype spelling, 415 errors at a20n462; ec65 link
+family at a20n457) are cleared at this base, and the linker never
+ran (`Compilation failed:` at the gcc stage). No cas.py bug is
+proven or claimed (build reached real gcc; no `--no-cache` used).
+
+Therefore the binary half — `./mojo_selfhost --dump
+fire_compiler.py` exit 0 with no `KeyError` and a non-empty `.ci`,
+and every `selfhost_probe.py probe` `identical` verdict — remains
+**unmeasured**: no binary exists from this base, and none is
+claimed from a sibling build.
+
+Reference half re-measured fresh this round (memslot gb8, scratch
+cwd outside the worktree): `python3 <tree>/fire.py --dump
+<tree>/fire_compiler.py` → exit 0, peak 0.3 GB,
+`fire_compiler.ci` **10,377,174 bytes** (non-empty),
+`fire_compiler.ast` 2,191,171 bytes, 0 `KeyError` lines. Locus 3's
+reference half stays CLEAN at `fe0e2e9a3c`.
+
+Gate clause (criterion 2), checked without editing anything
+outside `bugs/focus/`: `bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py:3606`, and that doc (bugs/ root) still records
+its 2026-12-13 blockers (`fire.py`: `object is not subscriptable`;
+`myinterpreter.py`: `object is not an iterator` in the stage2
+binary). Criterion 2 is therefore still externally gated, exactly
+as a20n462 recorded; no verdict is claimed for it here.
+
+Verdict this round: **partial** (pin locus closed 18/18,
+reference-half locus clean and fresh, both earlier build walls
+discriminated CLEARED; binary locus blocked by the named external
+`_is_instance` locus `126e6bd29`, gate-owned by lane a20n470).
+This doc is NOT deleted: Done-when criterion 2 (full bootstrap
+chain past `bootstrap-stage2-dumps` + `bootstrap-verify`
+byte-identical) is unmet and criterion 1's binary half is
+unmeasured. No production code changed, so no stdlib/`test_gimple`
+delta is owed or claimed.
+
+Exact closing sequence, updated: (a) `126e6bd29` (or its landed
+equivalent) lands on master; re-verify ancestry against the
+then-base first — do not duplicate `class_name: str` here;
+(b) re-run the pin (exact Done-when command, gb8) — must stay
+18/18; (c) sole gb30 fleet-form build, absolute out dir — binary
+must appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
+fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`, plus
+`selfhost_probe.py probe` `identical` verdicts; (e) gate owner
+clears `bugs/gate-bootstrap-stage2-dumps.md` and runs
+`make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete this doc
+in the same commit and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
