@@ -1298,9 +1298,17 @@ class TestGeneratorSource(unittest.TestCase):
             'def main(n) -> Int:\n    u = mk(n)\n'
             '    printf("[%s]", u.strings[0])\n    return 0\n')
             if isinstance(f, F.FunctionDef)]
-        with self.assertRaises(NotImplementedError):
-            G._go_defs_for(SimpleNamespace(functions=fns_h, externs=[]),
-                           fns_h[0], tc)
+        # Round 25 flip: a bound-name return (`t = t"..."; return t`)
+        # is the helper-return threading's callee half now — the
+        # binding's readback sites carry ("return", None), the fold
+        # renders the return under that registration, and the caller
+        # binds the sentinel with its generic return readback plus
+        # the instantiation composition to mk's concrete def.
+        _go_h = "\n\n".join(G._go_defs_for(
+            SimpleNamespace(functions=fns_h, externs=[]), fns_h[1], tc))
+        self.assertIn("def mk_template_0", _go_h)
+        self.assertIn("theorem main_template_return_read_u_0", _go_h)
+        self.assertIn("theorem main_instantiates_mk_return_u_0", _go_h)
         fns_c2 = [f for f in parse_module(
             'def main(n) -> Int:\n    xs = [t"n={n}"]\n'
             '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
@@ -1402,6 +1410,17 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("theorem f_template_param_read_t_0", text)
             self.assertIn("(f_go (0 : UInt64))", text)
+            # Round 25: the call-arg literal is a registered Template
+            # event in the caller (def + constructor chain tie), and
+            # the instantiation composition specialises f's generic
+            # param readback to that concrete term.
+            self.assertIn("def main_template_0", text)
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("theorem main_instantiates_f_t_0", text)
+            got = _check_proof(p)
+            if got is not None:
+                ok, detail, _n = got
+                self.assertTrue(ok, detail[-1200:])
         src_plain_intra = ('def f(n) -> Int:\n    printf("%d", n)\n'
                            '    return 0\n'
                            'def main(n) -> Int:\n    return f(n)\n')
@@ -1486,6 +1505,7 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("theorem f_template_param_read_t_0", text)
             self.assertIn("theorem main_template_read_0_0", text)
             self.assertIn("(f_go (0 : UInt64))", text)
+            self.assertIn("theorem main_instantiates_f_t_0", text)
         # An ungated callee read still refuses (the intercept's
         # condition is the callee-side scan, unchanged).
         src_via_ug = ('def f(t: Template) -> Int:\n'
@@ -1626,18 +1646,63 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("def mk_template_0", text)
             self.assertIn("theorem main_template_return_read_u_0", text)
-        # Forwarding helper (return of a Template PARAMETER) does not
-        # compose: VALUE-position refusal at the call, both backends.
+        # Forwarding helper (return of a Template PARAMETER) composes
+        # through the sentinel binding (round 25): the parameter's
+        # return is a gated site in the callee (its readback states
+        # the entry TemplateAt fact for the returned word), the
+        # caller's name binds the template sentinel (never rendered
+        # as a call term — the callee model is NOT constant in the
+        # binder, so `_call_arg_term`'s dummy is excluded), and both
+        # instantiations specialise to the caller's concrete term.
+        # fwd calls nothing, so arm64's walk follows it as a
+        # straight-line leaf and the full file Lean-checks at 0
+        # sorries.
         src_fwd = ('def fwd(t: Template) -> Template:\n    return t\n'
                    'def main(n) -> Int:\n    u = fwd(t"n={n}")\n'
                    '    printf("[%s]", u.strings[0])\n    return 0\n')
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, src_fwd, f"tstring_fwd_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("VALUE position", err)
+                p, err = _generate(tmp, src_fwd, f"tstring_fwd_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem fwd_template_param_read_t_0", text)
+                self.assertIn("theorem main_template_return_read_u_0",
+                              text)
+                self.assertIn("theorem main_instantiates_fwd_t_0", text)
+                self.assertIn(
+                    "theorem main_instantiates_fwd_return_u_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_fwd, "tstring_fwd_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the forwarding text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+        # A DIRECT forwarded return (`return fwd(t"...")`) still
+        # refuses by name on arm64 (the call term would model the
+        # returned word as the dummy 0); x86_64 records the same
+        # refusal in its placeholder NOTE and claims no composition.
+        src_fwd_direct = ('def fwd(t: Template) -> Template:\n'
+                          '    return t\n'
+                          'def main(n) -> Int:\n'
+                          '    return fwd(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_fwd_direct, "tstring_fwd_direct")
+            self.assertIsNotNone(err)
+            self.assertIn("VALUE position", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_fwd_direct,
+                               "tstring_fwd_direct_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("VALUE position", text)
+            self.assertNotIn("_instantiates_", text)
         # Word-position use of a helper result refuses by name at the
         # sentinel arm (arm64); x86 records the same refusal in its
         # placeholder NOTE and claims nothing downstream.
@@ -1667,8 +1732,9 @@ class TestGeneratorSource(unittest.TestCase):
         # (`s.t = 42`) keeps the scan at None and generation
         # halt-only; an augmented store keeps it at None; a
         # name-valued store (`s.t = u`) refuses in the fold; a
-        # one-field store refuses at the emitter (no arrival — the
-        # ident scan governs that holder and is unchanged); a store
+        # one-field store builds at the emitter since round 24(d)
+        # but refuses in the proof fold (no arrival — the ident
+        # scan governs that holder and is unchanged); a store
         # with no construction binding establishes no arrival.
         _items_st = parse_module(src_field_store)
         _fn_st = [f for f in _items_st if isinstance(f, F.FunctionDef)
@@ -1754,7 +1820,12 @@ class TestGeneratorSource(unittest.TestCase):
                 _p, err = _generate(tmp, src_store_one,
                                     f"tstring_store_one_{arch}", arch=arch)
                 self.assertIsNotNone(err)
-                self.assertIn("field access through", err)
+                # Round 24(d) landed the emitter door, so the refusal
+                # is now the proof fold's VALUE-position one (the
+                # pre-(d) emitter word this pin asserted is stale);
+                # the proof readback for this shape is the recorded
+                # remainder pinned in the doc Status.
+                self.assertIn("VALUE position", err)
         # The same store arm rides the framed method-receiver scan:
         # `self.t = t"n={1}"` then a gated read ties on x86_64 with
         # the receiver field readback; arm64 stops at the same

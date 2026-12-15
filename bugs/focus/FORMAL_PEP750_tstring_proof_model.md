@@ -1790,6 +1790,53 @@ statements, wiring, pinned refusals) with `sorry` ONLY at a
 ledgered `lib/Scaffold.lean` leaf, or recorded bounded with its
 verbatim refusal — never silently dropped.
 
+Slice A landed (loci 1+2, proof half): TemplateAt instantiation
+threading as composition theorems, and forwarding/bound-return
+helper compositions.
+- Call-arg t-string literals are Template events now
+  (`_tstring_stmt_events` records a direct literal argument with
+  the `callarg` site): the caller gets its Template def and its
+  constructor-chain tie (x86_64 P1a previously had neither).
+- `<caller>_instantiates_<callee>_<p>_<r>` /
+  `..._return_<name>_<r>` composition theorems specialise the
+  generic arrival/return readbacks to the concrete term, proved
+  by `exact` of the readback instantiated (index bound proved
+  inline by the concrete-list decide; the word equality `hw` and
+  the chain's `TemplateAt` are the stated hypotheses — the
+  call-step facts the walk follow (locus 3) discharges).  No
+  CallView return contract was added: no generated theorem could
+  cite one honestly until the walk follows the intra-image call,
+  and PARKED item 1's own rule forbids uncited contracts.
+- Forwarding (`return t` of a Template parameter) gates as a
+  `("return", None)` param site whose readback states the entry
+  fact for the returned word; `_call_arg_term`'s constant dummy
+  now EXCLUDES return sites (the callee model is not constant in
+  the binder), so a direct `return fwd(t"...")` keeps its VALUE
+  refusal while the via-name sentinel binding composes.
+- Bound-name returns (`t = t"..."; return t`) gate the same way
+  in the callee (readback site + fold registration in
+  `_registered_return_literal_term`, sentinel AND site required).
+  `_fn_returns_template_value` (literal/bound/param) is the one
+  broad predicate both sentinel consumers read;
+  `_fn_return_template_shape` is the strict unanimous predicate
+  instantiation reads.
+- En route, a pre-existing scope hole measured by the forwarding
+  shape: `generate_arm64_proof`'s tc never carried `fns` (only
+  `_go_defs_for`'s copy did), so the universal walk's collector
+  scope folded call bindings scopeless — latent until a LEAF
+  Template-returning helper (no constructor calls to trip the
+  earlier walk refusal) reached it.  tc now carries the function
+  table (`tc["fns"] = _vscope`).
+Measured: literal/via-name param supply and literal/bound/
+forwarding helper returns generate on x86_64 with def+chain+
+both instantiations (Lean-accepted, 2 trust sorries); forwarding
+generates on arm64 too (leaf follow, FULL file Lean-checked,
+0 sorries — layer 15's flip); param-supply/helper-return arm64
+shapes keep the locus-3 leaf refusal verbatim.  Tests: readback
+layers 1–16 (pins flipped at 11/13/14/15; layer-16 one-field pin
+corrected to the post-(d) VALUE word) + dead-binding test PASS
+(gb8, peak 2.7 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

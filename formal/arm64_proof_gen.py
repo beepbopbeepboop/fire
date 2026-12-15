@@ -520,7 +520,7 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
                     and isinstance(scope, dict):
                 _callee = scope.get(value.func.name)
                 if _callee is not None \
-                        and _fn_returns_tstring_literal(_callee):
+                        and _fn_returns_template_value(_callee):
                     return {**env,
                             name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
         return {**env, name: value_of(value, name)}
@@ -894,6 +894,19 @@ def _tstring_readback_sites(fn, binding_st, name, node):
         if node_ is binding_st:
             seen[0] = True
             return True
+        if isinstance(node_, Return) \
+                and isinstance(getattr(node_, "value", None), Var) \
+                and node_.value.name == name:
+            # Returning the binding itself is a gated site (the
+            # helper-return threading's callee half): the fold renders
+            # it under the registration (`_registered_return_literal_term`)
+            # as the dummy word, never as a Template word, and the
+            # readback theorem for this site states the TemplateAt
+            # fact a caller's composition instantiates.
+            if not seen[0]:
+                return False
+            out.append(("return", None))
+            return True
         if ctx is not None:
             if isinstance(node_, Var) and node_.name == name:
                 if ctx == "print" and seen[0]:
@@ -1101,6 +1114,17 @@ def _tstring_stmt_events(st, bindings):
         if isinstance(node_, Call):
             walk(node_.func, None)
             for a in (node_.args or []):
+                if ctx is None and _is_tstring(a):
+                    # A t-string literal SUPPLIED as a call argument:
+                    # its own Template event (def + chain in this
+                    # function, in BL order), with the callarg site
+                    # the concrete readback already states.  The
+                    # fold's intercept conditions (Template
+                    # annotation + gated callee reads) live in
+                    # `_call_arg_term`; an ungated supply still
+                    # refuses there, at the fold.
+                    record(a, ("callarg", None))
+                    continue
                 walk(a, ctx)
             walk(getattr(node_, "kwargs", None) or [], None)
             return
@@ -1296,6 +1320,19 @@ def _tstring_param_sites(fn, pname):
                 return True
         elif isinstance(node_, Var) and node_.name == pname:
             return False
+        if isinstance(node_, Return) \
+                and isinstance(getattr(node_, "value", None), Var) \
+                and node_.value.name == pname:
+            # A FORWARDING return (`return t` of a Template
+            # parameter): gated as a site whose readback states the
+            # entry-state TemplateAt fact for the returned word
+            # (identity — the same word in, the same word out).  It
+            # is NOT constant-binder supply: `_call_arg_term`'s
+            # intercept excludes this kind, so a direct
+            # `return fwd(t"...")` keeps its VALUE refusal and only
+            # a sentinel-tagged via-name binding composes.
+            out.append(("return", None))
+            return True
         if isinstance(node_, ExprStmt):
             v = node_.value
             if isinstance(v, Call):
@@ -1542,6 +1579,108 @@ def _fn_returns_tstring_literal(fn):
     return found[0]
 
 
+def _fn_return_values(fn):
+    """Every `Return` value node in `fn`, in encounter order."""
+    out = []
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, Return):
+            out.append(getattr(node_, "value", None))
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    return out
+
+
+def _template_param_names(fn):
+    """`fn`'s parameter names annotated `Template` (the arrival
+    provenance claim `_tstring_param_arrivals` reads)."""
+    from formal import model as M
+    out = set()
+    for p in (getattr(fn, "params", None) or []):
+        pname = p[0] if isinstance(p, (list, tuple)) \
+            else getattr(p, "name", None)
+        if not pname:
+            continue
+        ann = M.param_annotation(fn, pname)
+        if ann and M.annotation_base_name(ann) == "Template":
+            out.add(pname)
+    return out
+
+
+def _fn_returns_template_value(fn):
+    """True when `fn` returns a Template on some path: a t-string
+    literal, its own t-string BINDING (`t = t"..."; return t`), or a
+    `Template`-annotated PARAMETER (`return t` — forwarding).
+
+    The broad predicate the caller-side sentinel tagging reads
+    (`_bind_one`, `_tstring_call_result_bindings`): a name bound
+    from such a call holds a Template word no UInt64 term names, so
+    it binds the sentinel and its gated reads tie by conditional
+    readbacks.  Broad is the safe direction here (tagging more
+    refuses more word uses by name); the STRICT unanimous shape for
+    instantiation (`_fn_return_template_shape`) is separate."""
+    if _fn_returns_tstring_literal(fn):
+        return True
+    bound_names = {name for _st, name, _n in _tstring_all_bindings(fn)[0]}
+    interesting = bound_names | _template_param_names(fn)
+    if not interesting:
+        return False
+    return any(isinstance(v, Var) and v.name in interesting
+               for v in _fn_return_values(fn))
+
+
+def _fn_return_template_shape(fn):
+    """The ONE unanimous Template-return shape of `fn`, or None:
+    `("literal", node)`, `("bound", name)` (its own t-string
+    binding) or `("param", pname)` (a Template parameter) — every
+    `Return` in `fn` classified the same way, no other return.
+
+    The strict predicate instantiation reads: a concrete term can
+    be named for the returned Template only when every path
+    returns the same provenance.  A field return classifies
+    `("field", root, member)` structurally here (Slice B's emitter
+    door is what makes such a call's result readable at all);
+    unanimity still required."""
+    vals = _fn_return_values(fn)
+    if not vals:
+        return None
+    bound_names = {name for _st, name, _n in _tstring_all_bindings(fn)[0]}
+    pnames = _template_param_names(fn)
+    # (kind, hashable key, node) per return, deduped on the key:
+    # AST nodes are unhashable dataclasses, so the set is of keys.
+    cats = {}
+    for v in vals:
+        if _is_tstring(v):
+            cats.setdefault(("literal", id(v)), v)
+        elif isinstance(v, Var) and v.name in bound_names:
+            cats.setdefault(("bound", v.name), v)
+        elif isinstance(v, Var) and v.name in pnames:
+            cats.setdefault(("param", v.name), v)
+        elif isinstance(v, F.MemberExpr):
+            cats.setdefault(("field", getattr(v, "member", "")), v)
+        else:
+            cats.setdefault(("other", id(v)), v)
+    if len(cats) != 1:
+        return None
+    (kind, key), node = next(iter(cats.items()))
+    if kind == "other":
+        return None
+    return ("literal", node) if kind == "literal" else (kind, key)
+
+
 def _tstring_call_result_sites(fn, binding_st, name):
     """Gated read sites of a name BOUND FROM a helper call, or None.
 
@@ -1614,15 +1753,16 @@ def _tstring_call_result_sites(fn, binding_st, name):
 
 def _tstring_call_result_bindings(fn, fns_by_name):
     """`[(stmt, name, callee_name, sites)]` for names bound once from
-    a call to a helper that returns a t-string literal, all of whose
-    reads are gated.  The caller-side half of helper-return
+    a call to a helper that returns a Template (a t-string literal,
+    its own t-string binding, or a forwarded Template parameter),
+    all of whose reads are gated.  The caller-side half of helper-return
     threading: the callee's registered return template is the tie's
     source; the readback emitted for these sites is conditional on
     `TemplateAt` at the returned word (the instantiation at the call
     site is the binder programme, recorded in the doc Status)."""
     fns_by_name = fns_by_name or {}
     ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_tstring_literal(g)}
+               if _fn_returns_template_value(g)}
     if not ret_fns:
         return []
     binds, counts, out = [], {}, []
@@ -1774,6 +1914,39 @@ def _tstring_field_arrivals(fn, structs_by_name):
     return out
 
 
+def _template_arrival_conclusion(tmpl, addr, kind, i):
+    """The conclusion text of one ARRIVAL readback (and of its
+    instantiation compositions, which specialise `tmpl` to a concrete
+    term): the loaded words and the projection they name, over memory
+    `mem` (bound by every caller of this helper).  One spelling for
+    both, so they cannot disagree about what a read states."""
+    default = '(mojo_interpolation_new 0 "" Conversion.none "")'
+    getd = f"({tmpl}.interpolations.getD {i} {default})"
+    if kind in ("print", "return"):
+        return f"TemplateAt mem {addr} {tmpl}"
+    if kind == "strings":
+        return (f"∃ sa p : UInt64, mem_read_u64 mem {addr} = sa ∧\n"
+                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at mem p.toNat "
+                f"(utf8Bytes ({tmpl}.strings.getD {i} \"\"))")
+    tail = (f"∃ ia rec : UInt64, mem_read_u64 mem ({addr} + 8) = ia ∧\n"
+            f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    if kind == "value":
+        return tail + f"      mem_read_u64 mem rec.toNat = {getd}.value"
+    if kind in ("expression", "format_spec"):
+        off = 8 if kind == "expression" else 24
+        field = "expression" if kind == "expression" else "format_spec"
+        return (f"∃ ia rec e : UInt64, "
+                f"mem_read_u64 mem ({addr} + 8) = ia ∧\n"
+                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at mem e.toNat "
+                f"(utf8Bytes {getd}.{field})")
+    # conversion: the struct byte, through the arrival's own projection.
+    return (tail +
+            f"      mem (rec.toNat + 16) = conversionByte {getd}.conversion")
+
+
 def _template_param_readback_text(fname, pname, r, params, read,
                                   addr=None, pre_binders="", pre_hyps="",
                                   name_kind="param", subject=None,
@@ -1798,8 +1971,6 @@ def _template_param_readback_text(fname, pname, r, params, read,
     tmpl = f"tmpl_{pname}"
     addr = addr or f"{pname}.toNat"
     name = f"{fname}_template_{name_kind}_read_{pname}_{r}"
-    default = '(mojo_interpolation_new 0 "" Conversion.none "")'
-    getd = f"({tmpl}.interpolations.getD {i} {default})"
     if subject is None:
         subject = f"`{fname}`'s Template parameter `{pname}`"
     if given is None:
@@ -1813,53 +1984,328 @@ def _template_param_readback_text(fname, pname, r, params, read,
         f"lib/Extern.lean readback projections — no `sorry`. -/\n"
         f"theorem {name}{sig}{pre_binders} ({tmpl} : Template) (mem : Nat → UInt8)\n"
         f"    {pre_hyps}(hT : TemplateAt mem {addr} {tmpl})")
-    if kind == "print":
+    concl = _template_arrival_conclusion(tmpl, addr, kind, i)
+    if kind in ("print", "return"):
         return (head + " :\n"
-                f"    TemplateAt mem {addr} {tmpl} := by\n"
+                f"    {concl} := by\n"
                 f"  exact hT")
     if kind == "strings":
         return (head +
                 f"    (hi : {i} ≤ {tmpl}.interpolations.length) :\n"
-                f"    ∃ sa p : UInt64, mem_read_u64 mem {addr} = sa ∧\n"
-                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
-                f"      cstringBytes_at mem p.toNat "
-                f"(utf8Bytes ({tmpl}.strings.getD {i} \"\")) := by\n"
+                f"    {concl} := by\n"
                 f"  exact template_strings_read hT {i} hi")
-    tail = (
-        f"    ∃ ia rec : UInt64, mem_read_u64 mem ({addr} + 8) = ia ∧\n"
-        f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
     proof_pre = (
         f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
         f"    template_interpolation_read hT {i} hi\n")
     head_i = head + f"    (hi : {i} < {tmpl}.interpolations.length) :\n"
     if kind == "value":
-        return (head_i + tail +
-                f"      mem_read_u64 mem rec.toNat = {getd}.value := by\n" +
+        return (head_i + f"    {concl} := by\n" +
                 proof_pre +
                 f"  obtain ⟨hv, _, _, _⟩ := h3\n"
                 f"  exact ⟨ia, rec, h1, h2, hv⟩")
     if kind in ("expression", "format_spec"):
-        off = 8 if kind == "expression" else 24
-        field = "expression" if kind == "expression" else "format_spec"
         pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
                else "⟨_, _, _, ⟨e, he, ce⟩⟩")
-        return (head_i +
-                f"    ∃ ia rec e : UInt64, "
-                f"mem_read_u64 mem ({addr} + 8) = ia ∧\n"
-                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
-                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
-                f"      cstringBytes_at mem e.toNat "
-                f"(utf8Bytes {getd}.{field}) := by\n" +
+        return (head_i + f"    {concl} := by\n" +
                 proof_pre +
                 f"  obtain {pat} := h3\n"
                 f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
     # conversion: the struct byte, through the arrival's own projection.
-    return (head_i + tail +
-            f"      mem (rec.toNat + 16) = conversionByte {getd}.conversion "
-            f":= by\n" +
+    return (head_i + f"    {concl} := by\n" +
             proof_pre +
             f"  obtain ⟨_, _, hc, _⟩ := h3\n"
             f"  exact ⟨ia, rec, h1, h2, hc⟩")
+
+
+def _fresh_binder(base, taken):
+    """`base`, or `base` with a numeric suffix, not in `taken`."""
+    if base not in taken:
+        return base
+    k = 2
+    while f"{base}{k}" in taken:
+        k += 1
+    return f"{base}{k}"
+
+
+def _callee_binder_map(caller_params, callee_params):
+    """Callee param name -> binder name in a composition theorem:
+    the name itself unless it collides with a caller param (or an
+    earlier callee binder), then a fresh suffixed name.  One
+    definition: the theorem signature and the concrete term it
+    applies must agree on these names."""
+    out = {}
+    used = list(caller_params)
+    for p in callee_params:
+        b = _fresh_binder(p, used)
+        out[p] = b
+        used.append(b)
+    return out
+
+
+def _template_instantiation_text(name, caller_params, callee_params,
+                                 read, tmpl_app, apply_thm, callee_arg_mode,
+                                 bound_decl, subject, pname=None):
+    """One `<caller>_instantiates_*` composition theorem: the callee's
+    (or the caller's return) generic readback, SPECIALISED to a
+    concrete Template term.
+
+    The generic arrival readbacks quantify an arbitrary Template
+    hypothesised `TemplateAt` a word.  This theorem is that readback
+    with the quantified Template replaced by the concrete term the
+    caller built (its `<fn>_template_<k>` def): GIVEN `TemplateAt`
+    for the concrete term at an arbitrary memory/address and GIVEN
+    the word equality `hw` (the word the readback is stated at IS
+    that address — the call-step fact the arm64 walk's intra-image
+    follow, and on x86_64 the caller's own stepping, would supply),
+    THEN exactly the readback's conclusion for the concrete term.
+    Proved by `exact` of the readback theorem instantiated — no
+    `sorry`, and no claim beyond its hypotheses: discharging `hw`
+    (and, for a helper return, the callee chain's `TemplateAt`
+    conclusion) at the call site is the walk programme's remaining
+    half, stated in the doc Status, not smuggled here.
+
+    `callee_arg_mode` is `"param"`: `apply_thm` is a callee param
+    readback whose binders are the callee's params (the supplied
+    param's position takes `w`, the rest `(0 : UInt64)` — the
+    conclusion does not mention them) followed by the Template, mem
+    and hypotheses; or `"return"`: `apply_thm` is the CALLER's own
+    return readback, whose binders are the caller params (bound
+    here under their own names) then `w`, the Template, mem and
+    hypotheses.  `bound_decl` is the concrete term's declaration
+    name, for the inline index-bound proof (the concrete-list
+    `decide` the bound readbacks use)."""
+    kind, i = read
+    taken = list(caller_params) + list(callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    addr = _fresh_binder("addr", taken + [w, mem])
+    hT = _fresh_binder("hT", taken + [w, mem, addr])
+    hw = _fresh_binder("hw", taken + [w, mem, addr, hT])
+    # The callee's param binders, renamed only on collision with the
+    # caller's (a theorem's binders must not shadow each other).
+    callee_binders = _callee_binder_map(caller_params, callee_params)
+    sig = ""
+    if caller_params:
+        sig += " " + " ".join(f"({p} : UInt64)" for p in caller_params)
+    if callee_arg_mode == "return" and callee_params:
+        # Only the return mode's concrete term (the callee's own
+        # Template def) mentions the callee's params; the param
+        # mode's application supplies them (`w` at the supplied
+        # position, `(0 : UInt64)` elsewhere — the conclusion does
+        # not mention them) and binds none here.
+        sig += " " + " ".join(f"({callee_binders[p]} : UInt64)"
+                              for p in callee_params)
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i)
+    needs_hi = kind not in ("print", "return")
+    hi_proof = ""
+    if needs_hi:
+        hi_proof = (f" (by simp only [{bound_decl}, mojo_template_new, "
+                    f"List.length_cons, List.length_nil]; decide)")
+    if callee_arg_mode == "param":
+        args = []
+        for p in callee_params:
+            args.append(w if p == pname else "(0 : UInt64)")
+        apply_args = " ".join(args + [tmpl_app, mem, "hT'"])
+    else:  # "return": the caller's own return readback
+        apply_args = " ".join(list(caller_params) + [w, tmpl_app, mem, "hT'"])
+    head = (
+        f"/-- Instantiation for {subject}: the generic readback "
+        f"specialised to the concrete Template term.  GIVEN "
+        f"`TemplateAt` for that term at an arbitrary memory/address "
+        f"and the word equality (the call-step fact the intra-image "
+        f"walk would supply), THEN the readback's conclusion for the "
+        f"concrete term — proved by `exact` of the readback theorem "
+        f"instantiated, no `sorry`. -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
+        f"({addr} : Nat)\n"
+        f"    ({hT} : TemplateAt {mem} {addr} {tmpl_app})\n"
+        f"    ({hw} : {w}.toNat = {addr}) :\n"
+        f"    {concl} := by\n"
+        f"  have hT' : TemplateAt {mem} {w}.toNat {tmpl_app} := by\n"
+        f"    rw [{hw}]; exact {hT}\n"
+        f"  exact {apply_thm} {apply_args}{hi_proof}")
+    return head
+
+
+def _call_nodes_in(fn):
+    """Every `Call` node in `fn`'s body, in encounter order."""
+    out = []
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, Call):
+            out.append(node_)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    return out
+
+
+def _tstring_instantiation_chunks(fn, tc, scope, infos):
+    """The `<fn>_instantiates_*` composition theorems for `fn`'s
+    Template supplies (the TemplateAt-instantiation locus's wiring).
+
+    Two supply shapes, both stated in `_template_instantiation_text`:
+    a Template passed to a callee's `Template` parameter (literal or
+    via-name argument whose caller's plan info exists), specialised
+    from the callee's param readback; and a Template RETURNED by a
+    helper to a gated binding, specialised from the caller's return
+    readback to the unanimous-shape concrete term (the callee's
+    return-literal/bound def, or the forwarded argument's own info).
+    Every theorem cited is declared EARLIER in the file: emission
+    (`_go_defs_for`'s callee-first DFS) emits every callee's defs
+    before its caller's, and both supply shapes here are DIRECT
+    calls in `fn`, so the callee's readbacks (and, for a
+    return-literal/bound callee, its Template def) precede this
+    function's chunks, whose own param/return readbacks precede
+    these compositions within the chunk list.
+    """
+    from formal import model as M
+    fns_by_name = {}
+    try:
+        if isinstance(scope, dict):
+            fns_by_name = {k: v for k, v in scope.items()
+                           if hasattr(v, "body")}
+    except Exception:
+        fns_by_name = {}
+    if fn.name not in fns_by_name:
+        return []
+    params = [p[0] for p in (fn.params or [])]
+    # Caller infos by the two keys a supply argument can carry: a
+    # binding's target name, a literal's node identity.
+    by_target, by_node = {}, {}
+    for k, info in enumerate(infos):
+        if info.get("literal"):
+            by_node[id(info["node"])] = k
+        else:
+            by_target.setdefault(info["target"], k)
+
+    def arg_info_idx(a):
+        if isinstance(a, Var):
+            return by_target.get(a.name)
+        if _is_tstring(a):
+            return by_node.get(id(a))
+        return None
+
+    def term_app(owner_name, k, app_params):
+        app = (" " + " ".join(app_params)) if app_params else ""
+        return f"({owner_name}_template_{k}{app})"
+
+    out, emitted = [], set()
+    # (a) Param supply: literal/via-name argument to a gated
+    # Template parameter of an earlier callee.
+    for call in _call_nodes_in(fn):
+        if not isinstance(getattr(call, "func", None), Var):
+            continue
+        callee = fns_by_name.get(call.func.name)
+        if callee is None or callee is fn:
+            continue
+        callee_params = [p[0] for p in (getattr(callee, "params", None) or [])]
+        for idx, a in enumerate(getattr(call, "args", None) or []):
+            if idx >= len(callee_params):
+                continue
+            pname = callee_params[idx]
+            ann = M.param_annotation(callee, pname)
+            if not ann or M.annotation_base_name(ann) != "Template":
+                continue
+            sites = _tstring_param_sites(callee, pname)
+            if not sites:
+                continue
+            k = arg_info_idx(a)
+            if k is None:
+                continue
+            for r, read in enumerate(sites):
+                name = f"{fn.name}_instantiates_{callee.name}_{pname}_{r}"
+                if name in emitted:
+                    continue
+                emitted.add(name)
+                out.append(_template_instantiation_text(
+                    name, params, callee_params, read,
+                    term_app(fn.name, k, params),
+                    f"{callee.name}_template_param_read_{pname}_{r}",
+                    "param", f"{fn.name}_template_{k}",
+                    f"`{fn.name}`'s supply of a Template to "
+                    f"`{callee.name}`'s parameter `{pname}`",
+                    pname=pname))
+    # (b) Helper-return supply: a gated binding from a call whose
+    # unanimous return shape names a concrete term.
+    callee_infos_cache = {}
+
+    def callee_infos(callee):
+        if callee.name not in callee_infos_cache:
+            try:
+                callee_infos_cache[callee.name] = \
+                    _tstring_template_plan(callee, tc, scope,
+                                           _instantiate=False)[1]
+            except Exception:
+                callee_infos_cache[callee.name] = []
+        return callee_infos_cache[callee.name]
+
+    for _st, nm, callee_name, sites in _tstring_call_result_bindings(
+            fn, fns_by_name):
+        callee = fns_by_name.get(callee_name)
+        if callee is None or callee is fn:
+            continue
+        shape = _fn_return_template_shape(callee)
+        if shape is None:
+            continue
+        callee_params = [p[0] for p in (getattr(callee, "params", None) or [])]
+        if shape[0] == "param":
+            # Forwarded: the concrete term is the ARGUMENT's info at
+            # the returned parameter's position.
+            call = getattr(_st, "value", None)
+            pos = callee_params.index(shape[1]) \
+                if shape[1] in callee_params else -1
+            args = getattr(call, "args", None) or []
+            k = arg_info_idx(args[pos]) if 0 <= pos < len(args) else None
+            if k is None:
+                continue
+            tmpl_app = term_app(fn.name, k, params)
+            bound_decl = f"{fn.name}_template_{k}"
+            sig_callee_params = []
+        else:
+            # The callee's own return def (literal or bound),
+            # declared earlier by the callee-first emission.
+            k = None
+            for j, info in enumerate(callee_infos(callee)):
+                if shape[0] == "literal" \
+                        and info.get("literal") \
+                        and info["node"] is shape[1]:
+                    k = j
+                    break
+                if shape[0] == "bound" and not info.get("literal") \
+                        and info["target"] == shape[1]:
+                    k = j
+                    break
+            if k is None:
+                continue
+            binders = _callee_binder_map(params, callee_params)
+            tmpl_app = term_app(callee.name, k,
+                                [binders[p] for p in callee_params])
+            bound_decl = f"{callee.name}_template_{k}"
+            sig_callee_params = callee_params
+        for r, read in enumerate(sites):
+            name = f"{fn.name}_instantiates_{callee_name}_return_{nm}_{r}"
+            if name in emitted:
+                continue
+            emitted.add(name)
+            out.append(_template_instantiation_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                f"{fn.name}_template_return_read_{nm}_{r}",
+                "return", bound_decl,
+                f"`{fn.name}`'s Template result of `{callee_name}(...)` "
+                f"bound to `{nm}`"))
+    return out
 
 
 def _model_entry_env(tc, params):
@@ -1878,7 +2324,8 @@ def _model_entry_env(tc, params):
     return {p: p for p in params}
 
 
-def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
+def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
+                           _instantiate=True):
     """`(chunks, infos)` — the Template model terms for fn's dead and
     readback top-level t-string bindings, and the per-binding parts.
 
@@ -2077,6 +2524,8 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
                 given=("at the returned word (the callee-side return "
                        "tie; instantiation at the call site is the "
                        "binder programme)")))
+    if _instantiate:
+        chunks.extend(_tstring_instantiation_chunks(fn, tc, scope, infos))
     return chunks, infos
 
 
@@ -2549,7 +2998,8 @@ def _call_arg_term(a, idx, sym, scope, param, env, render) -> str:
     refuses the CALLER's model even when the callee never reads the
     parameter as a word.  When the scan proves exactly that — every
     read of the parameter in the callee is gated (`_tstring_param_sites`
-    is not None: printf/print member reads only, or no reads at all) —
+    is not None, printf/print member reads only with no forwarding
+    return, or no reads at all) —
     the callee's model is CONSTANT in that binder, so the composed
     term is independent of the argument term chosen and `(0 : UInt64)`
     is not a claim about the word: it is the unique term under which
@@ -2580,8 +3030,20 @@ def _call_arg_term(a, idx, sym, scope, param, env, render) -> str:
             pname = params[idx][0] if isinstance(params[idx], (list, tuple)) \
                 else getattr(params[idx], "name", None)
             ann = M.param_annotation(callee, pname) if pname else None
+            _sites = _tstring_param_sites(callee, pname) if pname else None
+            # A "return" site (forwarding: the callee RETURNS the
+            # parameter) makes the callee's model non-constant in
+            # this binder — `fwd_go t` is `t`, not a constant — so
+            # the dummy `(0 : UInt64)` would state a false value for
+            # a direct composition.  Only all-gated-read callees
+            # (printf/print member reads, which both folds skip)
+            # take the constant rendering; a forwarded supply
+            # composes only through the sentinel-tagged via-name
+            # binding (`_bind_one`), whose call term is never
+            # rendered.
             if ann and M.annotation_base_name(ann) == "Template" \
-                    and _tstring_param_sites(callee, pname) is not None:
+                    and _sites is not None \
+                    and all(k != "return" for k, _i in _sites):
                 return "(0 : UInt64)"
     except Exception:
         pass
@@ -3812,7 +4274,7 @@ def _loop_leak_message(leaks: list) -> str:
             "that does not elaborate")
 
 
-def _registered_return_literal_term(value, scope, typed):
+def _registered_return_literal_term(value, scope, typed, env=None):
     """`(0 : UInt64)` when `value` is a t-string literal the plan
     registered as a RETURNED template, else None.
 
@@ -3825,11 +4287,28 @@ def _registered_return_literal_term(value, scope, typed):
     skipped) or refusals, and every theorem linking the model to the
     machine still has to close in Lean.  An UNregistered literal
     (a scope the plan never saw) keeps the VALUE-position refusal.
-    """
+
+    The bound-name twin: `t = t"..."; return t` — the binding is
+    readback-tagged with a `("return", None)` site, so it binds the
+    sentinel, and the registration (in the scope's template table,
+    this model's rendering) carries that site.  BOTH halves are
+    required — sentinel in `env` (this function's binding, not
+    another function's same-named one) AND the registered return
+    site — before the dummy is answered; a word-position return of
+    a sentinel without the site keeps the Var-arm refusal."""
     try:
         lits = getattr(scope, "tstring_literals", None) or {}
         if (typed, id(value)) in lits:
             return "(0 : UInt64)"
+        if isinstance(value, Var) and env is not None:
+            term = env.get(value.name)
+            if isinstance(term, str) \
+                    and term.startswith(_TSTRING_SENTINEL_PREFIX):
+                info = (getattr(scope, "tstring_templates", None)
+                        or {}).get((typed, value.name))
+                if info is not None \
+                        and ("return", None) in (info.get("reads") or []):
+                    return "(0 : UInt64)"
     except Exception:
         pass
     return None
@@ -3857,7 +4336,8 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
-        _rt = _registered_return_literal_term(st.value, scope, typed=False)
+        _rt = _registered_return_literal_term(st.value, scope, typed=False,
+                                              env=env)
         if _rt is not None:
             return _rt
         return _expr_go(st.value, param, env, vtypes, call_types, scope)
@@ -4381,7 +4861,8 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
-        _rt = _registered_return_literal_term(st.value, scope, typed=True)
+        _rt = _registered_return_literal_term(st.value, scope, typed=True,
+                                              env=env)
         if _rt is not None:
             return _rt
         return _expr_go_t(st.value, param, env, vtypes, call_types, scope)
@@ -22459,6 +22940,14 @@ def generate_arm64_proof(prog, code, info) -> str:
         for _g in (getattr(prog, "functions", None) or []):
             if getattr(_g, "name", None):
                 _vscope[_g.name] = _g
+        # The same table under the `fns` key the walk's fresh scopes
+        # read (`_gen_universal_e2e_cfg`'s `_scope_here`, the
+        # collectors' scopes): `_go_defs_for` sets it only on its own
+        # copy of tc, so this generator's tc carried no function
+        # table and a collector fold of a call-bound Template
+        # (a forwarding helper's result) rendered the call scopeless
+        # and refused a program the model had already accepted.
+        tc["fns"] = _vscope
     except Exception:
         pass
     # The fixed-width truncator helpers (t8u/t8s/.../t32s) and the
