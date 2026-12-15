@@ -306,7 +306,7 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
   (`filters` absent from warnings' globals struct/accessor);
   (2) `ArgumentParser(...)` construction dies at the
   `conflict_handler=''` cross-unit bound-call kwargs locus recorded in
-  `bugs/focus/COMPILE_FAIL_Tools_scripts_summarize_stats.md`. Done-when
+  `the a20n467 summarize_stats compile-fail fix (5d928abd1 bound-call default padding; doc deleted on close)`. Done-when
   unchanged: full run-side p13, then delete this doc and the LAND doc
   together with the ratchet.
 - 2026-12-14 (lane a20n382-land-codegen-stdlib-dylib-typi, round 6, branch
@@ -485,7 +485,7 @@ for the dataclass-fields defect: the done-when above is unchanged, so this doc s
 - 2026-12-14 (lane a20n398-land-codegen-stdlib-dylib-typi, round 12, branch
   `work/a20n398-land-codegen-stdlib-dylib-typi`): PLANNING — no code
   landed; the doc stays open. This lane now also holds the locus-3 stem
-  (`bug:COMPILE_FAIL_Tools_scripts_summarize_stats`, claimed 24 h), so
+  (`bug:a20n467-summarize-stats (closed by 5d928abd1; doc deleted on close)`, claimed 24 h), so
   step 7's sole remaining blocker is owned here. Re-measured (memslot
   gb8, linked binary): `argparse.ArgumentParser(description="x")`
   still dies first at
