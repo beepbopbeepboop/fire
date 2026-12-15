@@ -30880,6 +30880,7 @@ def gen_module_impl(self, stmts: list):
             'extern void    __mojo_future_add_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_future_remove_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_async_await_future (int64_t, int64_t);',
+            'extern int64_t __mojo_async_await_held (int64_t, int64_t);',
             'extern int64_t __mojo_event_new (void);',
             'extern void    __mojo_event_set (int64_t);',
             'extern int64_t __mojo_event_is_set (int64_t);',

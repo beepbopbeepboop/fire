@@ -1743,3 +1743,27 @@ int64_t __mojo_async_await_event_wait(int64_t coro, int64_t h)
 {
     return __mojo_async_await_future(coro, h);
 }
+
+/* Runtime dispatch for `await <held handle>` in a stack-switch body
+ * (coro.py's future/task arms): the static choice between
+ * `__mojo_async_await_future` and `__mojo_async_await_task` keys on
+ * whether the name was bound by a literal `create_task(...)` in the
+ * same body, so a task handle bound any other way (returned from a
+ * cpp closure factory, stored in a field) was misread as a
+ * MojoFuture -- garbage `cancelled` bits raising a spurious
+ * CancelledError (measured a20n490 cross-task SS shape). Positive
+ * proofs only, in order: the future allocation magic, then the SS
+ * handle proof `__mojo_async_run_ss_value` drives under; anything
+ * else is the loud TypeError CPython answers for a non-awaitable,
+ * never a guessed read of the word's bytes. */
+int64_t
+__mojo_async_await_held(int64_t coro, int64_t h)
+{
+    if (__mojo_future_is_handle(h))
+        return __mojo_async_await_future(coro, h);
+    if (ss_handle_kind_proven(h))
+        return __mojo_async_await_task(coro, h);
+    mojo_raise_type_error(
+        (char *)"object is not awaitable: held handle is neither a future nor a task");
+    return 0;
+}
