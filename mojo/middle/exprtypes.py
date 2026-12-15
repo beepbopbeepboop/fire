@@ -3168,22 +3168,6 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
                     _gmi_nested_struct_defs(
                         _ncm.body, _cname + '_' + _as_str(_ncm.name), out,
                         False, _ncm.params, _ncm)
-            # Classes declared in THIS struct's own body (`class _Section`
-            # inside `class HelpFormatter`, retained by the parser on
-            # `nested_structs`): collected like function-nested classes
-            # (the hoist lifts them to module scope), with slot 4 naming
-            # the enclosing struct so the hoist can record the parent for
-            # `self.<Nested>(...)` resolution. No enclosing function, so
-            # params/frame are None (no capture pass applies).
-            for _nns in (getattr(_nc, 'nested_structs', None) or []):
-                if isinstance(_nns, StructDef):
-                    out.append([_nns, _cname, None, None, _cname])
-                    _nns_name = _as_str(_nns.name)
-                    for _nnm in (_nns.methods or []):
-                        if isinstance(_nnm, FunctionDef):
-                            _gmi_nested_struct_defs(
-                                _nnm.body, _nns_name + '_' + _as_str(_nnm.name),
-                                out, False, _nnm.params, _nnm)
             continue
         if isinstance(_nc, FunctionDef):
             # A nested `def` is LIFTED as `<outer>_<name>`, and `current_func_name`

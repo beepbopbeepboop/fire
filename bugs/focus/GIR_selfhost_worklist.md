@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part9
+SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7
 
 # GIR self-hosted compiler: per-program worklist
 
