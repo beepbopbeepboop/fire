@@ -23075,6 +23075,36 @@ def _gmp_declare_module_globals(self, _declared_global_inits: dict, _declared_gl
                         self._global_to_module[local_name] = current_mod_name
 
 
+def _gmi_module_qualified_callee(owner, call, free_params):
+    """The free-function name a `module.func(...)` call targets, or None.
+
+    The caller has already established that `call.func` is a `MemberExpr`
+    whose `obj` is an `IdentExpr`. The base resolves to a known module
+    (`_global_to_module`, or a `_compiled_modules` entry) and the member is
+    a free function in the closure (`free_params`) -- that is what lets the
+    contract rounds collect container evidence for the member instead of
+    skipping the call site.
+
+    Membership, then indexing -- never a one-arg `.get()` on the
+    `getattr(...) or {}` local `_g2m`: that local's value type is not
+    recorded, so a miss has no single spelling across the reference and
+    self-hosted paths (an inferred domain misses to its absent value, an
+    unknown one to the shared None box), and the `is not None` test below
+    would answer True for the box and treat a non-module base as a module.
+    The rule `_gmh_resolve_param_containers` and
+    `funcs_shared._callsite_container_ctype` already follow.
+    """
+    base_name = _as_str(call.func.obj.name)
+    _g2m: dict = getattr(owner, '_global_to_module', None) or {}
+    _mod_of_base = _g2m[base_name] if base_name in _g2m else None
+    if (_mod_of_base is not None
+            or base_name in getattr(owner, '_compiled_modules', ())):
+        member_name = _as_str(call.func.member)
+        if member_name in free_params:
+            return member_name
+    return None
+
+
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -26906,17 +26936,12 @@ def gen_module_impl(self, stmts: list):
                 callee = _as_str(call.func.name)
             elif isinstance(call.func, gimple_ctypes.MemberExpr) \
                     and isinstance(call.func.obj, IdentExpr):
-                base_name = _as_str(call.func.obj.name)
                 # Module-qualified free function: base resolves to an imported
                 # module (see _global_to_module) and member is a known free
-                # function in the closure.
-                _g2m = getattr(self, '_global_to_module', None) or {}
-                _mod_of_base = _g2m.get(base_name)
-                if (_mod_of_base is not None or
-                        base_name in getattr(self, '_compiled_modules', ())):
-                    member_name = _as_str(call.func.member)
-                    if member_name in _free_params:
-                        callee = member_name
+                # function in the closure. The lookup lives in
+                # `_gmi_module_qualified_callee` so the membership rule for
+                # the `_global_to_module` table is stated once and testable.
+                callee = _gmi_module_qualified_callee(self, call, _free_params)
             if callee is None:
                 continue
             # Membership, not `.get()`: see the note at the contract loop below.

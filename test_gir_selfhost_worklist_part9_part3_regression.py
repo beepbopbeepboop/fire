@@ -18,9 +18,10 @@ These tests drive the real functions with a table whose `.get()` REFUSES to run,
 reader that goes back to `.get()` fails here rather than only on a self-host build.
 Covered readers: `funcs_shared._callsite_container_ctype` (step 5),
 `funcs_shared.param_binding_ctype` and `module_gen._gmh_reconcile_param_container_kinds`
-(step 4), `module_gen._gmh_is_noncontainer_arg` (step 2), and
+(step 4), `module_gen._gmh_is_noncontainer_arg` (step 2),
 `module_gen._gmh_refuse_mixed_container_params` (the demotion on the resolved
-contract).
+contract), and `module_gen._gmi_module_qualified_callee` (the module-qualified
+branch of the collection loop that feeds every step above).
 
 Run: python3 tools/memslot.py --gb 8 --label gir9p3reg -- python3 -m unittest \\
          test_gir_selfhost_worklist_part9_part3_regression
@@ -35,6 +36,7 @@ if HERE not in sys.path:
 
 from mojo.middle import funcs_shared  # noqa: E402
 from mojo.backend_gimple import module_gen  # noqa: E402
+from fire_compiler import CallExpr, IdentExpr, MemberExpr  # noqa: E402
 
 
 class _Table(dict):
@@ -299,6 +301,68 @@ class RefuseMixedContainerParams(unittest.TestCase):
                             inferred={}, kinds={}, ctypes={})
         module_gen._gmh_refuse_mixed_container_params(owner)
         self.assertEqual(owner._inferred_param_types, {})
+
+
+class _ModGen:
+    def __init__(self, g2m, compiled=()):
+        self._global_to_module = g2m
+        self._compiled_modules = compiled
+
+
+class _BareGen:
+    """An owner that carries neither table at all."""
+
+
+class ModuleQualifiedCallee(unittest.TestCase):
+    """`module_gen._gmi_module_qualified_callee` -- the module-qualified branch
+    of the container-evidence collection loop in `gen_module_impl`, the loop
+    that records `_param_container_obs` for every step of the chain above.
+
+    It reads `_global_to_module` through a `getattr(...) or {}` local, whose
+    value type the compiled compiler does not record, so a one-arg `.get()`
+    plus `is not None` is the miss-spelling hazard this whole file pins: the
+    rule must be membership-then-index. Every table here refuses `.get()`, so
+    a reader that goes back fails on the reference path too.
+    """
+
+    def _call(self, base, member):
+        return CallExpr(MemberExpr(IdentExpr(base), member), [])
+
+    def test_module_base_and_closure_member_returns_the_member(self):
+        owner = _ModGen(_Table({'list': 'list'}))
+        self.assertEqual(
+            module_gen._gmi_module_qualified_callee(
+                owner, self._call('list', 'append'),
+                _Table({'append': ['items']})),
+            'append')
+
+    def test_compiled_module_base_resolves_without_global_to_module(self):
+        owner = _ModGen(_Table({}), compiled=('mylib',))
+        self.assertEqual(
+            module_gen._gmi_module_qualified_callee(
+                owner, self._call('mylib', 'helper'),
+                _Table({'helper': ['n']})),
+            'helper')
+
+    def test_unknown_base_is_not_treated_as_a_module(self):
+        owner = _ModGen(_Table({}))
+        self.assertIsNone(
+            module_gen._gmi_module_qualified_callee(
+                owner, self._call('notamodule', 'append'),
+                _Table({'append': ['items']})))
+
+    def test_member_outside_the_closure_is_skipped(self):
+        owner = _ModGen(_Table({'list': 'list'}))
+        self.assertIsNone(
+            module_gen._gmi_module_qualified_callee(
+                owner, self._call('list', 'method_not_free'),
+                _Table({'append': ['items']})))
+
+    def test_owner_without_the_tables_resolves_nothing(self):
+        self.assertIsNone(
+            module_gen._gmi_module_qualified_callee(
+                _BareGen(), self._call('list', 'append'),
+                _Table({'append': ['items']})))
 
 
 if __name__ == '__main__':
