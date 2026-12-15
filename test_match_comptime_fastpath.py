@@ -347,6 +347,30 @@ EXPECT_CAPTURE_REBIND_WIDER = (
     "capb True\nboolstr hi\n"
 )
 
+# A plain bool local copied to another local that is then rebound to a str
+# printed the int `1` before the rebind (CODEGEN_bool_copy_then_str_rebind_
+# prints_int): the copy contributed no scalar kind to `mixed_scalar_locals`
+# (only the bool literal did), so the destination read as str-only and the
+# bool store was cast to `char *`. The bool-annotated parameter spelling is
+# the same defect through the `_Bool` quick-type arm.
+# Pre-fix: `cap 1`, `v hi`, `pcap 1`, `pv hi`.
+SRC_BOOL_COPY_THEN_STR_REBIND = '''
+def f():
+    b = True
+    v = b
+    print("cap", v)
+    v = "hi"
+    print("v", v)
+def g(b: bool):
+    v = b
+    print("pcap", v)
+    v = "hi"
+    print("pv", v)
+f()
+g(True)
+'''
+EXPECT_BOOL_COPY_THEN_STR_REBIND = "cap True\nv hi\npcap True\npv hi\n"
+
 # Guards that already answered correctly pre-fix and must not move: an
 # int-literal capture, `int(True)` (an int, prints `1`), bool local /
 # annotated / unannotated-parameter captures (True and False), a dict
@@ -469,6 +493,10 @@ def main() -> int:
                   "over a bool-local capture)",
                   SRC_CAPTURE_REBIND_WIDER,
                   EXPECT_CAPTURE_REBIND_WIDER) and ok
+    ok = run_case("Test 16: bool copied to a local then rebound to str "
+                  "(local and bool-annotated parameter)",
+                  SRC_BOOL_COPY_THEN_STR_REBIND,
+                  EXPECT_BOOL_COPY_THEN_STR_REBIND) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All comptime-match fast-path cases passed.")
