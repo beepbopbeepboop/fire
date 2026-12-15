@@ -5233,6 +5233,18 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 gen._guessed_container_reads.add(_as_str(t))
             return _boxed_ft, t
         gen._word_mark_dyn(raw)
+        # A dispatch read of a member some struct stores a None box into
+        # (`action.nargs`/`action.choices`): the word may BE the shared
+        # None box, and the mark travels into a plain local bound from it
+        # (`nargs = action.nargs` then `nargs is None` asks the box kind
+        # instead of raw-comparing against 0 -- the local-copy arm of
+        # `_lbt_boxed_none_compare` covers the multi-binding case this
+        # mark cannot reach). See `member_may_be_none_box` (emit_infra).
+        try:
+            if ginf.member_may_be_none_box(gen, _as_str(node.member)):
+                gen._word_mark_maybe_none(raw)
+        except Exception:
+            pass
         return 'int64_t', raw
     elif (gimple_ctypes.TypeLattice.is_int_word_or_voidp(ot)
           or gimple_ctypes.TypeLattice.is_cstr(ot)
@@ -5365,6 +5377,17 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # keeps FLAG_MAYBE_NONE across the copy.
         if _member_word_none_evidence(gen, node.member):
             gen._word_mark_maybe_none(_dyn_raw)
+        # Erased-receiver survey (a20n458 locus 2, union): the same
+        # dispatch read on an opaque-word receiver asks every known
+        # struct's stores by member name (`member_may_be_none_box`).
+        # The maybe-None-box mark of the ambiguous-receiver arm above,
+        # for an opaque-word receiver typed `int64_t` (`action.nargs` on
+        # an untyped action parameter): same dispatch read, same fact.
+        try:
+            if ginf.member_may_be_none_box(gen, _as_str(node.member)):
+                gen._word_mark_maybe_none(_dyn_raw)
+        except Exception:
+            pass
         return 'int64_t', _dyn_raw
     elif struct_name in gimple_ctypes._FIXED_RUNTIME_STRUCT_NAMES:
         # Step 4 (“setting/getting an arbitrary attribute on a generically-typed object”):
@@ -9259,6 +9282,31 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
+    # A local bound from a field read (`nargs = action.nargs` in
+    # `_get_nargs_pattern`, `choices = action.choices` in `_check_value`):
+    # the local's word is that read's word -- the shared None box when the
+    # field stores it -- but the read temp's marks do not survive into the
+    # local name (a typed field read is not even a dispatch read), so
+    # `nargs is None` raw-compared against 0 and answered False for the
+    # box. ANY binding that is such a read qualifies, not only a sole
+    # binding: `_check_value` rebinds `choices = iter(choices)` after its
+    # None test, and the kind test is sound for every other word shape
+    # here (a bare int/str/list word answers False from
+    # `mojo_word_is_none`; only the refs bare-0 convention would break,
+    # and `member_may_be_none_box` already excludes refs fields).
+    if isinstance(_other_node, gimple_ctypes.IdentExpr):
+        try:
+            _binds_nb = ginf._local_bindings(gen, _as_str(_other_node.name))
+        except Exception:
+            _binds_nb = []
+        for _bnd_nb in _binds_nb:
+            if isinstance(_bnd_nb, gimple_ctypes.MemberExpr):
+                try:
+                    if ginf.member_may_be_none_box(gen, _as_str(_bnd_nb.member)):
+                        _maybe_none = True
+                        break
+                except Exception:
+                    pass
     # A struct FIELD with a recorded `None` store (`self._cached_formatter
     # = None` in `ArgumentParser.__init__`): its None is the shared BOX
     # (a non-refs field's None store boxes it), whatever its other stores

@@ -2130,6 +2130,13 @@ int64_t mojo_tag_construct_words(int64_t tag, int64_t n,
     return _tag_construct_impl(tag, n, words, kw);
 }
 
+/* NOTE (a20n458/n427 merge): a second instance-__call__ mechanism
+ * (class-table predicate + call_words, a20n458 locus 3) landed in the
+ * same helpers in parallel with the cross-TU dispatcher form below
+ * (a20n427, `mojo_instance_callable(word, out_bound)` at the
+ * _getattr_any_lookup site); the duplicate was removed here so one
+ * mechanism serves every helper + dyn_call. */
+
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
  * each word-sized global cell in its `_<mod>_globals` struct at load
  * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
@@ -6158,6 +6165,18 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
             return _tag_construct_impl(fn, _np, _pos, kw);
         }
     }
+    /* A struct instance word (above the tag range): CPython calls its
+     * class's `__call__`. The fnptr_call_N helpers carry the same arm for
+     * scalar-word call sites; this is its list/dict-args twin. */
+    { int64_t _bmw;
+      if (mojo_instance_callable(fn, &_bmw)) {
+        int64_t _n = args ? mojo_list_len(args) : 0;
+        int64_t _pos[24];
+        int64_t _np = _n < 24 ? _n : 24;
+        for (int64_t i = 0; i < _np; i++)
+            _pos[i] = mojo_list_get_int(args, i);
+        return mojo_bound_method_call_kw((MojoBoundMethod *)(intptr_t)_bmw, kw, _np, _pos);
+    } }
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
     { MojoGenSig *_sg = _gen_sig_lookup(fp); if (_sg) return _gen_sig_call(_sg, args, kw); }

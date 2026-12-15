@@ -454,7 +454,6 @@ static inline int mojo_fp_is_tag_construct(void *fp) {
     return fp && (uintptr_t)fp < (1ULL << 31)
         && mojo_tag_construct_registered((int64_t)(intptr_t)fp);
 }
-
 /* A struct instance called as a callable dispatches to its type's
  * `__call__` (argparse's `action(parser, namespace, values, option)` in
  * `take_action`): when `word` is a tagged-struct instance whose class

@@ -19086,6 +19086,8 @@ main()
                   'boxed_none_dict_key_round_trips')
     _run_isolated(test_dispatch_field_is_none_asks_box_kind,
                   'dispatch_field_is_none_asks_box_kind')
+    _run_isolated(test_instance_call_through_untyped_word,
+                  'instance_call_through_untyped_word')
     _run_isolated(test_callable_class_tag_word,
                   'callable_class_tag_word')
     _run_isolated(test_construct_through_class_tag_word,
@@ -19940,7 +19942,8 @@ def test_boxed_none_dict_key_round_trips():
 
 
 def test_dispatch_field_is_none_asks_box_kind():
-    """`action.nargs is None` on an untyped-word receiver asks the box kind.
+    """`action.nargs is None` (and a local copy of it) on an untyped-word
+    receiver asks the box kind.
 
     A field stored from a `=None`-defaulted parameter holds the SHARED NONE
     BOX (the bound-method signature registry pads `nargs=None` with
@@ -19954,15 +19957,21 @@ def test_dispatch_field_is_none_asks_box_kind():
     `_lbt_boxed_none_compare` now asks every known struct's stores for the
     member name (`member_may_be_none_box`): a none/mixed store in a
     non-refs field routes the test through `mojo_word_is_none`, which
-    answers True for the box and False for a bare int 0. Single-TU linked
-    run vs CPython (None / "?" / 2 / 0)."""
+    answers True for the box and False for a bare int 0. The dispatch
+    read itself is also marked maybe-None, so a local bound from it
+    (`n = action.nargs`, `choices = action.choices` in `_check_value`
+    -- whose later `choices = iter(choices)` rebind defeats a
+    single-binding source-notes test) keeps the kind test through the
+    assignment propagation. Single-TU linked run vs CPython
+    (None / "?" / 2 / 0, local-copy and choices shapes included)."""
     global _PASS, _FAIL
     name = "dispatch_field_is_none_asks_box_kind"
     src = (
         'class Action(object):\n'
-        '    def __init__(self, dest, nargs=None):\n'
+        '    def __init__(self, dest, nargs=None, choices=None):\n'
         '        self.dest = dest\n'
         '        self.nargs = nargs\n'
+        '        self.choices = choices\n'
         '\n'
         '\n'
         'class Fmt(object):\n'
@@ -19974,6 +19983,25 @@ def test_dispatch_field_is_none_asks_box_kind():
         '        else:\n'
         '            return "other"\n'
         '\n'
+        '    def fmt2(self, action):\n'
+        '        n = action.nargs\n'
+        '        if n is None:\n'
+        '            return "none"\n'
+        '        elif n == "?":\n'
+        '            return "opt"\n'
+        '        else:\n'
+        '            return "other"\n'
+        '\n'
+        '\n'
+        'class Checker(object):\n'
+        '    def check(self, action, value):\n'
+        '        choices = action.choices\n'
+        '        if choices is None:\n'
+        '            return "none"\n'
+        '        if isinstance(choices, str):\n'
+        '            choices = iter(choices)\n'
+        '        return "checked"\n'
+        '\n'
         '\n'
         'def main():\n'
         '    f = Fmt()\n'
@@ -19981,6 +20009,11 @@ def test_dispatch_field_is_none_asks_box_kind():
         '    print(f.fmt(Action("x", nargs="?")))\n'
         '    print(f.fmt(Action("y", nargs=2)))\n'
         '    print(f.fmt(Action("z", nargs=0)))\n'
+        '    print(f.fmt2(Action("inp")))\n'
+        '    print(f.fmt2(Action("x", nargs="?")))\n'
+        '    print(f.fmt2(Action("y", nargs=2)))\n'
+        '    print(Checker().check(Action("inp"), "v"))\n'
+        '    print(Checker().check(Action("x", choices=["a"]), "a"))\n'
         '\n'
         '\n'
         'main()\n')
@@ -20005,6 +20038,101 @@ def test_dispatch_field_is_none_asks_box_kind():
                             'dispatch-field is-None test')
         c_file = os.path.join(td, 'nargsnone.c')
         exe = os.path.join(td, 'nargsnone.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_instance_call_through_untyped_word():
+    """`action(ns, values)` on an untyped-word parameter holding a struct
+    instance calls the instance's class `__call__`.
+
+    argparse's nested `take_action(action, argument_strings, ...)` does
+    exactly this with each `_StoreAction` in `self._actions`: `action` is
+    an untyped word, so the call lowered to `mojo_fnptr_call_N` -- whose
+    arms covered vararg thunks, class objects, dc-tags, plain tags and
+    bound methods, then called the word bits as a code pointer. An
+    instance is none of those, so the instance address was jumped to
+    (SIGBUS in `_parse_known_args_take_action`). The fnptr_call_N /
+    _kw_N helpers now carry an instance arm (after the bound-method arm):
+    a struct instance whose class table answers `__call__` (bases
+    included, so an `_StoreAction` inherits `Action.__call__`) is bound
+    and called through the bound-method signature registry, the same
+    route `_tag_construct_impl` binds `__init__` for a bare tag.
+    `mojo_dyn_call` (list/dict args) carries the twin arm. Single-TU
+    linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "instance_call_through_untyped_word"
+    src = (
+        'class Action(object):\n'
+        '    def __init__(self, dest, nargs=None):\n'
+        '        self.dest = dest\n'
+        '        self.nargs = nargs\n'
+        '\n'
+        '    def __call__(self, ns, values):\n'
+        '        ns[self.dest] = values[0]\n'
+        '\n'
+        '\n'
+        'def take_action(action, values, ns):\n'
+        '    action(ns, values)\n'
+        '\n'
+        '\n'
+        'def consume(actions, values, ns):\n'
+        '    for a in actions:\n'
+        '        take_action(a, values, ns)\n'
+        '\n'
+        '\n'
+        'def main():\n'
+        '    acts = [Action("inp")]\n'
+        '    ns = {}\n'
+        '    consume(acts, ["hello"], ns)\n'
+        '    print(ns["inp"])\n'
+        '\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'instcall.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if 'mojo_fnptr_call_' not in c_src:
+            problems.append('generated C has no mojo_fnptr_call_ for the '
+                            'instance call')
+        c_file = os.path.join(td, 'instcall.c')
+        exe = os.path.join(td, 'instcall.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
