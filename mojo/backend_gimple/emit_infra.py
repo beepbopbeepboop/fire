@@ -6937,6 +6937,58 @@ def field_value_class(gen, struct_name, field_name, depth) -> str:
     return 'unknown'
 
 
+def member_may_be_none_box(gen, field_name) -> bool:
+    """May a dispatch-getattr read of member `field_name` (receiver struct
+    unknown -- an untyped word) hold the shared None BOX?
+
+    Asked by `_lbt_boxed_none_compare`'s MemberExpr arm for a read whose
+    receiver carries no struct type (`action.nargs` on an untyped `action`
+    parameter in argparse's `HelpFormatter._format_args`): the read temp is
+    a bare dispatch-getattr word with no mark, so `action.nargs is None`
+    lowered to the raw compare against `mojo_box_word(None)` -- the bare 0
+    -- while `_Action.__init__` stored the shared None box the signature
+    registry padded for `nargs=None`. The test answered False, every
+    `elif` missed, and `_format_args` reached `range(action.nargs)` with
+    the box pointer as the bound: a multi-GB allocation loop.
+
+    The answer asks every known struct's stores for this member name: a
+    `none`/`mixed` store class in a field whose value class is not `refs`
+    means some instance's field can hold the box (`refs` fields spell None
+    as the bare 0, where the kind test would answer False for None). A
+    `refs` field with a none/mixed store for the same member name
+    disqualifies: the receiver is ambiguous between the two conventions
+    and the refs case (bare 0 IS None, load-bearing for erased-pointer
+    walks) keeps today's word compare. No scan result is cached on `gen`:
+    the existing per-struct arm calls `_field_store_classes` per compare
+    site too, and a member-keyed cache would go stale if a shared gen's
+    `_pv_structs` changed under it."""
+    _fname = _as_str(field_name)
+    _structs = getattr(gen, '_pv_structs', None) or {}
+    _field_maps = getattr(gen, 'struct_field_types', None) or {}
+    _ans = False
+    _saw_refs = False
+    for _sn in list(_structs.keys()):
+        _sst = _structs[_sn]
+        if _sst is None:
+            continue
+        _sn_s = _as_str(_sn)
+        if _sn_s in _field_maps and _fname not in (_field_maps.get(_sn_s) or {}):
+            continue
+        _classes = _field_store_classes(gen, _sst, _fname, 0)
+        _has_nm = False
+        for _cls in _classes:
+            if _cls == 'none' or _cls == 'mixed':
+                _has_nm = True
+                break
+        if not _has_nm:
+            continue
+        if field_value_class(gen, _sn_s, _fname, 0) == 'refs':
+            _saw_refs = True
+        else:
+            _ans = True
+    return _ans and not _saw_refs
+
+
 def _pv_bits(cls) -> int:
     if cls == 'refs':
         return _PV_REFS

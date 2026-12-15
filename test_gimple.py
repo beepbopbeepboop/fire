@@ -19084,6 +19084,8 @@ main()
                   'word_receiver_pop_dispatches_on_dict')
     _run_isolated(test_boxed_none_dict_key_round_trips,
                   'boxed_none_dict_key_round_trips')
+    _run_isolated(test_dispatch_field_is_none_asks_box_kind,
+                  'dispatch_field_is_none_asks_box_kind')
     _run_isolated(test_callable_class_tag_word,
                   'callable_class_tag_word')
     _run_isolated(test_construct_through_class_tag_word,
@@ -19892,6 +19894,99 @@ def test_boxed_none_dict_key_round_trips():
                             'through mojo_word_cstr_value')
         c_file = os.path.join(td, 'nonekey.c')
         exe = os.path.join(td, 'nonekey.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_dispatch_field_is_none_asks_box_kind():
+    """`action.nargs is None` on an untyped-word receiver asks the box kind.
+
+    A field stored from a `=None`-defaulted parameter holds the SHARED NONE
+    BOX (the bound-method signature registry pads `nargs=None` with
+    `mojo_box_none()`, and `_Action.__init__` stores the word verbatim).
+    `_format_args` reads it back through dispatch getattr on an untyped
+    `action` word and tested `is None` by raw compare against
+    `mojo_box_word(mojo_box_none())` -- the bare 0 -- so the box pointer
+    answered "not None", every elif missed, and the `else` branch ran
+    `range(action.nargs)` over the box address as the bound (a multi-GB
+    allocation loop inside `add_argument`). The MemberExpr arm of
+    `_lbt_boxed_none_compare` now asks every known struct's stores for the
+    member name (`member_may_be_none_box`): a none/mixed store in a
+    non-refs field routes the test through `mojo_word_is_none`, which
+    answers True for the box and False for a bare int 0. Single-TU linked
+    run vs CPython (None / "?" / 2 / 0)."""
+    global _PASS, _FAIL
+    name = "dispatch_field_is_none_asks_box_kind"
+    src = (
+        'class Action(object):\n'
+        '    def __init__(self, dest, nargs=None):\n'
+        '        self.dest = dest\n'
+        '        self.nargs = nargs\n'
+        '\n'
+        '\n'
+        'class Fmt(object):\n'
+        '    def fmt(self, action):\n'
+        '        if action.nargs is None:\n'
+        '            return "none"\n'
+        '        elif action.nargs == "?":\n'
+        '            return "opt"\n'
+        '        else:\n'
+        '            return "other"\n'
+        '\n'
+        '\n'
+        'def main():\n'
+        '    f = Fmt()\n'
+        '    print(f.fmt(Action("inp")))\n'
+        '    print(f.fmt(Action("x", nargs="?")))\n'
+        '    print(f.fmt(Action("y", nargs=2)))\n'
+        '    print(f.fmt(Action("z", nargs=0)))\n'
+        '\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nargsnone.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if 'mojo_word_is_none' not in c_src:
+            problems.append('generated C has no mojo_word_is_none for the '
+                            'dispatch-field is-None test')
+        c_file = os.path.join(td, 'nargsnone.c')
+        exe = os.path.join(td, 'nargsnone.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
