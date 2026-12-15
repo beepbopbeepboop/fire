@@ -510,3 +510,49 @@ this census, so the scan side is now safe to extend); locus (4)
 member-rooted bases, narrowed to the placement evidence question (the
 call-result spelling now refuses by name in the emitter instead of
 stopping wrong).
+
+## 2026-12-15: locus 3 landed — name-bound tuple needles compare element-wise (branch `work/a20n450-step-22-verdicts-a`)
+
+`d[t]` with `t` a name holding a tuple blob compared raw blob
+pointers, so the reverse cross-spelling (literal insert, name read)
+missed and stopped where CPython answers. Both halves of the
+dereference are now gated separately and asked together:
+`model.container_name_needle_is_blob` (the name's established kind is
+a list-kind blob) and locus 1's `dict_scan_keys_are_containers`
+(every candidate is a blob). When both hold, the scan compares by
+run-time count then element words — arm64's new
+`_emit_key_blob_eq_dyn` (X10-X15 + ok; cursors + remaining), the
+x86-64 lookup's inline dyn loop (RAX/RCX cursors, R8 remaining,
+R9/RDX temps; RDI preserved because the insert arm writes it), and
+the matching `del` arms on both backends. When either declines, the
+raw-pointer compare stands exactly as before (the `t_hash_r`
+same-name model, now subsumed where the gates hold). First measure
+of the new loop faulted arm64: `encode_cbz_xn` takes `(offset, reg)`,
+and the dyn loop's first spelling branched on x0 — caught by
+`t_hash_r` (signal 11), fixed to `(0, 11)`, disassembly-verified
+(`cbz x11`).
+
+Pins: `t_key_name_reverse_stop` flipped to the answer case
+`t_key_name_reverse` (CPython's 7, both architectures);
+`t_key_name_del` added (name spelling deletes the literal-inserted
+pair, the other pair still reads); `t_key_name_scalar_stop` added
+(name needle on a scalar-keyed dict keeps the raw compare and stops
+with the KeyError diagnostic — the gate, pinned). Verification
+(memslot gb8): tuple group 20 answers / 10 refusals / 2 stops per
+architecture (locus-1 baseline 18 / 10 / 2 — exactly the two flipped
+answers); full container file PASS=6 FAIL=0;
+`test_formal_value_model.py` PASS=158 FAIL=0; `test_formal_run.py`
+PASS=1412 FAIL=0. Standalone probes (`d[(1,2)]=7; d[t]`, `d[t]=1;
+d[t]`) answer 7 / 1 on both architectures. No gate/bootstrap/
+native/full-check run (lane rules).
+
+### What remains
+
+Locus (2) parameter string concat via the runtime buffer (row 9's
+file, `R 2`; a computed string used as a dict-key ELEMENT still
+compares by word, measured when it lands); locus (4) member-rooted
+dict bases at placement (the call-result spelling already refuses
+by name in the emitter); membership with a container needle, which
+refuses by name today (`container_membership_refusal`) — lifting it
+for dict haystacks with the dyn compare is the same shape as this
+locus and stays separable.

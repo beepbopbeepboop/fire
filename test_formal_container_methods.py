@@ -822,15 +822,30 @@ TUPLE_CASES = [
      "len(d)",
      "`del` with a computed element: the name spelling removes the pair "
      "the literal spelling inserted, both architectures"),
-    ("t_key_name_reverse_stop",
-     ["d = {}", "t = (1, 2)", "d[(1, 2)] = 7", "v = d[t]"],
-     NO_ANSWER,
-     "the REVERSE cross-spelling still stops: a NAME-bound tuple needle "
-     "`d[t]` compares raw blob pointers (the `t_hash_r` same-name model), "
-     "so it misses the pair the literal spelling inserted and stops with "
-     "the KeyError diagnostic where CPython answers — a measured stop, "
-     "pinned so the divergence is a row and not a silence; the "
-     "literal-needle spellings above compare element-wise at run time"),
+    ("t_key_name_reverse",
+     ["d = {}", "t = (1, 2)", "d[(1, 2)] = 7"], "d[t]",
+     "the REVERSE cross-spelling ANSWERs: a NAME-bound tuple needle "
+     "`d[t]` compares element-wise at run time (count, then each element "
+     "word — the run-time-count form of the literal compare), so it "
+     "meets the pair the literal spelling inserted, both architectures. "
+     "This pin was `t_key_name_reverse_stop`, a NO_ANSWER stop on the "
+     "raw-pointer model, before the dyn compare landed; the same-name "
+     "model in `t_hash_r` is subsumed by it, not contradicted"),
+    ("t_key_name_del",
+     ["d = {(1, 2): 7, (3, 4): 9}", "t = (1, 2)", "del d[t]"],
+     ("v=%d len=%d\\n", ["d[(3, 4)]", "len(d)"]),
+     "`del` with a NAME-bound tuple needle: the del scan takes the same "
+     "run-time-count compare, so the name spelling removes the pair the "
+     "literal spelling inserted and the other pair still reads, both "
+     "architectures"),
+    ("t_key_name_scalar_stop",
+     ["d = {1: 7}", "t = (1, 2)", "v = d[t]"], NO_ANSWER,
+     "a name-bound tuple needle on a SCALAR-keyed dict keeps the "
+     "raw-pointer compare: the all-containers census declines, so no "
+     "candidate is dereferenced as a blob and the read STOPS with the "
+     "KeyError diagnostic (CPython raises KeyError for this program "
+     "too) — the gate is what stands between this pin and locus 1's "
+     "fault"),
     ("t_key_nested_r", ["d = {}", "d[((1, 2),)] = 7"], None,
      "a NESTED container element is still refused at placement "
      "(`model.container_key_is_admissible`): its word is a blob address, "

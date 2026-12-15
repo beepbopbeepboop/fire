@@ -286,6 +286,30 @@ def dict_scan_keys_are_containers(vk, obj) -> bool:
     return False
 
 
+def container_name_needle_is_blob(vk, index) -> bool:
+    """True when `index` is a NAME this function established holds a blob.
+
+    The needle half of the name-bound tuple key (`t = (1, 2)` then
+    `d[t]`): the static element-wise compare needs a container LITERAL
+    needle to unroll against, and a name's arity is a run-time fact, so
+    the emitters compare it with a run-time-count loop
+    (`_emit_key_blob_eq_dyn` and its x86-64 twin) — sound only while the
+    needle word really is a blob pointer, which is what the name's
+    established kind states. Anything else (a literal, a call, a name of
+    scalar or unstated kind) declines and keeps the raw word compare.
+    Asked beside `dict_scan_keys_are_containers`, never instead of it:
+    both halves of "every word this compare dereferences is a blob" have
+    to hold, the needle's and every candidate's.
+    """
+    if vk is None or not isinstance(index, F.IdentExpr):
+        return False
+    try:
+        kind = vk.kind_of(index)
+    except Exception:
+        return False
+    return kind is not None and is_list_kind(kind)
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.
