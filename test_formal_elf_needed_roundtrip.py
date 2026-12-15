@@ -96,6 +96,33 @@ def expect_roundtrip(what, image, deps, has_externs):
     check(got == want, what, f'read back {got!r}, elf_needed gives {want!r}')
 
 
+def got_slot_by_symbol(image):
+    """`{symbol: slot vaddr}` from the image's own `.rela.dyn`, by NAME.
+
+    The loader fills one GLOB_DAT slot per undefined symbol, and the NAME is
+    what the relocation's `r_info` symbol index resolves to through the
+    image's `.dynsym` — so this reports the slots the loader will actually
+    use, keyed the way `compute_got_addrs` returns them. Positional
+    comparison instead would silently accept a builder that reordered
+    `.dynsym`: the test would compare the same reordered list against
+    itself and agree with a call site patched through another symbol's slot.
+    """
+    head = elf._read_header(image)
+    dyn = elf._dyn_entries(image, head)
+    symtab = elf._dynsym_entries(image, head)
+    strings = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_STRTAB),
+                            elf.dyn_tag(dyn, elf.DT_STRSZ))
+    rela = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_RELA),
+                         elf.dyn_tag(dyn, elf.DT_RELASZ))
+    out = {}
+    for i in range(len(rela) // elf._RELASZ):
+        off, info, _addend = struct.unpack_from("<QQq", rela, i * elf._RELASZ)
+        if info & 0xFFFFFFFF != elf.R_X86_64_GLOB_DAT:
+            continue
+        out[elf._st_name(strings, symtab[info >> 32][0])] = off
+    return out
+
+
 def test_executable_with_runtime_extern():
     image = elf.build_elf(CODE, external_syms=["mojo_strlen"], deps=[RUNTIME])
     expect_roundtrip("ET_EXEC: an extern bound through the runtime library "
@@ -283,17 +310,15 @@ def test_got_addrs_agree_when_interp_present():
     needed = elf.elf_needed([RUNTIME], True)
     got = elf.compute_got_addrs(len(code), syms, needed=needed)
     image = elf.build_elf(code, external_syms=syms, deps=[RUNTIME])
-    head = elf._read_header(image)
-    dyn = elf._dyn_entries(image, head)
-    rela = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_RELA),
-                         elf.dyn_tag(dyn, elf.DT_RELASZ))
-    offsets = [struct.unpack_from("<Q", rela, i * elf._RELASZ)[0]
-               for i in range(len(syms))]
-    check(offsets == [got[s] for s in syms],
-          "the .rela.dyn r_offsets in the image are the GOT slots "
-          "compute_got_addrs computed for a dynamic executable (PT_INTERP "
-          "bytes included in both layouts)",
-          f'image {offsets!r}, compute_got_addrs {[got[s] for s in syms]!r}')
+    slots = got_slot_by_symbol(image)
+    check(set(slots) == set(syms),
+          "the executable's .rela.dyn carries one GLOB_DAT slot per extern, "
+          "by name", repr(slots))
+    check(all(slots.get(s) == got[s] for s in syms),
+          "the .rela.dyn GLOB_DAT slots in the image are the GOT slots "
+          "compute_got_addrs computed for that SYMBOL (PT_INTERP bytes "
+          "included in both layouts)",
+          f'image {slots!r}, compute_got_addrs {got!r}')
 
 
 def test_got_addrs_agree_when_runpaths_present():
@@ -312,17 +337,53 @@ def test_got_addrs_agree_when_runpaths_present():
                                 runpaths=[CAS_DIR])
     image = elf.build_elf(code, external_syms=syms, deps=[RUNTIME],
                           runpaths=[CAS_DIR])
-    head = elf._read_header(image)
-    dyn = elf._dyn_entries(image, head)
-    rela = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_RELA),
-                         elf.dyn_tag(dyn, elf.DT_RELASZ))
-    offsets = [struct.unpack_from("<Q", rela, i * elf._RELASZ)[0]
-               for i in range(len(syms))]
-    check(offsets == [got[s] for s in syms],
-          "the .rela.dyn r_offsets in the image are the GOT slots "
-          "compute_got_addrs(runpaths=...) computed, so the patched call "
-          "sites branch through the slots the loader fills",
-          f'image {offsets!r}, compute_got_addrs {[got[s] for s in syms]!r}')
+    slots = got_slot_by_symbol(image)
+    check(set(slots) == set(syms),
+          "the executable's .rela.dyn carries one GLOB_DAT slot per extern, "
+          "by name", repr(slots))
+    check(all(slots.get(s) == got[s] for s in syms),
+          "the .rela.dyn GLOB_DAT slots in the image are the GOT slots "
+          "compute_got_addrs(runpaths=...) computed for that SYMBOL, so the "
+          "patched call sites branch through the slots the loader fills",
+          f'image {slots!r}, compute_got_addrs {got!r}')
+
+
+def test_got_slots_agree_for_a_shared_object_with_unsorted_externs():
+    """A dylib's call sites and `.rela.dyn` assign the same slot per NAME.
+
+    `formal/build.py` patches each extern call site with the address
+    `elf.compute_got_addrs` returned for that NAME, then hands the builder the
+    same symbol list. The order codegen reports is a SET's (`list({sym …})`),
+    so it is not stable across processes and not necessarily sorted. The
+    shared-object builder used to sort its list while the address computation
+    kept the caller's order: with two or more externs, a call site was patched
+    to the slot the loader fills for a DIFFERENT symbol — a wrong call at run
+    time, not a load error, and invisible to every positional check that read
+    the reordered list back against itself. Both sides now derive their slot
+    order from the name set through `elf._external_sym_order`; this pins the
+    agreement by symbol name on an unsorted input.
+    """
+    syms = ["mojo_zeta", "mojo_alpha", "mojo_mid"]
+    code = b"\x90" * 64
+    entry = elf.DYLIB_BASE + 0x40
+    exports = [{"symbol": "mojo_api", "entry": entry}]
+    got = elf.compute_got_addrs(len(code), syms, vaddr=elf.DYLIB_BASE,
+                                soname="libmodule.so", exports=exports,
+                                needed=elf.elf_needed([RUNTIME], True))
+    image = elf.build_elf_dylib(
+        code, base_addr=elf.DYLIB_BASE, exports=exports,
+        soname="libmodule.so", external_syms=syms, deps=[RUNTIME])
+    slots = got_slot_by_symbol(image)
+    check(set(slots) == set(syms),
+          "the shared object's .rela.dyn carries one GLOB_DAT slot per "
+          "extern, by name", repr(slots))
+    for sym in syms:
+        check(slots.get(sym) == got[sym],
+              f"the call site patched for {sym!r} through compute_got_addrs "
+              f"reaches the GLOB_DAT slot the loader fills for that same "
+              f"symbol",
+              f"computed {got[sym]:#x}, loader fills {slots.get(sym, 0):#x}; "
+              f"all slots {slots!r}")
 
 
 # The code every synthesized shape below is built around: sixteen NOPs and a
@@ -863,6 +924,7 @@ def main():
                  test_executable_dynamic_carries_interp,
                  test_static_executable_and_shared_object_have_no_interp,
                  test_got_addrs_agree_when_interp_present,
+                 test_got_slots_agree_for_a_shared_object_with_unsorted_externs,
                  test_load_segments_are_congruent,
                  test_every_image_is_one_the_kernel_will_load,
                  test_dynamic_table_has_loader_required_entries,

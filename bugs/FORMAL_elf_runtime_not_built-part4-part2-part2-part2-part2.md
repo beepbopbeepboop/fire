@@ -670,3 +670,60 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     doc per the cascade above; a further loader error now additionally has
     the exported symbols' load-bias relocation excluded, so paste
     `readelf -l -d -r --dyn-syms` plus the stderr into this Status.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par-3`;
+  root-cause fix in the produced FILE's GOT-slot assignment landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `build_elf_dylib` sorted its `external_syms` list, while
+    `compute_got_addrs` kept the caller's order — and the caller's order is
+    codegen's `list({sym for sym, … in extern_refs})`, a SET's iteration
+    order (`x86_64_codegen.compile`), which is neither the caller's source
+    order nor stable between processes. `formal/build.py` patches every
+    extern call site with the ADDRESS `compute_got_addrs` returned for the
+    SYMBOL, and then hands `build_elf_dylib` the same list. With two or
+    more externs at different sorted positions, `call [rip+disp32]` for
+    symbol X was patched to the `.got` slot the loader's GLOB_DAT fills
+    with the address of a DIFFERENT symbol — a wrong call at run time (or a
+    crash in the callee), not a build error and not a load error, so no
+    loader metadata audit could see it. The executable path did not have
+    the split (`build_elf` preserved the same order compute used), which
+    is why the computed-case image's own `mojo_strlen`/`fflush`/
+    `getrlimit` slots were right; every ELF MODULE dylib on a link line
+    with two or more externs was wrong.
+  * Fix, all in `formal/elf.py`: `_external_sym_order` is the ONE authority
+    for the slot order (the sorted NAME SET — deterministic, and derived
+    from the names rather than a caller's sequence), and
+    `compute_got_addrs`, `build_elf` and `build_elf_dylib` all call it.
+    `build_elf_dylib`'s private `sorted(...)` is gone, so the builder and
+    the address computation can no longer derive two orders.
+  * Pin, beside the GOT-layout cases in
+    `test_formal_elf_needed_roundtrip.py`:
+    `test_got_slots_agree_for_a_shared_object_with_unsorted_externs`, over
+    an ET_DYN with externs `["mojo_zeta", "mojo_alpha", "mojo_mid"]`. It
+    reads the image's own `.rela.dyn` GLOB_DAT slots and keys them by the
+    NAME `r_info` resolves to through `.dynsym`, then requires
+    `compute_got_addrs[sym]` to be the slot the loader fills for that same
+    symbol. The two existing GOT-layout cases were also changed from a
+    POSITIONAL comparison (image r_offsets in file order against
+    `[got[s] for s in syms]`) to the same by-name comparison: a
+    positional check reads a reordered `.dynsym` back against itself and
+    structurally cannot see this class. Pre-fix on this tree under
+    `tools/memslot.py --gb 8`: `211/214` with exactly the three new
+    per-symbol failures (zeta computed `0x4001eb` / loader fills
+    `0x4001fb`, alpha `0x4001f3` / `0x4001eb`, mid `0x4001fb` /
+    `0x4001f3`); post-fix `214/214`, exit 0.
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, both exit
+    0: `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0` and
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0` (the ELF dylib
+    emitter and the manifest's `.dynsym` reader).
+  * Adjacent defect found by the same audit, NOT fixed here (filed as its
+    own doc so it is not lost in this Status): `.dynstr` has no leading
+    NUL, so string-table offset 0 names the first real symbol instead of
+    the required empty string (`STN_UNDEF.st_name == 0`). No glibc/musl
+    lookup path traced dereferences symbol 0's name, so it is not this
+    part's refusal class.
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host. Next step unchanged: run
+    `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3
+    test_formal_elf_runtime_run.py` on Linux x86_64 and record its
+    `uname -srm`, command, exit status and output tail in part1's Status.

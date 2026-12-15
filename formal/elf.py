@@ -549,6 +549,25 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     }
 
 
+def _external_sym_order(external_syms) -> list[str]:
+    """The order `.got` slots, `.dynsym` entries and `r_info` indices use.
+
+    ONE authority, because two parties derive addresses from it:
+    `compute_got_addrs` runs BEFORE the image exists and hands each extern
+    call site the slot ADDRESS for a NAME, and `build_elf`/`build_elf_dylib`
+    write the `.got`, the `.dynsym` and the `.rela.dyn` the loader reads. A
+    caller's list order must therefore not decide the slots, because the
+    order `codegen` reports is a SET's (`list({sym for …})` in
+    `x86_64_codegen.compile`), which differs between processes. Sorting the
+    NAME SET is the canonical order both sides derive; a builder that sorted
+    while the address computation did not patched a call site through the
+    slot the loader fills for a DIFFERENT symbol — a wrong call at run time,
+    not a build error.
+
+    `None` is the empty list, as it is for both builders."""
+    return sorted(external_syms or ())
+
+
 def compute_got_addrs(code_size: int, external_syms: list[str],
                       vaddr: int = DEFAULT_BASE,
                       lib_name: str = DEFAULT_LIBC,
@@ -559,10 +578,12 @@ def compute_got_addrs(code_size: int, external_syms: list[str],
     """Absolute virtual address of each symbol's .got slot.
 
     Must agree with `build_elf`'s and `build_elf_dylib`'s layout — all three go
-    through `_layout`, which is why the shared object's `.got` is not a second
-    formula: the address a call site was PATCHED against has to be the address
-    the image declares, and two layouts for one container is how a shared
-    object ends up branching through a slot that is not there."""
+    through `_layout` and `_external_sym_order`, which is why the shared
+    object's `.got` is not a second formula: the address a call site was
+    PATCHED against has to be the address the image declares, and two layouts
+    for one container is how a shared object ends up branching through the
+    slot of a different symbol."""
+    external_syms = _external_sym_order(external_syms)
     if not external_syms:
         return {}
     if needed is None:
@@ -722,8 +743,9 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     `GLOBALS_VM`. Its address-valued words are filled by the startup stub's
     initializer rather than by a relocation — see
     `x86_64_codegen._emit_global_init`."""
-    if external_syms is None:
-        external_syms = []
+    # The same canonical order `compute_got_addrs` patched the call sites
+    # against; see `_external_sym_order`.
+    external_syms = _external_sym_order(external_syms)
     gblob = b"" if globals_image is None else bytes(globals_image.blob)
 
     # `deps` is the module libraries on this image's link line, each one a
@@ -1330,7 +1352,7 @@ def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,
         raise ValueError("an ELF shared object needs a DT_SONAME; the name a "
                          "consumer records in its own DT_NEEDED is this "
                          "library's identity and it is not derivable here")
-    external_syms = sorted(external_syms or [])
+    external_syms = _external_sym_order(external_syms)
     needed = elf_needed(deps, bool(external_syms))
     gblob = b"" if globals_image is None else bytes(globals_image.blob)
     # One pointer per entry, in the order given, verbatim: the emitters report
