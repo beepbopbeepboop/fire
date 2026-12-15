@@ -1502,6 +1502,33 @@ unless the pre-build re-check below finds them cleared. The
 fresh reference half and that re-check follow in the addendum
 to this Status.
 
+### Addendum (2026-12-15, a20n534): reference half fresh PASS; walls re-checked pre-decision and stand; NO gb30 burned
+
+- Reference half, fresh on this tree: `test_gir_selfhost_worklist_part2.py`
+  under memslot gb8 + memcap gb8 (label `a20n534-p2-ref`): `PASS:
+  reference path matches CPython (stdout and exit code)`, then the
+  designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.2 GB). No
+  binary was claimed or probed. No production code touched, so no
+  stdlib/test_gimple delta is owed.
+- Walls re-checked immediately before the build decision (HEAD
+  now census `6bc062ded`, 1 ahead of census base `f05d30c8e` by
+  this doc's census commit; master moved during the round to
+  `cd3fa8c43`, a doc-only landing touching no compiler file, so
+  HEAD...master = 1/1; emit_loops commit count since
+  `b44d5772e` still 0 on the new master; n493 tip still exactly
+  `f33b2f55b`, 0 beyond it and 0 branch-only vs master;
+  `_mojo_dup` `f08fd5e7d`, `_fwg_children` `1bc63a1c6`, and
+  locus5 `f33b2f55b` still ancestors of master — read-only git
+  checks only; this lane did not touch any sibling tree or
+  process): the emit_loops wall STANDS and the int-len fixed5
+  corpus verdict is still owed (no verdict commit on the n493
+  branch beyond `f33b2f55b`). Per spawn this lane burned NO gb30
+  build and used no `--no-cache`. A gb30 build on this base
+  would re-measure the a20n499/a20n513/a20n518/a20n524 C-compile
+  red, not a funcs/28 verdict. This doc is NOT deleted: no binary
+  verdict on this tree, and part2-part2 / part4-part3 / part4
+  remain present and sibling-owned (census above).
+
 ### Exact next steps (closing sequence once walls clear)
 
 1. Re-check ancestry against the then-base first: an
