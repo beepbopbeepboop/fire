@@ -538,6 +538,95 @@ def test_a_bare_call_to_a_simd_template_binds_the_element_dtype(tmpdir):
           f"parameters ({got!r}), expected no inference at all")
 
 
+def test_a_bare_call_over_an_operator_result_binds_the_element_dtype(tmpdir):
+    """Step-22 row 39 (`_rng.mojo`: `var range = max - min` over two
+    `Float64` parameters, then a bare `isnan(range)`): the declared-type
+    reader settled a name only from a written annotation or a call's
+    declared `->`, so `range` had no declared type and the bare call
+    inferred nothing. Two measured arms now settle it, both from
+    DECLARATIONS only (the R1 rule `_declared_type_of_expr` states):
+    an operator-result arm (`hi - lo` over two `Float64` declarations
+    is read as `Float64`; mixed widths and a literal side refuse --
+    no promotion is guessed; `/`, `//`, `%`, `**` are excluded, not
+    guessed) and the closed scalar-alias decomposition of
+    `std/simd.mojo` (`Float64` IS `Scalar[DType.float64]`, width 1),
+    which the SIMD binder now applies to the alias spelling exactly
+    as to the bracketed one. This is the READER half: admission of
+    the bare-inferred value-parameter tuple (`instantiate` refuses
+    it as a boundary symbol) is chunk c's provenance programme, so
+    the real `_rng.mojo` build still refuses at `isnan` -- at the
+    admission, no longer at the unwritten type. The generic caller
+    (the enclosing template's own `T`) must still infer nothing."""
+    import formal.monomorph as MM
+    import fire_compiler as F
+    from fire_compiler import py_tokenize, Parser
+    from formal import model as M
+    lib = ("def isnan[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
+
+    def infer(prog):
+        stmts = Parser(py_tokenize(prog)).parse_module()
+        encl = stmts[0]
+        call = [n for n in M.iter_nodes(encl)
+                if isinstance(n, F.CallExpr)][-1]
+        return MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN,
+                                  None, prog)
+
+    got = infer("def f(lo: Float64, hi: Float64) -> Bool:\n"
+                "    var range = hi - lo\n"
+                "    return isnan(range)\n")
+    check(got == ("DType.float64", "1"),
+          f"row 39's shape bound {got!r}, expected ('DType.float64', '1')")
+    got = infer("def f(lo: Float64, hi: Float64) -> Bool:\n"
+                "    return isnan(hi - lo)\n")
+    check(got == ("DType.float64", "1"),
+          f"the inline operator argument bound {got!r}, expected "
+          f"('DType.float64', '1')")
+    got = infer("def f(x: Float32) -> Bool:\n"
+                "    return isnan(x)\n")
+    check(got == ("DType.float32", "1"),
+          f"the alias spelling alone bound {got!r}, expected "
+          f"('DType.float32', '1')")
+    got = infer("def f(x: Int32) -> Bool:\n"
+                "    return isnan(x)\n")
+    check(got == ("DType.int32", "1"),
+          f"the Int32 alias bound {got!r}, expected ('DType.int32', '1')")
+    got = infer("def f(a: Float64, b: Float32) -> Bool:\n"
+                "    var r = a - b\n"
+                "    return isnan(r)\n")
+    check(got is None,
+          f"mixed widths inferred {got!r}: a promotion was guessed")
+    got = infer("def f(a: Float64) -> Bool:\n"
+                "    var r = a - 1.0\n"
+                "    return isnan(r)\n")
+    check(got is None,
+          f"a literal beside a typed operand inferred {got!r}")
+    got = infer("def f[T: AnyType](a: T, b: T) -> Bool:\n"
+                "    var r = a - b\n"
+                "    return isnan(r)\n")
+    check(got is None,
+          f"a generic caller bound the enclosing template's own `T` "
+          f"({got!r})")
+    # The operator-result rules at decision level, including the excluded
+    # operators: each must read as undeclared rather than guessed.
+    scope = {"a": "Float64", "b": "Float64", "c": "Int32", "d": "Bool"}
+
+    def declared(src):
+        stmt = Parser(py_tokenize(src + "\n")).parse_module()[0]
+        return MM._declared_type_of_expr(stmt.value, scope)
+
+    check(declared("x = a > b") == "Bool", "a comparison is Bool")
+    check(declared("x = d and d") == "Bool", "`and` over Bool is Bool")
+    check(declared("x = a and b") is None,
+          "`and` over Float64 was guessed Bool")
+    check(declared("x = a / b") is None, "`/` was guessed same-typed")
+    check(declared("x = a ** b") is None, "`**` was guessed same-typed")
+    check(declared("x = c << 2") == "Int32",
+          "a shift keeps the left operand's type")
+    check(declared("x = -a") == "Float64", "negation keeps the type")
+    check(declared("x = not d") == "Bool", "`not` is Bool")
+
+
 def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
     """Step-22 row 31's inference branch, decision level. The isnan-shaped
     template here carries a TYPE parameter over a SIMD parameter
@@ -5024,6 +5113,8 @@ TESTS = [
      test_a_bare_call_binds_the_declared_annotation_not_int),
     ("a bare call to a SIMD template binds the element dtype (step-22 row 31)",
      test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
+    ("a bare call over an operator result binds the element dtype (step-22 row 39)",
+     test_a_bare_call_over_an_operator_result_binds_the_element_dtype),
     ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
      test_a_bare_simd_template_call_builds_and_runs),
     ("the bracket workaround is qualified to types (step-22 row 31)",

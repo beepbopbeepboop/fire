@@ -7,7 +7,7 @@
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'AnyOrigin' is initialized from an MLIR attribute template: __mlir | module-level `comptime AnyOrigin = __mlir_attr[...]`: an MLIR attribute template, no MLIR on this path |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
-| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`, argument type unwritten). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
+| 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`): the reader half landed round 6 (2026-12-15) -- `range` now reads `Float64` off `max - min` (operator-result arm) and `Float64` decomposes as `Scalar[DType.float64]`, so the bare call infers `("DType.float64", "1")`; admission of that bare-inferred value-parameter tuple is chunk c's provenance programme (see Status round 6). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a builtin origin alias (`std/origin/__init__.mojo` binds it to `Origin[_mlir_origin=__mlir_attr[...]]()`), now NAMED as such with the builtin-origin gap (rows 37/40) instead of an undecidable bare name (round 4, 25fc064bc). The refusal itself is unchanged: making the file build needs builtin origin bindings (opaque origin tokens) or the row-37 MLIR-attribute lowering. Size M, gated on row 37 | 25fc064bc |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
 
@@ -449,3 +449,65 @@ re-confirmed by this census's first-construct readings; nothing in
 this round changes a table row. Baselines for this lane's deltas:
 `test_gimple` 517/0 and `test_formal_run` PASS=1451 FAIL=0 on this
 base; every code locus below is measured against those.
+
+## 2026-12-15 (round 6): locus 1 landed -- the declared-type reader settles `range` (row 39 reader half); admission is chunk c's provenance programme
+
+**Locus 1, as scoped in round 5 item 1, landed in
+`formal/monomorph.py` only.** Two measured arms, both reading
+declarations only (R1 preserved -- no body reading added):
+
+* **Operator-result arm** (`_declared_type_of_expr` rule 6 +
+  `_declared_types_in_scope` Pass 2): an operator expression whose
+  operand types are themselves read from declarations now states its
+  result type -- `+ - * & | ^` over two same-typed operands keep the
+  type, `<<`/`>>` keep the left operand's type, comparisons over
+  same-typed operands are `Bool`, `and`/`or` over `Bool` are `Bool`,
+  unary `-`/`+` keep the type, `not` is `Bool`. Mixed widths and a
+  literal beside a typed operand refuse (no promotion guessed);
+  `/`, `//`, `%`, `**` are excluded rather than guessed at. A
+  `var r = max - min` with no annotation now enters the scope table
+  as the operands' declared type, and an inline `isnan(max - min)`
+  argument reads the same way in `_bind_from_annotations`.
+* **Scalar-alias decomposition**: the SIMD/Scalar binder now applies
+  the closed `_SCALAR_ALIAS_DTYPES` table (every
+  `comptime X = Scalar[DType.…]` alias `std/simd.mojo` binds at
+  lines 120-240, measured, plus the `Byte = UInt8` chain) to an
+  alias-spelled annotation exactly as to the bracketed spelling:
+  `x: Float64` binds isnan's `dtype` to `DType.float64` at width 1,
+  where before it bound the whole alias name or nothing.
+
+Live, at decision level: row 39's exact shape (`var range = max -
+min` over `Float64` parameters, bare `isnan(range)`) now infers
+`("DType.float64", "1")`; the inline spelling infers the same;
+`Float32`/`Int32` alias arguments bind their dtypes; mixed widths
+(`Float64 - Float32`), a literal side (`a - 1.0`), and a generic
+caller over the enclosing template's own `T` all still infer
+nothing. **What this does not close:** `_rng.mojo` still refuses at
+`isnan` on both architectures (re-measured live this round, same
+message) -- now at the ADMISSION, not the unwritten type.
+`isnan[dtype: DType, width: SIMDLength, //]` is a comptime-VALUE
+parameter template, so `instantiate` refuses its bare-inferred
+tuple by design and `_bare_call_demand` reads that as not-a-demand;
+admitting it (uniformly, by provenance, no name list) is chunk c's
+remaining item 1, still open on master -- the genuine external
+block for row 39's build advance, named precisely so the next round
+starts from it rather than re-deriving it. Row 38's `stat` and chunk
+c's row 31 share that block; their reader halves are this round's
+arms.
+
+**Tests run 2026-12-15 (round 6).** New pin
+`test_formal_monomorph.py::test_a_bare_call_over_an_operator_result_binds_the_element_dtype`:
+PASS (row-39 shape, inline shape, alias shapes, mixed/literal/generic
+negatives, and the operator rules incl. the excluded `/`/`**` at
+decision level). Neighbours direct under memslot gb8, all PASS
+(12/12 with the pin): the SIMD dtype pin, the bare-SIMD build-and-run,
+the bracket-qualification pin, the no-name-exception pin, the
+argument-annotation inference, the still-refused generic, the keyword
+inference, the bare-local-construction refusal, round 2's field-type
+pin, the annotation-demand pin, and the aliased-import refusal.
+Live spot-check: `_rng.mojo` refuses at `isnan` on both architectures,
+unchanged text (above). No compiled-path file was touched
+(`formal/monomorph.py` + its test + this doc), so no stdlib-suite run
+was owed for this locus; the lane baselines (`test_gimple`,
+`test_formal_run`) are re-run once at the end of the lane's remaining
+loci, per the amortized-gate rule.

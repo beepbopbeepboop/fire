@@ -1338,7 +1338,10 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
     Also includes function declarations' return types (16d), so a bare call to
     a function with a declared `->` annotation resolves to that annotation.
     And a `var a = <call>` with no explicit annotation resolves through the
-    callee's declared return type.
+    callee's declared return type. And a `var a = <operator expr>` with no
+    explicit annotation resolves through the operator-result rule in
+    `_declared_type_of_expr` (step-22 row 39: `var range = max - min` over
+    two `Float64` parameters is itself read as `Float64`).
     """
     from formal import model as M
     declared: dict = {}
@@ -1372,6 +1375,8 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
                 )
                 if callee_name:
                     ann = declared.get(_return_type_key(callee_name))
+            elif isinstance(value, (F.BinaryOp, F.UnaryOp)):
+                ann = _declared_type_of_expr(value, declared)
         if isinstance(ann, str) and ann.strip():
             declared.setdefault(n.name, ann)
     return declared
@@ -1427,15 +1432,58 @@ def _declared_type_of_expr(expr, scope) -> str | None:
          (with the callee's own template parameters substituted if the call itself
          was inferred)
       5. a local `var a = <call>` → the call's declared return type (same rule as 4)
+      6. an operator expression whose OPERAND types are themselves read by
+         rules 1-5 (step-22 row 39) → the operator-result type, under the
+         narrow rules below. This adds no body reading: the operands' types
+         come from declarations, and the result rule is a typing rule applied
+         to those declared types, exactly as rule 4 applies a declared `->`
+         to a call. Rules: `+ - * & | ^` over two operands of the SAME
+         declared type keep that type (Scalar arithmetic is same-typed);
+         `<<`/`>>` keep the LEFT operand's type (the shift count's type does
+         not enter the result); comparisons over two same-typed operands are
+         `Bool`; `and`/`or` over two `Bool` operands are `Bool`; unary `-`/`+`
+         keep the operand type; `not` over a typed operand is `Bool`. Mixed
+         operand types (different widths, a literal beside a typed operand)
+         refuse -- no promotion is guessed. `/`, `//`, `%` and `**` are
+         excluded rather than guessed at: their result type is not a
+         same-type preservation in general, so they read as undeclared here.
 
     Anything else → None.
     """
     if isinstance(expr, F.IdentExpr):
         return scope.get(expr.name)
-    if isinstance(expr, F.UnaryOp) and getattr(expr, "op", None) == '^':
+    if isinstance(expr, F.UnaryOp):
+        op = getattr(expr, "op", None)
         operand = getattr(expr, "operand", None)
-        if isinstance(operand, F.IdentExpr):
-            return scope.get(operand.name)
+        if op == '^':
+            if isinstance(operand, F.IdentExpr):
+                return scope.get(operand.name)
+            return None
+        if op in ('-', '+'):
+            return _declared_type_of_expr(operand, scope) \
+                if operand is not None else None
+        if op == 'not':
+            return "Bool" if operand is not None \
+                and _declared_type_of_expr(operand, scope) else None
+        return None
+    if isinstance(expr, F.BinaryOp):
+        op = getattr(expr, "op", None)
+        lt = _declared_type_of_expr(getattr(expr, "left", None), scope)
+        if op in ('<<', '>>'):
+            return lt.strip() if isinstance(lt, str) and lt.strip() else None
+        rt = _declared_type_of_expr(getattr(expr, "right", None), scope)
+        if not (isinstance(lt, str) and lt.strip()
+                and isinstance(rt, str) and rt.strip()):
+            return None
+        lt, rt = lt.strip(), rt.strip()
+        if lt != rt:
+            return None
+        if op in ('==', '!=', '<', '<=', '>', '>='):
+            return "Bool"
+        if op in ('and', 'or'):
+            return "Bool" if lt in ("Bool", "bool") else None
+        if op in ('+', '-', '*', '&', '|', '^'):
+            return lt
         return None
     if isinstance(expr, F.MemberExpr) \
             and isinstance(getattr(expr, "obj", None), F.IdentExpr) \
@@ -1461,6 +1509,44 @@ _SIMD_PARAM_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$
 #: IS `SIMD[T, 1]`, so it decomposes exactly like the SIMD spelling with the
 #: width settled to `1`.
 _SCALAR_PARAM_RE = re.compile(r'^Scalar\[\s*([^\[\],]+)\s*\]$')
+
+#: The closed scalar-alias table of `std/simd.mojo` (lines 120-240):
+#: `comptime Float64 = Scalar[DType.float64]` and its siblings. A declared
+#: argument annotation spelled with one of these names IS a `Scalar[...]`
+#: application of width 1, so the SIMD binder below decomposes it exactly as
+#: it decomposes the bracketed spelling (step-22 row 39: `range: Float64`,
+#: read off `max - min` by the operator-result rule, must bind isnan's
+#: `dtype` to `DType.float64`, not to the whole alias name). `Byte` is the
+#: chain `Byte = UInt8 = Scalar[DType.uint8]`. Names the stdlib does not bind
+#: this way are absent on purpose: the table is measured, not derived by
+#: mangling the alias spelling into a dtype name.
+_SCALAR_ALIAS_DTYPES = {
+    "Int": "DType.int",
+    "Int8": "DType.int8",
+    "UInt8": "DType.uint8",
+    "Byte": "DType.uint8",
+    "Int16": "DType.int16",
+    "UInt16": "DType.uint16",
+    "Int32": "DType.int32",
+    "UInt32": "DType.uint32",
+    "Int64": "DType.int64",
+    "UInt64": "DType.uint64",
+    "Int128": "DType.int128",
+    "UInt128": "DType.uint128",
+    "Int256": "DType.int256",
+    "UInt256": "DType.uint256",
+    "Float4_e2m1fn": "DType.float4_e2m1fn",
+    "Float8_e5m2": "DType.float8_e5m2",
+    "Float8_e5m2fnuz": "DType.float8_e5m2fnuz",
+    "Float8_e4m3fn": "DType.float8_e4m3fn",
+    "Float8_e4m3fnuz": "DType.float8_e4m3fnuz",
+    "Float8_e8m0fnu": "DType.float8_e8m0fnu",
+    "BFloat16": "DType.bfloat16",
+    "Float16": "DType.float16",
+    "Float32": "DType.float32",
+    "Float64": "DType.float64",
+    "UInt": "DType.uint",
+}
 
 
 def _default_text_is_type_spelling(default: str) -> bool:
@@ -1594,9 +1680,17 @@ def _bind_from_annotations(call, declared, tmpl, params) -> dict:
                 continue
             pentry = fparams[i]
             pann = pentry[1] if isinstance(pentry, (list, tuple)) and len(pentry) > 1 else None
-            if not isinstance(pann, str) or not isinstance(arg, F.IdentExpr):
+            if not isinstance(pann, str):
                 continue
-            arg_ann = declared.get(arg.name)
+            if isinstance(arg, F.IdentExpr):
+                arg_ann = declared.get(arg.name)
+            elif isinstance(arg, (F.BinaryOp, F.UnaryOp)):
+                # An inline operator argument (`isnan(max - min)`) reads exactly
+                # as the same expression bound to a local does (row 39): its
+                # type comes from the operands' declarations, never a literal.
+                arg_ann = _declared_type_of_expr(arg, declared)
+            else:
+                continue
             if not isinstance(arg_ann, str) or not arg_ann.strip():
                 continue
             arg_ann = arg_ann.strip()
@@ -1635,12 +1729,21 @@ def _bind_from_annotations(call, declared, tmpl, params) -> dict:
                             binding[tp] = am.group(1).strip()
                             if m.group(2) and m.group(2).strip() in params:
                                 binding[m.group(2).strip()] = '1'
+                        elif arg_ann in _SCALAR_ALIAS_DTYPES:
+                            # `x: Float64` IS `Scalar[DType.float64]`, width 1
+                            # (the closed table above; row 39's `range`).
+                            binding[tp] = _SCALAR_ALIAS_DTYPES[arg_ann]
+                            if m.group(2) and m.group(2).strip() in params:
+                                binding[m.group(2).strip()] = '1'
                     continue
             sm = _SCALAR_PARAM_RE.match(pann_s)
             if sm and sm.group(1).strip() in params:
                 am = _SCALAR_PARAM_RE.match(arg_ann)
                 if am:
                     binding[sm.group(1).strip()] = am.group(1).strip()
+                    continue
+                if arg_ann in _SCALAR_ALIAS_DTYPES:
+                    binding[sm.group(1).strip()] = _SCALAR_ALIAS_DTYPES[arg_ann]
                     continue
             for tp in params:
                 if re.search(r'\b' + re.escape(tp) + r'\b', pann_s):
