@@ -1890,6 +1890,28 @@ Tests: layer 11's container unit pin and layer 13's container
 pins flip (def + readback + chain both archs, bound full file
 Lean-checked 0 sorries) — PASS (gb8, peak 2.9 GB).
 
+Slice B landed (forwarding/field helper-return compositions,
+emitter + proof): a call-bound Template base classifies in both
+emitters from the callee's UNANIMOUS Template returns
+(`call_bound_template_base` / `call_expr_template_base` in
+`formal/model/structs.py` — literal, forwarded parameter, or a
+declared-Template field load; annotation alone never suffices,
+a mixed return never classifies).  Proof side: field returns
+join the template-value predicate (with structs), method calls
+resolve through the unique lifted-name candidate in both
+`_bind_one` and the call-result bindings, and the callee fold
+renders a field return under its unanimous-shape registration.
+Measured: free-function and method field returns build, run
+(three new both-arch `test_formal_run` rows) and generate with
+the generic return readback on x86_64; arm64's free shape ties
+the same way, its method shape takes the frame-proof form
+(generates, no Template readback claimed — pinned as such);
+a direct call base builds/runs and generates halt-only; an Int
+field return keeps its ordinary word model (no sentinel, no
+readback).  No instantiation for field shapes (no concrete
+term — recorded, by the shape predicate's design).  Tests:
+readback layer 18 + t-string run set PASS=175 FAIL=0 (gb8).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

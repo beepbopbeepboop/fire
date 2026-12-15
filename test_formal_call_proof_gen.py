@@ -2022,6 +2022,80 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+        # ── 18. Field-returning helpers (round 25) ──
+        # A Template returned from a declared-Template FIELD load
+        # composes like a literal return at the caller (sentinel
+        # binding + generic return readback; no instantiation —
+        # there is no concrete term to specialise to).  The callee
+        # fold renders the field return under its unanimous-shape
+        # registration.  A direct call base generates halt-only
+        # (no readback claimed); an Int field return keeps its
+        # ordinary word model (no sentinel, no readback).
+        _src_ffree = ('struct S:\n    var t: Template\n'
+                      '    var n: Int\n'
+                      'def mk(s: S) -> Template:\n    return s.t\n'
+                      'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
+                      '    u = mk(s)\n'
+                      '    printf("[%s]", u.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_ffree,
+                                   f"tstring_fret_free_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_template_return_read_u_0",
+                              text)
+                self.assertNotIn("_instantiates_mk_return_", text)
+        _src_fmeth = ('struct S:\n    var t: Template\n'
+                      '    var n: Int\n'
+                      '    def get(self) -> Template:\n'
+                      '        return self.t\n'
+                      'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
+                      '    u = s.get()\n'
+                      '    printf("[%s]", u.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_fmeth, "tstring_fret_meth_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem main_template_return_read_u_0",
+                          open(p).read())
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_fmeth, "tstring_fret_meth_arm64")
+            self.assertIsNone(err, err)
+            # arm64 takes the frame-proof form for this shape: it
+            # generates, but carries no Template return readback —
+            # pinned so the exit is never read as a tie.
+            text = open(p).read()
+            self.assertIn("runs_frame", text)
+            self.assertNotIn("_template_return_read_", text)
+        _src_fdirect = ('struct S:\n    var t: Template\n'
+                        '    var n: Int\n'
+                        'def mk(s: S) -> Template:\n    return s.t\n'
+                        'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
+                        '    printf("[%s]", mk(s).strings[0])\n'
+                        '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_fdirect,
+                                   f"tstring_fret_direct_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertNotIn("_template_return_read_", open(p).read())
+        _src_fint = ('struct S:\n    var t: Template\n'
+                     '    var n: Int\n'
+                     'def mk(s: S) -> Int:\n    return s.n\n'
+                     'def main(n) -> Int:\n    s = S(t"n={n}", 7)\n'
+                     '    u = mk(s)\n    printf("%d", u)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_fint,
+                                   f"tstring_fret_int_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertNotIn("_template_return_read_", open(p).read())
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

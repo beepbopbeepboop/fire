@@ -4027,6 +4027,141 @@ def one_word_local_template_store_base(fn, name, read_node, decls,
     return last_kind == TEMPLATE_KIND
 
 
+def _callee_return_values(fn):
+    """Every `Return` value node in `fn`, in encounter order."""
+    out = []
+    for node in _walk_body_nodes(getattr(fn, "body", None)):
+        if isinstance(node, F.ReturnStmt):
+            out.append(getattr(node, "value", None))
+    return out
+
+
+def _return_value_is_template(callee, value, decls, value_kind) -> bool:
+    """One callee return value's Template evidence (Slice B):
+    a t-string literal; a value the caller-supplied per-function
+    kind reader classifies `TEMPLATE_KIND`; a `Template`-annotated
+    parameter forwarded as-is; or a field load whose member is
+    DECLARED `Template` in the root's struct (a parameter's
+    annotated struct, or the method owner's).  Annotation alone on
+    the RETURN (`-> Template`) is never evidence — every return
+    must independently classify, unanimity is the caller's check."""
+    if value is None:
+        return False
+    try:
+        if is_tstring_literal(value):
+            return True
+    except Exception:
+        pass
+    try:
+        if value_kind(callee, value) == TEMPLATE_KIND:
+            return True
+    except Exception:
+        pass
+    if isinstance(value, F.IdentExpr):
+        ann = param_annotation(callee, value.name)
+        return bool(ann) and annotation_base_name(ann) == "Template"
+    if isinstance(value, F.MemberExpr) \
+            and isinstance(value.obj, F.IdentExpr):
+        root = value.obj.name
+        st = None
+        owner = method_owner_struct(decls, getattr(callee, "name", None))
+        if owner is not None and root in struct_receivers(owner):
+            st = owner
+        else:
+            ann = param_annotation(callee, root)
+            base = annotation_base_name(ann) if ann else None
+            st = (decls or {}).get(base) if base else None
+        if st is not None:
+            try:
+                return struct_field_declared_type(st, value.member)[0] \
+                    == "Template"
+            except Exception:
+                return False
+    return False
+
+
+def callee_returns_template(callee, decls, value_kind) -> bool:
+    """True when EVERY return of `callee` carries Template evidence
+    (`_return_value_is_template`) and there is at least one — the
+    unanimous-return door for a call-bound Template base.  A mixed
+    return (Template on one path, anything else on another) is not
+    evidence: the caller's word then has no single home."""
+    if callee is None:
+        return False
+    vals = _callee_return_values(callee)
+    if not vals:
+        return False
+    return all(_return_value_is_template(callee, v, decls, value_kind)
+               for v in vals)
+
+
+def resolve_call_callee(call, functions_by_name, decls):
+    """The callee `FunctionDef` a Call node denotes, or None.
+
+    A free call resolves by name.  A method call (`s.get()`)
+    resolves through the lifted `<Struct>_<method>` names — and
+    only when exactly ONE candidate exists across every declared
+    struct, so an ambiguous method name (two structs, one method
+    spelling) answers None rather than guessing an owner."""
+    func = getattr(call, "func", None)
+    if isinstance(func, F.IdentExpr):
+        return (functions_by_name or {}).get(func.name)
+    if isinstance(func, F.MemberExpr) \
+            and isinstance(func.obj, F.IdentExpr):
+        hits = []
+        for st in (decls or {}).values() if isinstance(decls, dict) \
+                else (decls or ()):
+            lifted = method_function_name(st.name, func.member)
+            hit = (functions_by_name or {}).get(lifted)
+            if hit is not None:
+                hits.append(hit)
+        return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def call_bound_template_base(fn, name, decls, functions_by_name,
+                             value_kind) -> bool:
+    """True when `name` in `fn` is bound EXACTLY ONCE, from a call
+    whose callee unanimously returns a Template
+    (`callee_returns_template`) — the evidence for a call-bound
+    Template base (`u = mk(s); u.strings[0]`, `u = s.get()`), which
+    no construction door can classify because no construction
+    binds `u`.  The single-binding rule is the tombstone
+    discipline of the construction doors beside it."""
+    if fn is None or not name:
+        return False
+    hits = []
+    for node in _walk_body_nodes(getattr(fn, "body", None)):
+        if isinstance(node, (F.AssignStmt, F.VarDecl)):
+            tgt = getattr(node, "target", None)
+            if isinstance(tgt, str):
+                tname = tgt
+            elif isinstance(tgt, F.IdentExpr):
+                tname = tgt.name
+            else:
+                tname = getattr(tgt, "name", None)
+            if tname == name:
+                hits.append(node)
+    if len(hits) != 1:
+        return False
+    value = getattr(hits[0], "value", None)
+    if not isinstance(value, F.CallExpr):
+        return False
+    callee = resolve_call_callee(value, functions_by_name, decls)
+    return callee_returns_template(callee, decls, value_kind)
+
+
+def call_expr_template_base(call, decls, functions_by_name,
+                            value_kind) -> bool:
+    """True when a DIRECT call expression (`mk(s).strings[0]`)
+    unanimously returns a Template — the call-base twin of
+    `call_bound_template_base`."""
+    if not isinstance(call, F.CallExpr):
+        return False
+    callee = resolve_call_callee(call, functions_by_name, decls)
+    return callee_returns_template(callee, decls, value_kind)
+
+
 def struct_field_assigned_type(struct_def, name, decls: dict) -> tuple:
     """`(base_name, spelling, why)` for the type `__init__` ASSIGNS, or `(None, None, why)`.
 

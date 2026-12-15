@@ -5187,6 +5187,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     # arm64's twin arm: the store-established door for a
                     # rewritten bare one-field base.
                     return True
+                if M.call_bound_template_base(
+                        cur, expr.name, self._structs,
+                        self._functions, _kind_of):
+                    # arm64's twin arm: bound once from a call whose
+                    # callee unanimously returns a Template.
+                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -5198,6 +5204,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                             list((self._functions or {}).values()),
                             owner.name, sole, _kind_of)
                 return False
+            if isinstance(expr, F.CallExpr):
+                # arm64's twin arm: a direct call base.
+                return M.call_expr_template_base(
+                    expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):

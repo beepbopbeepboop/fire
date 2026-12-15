@@ -542,11 +542,19 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             # member-info lookup for this name finds no registration
             # (the caller's plan registers bindings, not returns), so
             # `.value` value reads keep refusing too.
-            if isinstance(value, Call) and isinstance(value.func, Var) \
-                    and isinstance(scope, dict):
-                _callee = scope.get(value.func.name)
+            if isinstance(value, Call) and isinstance(scope, dict):
+                # Free calls resolve by name; method calls
+                # (`u = s.get()`) through the model's unique-candidate
+                # resolution (an ambiguous method spelling does not
+                # tag).  The structs ride on the scope for the
+                # field-return evidence arm.
+                from formal import model as _M
+                _sb = getattr(scope, "structs_by_name", None) \
+                    or getattr(scope, "structs", None) or {}
+                _callee = _M.resolve_call_callee(value, scope, _sb) \
+                    if hasattr(_M, "resolve_call_callee") else None
                 if _callee is not None \
-                        and _fn_returns_template_value(_callee):
+                        and _fn_returns_template_value(_callee, _sb):
                     return {**env,
                             name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
             # A REBINDING to a t-string literal (`name` already in
@@ -1794,10 +1802,41 @@ def _template_param_names(fn):
     return out
 
 
-def _fn_returns_template_value(fn):
+def _member_return_is_template_field(fn, value, sb):
+    """True when `value` is a field load whose member is DECLARED
+    `Template` in the root's struct: the method owner's declared
+    field for a receiver root, else the annotated parameter root's
+    struct.  The proof-side twin of the model door's structural
+    arm (`_return_value_is_template` in formal/model/structs.py)."""
+    if not sb or not isinstance(value, F.MemberExpr) \
+            or not isinstance(value.obj, Var):
+        return False
+    from formal import model as M
+    root = value.obj.name
+    owner = M.method_owner_struct(sb, getattr(fn, "name", None))
+    st = None
+    if owner is not None and root in M.struct_receivers(owner):
+        st = owner
+    else:
+        ann = M.param_annotation(fn, root)
+        base = M.annotation_base_name(ann) if ann else None
+        st = sb.get(base) if base else None
+    if st is None:
+        return False
+    try:
+        return M.struct_field_declared_type(st, value.member)[0] \
+            == "Template"
+    except Exception:
+        return False
+
+
+def _fn_returns_template_value(fn, sb=None):
     """True when `fn` returns a Template on some path: a t-string
-    literal, its own t-string BINDING (`t = t"..."; return t`), or a
-    `Template`-annotated PARAMETER (`return t` — forwarding).
+    literal, its own t-string BINDING (`t = t"..."; return t`), a
+    `Template`-annotated PARAMETER (`return t` — forwarding), or a
+    declared-Template FIELD load (`return s.t`, `return self.t`) —
+    the field arm only with the structs (`sb`) to read the
+    declaration from.
 
     The broad predicate the caller-side sentinel tagging reads
     (`_bind_one`, `_tstring_call_result_bindings`): a name bound
@@ -1810,13 +1849,16 @@ def _fn_returns_template_value(fn):
         return True
     bound_names = {name for _st, name, _n in _tstring_all_bindings(fn)[0]}
     interesting = bound_names | _template_param_names(fn)
-    if not interesting:
-        return False
-    return any(isinstance(v, Var) and v.name in interesting
-               for v in _fn_return_values(fn))
+    if any(isinstance(v, Var) and v.name in interesting
+           for v in _fn_return_values(fn)):
+        return True
+    if sb:
+        return any(_member_return_is_template_field(fn, v, sb)
+                   for v in _fn_return_values(fn))
+    return False
 
 
-def _fn_return_template_shape(fn):
+def _fn_return_template_shape(fn, sb=None):
     """The ONE unanimous Template-return shape of `fn`, or None:
     `("literal", node)`, `("bound", name)` (its own t-string
     binding) or `("param", pname)` (a Template parameter) — every
@@ -1843,7 +1885,8 @@ def _fn_return_template_shape(fn):
             cats.setdefault(("bound", v.name), v)
         elif isinstance(v, Var) and v.name in pnames:
             cats.setdefault(("param", v.name), v)
-        elif isinstance(v, F.MemberExpr):
+        elif isinstance(v, F.MemberExpr) \
+                and _member_return_is_template_field(fn, v, sb):
             cats.setdefault(("field", getattr(v, "member", "")), v)
         else:
             cats.setdefault(("other", id(v)), v)
@@ -1926,7 +1969,7 @@ def _tstring_call_result_sites(fn, binding_st, name):
     return out
 
 
-def _tstring_call_result_bindings(fn, fns_by_name):
+def _tstring_call_result_bindings(fn, fns_by_name, sb=None):
     """`[(stmt, name, callee_name, sites)]` for names bound once from
     a call to a helper that returns a Template (a t-string literal,
     its own t-string binding, or a forwarded Template parameter),
@@ -1937,7 +1980,7 @@ def _tstring_call_result_bindings(fn, fns_by_name):
     site is the binder programme, recorded in the doc Status)."""
     fns_by_name = fns_by_name or {}
     ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_template_value(g)}
+               if _fn_returns_template_value(g, sb)}
     if not ret_fns:
         return []
     binds, counts, out = [], {}, []
@@ -1969,12 +2012,26 @@ def _tstring_call_result_bindings(fn, fns_by_name):
         if counts.get(nm, 0) != 1:
             continue
         value = getattr(st, "value", None)
-        if not (isinstance(value, Call) and isinstance(value.func, Var)) \
-                or value.func.name not in ret_fns:
+        if not isinstance(value, Call):
+            continue
+        # Free calls by name; method calls by unique resolution
+        # (the emitted callee name is the lifted one).
+        _callee_name = None
+        if isinstance(value.func, Var) \
+                and value.func.name in ret_fns:
+            _callee_name = value.func.name
+        else:
+            from formal import model as _M
+            _resolved = _M.resolve_call_callee(value, fns_by_name, sb) \
+                if hasattr(_M, "resolve_call_callee") else None
+            if _resolved is not None \
+                    and getattr(_resolved, "name", None) in ret_fns:
+                _callee_name = _resolved.name
+        if _callee_name is None:
             continue
         sites = _tstring_call_result_sites(fn, st, nm)
         if sites:
-            out.append((st, nm, value.func.name, sites))
+            out.append((st, nm, _callee_name, sites))
     return out
 
 
@@ -2445,12 +2502,14 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 callee_infos_cache[callee.name] = []
         return callee_infos_cache[callee.name]
 
+    _sb_inst = getattr(scope, "structs_by_name", None) \
+        or getattr(scope, "structs", None) or {}
     for _st, nm, callee_name, sites in _tstring_call_result_bindings(
-            fn, fns_by_name):
+            fn, fns_by_name, _sb_inst):
         callee = fns_by_name.get(callee_name)
         if callee is None or callee is fn:
             continue
-        shape = _fn_return_template_shape(callee)
+        shape = _fn_return_template_shape(callee, _sb_inst)
         if shape is None:
             continue
         callee_params = [p[0] for p in (getattr(callee, "params", None) or [])]
@@ -2737,7 +2796,7 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
     except Exception:
         _fns_by_name = {}
     for _st, _nm, _callee, _sites in _tstring_call_result_bindings(
-            fn, _fns_by_name):
+            fn, _fns_by_name, _sb):
         for r, read in enumerate(_sites):
             chunks.append(_template_param_readback_text(
                 fn.name, _nm, r, params, read,
@@ -4510,7 +4569,8 @@ def _loop_leak_message(leaks: list) -> str:
             "that does not elaborate")
 
 
-def _registered_return_literal_term(value, scope, typed, env=None):
+def _registered_return_literal_term(value, scope, typed, env=None,
+                                    fn_name=None):
     """`(0 : UInt64)` when `value` is a t-string literal the plan
     registered as a RETURNED template, else None.
 
@@ -4545,6 +4605,24 @@ def _registered_return_literal_term(value, scope, typed, env=None):
                 if info is not None \
                         and ("return", None) in (info.get("reads") or []):
                     return "(0 : UInt64)"
+        if isinstance(value, F.MemberExpr) and fn_name \
+                and isinstance(scope, dict):
+            # A field-returning callee (`return s.t`): the loaded
+            # word has no model term; the dummy return is the same
+            # placeholder as a returned literal's, gated on the
+            # callee's OWN unanimous field evidence (every return a
+            # declared-Template field load) so an Int field return
+            # can never take it.
+            _fnobj = scope.get(fn_name)
+            _sb = getattr(scope, "structs_by_name", None) \
+                or getattr(scope, "structs", None) or {}
+            if _fnobj is not None and _sb \
+                    and _member_return_is_template_field(_fnobj, value,
+                                                         _sb) \
+                    and all(_member_return_is_template_field(_fnobj, _v,
+                                                             _sb)
+                            for _v in _fn_return_values(_fnobj)):
+                return "(0 : UInt64)"
     except Exception:
         pass
     return None
@@ -4573,7 +4651,7 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
         _rt = _registered_return_literal_term(st.value, scope, typed=False,
-                                              env=env)
+                                              env=env, fn_name=fname)
         if _rt is not None:
             return _rt
         return _expr_go(st.value, param, env, vtypes, call_types, scope)
@@ -5108,7 +5186,7 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
         _rt = _registered_return_literal_term(st.value, scope, typed=True,
-                                              env=env)
+                                              env=env, fn_name=fname)
         if _rt is not None:
             return _rt
         return _expr_go_t(st.value, param, env, vtypes, call_types, scope)
