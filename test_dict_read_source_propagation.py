@@ -47,6 +47,10 @@ truthiness was broken by a separate mechanism (the forced `char *` exception
 type outranking the record arm in `_ensure_bool_cond`); test 24 pins it now
 that the record arm runs before the cstr/pointer arms for non-float slots.
 
+Test 25 (2026-12-15) pins the no-dict plain-integer `is None` case below,
+landed from its finished branch: a comprehension/for/range target over 0
+must not answer `is None`.
+
 Tests 15-18 (2026-12-13, eighth round) close the last two unmeasured shapes
 the doc's item 3 named -- match-statement capture binds and rebinds under an
 `_c_names` redirect -- plus the `with ... as <C keyword>` store that the
@@ -1776,6 +1780,35 @@ EXPECT_DOUBLE_GLOBAL_READ = (
     "xm-eq: true\n"
 )
 
+# Test 25 (2026-12-15) is the no-dict integer-None case:
+#   [1 for n in [0, 7] if n is None]
+# measured `[1]` where CPython prints `[]`. The comprehension/loop target is
+# a plain integer word, and the `is None` lowering had no box or maybe-none
+# fact for it, so it fell to the generic word compare against
+# `mojo_box_word(mojo_box_none())` -- the bare 0 -- making the integer 0
+# equal to None. Pinned on the comprehension target, the `for` target, a
+# range target and a bound integer list, with the is-not-None direction too.
+SRC_INT_ZERO_NONE = '''
+def probes():
+    print("nodict-none:", [1 for n in [0, 7] if n is None])
+    print("nodict-not-none:", [1 for n in [0, 7] if n is not None])
+    print("for-none:", [n is None for n in [0, 7]])
+    print("range-none:", [1 for i in range(3) if i is None])
+    xs = [0, 7]
+    print("named-list-none:", [1 for n in xs if n is None])
+    print("named-list-not-none:", [1 for n in xs if n is not None])
+probes()
+'''
+
+EXPECT_INT_ZERO_NONE = (
+    "nodict-none: []\n"
+    "nodict-not-none: [1, 1]\n"
+    "for-none: [False, False]\n"
+    "range-none: []\n"
+    "named-list-none: []\n"
+    "named-list-not-none: [1, 1]\n"
+)
+
 
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
@@ -1880,6 +1913,9 @@ def main() -> int:
                   "binding (truthiness, `not`, repr, `is None`, chain, "
                   "None/0/1/str/empty rebinds)",
                   SRC_EXCEPT_REBIND, EXPECT_EXCEPT_REBIND) and ok
+    ok = run_case("Test 25: a plain integer loop/comprehension target "
+                  "(`is None` / `is not None` over 0 and 7, no dict)",
+                  SRC_INT_ZERO_NONE, EXPECT_INT_ZERO_NONE) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")
