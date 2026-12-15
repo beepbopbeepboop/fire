@@ -889,3 +889,62 @@ delta is owed.
    in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
    Otherwise this doc stays with a dated partial Status.
+
+### Addendum (2026-12-15, a20n499): sole gb30 build red at C-compile (emit_loops int-conversion, 13 sites); no binary, probe not run
+
+Sole build, fleet form (`tools/memslot.py --gb 30 --minutes 240
+--label a20n499-p2-build -- python3 tools/selfhost_probe.py build
+<abs>/build/selfhost-a20n499`, no nested memcap, no sibling/CAS
+binary as proof, no `--no-cache`): admitted after a short FIFO
+wait (70.0 of 96.0 GB in use at enqueue), **exit 1 at C-compile,
+peak 18.1 GB, no `mojo_selfhost` produced** (out dir empty; log
+`build/selfhost-a20n499-build.log`, 624691 lines, in this
+worktree). The only real gcc `error:` lines in the log (13,
+excluding source-text quotations) are one family, all in
+`mojo/backend_gimple/emit_loops.py`:
+
+    emit_loops.py:891:9: error: assignment to 'char *' from 'int64_t' {aka 'long long int'} makes pointer from integer without a cast [-Wint-conversion]
+    emit_loops.py:1385:9: ... same ...
+    emit_loops.py:1420:9, 1639:10, 1643:10, 1647:10, 1718:10,
+    1841:10, 1890:10, 1918:10, 1926:10, 1973:10, 5348:9
+
+No `_is_instance` real errors appear (the a20n473
+myinterpreter-sibling family is absent at this HEAD), and no
+link stage was reached: link and probe were never reached, so
+the binary walls above (`_fwg_children` cleared-by-ancestry;
+`gen_module` int-len pending n493's fixed rebuild) remain
+UNMEASURED by this build either way — a C-compile red upstream
+of both. No cas.py bug is proven or claimed (the build reached
+the real gcc compile of the sibling TU; no `--no-cache` used).
+Attribution/bisect of the emit_loops family was not attempted
+this round (outside this stem); recorded verbatim for its
+owning lane.
+
+Umbrella Done-when test with `SELFHOST_OUT` at the empty out
+dir: reference `PASS`, then the designed no-binary FAIL (child
+exit 1, peak 0.0 GB). funcs/28 under a binary built from THIS
+tree therefore remains UNMEASURED this round (the
+a20n402/a20n429/a20n443 `identical` verdicts stand for their
+bases only). This doc is NOT deleted: no binary verdict on
+this tree, and part2-part2/part4-part3 remain present and
+blocked (census above). No production code was touched, so no
+stdlib/test_gimple delta is owed or claimed.
+
+Exact closing sequence once the emit_loops C-compile red has
+landed (re-check ancestry against the then-base first):
+
+1. Sole gb30 fleet-form build as above; binary must appear as
+   `<abs-dir>/mojo_selfhost`. Same int-conversion family ⇒
+   fix not landed — stop there.
+2. Ladder sanity on the binary (`print(1)` `--dump-full` rc=0):
+   `_fwg_children` AttributeError ⇒ the ancestry claim above
+   is refuted by measurement; `gen_module` int-len `TypeError`
+   ⇒ the pending-n493 locus, record verbatim, not a funcs/28
+   verdict.
+3. `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+4. Umbrella deletion ONLY when part2-part2 and part4
+   (incl. part4-part3) are also closed and deleted by their
+   lanes; then delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
