@@ -556,3 +556,77 @@ Still open at this interim commit:
    `LAND-codegen-stdlib-dylib-typing-literal.md` path citation,
    sibling part1 doc's citation-only line) and run
    `tools/dangling_doc_refs.py --ratchet` to exit 0 zero-NEW.
+
+## Status (2026-12-15, lane a20n448 final: sole gb30 build failed at link — same external ec65 block, doc stays)
+
+The sole from-tree build for item 1 above ran in fleet form
+(`python3 tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build
+/Users/mrs/net/chatgpt/claude/a20-a20n448-gir-selfhost-worklist-part2-pa/build/selfhost-a20n448`,
+no nested memcap, no sibling/CAS binary): **exit 1, peak 16.4 GB, no
+`mojo_selfhost` produced** — the generated whole-closure object fails
+to link:
+
+    ld: symbol(s) not found for architecture arm64
+    collect2: error: ld returned 1 exit status
+
+Undefined symbols are the whole dispatch/prelude family, verbatim
+from the build log: `__mojo_dispatch_asdict`, `__mojo_dispatch_fields`,
+`__mojo_dispatch_getattr`, `__mojo_dispatch_is_dataclass`,
+`__mojo_dispatch_repr_owned`, `__mojo_dispatch_setattr`,
+`__mojo_dispatch_shallow_copy`, `__mojo_generic_elem_repr`,
+`__mojo_repr_dict`/`__mojo_repr_list`/`__mojo_repr_set`, and ~55
+`__mojo_elem_repr_<Node>` symbols (AssignStmt, CallExpr, FunctionDef,
+GimpleGen, MojoFunction, ...). No cas.py anomaly is claimed: the
+build compiled and reached the real link stage; nothing was served
+from cache and `--no-cache` was not used.
+
+Discriminated as the same external ec65 block, not this locus:
+
+- `788a8e2d0` (this base's HEAD) already names this exact symptom as
+  a20n446-scope fallout of the ec65f01d9c merge resolution: "prelude_sort
+  link failure on undefined _mojo_dispatch_getattr" among the 19
+  remaining `test_gimple.py` failures (baseline 499 passed / 19
+  failed on this base; that count is reported, not re-run here).
+  `git diff b051cb759 ec65f01d9` confirms the only compiler/runtime
+  file changed by the merge resolution is
+  `mojo/backend_gimple/module_gen.py` (729+/918-) — the prelude
+  emission that defines/registers those dispatch symbols.
+- Corroborated fleet-wide on a clean same-base tree: lane a20n449's
+  gb30 build (clean tree, HEAD `bfb4c6dbd`) failed at link with the
+  same undefined-symbol family (peak 16.9 GB, its own build log).
+  Two independent clean trees on post-ec65 master, same link failure.
+- A sibling lane's binary exists from its own modified tree
+  (a20n433-instr, carrying uncommitted lane changes); it was NOT
+  probed here — a sibling binary is not proof for this tree.
+
+Therefore at this round's end: reference 6/6, part1 classification
+28/28, part2 pin PASS, compiler half 27/28 with the sole failure
+proven external (written-kwarg control), and the binary-probe locus
+blocked before measurement by the same external ec65 regression in
+its link form. No shape is claimed `identical` on a binary built
+from this base (the a20n413 evidence above stands for base
+`459602f07` only). The doc is NOT deleted; no production code was
+changed, so no stdlib-compile delta is owed beyond the named test
+halves reported above.
+
+Exact closing sequence once a20n446's ec65 fix lands on master
+(re-check ancestry of the fix against the then-base first):
+
+1. Re-run the written-kwarg control (`label(name="x")` via
+   `fire.py build` + run): it must print `x`. If it still prints an
+   address, neither compiler-half nor probe verdicts on that tree
+   are evidence for this doc.
+2. Sole gb30 fleet-form build as above; binary must appear as
+   `<abs-dir>/mojo_selfhost`.
+3. `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part4_part3.py` verbatim —
+   expect reference 6/6, compiler 28/28, self-hosted 28 shapes
+   `identical` rc=0 with binary .ci classes matching part1's
+   EXPECTED (the test prints the per-shape record).
+4. On exit 0: DELETE this doc in the same commit, fix the four
+   citers named in the interim Status above, run
+   `python3 tools/dangling_doc_refs.py --ratchet` to exit 0
+   zero-NEW. If any shape diverges at step 3, fix at the first
+   divergence in `emit_calls.py` (`_decline_spread_dict_pair` /
+   `_kwp` capture-read) and re-run steps 2-3.
