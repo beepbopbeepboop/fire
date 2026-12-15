@@ -655,12 +655,24 @@ def _is_cpython_lib_file(path: str) -> bool:
     if not path:
         return False
     _file = os.path.realpath(path)
+    # Check CPython source checkout roots (have Lib/os.py)
     for _root in _cpython_lib_roots():
         if not _root:
             continue
         _root_r = os.path.realpath(_root)
         if _file.startswith(_root_r + os.sep):
             return True
+    # Also check installed Python stdlib (sysconfig.get_path('stdlib'))
+    # These are real CPython library modules like argparse, warnings, etc.
+    try:
+        import sysconfig
+        _stdlib = sysconfig.get_path('stdlib')
+        if _stdlib:
+            _stdlib_r = os.path.realpath(_stdlib)
+            if _file.startswith(_stdlib_r + os.sep):
+                return True
+    except Exception:
+        pass
     return False
 
 
