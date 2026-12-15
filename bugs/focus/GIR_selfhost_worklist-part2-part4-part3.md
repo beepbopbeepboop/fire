@@ -822,9 +822,10 @@ Branch `work/a20n472-gir-selfhost-worklist-part2-pa`, base
 
 Disposition: **doc STAYS; citers untouched** (re-verified live:
 parent `bugs/focus/GIR_selfhost_worklist-part2-part4.md` line 1
-SPLIT, `bugs/hard/README.md` line 43,
-`bugs/focus/LAND-codegen-stdlib-dylib-typing-literal.md`
-line 36; no `tools/suite.py` registration names this doc). No
+SPLIT, `bugs/hard/README.md` line 43, and the LAND typing-literal
+step-7 docs' line 36 (those docs deleted at the a20n458 close-out
+9971c949d, factory pin green — citation now names the closing
+commit); no `tools/suite.py` registration names this doc). No
 shape is claimed `identical` on a binary from this base.
 
 Exact closing sequence (re-check ancestry of both fixes first):
