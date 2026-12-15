@@ -982,6 +982,61 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     return out
 
 
+def _solver_loop_target_ctype(gen, varname: str) -> str:
+    """The S6 decision for ONE loop target: the solver's pointer ctype for the local
+    `varname` of the function currently being emitted (`gen._current_func_node`), or
+    '' when the solver claims nothing (FIRE_TSOLVE_LOCALS off, no solver, a
+    parameter, a non-pointer answer). The same guards as `_solver_local_adoption`
+    (same parameter names in the same order, a method's `self` only under its
+    `Cls.m` key): a name the solver answers for a DIFFERENT function must never
+    type this loop. One ledger line per (function, local)
+    (`adopted-loop <key>:<name> solver=<ctype> measured=int64_t`).
+
+    This is the loop twin `_solver_local_adoption` cannot reach: a `for` target
+    is not in the inferred-locals dict it post-processes (`_infer_local_var_types`
+    never records a ForStmt target), so its declaration and element read come
+    from the loop emitter's own element type — which is `int64_t` whenever the
+    iterable's element type nothing recorded (a `sorted(d.keys())` result, say).
+    The emitter asks here, before it declares the target and chooses the read
+    accessor, and only when its own element type is unknown."""
+    if not _tsolve_locals_enabled():
+        return ''
+    sol = getattr(gen, '_tsolve', None)
+    if not sol:
+        return ''
+    node = getattr(gen, '_current_func_node', None)
+    if not node:
+        return ''
+    apath = _tsolve_where(gen)
+    if not apath:
+        return ''
+    key = _solver_param_key(gen, apath, node)
+    if not key:
+        return ''
+    names = sol.param_names(apath, key)
+    plist = _as_list(getattr(node, 'params', None) or [])
+    if len(names) != len(plist):
+        return ''
+    pnames: list = []
+    for i in range(len(plist)):
+        if not _str_eq(_as_str(names[i]), _as_str(plist[i][0])):
+            return ''
+        pnames.append(_as_str(plist[i][0]))
+    if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
+        return ''
+    vn = _as_str(varname)
+    if vn in pnames:
+        return ''
+    solver = _as_str(sol.local_ctype(gen, apath, key, vn))
+    if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return ''
+    _lk = 'adopted-loop:' + apath + ':' + key + ':' + vn
+    if _lk not in gen._tsolve_logged:
+        gen._tsolve_logged[_lk] = True
+        gen._tsolve_ledger.append('adopted-loop ' + key + ':' + vn + ' solver=' + solver + ' measured=int64_t')
+    return solver
+
+
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
                  is_self: bool = False) -> str:
     """Resolve parameter C type, applying argument convention qualifiers."""

@@ -2240,5 +2240,136 @@ class AdoptCrossModule(unittest.TestCase):
         self.assertEqual(got.stdout, expected.stdout)
 
 
+class AdoptLoopLocals(unittest.TestCase):
+    """S6 loop targets (bugs/focus/GIR_type_solver.md, Status 2026-12-14): a `for`
+    target is not in the inferred-locals dict `_solver_local_adoption`
+    post-processes, so its declaration came from the loop emitter's element
+    type — `int64_t` whenever nothing recorded the iterable's element type
+    (the `--locals` report's REFINED rows `params/15`/`params/23`: dict-key
+    loops over `sorted(d.keys())`). `_gen_for_list` now asks
+    `_solver_loop_target_ctype` before declaring a plain-loop target whose
+    element type is unknown, and seeds the answer as the iterable's element
+    type so the declaration and the read accessor agree."""
+
+    class _Sol:
+        def __init__(self, names):
+            self.names = names
+
+        def knows(self, path, name):
+            return name == 'show'
+
+        def param_names(self, path, name):
+            return self.names
+
+        def local_ctype(self, gen, path, name, local):
+            return 'char *' if local == 'k' else ''
+
+        def path_of(self, name):
+            return ''
+
+    class _Gen:
+        def __init__(self, sol):
+            self._tsolve = sol
+            self._current_filename = '/tmp/m.py'
+            self._current_struct_name = ''
+            self._tsolve_logged = {}
+            self._tsolve_ledger = []
+
+    class _Fn:
+        name = 'show'
+        params = [('table', None)]
+
+    def _loop(self, varname='k', flag='1', names=('table',)):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(list(names)))
+        gen._current_func_node = self._Fn
+        got = _with_flag('FIRE_TSOLVE_LOCALS', flag,
+                         lambda: funcs_shared._solver_loop_target_ctype(gen, varname))
+        return got, gen._tsolve_ledger
+
+    def test_loop_target_refined_to_a_pointer_and_logged_once(self):
+        got, ledger = self._loop()
+        self.assertEqual(got, 'char *')
+        self.assertEqual(ledger, ['adopted-loop show:k solver=char * measured=int64_t'])
+        got, ledger = self._loop()
+        self.assertEqual(got, 'char *')
+
+    def test_flag_off_a_parameter_and_other_parameters_keep_the_word(self):
+        self.assertEqual(self._loop(flag='')[0], '')
+        self.assertEqual(self._loop(flag='0')[0], '')
+        self.assertEqual(self._loop(varname='table')[0], '')
+        self.assertEqual(self._loop(names=('other',))[0], '')
+        self.assertEqual(self._loop(varname='zz')[0], '')
+
+    SOURCE = ('def show(table):\n'
+              '    keys = sorted(table.keys())\n'
+              '    for k in keys:\n'
+              '        print(k)\n'
+              '    return len(keys)\n'
+              'def total(table):\n'
+              '    s = 0\n'
+              '    for k in sorted(table.keys()):\n'
+              '        s = s + table[k]\n'
+              '    return s\n'
+              'def main():\n'
+              '    print(show({"b": "bee", "a": "ay"}))\n'
+              '    print(total({"x": 3, "y": -1}))\n'
+              'main()\n')
+
+    def _generate(self, flag):
+        import gimple_codegen
+        import tempfile
+
+        def run():
+            with tempfile.TemporaryDirectory() as d:
+                src = os.path.join(d, 'main.py')
+                with open(src, 'w') as f:
+                    f.write(self.SOURCE)
+                return gimple_codegen.compile_to_gimple_cached(
+                    self.SOURCE, do_imports=True, filename=src)
+        return _with_flag('FIRE_TSOLVE_LOCALS', flag, run)
+
+    def test_flag_declares_dict_key_loop_targets_char_star(self):
+        off = self._generate('')
+        on = self._generate('1')
+        self.assertIn('int64_t k;', off)
+        self.assertNotIn('char * k;', off)
+        # Both loop shapes: over the `keys` local and inline over the call.
+        self.assertGreaterEqual(on.count('char * k;'), 2)
+        self.assertNotIn('int64_t k;', on)
+
+    def test_flagged_program_builds_and_prints_what_python_prints(self):
+        import subprocess
+        import tempfile
+        import gimple_codegen
+        from build_config import find_gcc
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            entry = os.path.join(d, 'main.py')
+            with open(entry, 'w') as f:
+                f.write(self.SOURCE)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            self.assertEqual(expected.returncode, 0, expected.stderr[-400:])
+
+            def run():
+                return gimple_codegen.compile_to_gimple(
+                    self.SOURCE, do_imports=True, filename=entry)
+            c_src = _with_flag('FIRE_TSOLVE_LOCALS', '1', run)
+            c_file = os.path.join(d, 'case.c')
+            exe = os.path.join(d, 'case.exe')
+            with open(c_file, 'w') as f:
+                f.write(c_src)
+            runtime = os.path.join(here, 'runtime')
+            cc = subprocess.run([find_gcc(), '-fgimple', '-I' + runtime, '-o', exe,
+                                 c_file, os.path.join(runtime, 'fire_runtime.c'), '-lm'],
+                                capture_output=True, text=True)
+            self.assertEqual(cc.returncode, 0,
+                             '\n'.join(ln for ln in cc.stderr.splitlines() if ' error:' in ln)[:800])
+            got = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0)
+        self.assertEqual(got.stdout, expected.stdout)
+
+
 if __name__ == '__main__':
     sys.exit(main())

@@ -1222,3 +1222,65 @@ S4-S6 unchanged.
   dylib) end-to-end for the flagged program is blocked by the same red dylib and should be
   re-run once it is green; the generated-C + gcc rows above cover definition/prototype/layout
   agreement and stdout in the meantime. This doc is NOT deleted: S6 has not landed by default.
+
+### 2026-12-15 (lane a20n451: census + S6 loop targets land behind `FIRE_TSOLVE_LOCALS=1`)
+- **Census (ancestry vs this lane's base `88064436c`).** `git merge-base --is-ancestor`
+  answers YES for every prerequisite named at claim time: GIR part6 a20n441 closing
+  commit `a27cfa1e8` (land `f241b5602`), part2-part3 a20n443 closing commit `0fc68eebc`
+  (land `88064436c`, this base), part4-part3-part3-part3 a20n442 closing commit
+  `eeb3582ba` (land `80470b92a`), and the parent context commit `788a8e2d0`
+  (`_mo_obj_name` hoist + `TypeLattice.is_int64`). No prerequisite is missing.
+- **Current corpus measurements on this tree** (`tools/tsolve_report.py --corpus
+  tools/pydiff_corpus`, 297 programs, 0 errors, under `memslot --gb 8`): returns
+  MATCH 301, **CONFLICT 0, REFINED 0, ERASED 0** (the S2 corpus gate now also reads
+  REFINED/ERASED 0, because the S3 erased adoptions landed); params flag-off MATCH 252 /
+  REFINED 35 / CONFLICT 0, flag-on REFINED 5 (not the 7 of 2026-12-13: `Record.__init__ #5`,
+  `Printer.render #3`, `Printer.count_calls #1`, `Pair.__init__ #1`, `Node.__init__ #2`);
+  fields flag-off MATCH 91 / REFINED 5 / ERASED 5, flag-on REFINED 0; locals flag-off
+  MATCH 127 / CONFLICT 4 / REFINED 9, flag-on (before this locus) MATCH 143 / CONFLICT 0 /
+  REFINED 5. The 4 flag-off CONFLICT rows are SCHEDULED (they follow the parameter
+  adoption: with `FIRE_TSOLVE_PARAMS=1` the container parameter is `MojoList *` and the
+  loop target reads as the solver's `int`).
+- **What landed (S6 loop targets, plain list loops only).** A `for` target is not in the
+  inferred-locals dict `_solver_local_adoption` post-processes
+  (`_infer_local_var_types` never records a ForStmt target), so the `--locals` REFINED
+  rows for dict-key loops (`params/15` `show_labels.k`/`sum_counts.k`, `params/23`
+  `invert.k`) stayed `int64_t` even with the flag on.
+  `funcs_shared._solver_loop_target_ctype` is the same decision
+  `_solver_local_adoption` makes (same guards: flag, solver, same parameter
+  names/order, a method's `self` only under its `Cls.m` key, never a parameter,
+  pointer answers only, one `adopted-loop` ledger line), asked by
+  `emit_loops._gen_for_list` only for a plain (non-tuple, non-shared-arm) loop whose
+  element type is unknown and whose iterable has no runtime kinds row, no
+  dict-items pair record and no callable-element record. The answer is seeded as
+  the iterable's element type (`_elem_put`) so the target's declaration and its
+  read accessor (`mojo_list_get_str` for a `char *` answer) agree.
+  `tools/suite.py`'s `tsolve` cache key gains `emit_loops.py`.
+- **Measured.** `--locals --corpus` with all three flags on: MATCH 143 -> 146,
+  **REFINED 5 -> 2, CONFLICT 0** (the survivors are `containers/20 group key`, a
+  TUPLE-unpack target — out of this locus's plain-loop scope — and
+  `min/true_division_truncates g x`, a `double` local the adoption deliberately
+  never takes). `params/23` and `containers/20` built with `gcc -fgimple` + runtime
+  print exactly what CPython prints with the flag on. `params/15` misprints the
+  dict VALUES as pointer decimals on BOTH flag states through that same gcc harness
+  (`a -> 4298565520` off, `a -> 4298008216` on; keys themselves print correctly) — a
+  pre-existing string-as-address shape on this tree, reproduced unchanged with the
+  flag off, so it is not this locus; it sits in the `ec65f01d9c` merge-resolution set
+  owned by lane a20n446 (test_gimple baseline 499 passed / 19 failed) and is recorded
+  here as that external block for the `params/15` run row only (its declaration row
+  above is measured and moves).
+- **Tests.** `test_tsolve.py::AdoptLoopLocals` (4 rows: the decision on a fake
+  solver incl. flag-off/parameter/other-parameters keep-the-word, generated C
+  declaring `char * k;` for both loop shapes — over the `keys` local and inline
+  over `sorted(...)` — only with the flag, and the flagged program built with
+  gcc+runtime printing what CPython prints). `AdoptLoopLocals` +
+  `AdoptParameters` + `AdoptFieldsAndLocals` + `AdoptCrossModule` green (22 tests
+  incl. the 4 new).
+- **Still open.** (1) Flipping the three defaults (needs the closure evidence:
+  self-host `--params|--fields|--locals` reports + a from-tree fleet build probe;
+  in flight on this lane). (2) The 5 S4 method-parameter REFINED rows (nullable
+  bit on `STy`). (3) The tuple-unpack loop target (`group key`) and the other
+  loop families (dict/set/str/range targets go through their own emitters).
+  (4) The S3 `_gmp_infer_return_types` deletion decision (A vs B). (5) The
+  `--locals` MISSING rows (two `except ... as e`, one `_Bool` local the backend
+  does not declare under that name) and the 2 CAPTURED rows (by design).

@@ -2270,7 +2270,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
-            'mojo/backend_gimple/module_gen.py', 'mojo/middle/funcs_shared.py'] + sorted(
+            'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
+            'mojo/middle/funcs_shared.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
