@@ -806,3 +806,86 @@ red lands (re-check ancestry against the then-base first):
 4. When part2/part4 (incl. part4-part3) docs are also closed and
    deleted by their lanes, delete this doc in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, a20n499 census vs HEAD `b44d5772e`): fresh census; `_fwg_children` wall ancestor-verified; umbrella binary re-probe next (sole gb30)
+
+Branch `work/a20n499-gir-selfhost-worklist-part2`, at master
+`b44d5772e` (`git rev-list --left-right --count HEAD...master` =
+0/0 at census; `HEAD` == `master` sha). No production code touched
+this round.
+
+### Binary-wall ancestry (checked FIRST, per spawn)
+
+- `_fwg_children` fix: lane a20n493 code commit `1bc63a1c6`
+  ("register from-import submodule aliases in the import pre-scan")
+  IS an ancestor of HEAD (verified `git merge-base --is-ancestor`),
+  landed via `2e0a3be96` ("land: a20n493 `_fwg_children`
+  pre-bind+prescan fix interim (lane continues, rebuild pending)"),
+  also verified ancestor. So the `_fwg_children` wall is expected
+  cleared on this base — by source ancestry, not yet by a
+  fixed-rebuild binary verdict here.
+- `gen_module` int-len shape (`TypeError: object of type 'int' has
+  no len()` in `GimpleGen_gen_module`, measured in a20n488 on
+  part2-part2 and in a20n489's corpus 12x): disposition PENDING
+  n493's fixed rebuild. Branch tip check: `work/a20n493-gir-selfhost-compiled-output-d`
+  tip is `1bc63a1c6` itself; `git rev-list --left-right --count
+  HEAD...work/a20n493-gir-selfhost-compiled-output-d` = 73/0, i.e.
+  ZERO follow-on commits on that branch beyond the landed fix
+  (no int-len locus commit exists there yet). At census,
+  `tools/memslot.py status` shows that lane's own fixed rebuild
+  in flight (`HOLD 30.0 GB pid 14262 job a20n493-build-fixed`,
+  ~2600s elapsed; not this lane's process, not touched). Whether
+  int-len is a separate locus or downstream of `_fwg_children`
+  remains unattributed per a20n493's census — the sole build
+  below is the discriminator for this tree.
+- Prior walls `126e6bd29`/`ac0b60267` (a20n470 `_is_instance`/ctor)
+  and fleet-green `3169f082c` all verified ancestors of HEAD.
+
+### Census (every part2 descendant vs HEAD; `ls bugs/focus` + ancestry)
+
+| stem | at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2-part1 | absent | `8bf0e85cf` (yes); subs `c4a4be87b`, `88e94a165`, `f3a3958c3`, `b98cd90e6`, `1704e2ec3` (all yes at a20n473); parent fixes `cc5128556`/`80affbe4d` (yes) | FULL-closed a20n433 |
+| part2-part3 | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| part2-part4-part1 | absent | `ccde47e27` (yes), land `1bb257593` (yes) | FULL-closed a20n439 |
+| part2-part4-part2 | absent | `51467edc4` (yes), land `a1ff4570b` (yes) | FULL-closed a20n438 |
+| part2-part2 | present | children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open | present-blocked-n493-family: its a20n488 Status records the `gen_module` int-len crash blocking its binary half; deletion owed by its own lane once that locus dispositions |
+| part2-part4-part3 | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open | present-blocked; deletion owed by its own lane |
+| part2-part4 | present | SPLIT line records part1/part2 closures above | parent; stays until part4-part3 closes |
+| part2 (this umbrella) | present | — | stays until part2 + part4 (+part4-part3) close AND its own Done-when re-probed on this tree |
+
+`ls bugs/focus/GIR_selfhost_worklist-part2*` shows exactly
+part2-part2, part2-part4-part3, part2-part4 and this umbrella.
+All spawn-named stems accounted for; the a20n473 census is
+superseded by this one (same present/absent picture, refreshed
+against `b44d5772e`).
+
+### Reference half (fresh, this tree)
+
+`test_gir_selfhost_worklist_part2.py` under memslot gb8 + memcap
+gb8: `PASS: reference path matches CPython (stdout and exit code)`,
+then the designed SELFHOST_OUT-unset FAIL (child exit 1, peak
+0.1 GB). No production code touched, so no stdlib/test_gimple
+delta is owed.
+
+### Exact next steps
+
+1. Sole from-tree fleet build (next commit's measurement):
+   `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n499-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n499` (no nested memcap, no
+   sibling/CAS binary, no `--no-cache`).
+2. Umbrella Done-when probe on that binary:
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` — PASS =
+   reference + probe `identical` rc=0, crash sentence absent.
+   If the binary dies with the `gen_module` int-len signature,
+   record verbatim as the pending-n493 locus above (not a
+   funcs/28 verdict); if `_fwg_children` recurs, the ancestry
+   claim above is refuted by measurement — record that too.
+3. Umbrella deletion ONLY when part2-part2 and part2-part4
+   (incl. part4-part3) are also closed and deleted by their
+   lanes AND step 2 passes on this tree; then delete this doc
+   in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+   Otherwise this doc stays with a dated partial Status.
