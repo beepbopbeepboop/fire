@@ -573,3 +573,74 @@ to zero-NEW. Verdict this round: **partial** (census + reference
 half landed as `fbce96c0a`; binary clause blocked externally as
 above). This doc must not be deleted on the reference-path results
 alone.
+
+## Status (2026-12-15, a20n460 closing attempt: ec65 link signature cleared, new gcc conflicting-types signature at locus D — fix next in this lane, doc stays)
+
+Base `f780077b9`; ancestry re-checked: `f08ffd1dd` (a20n446 ec65
+fix) IS an ancestor of HEAD (`git merge-base --is-ancestor`
+verified), as is `ec65f01d9`.
+
+Fresh reference half this round (memslot gb8, peak 0.6 GB):
+`test_gimple_list_repr_precedence.py` PASS,
+`test_rowless_list_repr.py` PASS, `test_ptr_registry.py --group
+kinds_table` 4/4, `test_mixed_kind_name_representation.py` PASS all
+20 cases, `test_gir_selfhost_worklist_part4_part1.py --pins` 3/3,
+`_part4.py` all PASS, `_part3_part1.py` PASS, `_part3_part2.py` PASS
+(`ipnb`/`n`/`bb`/`ii`), `test_gir_slot_kind_compiled_model.py` PASS,
+`tools/pydiff.py` over strings/17, 19, 20 `3 programs: OK 3`, and
+`test_gir_selfhost_worklist_part4.py` with `SELFHOST_OUT` unset FAILS
+exit 1 by design. No production code touched yet this round.
+
+Sole from-tree fleet-form build (`tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`,
+no nested memcap, no sibling/CAS binary, no `--no-cache`):
+**exit 1, peak 18.1 GB, no `mojo_selfhost` produced** — but the
+signature is NOT a20n452's ec65 link-red: zero undefined
+`__mojo_dispatch_*`/`__mojo_elem_repr_*` symbols (the locus-C
+registration gate fix holds at link-name level). The build now
+dies earlier, at gcc compiling `fire.ci`: **415 `conflicting
+types` diagnostics over 233 unique symbols**, every measured pair
+spelling the first parameter (or a struct-pointer parameter)
+`GimpleGen *` in one declaration and `void *` in another
+(62 pairs void*-first vs GimpleGen-first in one direction, 38 in
+the other; `CallExpr *`/`FunctionDef *`/`StructDef *` likewise
+rewritten to `void *` on one side).
+
+Root cause, named precisely: a20n446 locus D (`a39b3261e`, in
+`f08ffd1dd`) `_gmp_emit_imported_symbol_stubs`
+(`mojo/backend_gimple/module_gen.py`, the `a20n446 (warnings TU)`
+block): foreign `Capitalized *` parameter types are rewritten to
+`void *` whenever `_sym_rec is None` and the type is absent from
+this gen's `_struct_typedef_texts`. That dict is per-instance and
+empty in importer gens of a `do_imports` monolith compile, while
+the assembled TU's typedefs (root struct-defs pass) spell
+`GimpleGen *` — so an importer compiled before the definition
+emits a `void *` extern that clashes with the definition's own
+`GimpleGen *` prototype. Both green bases on record
+(`71962515a` a20n442, `fbce96c0a` a20n452 — the latter reached the
+link stage, so its `fire.ci` was gcc-clean) verifiably do NOT
+contain `a39b3261e` (`--is-ancestor` false against each); the
+a20n446 eighth entry explicitly did not re-run the self-host
+build, so the overreach was unmeasured there.
+
+Exact next locus (this lane, in order): (1) gate the
+foreign-pointer rewrite on `not self.do_imports` — the same
+discriminator `_def_in_this_tu` already uses a few lines above
+(`do_imports` = whole-program inline TU, typedefs present,
+definition spelling must stand; per-file/link TUs keep locus D,
+so the warnings pin stays the per-file half); keep the
+mid-list-`...` truncation, which is valid-C repair in any TU.
+(2) Pin both halves: `test_dylib_warnings_extern_spelling.py`
+stays green (per-file rewrite intact) plus a `do_imports`
+two-module spelling pin that is red before the gate and green
+after. (3) Owed verification for the compiled-path touch:
+`build_stdlib_dylib.py` rc0 with skip count not increased,
+`stdlib-syntax` exit 0 with `U` not increased, targeted
+`test_gimple.py`. (4) One fresh sole gb30 build; only on exit 0,
+`SELFHOST_OUT=<out> python3 test_gir_selfhost_worklist_part4.py`
+plus direct probes strings/17, 19, 20 `identical` with
+`mojo_repr_list_kinds (` counts, then delete this doc + hard-README
+row + parent SPLIT token + `--ratchet` zero-NEW, per the closing
+sequence above. Verdict this round: **partial** (reference half +
+build measurement landed; binary clause blocked at locus D,
+fixable in-tree as scoped). This doc must not be deleted yet.
