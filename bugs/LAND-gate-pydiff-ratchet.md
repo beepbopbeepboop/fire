@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-gate-linked-list-copycounter-element land?
+# Land: should finished branch bug-gate-pydiff-ratchet land?
 
-**Branch:** `work/fix-proof-fix-gate-linked-list-copycounter-element` (task `fix-proof-fix-gate-linked-list-copycounter-element`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-linked-list-copycounter-element`, so dropping it loses nothing).
-**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 148 behind it; task started 2026-12-15 17:01:23
-**Original work:** Branch work/fix-gate-linked-list-copycounter-element (a finished worker branch; original task: The full gate (3ab1f883) is red on master in job `linked-list-copycounter-element`. Last working commit: 
-**Original claims:** gate:linked-list-copycounter-element
+**Branch:** `work/bug-gate-pydiff-ratchet` (task `bug-gate-pydiff-ratchet`; its tip is also saved as `refs/archive/work/bug-gate-pydiff-ratchet`, so dropping it loses nothing).
+**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 118 behind it; task started 2026-12-15 08:38:37
+**Original work:** Fix the bug in bugs/gate-pydiff-ratchet.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests
+**Original claims:** bug:gate-pydiff-ratchet, gate:pydiff-ratchet
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,9 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-15 17:49:48: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 148 behind it; task started 2026-12-15 17:01:23)
-  Branch: work/fix-proof-fix-gate-linked-list-copycounter-element
-  Conflicting files: elaborate.py
+- 2026-12-15 12:36:16: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 118 behind it; task started 2026-12-15 08:38:37)
+  Branch: work/bug-gate-pydiff-ratchet
+  Conflicting files: mojo/backend_gimple/emit_exprs.py
+- 2026-12-15 14:50:33: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 85 behind it; task started 2026-12-15 13:00:26)
+  Branch: work/bug-land-gate-pydiff-ratchet
+  Conflicting files: bugs/LAND-globcompiled-2.md, mojo/backend_gimple/emit_exprs.py, test_gimple.py

@@ -294,46 +294,62 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     # a with/del/match binding, a nested def/lambda): those keep
     # today's word-dispatch body.
     _fw_var = False
-    if (_plain_only and isinstance(var, str)
+    _int_var = False
+    _vcn = None
+    if (isinstance(var, str)
             and _as_str(_loop_var_ctype) == 'int64_t'
             and var not in gen._boxed_mut_locals
             and var not in gen._global_var_types):
         _vcn = gen._cname(var)
         if not (gen._word_is_dyn(_vcn) or gen._word_is_tagged(_vcn)
                 or gen._word_may_be_box(_vcn)):
-            _fw_var = True
+            _clean = True
             for _wn in gimple_exprtypes._walk_ast(node.body):
                 if isinstance(_wn, gimple_ctypes.ForStmt):
                     if var in for_target_names(_wn.target):
-                        _fw_var = False
+                        _clean = False
                 elif isinstance(_wn, gimple_ctypes.Comprehension):
                     for _gr in (_wn.generators or []):
                         if var in for_target_names(_gr.target):
-                            _fw_var = False
+                            _clean = False
                 elif isinstance(_wn, gimple_ctypes.TryStmt):
                     for _h in (_wn.handlers or []):
                         if _as_str(getattr(_h, 'name', '')) == var:
-                            _fw_var = False
+                            _clean = False
                 elif isinstance(_wn, gimple_ctypes.WithStmt):
-                    _fw_var = False
+                    _clean = False
                 elif isinstance(_wn, gimple_ctypes.DelStmt):
-                    _fw_var = False
+                    _clean = False
                 elif isinstance(_wn, gimple_ctypes.MatchStmt):
-                    _fw_var = False
+                    _clean = False
                 elif isinstance(_wn, gimple_ctypes.LambdaExpr):
-                    _fw_var = False
+                    _clean = False
                 elif isinstance(_wn, gimple_ctypes.FunctionDef):
-                    _fw_var = False
-                if not _fw_var:
+                    _clean = False
+                if not _clean:
                     break
+            _fw_var = _plain_only and _clean
+            # The proven-integer mark for `var is None` folds: unlike the
+            # fw mark it is not gated on `_plain_only`, because the answer
+            # (a range target is an integer, never None) holds in the big
+            # dispatch too -- the slot is a plain int64_t word in both arms
+            # and a bignum bound's counter never reaches the body as a
+            # None-shaped value. Scoped to the body exactly like `_fw_var`:
+            # withdrawn at loop end, and the assignment carry discards it
+            # on a non-integer store inside the body.
+            _int_var = _clean and not gen._word_is_int_word(_vcn)
     if _fw_var:
         gen._fw_locals.add(_as_str(var))
+    if _int_var:
+        gen._word_mark_int_word(_vcn)
     gen.loop_stack.append((bb_post, bb_after))
     gen._gen_loop_body(node.body)
     gen.loop_stack.pop()
     gen._loop_depth -= 1
     if _fw_var:
         gen._fw_locals.discard(_as_str(var))
+    if _int_var:
+        gen._word_unmark_int_word(_vcn)
     gen._goto(bb_post)
 
     gen._emit_label(bb_post)
@@ -2592,6 +2608,48 @@ def _gen_for_zip(gen, node):
     gen._loop_tail(idx_t, bb_cond, bb_post, bb_after, True)
 
 
+def _mark_loop_idx_int(gen, idx_var, cidx_var, body) -> bool:
+    """Mark an enumerate index slot proven-integer for one loop body.
+
+    The slot is assigned this loop's int64 counter (plus `start`) at the
+    top of every iteration -- a plain integer by construction, never None
+    and never a pointer -- so `i is None` in the body folds to False
+    instead of comparing the integer 0 with the bare-0 None word (the
+    same defect `_compr_range_loop`'s target mark answers for a range
+    comprehension). The mark is the `_fw_var` guard's twin minus its
+    proven-plain-bounds requirement (an enumerate index has no bignum
+    dispatch to be plain about): refused when the slot already carries
+    dyn/tagged/box facts (the kind read answers those), and when the
+    body rebinds the name through a path the assignment carry cannot
+    see (a nested for/comprehension target, a with/del/match/except
+    binding, a nested def/lambda) -- those keep today's reading.
+    Returns True when the caller must unmark at loop end."""
+    if not isinstance(idx_var, str) or gen._word_is_int_word(cidx_var):
+        return False
+    if (gen._word_is_dyn(cidx_var) or gen._word_is_tagged(cidx_var)
+            or gen._word_may_be_box(cidx_var)):
+        return False
+    for _wn in gimple_exprtypes._walk_ast(body):
+        if isinstance(_wn, gimple_ctypes.ForStmt):
+            if idx_var in for_target_names(_wn.target):
+                return False
+        elif isinstance(_wn, gimple_ctypes.Comprehension):
+            for _gr in (_wn.generators or []):
+                if idx_var in for_target_names(_gr.target):
+                    return False
+        elif isinstance(_wn, gimple_ctypes.TryStmt):
+            for _h in (_wn.handlers or []):
+                if _as_str(getattr(_h, 'name', '')) == idx_var:
+                    return False
+        elif isinstance(_wn, (gimple_ctypes.WithStmt, gimple_ctypes.DelStmt,
+                                gimple_ctypes.MatchStmt,
+                                gimple_ctypes.LambdaExpr,
+                                gimple_ctypes.FunctionDef)):
+            return False
+    gen._word_mark_int_word(cidx_var)
+    return gen._word_is_int_word(cidx_var)
+
+
 def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None:
     """`for i, c in enumerate(s)` where `s` is a plain `char *` string —
     iterate characters by codepoint, bounded by mojo_str_codepoint_len and read
@@ -2649,7 +2707,10 @@ def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None
         # `_gen_for_cstr`'s identical arm.
         _emit_starred_slot_from_value(gen, starred_slot_name(star_src),
                                       'char *', cval_var, 'char *')
+    _idx_marked = _mark_loop_idx_int(gen, idx_var, cidx_var, node.body)
     gen._gen_loop_body(node.body)
+    if _idx_marked:
+        gen._word_unmark_int_word(cidx_var)
     gen._loop_tail(idx_t, bb_cond, bb_post, bb_after, True)
 
 
@@ -2920,7 +2981,10 @@ def _gen_for_enumerate(gen, node):
         else:
             gen._copy(f"{cval_var}", elem64)
 
+    _idx_marked = _mark_loop_idx_int(gen, idx_var, cidx_var, node.body)
     gen._gen_loop_body(node.body)
+    if _idx_marked:
+        gen._word_unmark_int_word(cidx_var)
     gen._loop_tail(idx_t, bb_cond, bb_post, bb_after, True)
 
 
@@ -2996,19 +3060,7 @@ def _raw_list_elem_word(gen, list_ptr, idx_t):
 
 def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | None = None,
                    share_var_with_sibling_arm: bool = False,
-                   proven_real: bool = False) -> int:
-    # The `-> int` is load-bearing (770d216fc added `return len_t` for the
-    # canonical-copy guards): unannotated, the whole-program link-mode
-    # registration of the GimpleGen METHOD delegate resolved its return
-    # `char *` (its body is a module-alias call whose type the whole-program
-    # inference does not carry) while this definition returns the int64_t
-    # `len_t` temp -- 13 `assignment to 'char *' from 'int64_t'` gcc errors
-    # at the `gen._gen_for_list(...)` call sites in _gen_for_iter/
-    # _gen_for_findall_loop (the emit_loops x13 self-host build wall,
-    # measured a20n499 and again on ca1272479+). The single-module compile
-    # inferred int64_t correctly, which is why only the whole-program
-    # self-host build saw it. Every sibling `_gen_for_*` returns None and
-    # needs no pin; this one is the only value-returning loop emitter.
+                   proven_real: bool = False):
     # `proven_real`: the caller has PROVEN `it_val` is a real MojoList --
     # never a lazy range (whose `data` slot holds MOJO_RANGE_MAGIC, so a
     # raw `data[idx]` read would dereference the magic as a pointer) and

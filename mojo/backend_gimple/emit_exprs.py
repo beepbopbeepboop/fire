@@ -1903,46 +1903,6 @@ def _lie_builtin_value_map_fastpath(gen, name: str) -> tuple[str, str]:
         return 'void *', t
 
 
-def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]:
-    """`name` a struct-field-known or imported class used as a value: an imported class answers its tag word, other class refs the zero placeholder.
-
-    One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
-    # An IMPORTED class (`from datetime import date`) is a real
-    # runtime class value — its tag word, exactly as the
-    # `_struct_bases` arm in `_lower_IdentExpr` answers for a class this TU
-    # published bases for. The placeholder below answered 0 for
-    # every struct-field-known name, so `date.today()` dispatched
-    # on the null word and raised AttributeError (a20n467);
-    # external-TU classes publish field types without bases, so
-    # they reached this arm instead of the tag arm in the caller. The
-    # placeholder stays for the builtin TYPE names (DType &c.),
-    # which are not runtime classes a call site dispatches on.
-    # The alias-membership disjunct (a20n467 follow-up): a Lib
-    # class whose home module this compile never inlines
-    # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
-    # in `_struct_import_aliases` by `_note_struct_import_alias`'s
-    # home-hop fallback but rightly never published into
-    # `struct_field_types` (publication is in-unit-only), so the
-    # field-types disjunct alone still missed it and every read
-    # lowered to the undeclared-name placeholder 0. The tag word
-    # is a pure function of the class name, so the cross-TU
-    # dispatch answers against the home TU regardless.
-    if name in gen._struct_import_aliases:
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
-        return 'int64_t', t
-    # int64_t, not int: this placeholder commonly flows into a (void *)
-    # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
-    # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
-    # mismatch on LP64, whereas int64_t matches pointer width exactly.
-    t = gen._new_temp('int64_t')
-    # GIMPLE requires an int64_t lvalue's initializer to itself be an
-    # int64_t-typed constant — a bare `0` is `int` and GCC rejects the
-    # mismatch as a "non-trivial conversion in 'integer_cst'".
-    build.assign(gen, f'{t}', f'(int64_t)0', f'  /* class ref {name} as value */')
-    return 'int64_t', t
-
-
 def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `node: IdentExpr` (not the bare-boxed-int64 default): once self-hosted,
     # an unannotated `node` compiled to `int64_t`, so `node.name` went
@@ -2079,7 +2039,40 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES
             or name in gen._struct_import_aliases)
             and name not in gen.var_types and name not in gen._global_var_types):
-        return _lie_class_as_value(gen, _class_as_value, name)
+        # An IMPORTED class (`from datetime import date`) is a real
+        # runtime class value — its tag word, exactly as the
+        # `_struct_bases` arm above answers for a class this TU
+        # published bases for. The placeholder below answered 0 for
+        # every struct-field-known name, so `date.today()` dispatched
+        # on the null word and raised AttributeError (a20n467);
+        # external-TU classes publish field types without bases, so
+        # they reached this arm instead of the tag arm above. The
+        # placeholder stays for the builtin TYPE names (DType &c.),
+        # which are not runtime classes a call site dispatches on.
+        # The alias-membership disjunct (a20n467 follow-up): a Lib
+        # class whose home module this compile never inlines
+        # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
+        # in `_struct_import_aliases` by `_note_struct_import_alias`'s
+        # home-hop fallback but rightly never published into
+        # `struct_field_types` (publication is in-unit-only), so the
+        # field-types disjunct alone still missed it and every read
+        # lowered to the undeclared-name placeholder 0. The tag word
+        # is a pure function of the class name, so the cross-TU
+        # dispatch answers against the home TU regardless.
+        if name in gen._struct_import_aliases:
+            t = gen._new_temp('int64_t')
+            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
+            return 'int64_t', t
+        # int64_t, not int: this placeholder commonly flows into a (void *)
+        # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
+        # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
+        # mismatch on LP64, whereas int64_t matches pointer width exactly.
+        t = gen._new_temp('int64_t')
+        # GIMPLE requires an int64_t lvalue's initializer to itself be an
+        # int64_t-typed constant — a bare `0` is `int` and GCC rejects the
+        # mismatch as a "non-trivial conversion in 'integer_cst'".
+        build.assign(gen, f'{t}', f'(int64_t)0', f'  /* class ref {name} as value */')
+        return 'int64_t', t
     # Python builtin used as a value (e.g. passed to scope.define) — map to C function pointer.
     # Python shadowing: a module-level binding of the same name (or a from-import of
     # it) shadows the builtin in this namespace, so the bare read must load the
@@ -2808,35 +2801,13 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
         # A PRESENCE test, not `.get(...) is None`: on the self-hosted path a
         # `.get` miss is the boxed None word, not None (see the port notes).
         if _rk in _rc:
-            _is_refs, _param_box = _rc[_rk]
+            _is_refs = _rc[_rk]
         else:
             _is_refs = 1 if ginf.field_value_class(
                 gen, struct_name, _as_str(node.member), 0) == 'refs' else 0
-            _param_box = 0
-            if _is_refs:
-                # The padded `=None` default writes the shared None BOX into
-                # the field whatever its class (`struct_member_none_store`'s
-                # tri-state code 2: the parameter's word is stored verbatim),
-                # so the read can be the box as well as the bare 0 -- mark
-                # the box possibility beside the refs-none fact and the
-                # compare takes the both-conventions union. Without it the
-                # refs-none mark alone drove the word compare and the box
-                # answered "not None" (`Action.choices` over a padded
-                # default: `choices = action.choices; if choices is None:`
-                # printed the else-branch where CPython takes the None one).
-                try:
-                    _sst_rf = (getattr(gen, '_pv_structs', None) or {}).get(
-                        _as_str(struct_name))
-                    if _sst_rf is not None and ginf.struct_member_none_store(
-                            gen, _sst_rf, _as_str(node.member)) == 2:
-                        _param_box = 1
-                except Exception:
-                    _param_box = 0
-            _rc[_rk] = (_is_refs, _param_box)
+            _rc[_rk] = _is_refs
         if _is_refs:
             gen._word_mark_refs_none(t)
-            if _param_box:
-                gen._word_mark_maybe_none(t)
     # PART 6 (2026-10-22, family C): record a READ of a tagged-Optional
     # field so the boolean-context conversions (_ensure_bool_cond /
     # `not`) consult the is_some side-band instead of the raw word.
@@ -5531,17 +5502,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 gen._word_mark_maybe_none(_dyn_raw)
         except Exception:
             pass
-        # The WORD convention's evidence rides the same temp (see
-        # `member_word_none_param_obs`): a `=None`-parameter field whose
-        # call sites pass refs-only words can hold a bare 0 that IS None,
-        # and the compare's both-conventions union answers it
-        # (`classes/12_linked_list_nodes`: `cur.next` over a list whose
-        # NULL terminator came from `Node(value, self.head)`).
-        try:
-            if ginf.member_word_none_param_obs(gen, _as_str(node.member)):
-                gen._word_mark_refs_none(_dyn_raw)
-        except Exception:
-            pass
         return 'int64_t', _dyn_raw
     elif struct_name in gimple_ctypes._FIXED_RUNTIME_STRUCT_NAMES:
         # Step 4 (“setting/getting an arbitrary attribute on a generically-typed object”):
@@ -5560,11 +5520,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                         [('void *', vp), ('char *', f'"{node.member}"')])
         if _member_word_none_evidence(gen, node.member):
             gen._word_mark_maybe_none(_dyn_raw)
-        try:
-            if ginf.member_word_none_param_obs(gen, _as_str(node.member)):
-                gen._word_mark_refs_none(_dyn_raw)
-        except Exception:
-            pass
         return 'int64_t', _dyn_raw
     elif ot in _GIMPLE_SCALAR_CTYPES:
         # The base is an ordinary SCALAR — `char`, `int64_t`, `_Bool`, ... —
@@ -5595,11 +5550,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                         [('void *', vp), ('char *', f'"{node.member}"')])
         if _member_word_none_evidence(gen, node.member):
             gen._word_mark_maybe_none(_dyn_raw)
-        try:
-            if ginf.member_word_none_param_obs(gen, _as_str(node.member)):
-                gen._word_mark_refs_none(_dyn_raw)
-        except Exception:
-            pass
         return 'int64_t', _dyn_raw
     else:
         # Unknown struct field — fall back to opaque int64_t.
@@ -9461,18 +9411,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _get_bound = (isinstance(_other_node, gimple_ctypes.CallExpr)
                   and isinstance(_other_node.func, gimple_ctypes.MemberExpr)
                   and _as_str(_other_node.func.member) == 'get')
-    # A REFS-NONE word is excluded from this arm: its bare 0 IS None (the
-    # field/read's own convention), and the arm's qualification can come
-    # from a DIFFERENT binding of the name -- `cur = self.head` (refs, bare
-    # 0) then `cur = cur.next` (a may-be-none dispatch read) leaves the
-    # first condition's compare armed with the second binding's box fact,
-    # and the kind read walked the NULL head (`classes/12_linked_list_
-    # nodes`). The refs-none fact is the stronger one for the word's own
-    # value; a box possibility that the SAME word's marks carry (the
-    # `=None`-parameter marking) takes the both-conventions union below
-    # instead.
-    if isinstance(_other_node, gimple_ctypes.IdentExpr) \
-            and not gen._word_is_refs_none(_other):
+    if isinstance(_other_node, gimple_ctypes.IdentExpr):
         try:
             _binds_nb = ginf._local_bindings(gen, _as_str(_other_node.name))
         except Exception:
@@ -9516,7 +9455,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                          if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
         _sn_sb = ''
         _sst_sb = None
-        _struct_arm_decided = False
         if _recv_name_sb == 'self':
             _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
         elif _recv_name_sb:
@@ -9533,7 +9471,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                     _classes_sb = []
                 for _cls_sb in _classes_sb:
                     if _cls_sb == 'none':
-                        _struct_arm_decided = True
                         if ginf.field_value_class(
                                 gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
                             _maybe_none = True
@@ -9554,17 +9491,8 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         # every struct in this TU declaring the member declares it a
         # word field, and some word-field struct demonstrably stores
         # None there).
-        # It does NOT fire when the receiver-known arm DECIDED: a field
-        # with a literal `self.f = None` store whose other stores are
-        # references is a refs-only word (rule 1 -- its None is the bare 0
-        # the word compare answers right), and the member-name survey would
-        # override that decision for ANY struct storing None under the same
-        # name (`classes/12_linked_list_nodes`: `LinkedList.head` -- the
-        # kind read printed False for the None head and walked the NULL).
-        # "Could not decide" is exactly the case this arm exists for: no
-        # receiver struct, or store classes with no `None` observation.
-        if (not _maybe_none and not _struct_arm_decided
-                and _member_word_none_evidence(gen, _other_node.member)):
+        if not _maybe_none and _member_word_none_evidence(
+                gen, _other_node.member):
             _maybe_none = True
         # Erased-receiver arm (a20n458 locus 1, union with the a20n427
         # evidence above): an untyped word receiver read through dispatch
@@ -9610,12 +9538,50 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                 and _as_str(_other_node.name)
                 in getattr(gen, '_dyn_word_locals', ())
                 or _as_str(_other) in getattr(gen, '_dyn_word_locals', ()))
-    # A `.get()`-bound int word (see `_get_bound` above) joins the union
-    # below: ask BOTH miss conventions -- the None box (`mojo_word_is_none`,
-    # a boxed get's miss and a stored None) and the bare 0 (a typed get's
-    # NULL miss). The union is exact for every get shape except a typed-get
-    # stored 0, which the typed get itself already conflates with its miss
-    # (the pre-existing generic-arm answer).
+    # A `.get()`-bound int word (see `_get_bound` above): ask BOTH miss
+    # conventions -- the None box (`mojo_word_is_none`, a boxed get's miss
+    # and a stored None) and the bare 0 (a typed get's NULL miss). The
+    # union is exact for every get shape except a typed-get stored 0,
+    # which the typed get itself already conflates with its miss (the
+    # pre-existing generic-arm answer). Pointer-typed get results keep
+    # the pointer arm's identical union below.
+    if _get_bound and gimple_ctypes.TypeLattice.is_int_word(_other_t):
+        _gw = gen._cast('int64_t', _other)
+        _gis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _gw)])
+        _gzero = gen._new_val('int64_t', '0')
+        _geqz = gen._binop('_Bool', _gw, '==', _gzero)
+        _gsum = gen._binop('int', _gis_none, '+', _geqz)
+        _gt = gen._binop('_Bool', _gsum,
+                         '!=' if op in ('==', 'is') else '==', '0')
+        return '_Bool', _gt
+    # ...but only when the word is not itself recorded DYN. Membership in
+    # `_dyn_word_locals` has two provenances: an ELEMENT bind (a for /
+    # comprehension target, a container slot -- the name's own word record
+    # stays PLAIN and its None is the shared box, so the kind read above is
+    # right), and an assignment carry from a DYN temp (`match =
+    # rx.search(s)`: the temp's kind moves to the name, and that temp is the
+    # erased-pointer union above, whose None is the bare NULL word the kind
+    # read calls "not None"). Measured on the globcompiled job
+    # (2026-12-15): `match` in `glob.has_magic` carried kind DYN through the
+    # carry site, the kind read answered True for `match is not None` on a
+    # NULL search result, and recursive globs came back empty. A DYN-kind
+    # name keeps the word compare; a BOX-kind name still takes the kind arm
+    # through its tagged/may-be-box facts, which this does not touch.
+    if gen._word_is_dyn(_other):
+        _dyn_loc = False
+    # Only an int word: a `char *` name keeps its NULL-pointer test below.
+    # A float box answers 0 here, which is the right answer for a float.
+    if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
+            and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
+                 or _none_default or _struct_union or _dyn_loc)
+            and (not _ident or gen._word_is_tagged(_other)
+                 or _for_tagged or _mixed_none or _maybe_none
+                 or _none_default or _struct_union or _dyn_loc)):
+        _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
+        _cmp = '!= 0' if op in ('==', 'is') else '== 0'
+        _t = gen._new_temp('_Bool')
+        build.assign(gen, f'{_t}', f'{_is_none} {_cmp}')
+        return '_Bool', _t
     # A POINTER-shaped operand (`TreeNode *`, `char *`, a container): None in
     # its own representation is the NULL pointer, so the plain word compare
     # below (`ptr == mojo_box_word(mojo_box_none())`, i.e. `== 0`) is right
@@ -9629,37 +9595,10 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # is safe exactly because the operand is pointer-shaped: a real object
     # pointer is neither 0 nor a registered box, a str box punned into a
     # `char *` slot has payload bits, and an int/bool/double box answers
-    # False from `mojo_word_is_none`. (The int-word gate BELOW must NOT take
+    # False from `mojo_word_is_none`. (The int-word gate above must NOT take
     # the `== 0` half: a bare int 0 there is the integer 0, not None.)
-    #
-    # The same union is the answer for an INT word carrying BOTH conventions
-    # at once -- `refs_none` (its bare 0 IS None, a stage 5c rule 1 decision
-    # the field/read's stores made) AND `maybe_none` (a None BOX is possible
-    # too): a dispatch read of a `=None`-parameter field whose call sites
-    # pass refs-only words (`Node(value, self.head)` --
-    # `member_word_none_param_obs` marks it refs-none beside the existing
-    # maybe-none), the typed read of such a field (`_lme_struct_field` marks
-    # the box possibility for a `=None`-parameter store), and a local that
-    # rebinds from two such bindings (`cur = self.head` then
-    # `cur = cur.next` in `classes/12_linked_list_nodes`). Neither convention
-    # alone is sound: the kind read answers False for the bare 0 (the walk
-    # dereferenced the NULL head), the word compare answers False for the box
-    # (the pin's `choices = action.choices` over a padded `=None` default).
-    # The bare int 0 the union would misread as None cannot reach such a
-    # word: the refs-none fact says this word's bare 0 IS None, and a scalar
-    # call-site observation (which would put an integer 0 in the field)
-    # disqualifies the marking at its source. This arm is ABOVE the gate:
-    # a both-conventions word must not be routed to the kind read by a
-    # compare-site fact (--the local-binding arm's, from a DIFFERENT binding
-    # of the name--, would answer False for its bare 0).
-    _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
-                         and gen._word_is_refs_none(_other)
-                         and gen._word_is_maybe_none(_other))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
-            or gimple_ctypes.TypeLattice.is_cstr(_other_t)
-            or _both_conventions
-            or (_get_bound
-                and gimple_ctypes.TypeLattice.is_int_word(_other_t))):
+            or gimple_ctypes.TypeLattice.is_cstr(_other_t)):
         _pw = gen._cast('int64_t', _other)
         _pis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _pw)])
         _zero = gen._new_val('int64_t', '0')
@@ -9668,31 +9607,40 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _pt = gen._binop('_Bool', _psum,
                          '!=' if op in ('==', 'is') else '==', '0')
         return '_Bool', _pt
-    # Only an int word: a `char *` name keeps its NULL-pointer test above.
-    # A float box answers 0 here, which is the right answer for a float.
-    if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
-            and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
-                 or _none_default or _struct_union or _dyn_loc)
-            and (not _ident or gen._word_is_tagged(_other)
-                 or _for_tagged or _mixed_none or _maybe_none
-                 or _none_default or _struct_union or _dyn_loc)):
-        _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
-        _cmp = '!= 0' if op in ('==', 'is') else '== 0'
-        _t = gen._new_temp('_Bool')
-        build.assign(gen, f'{_t}', f'{_is_none} {_cmp}')
-        return '_Bool', _t
-    # An integer word with none of the boxing/unknown facts above is a plain
-    # integer, and no integer -- 0 included -- is None. The generic identity
-    # arm below compares the word with `mojo_box_word(mojo_box_none())`, which
-    # is 0, so `x is None` answered True for the integer 0 (a range/enumerate
-    # target, an unmarked call result, a loop-rebound int local). The two word
-    # conventions that really do spell None as the bare 0 are excluded: a
-    # refs-only word (`_word_is_refs_none`) and a merely-DYN erased pointer
-    # (`_word_is_dyn`), both of which keep their NULL/zero compare.
+    # An integer word PROVEN to be a plain integer is never None, 0 included:
+    # the generic identity arm below compares the word with
+    # `mojo_box_word(mojo_box_none())`, which is 0, so the integer 0 answered
+    # True for `x is None` (a range target, a loop-rebound int local). The
+    # C type alone is NOT that proof, and folding on it is what broke the
+    # globcompiled gate job (2026-12-15): `int64_t` is also the spelling of
+    # an ERASED POINTER word, whose None is the bare word 0 -- `m =
+    # rx.search(s)` bound to a local carried no dyn/refs fact, the fold
+    # answered "not None" for the NULL match word, and every recursive
+    # glob came back empty. So the fold needs POSITIVE plain-integer
+    # evidence about the value: the proven-integer word mark
+    # (`_word_is_int_word`: a literal/arithmetic temp, or a name carrying
+    # that mark through assignment, discarded on an unknown RHS) or the
+    # fixed-width provenance `_fw_evidenced_operand` already vets for
+    # native arithmetic (fw locals -- a proven-plain range loop target
+    # among them -- census-proven locals, fw temps and fw-returning
+    # calls), whose negative box/dyn facts disqualify first. Everything
+    # else keeps the word compare its representation spells None with:
+    # the refs-only bare 0 (`_word_is_refs_none`), the erased pointer's
+    # NULL (`_word_is_dyn`, or simply no positive evidence at all).
+    _plain_int_evidence = gen._word_is_int_word(_other)
+    if not _plain_int_evidence:
+        try:
+            _plain_int_evidence = _fw_evidenced_operand(
+                gen, _other_node, _other_t, _other)
+        except Exception:
+            _plain_int_evidence = False
     if (op in ('is', 'is not')
             and gimple_ctypes.TypeLattice.is_int_word(_other_t)
+            and _plain_int_evidence
             and not gen._word_is_dyn(_other)
-            and not gen._word_is_refs_none(_other)):
+            and not gen._word_is_refs_none(_other)
+            and not gen._word_is_maybe_none(_other)
+            and not gen._word_is_struct_union(_other)):
         _t = gen._new_temp('_Bool')
         gen._cast_into(_t, '_Bool', '0' if op == 'is' else '1')
         return '_Bool', _t
@@ -11666,37 +11614,26 @@ def _lower_percent(gen, node: gimple_ctypes.BinaryOp):
     emitting raw GIMPLE `%` against a MojoDict* operand is exactly the
     "invalid operands to binary % (have 'int64_t' and 'MojoDict *')" hard
     error class seen in real argparse.py/build-installer.py closures.
-    These lower to the runtime primitives `mojo_str_format_dict` /
-    `mojo_bytes_format_dict` (runtime/fire_runtime.c), which parse
-    %(key)[flags][width][.prec]conv specs and look up each key AT
-    RUNTIME -- honest Python semantics for a dynamic template, including
-    real catchable KeyError on a miss. A BYTES template takes the bytes
-    primitive: dispatching it to the str one returned a `char *` where
-    every consumer expects a `MojoBytes *`, and the two representations
-    reinterpreted as each other printed pointer garbage for every
-    dict-keyed bytes template (CODEGEN_bytes_percent_dict_template_
-    garbage). Detection is deliberately AST/type-based BEFORE anything
-    is emitted, so every non-dict shape still returns None and falls
-    through to the generic modulo path with zero double-lowering of
-    operands."""
-    # The three dict-RHS shapes, grouped so the template's own type can
-    # pick the spelling: a DictExpr literal, a `dict(...)` call, and a
-    # dict-typed RHS under any other expression shape (typically an
-    # IdentExpr/MemberExpr holding a mapping built earlier, build-
-    # installer.py's `readme % textvars`). Checked BEFORE the literal-LHS
-    # branches so `"%(k)s" % mapping_var` doesn't get mis-mapped
-    # positionally by _lower_percent_format (and `b"%(k)s" % {...}` by
-    # _lower_bytes_percent_format).
-    _is_dict_rhs = (
-        isinstance(node.right, gimple_ctypes.DictExpr)
-        or (isinstance(node.right, gimple_ctypes.CallExpr)
+    These lower to the new runtime primitive `mojo_str_format_dict`
+    (runtime/fire_runtime.c), which parses %(key)[flags][width][.prec]conv
+    specs and looks up each key AT RUNTIME -- honest Python semantics for
+    a dynamic template, including real catchable KeyError on a miss.
+    Detection is deliberately AST/type-based BEFORE anything is emitted,
+    so every non-dict shape still returns None and falls through to the
+    generic modulo path with zero double-lowering of operands."""
+    if isinstance(node.right, gimple_ctypes.DictExpr):
+        return _lower_percent_dict(gen, node)
+    if (isinstance(node.right, gimple_ctypes.CallExpr)
             and isinstance(node.right.func, gimple_ctypes.IdentExpr)
             and node.right.func.name == 'dict'
-            and not gen._locally_binds_name('dict'))
-        or gimple_ctypes.TypeLattice.is_dict(gen._quick_type(node.right)))
-    if _is_dict_rhs:
-        if gimple_ctypes.TypeLattice.is_bytes(gen._quick_type(node.left)):
-            return _lower_percent_bytes_dict(gen, node)
+            and not gen._locally_binds_name('dict')):
+        return _lower_percent_dict(gen, node)
+    # A dict-typed RHS under any other expression shape (typically an
+    # IdentExpr/MemberExpr holding a mapping built earlier, build-installer
+    # .py's `readme % textvars`) — same lowering. Checked BEFORE the
+    # literal-LHS branch so `"%(k)s" % mapping_var` doesn't get mis-mapped
+    # positionally by _lower_percent_format.
+    if gimple_ctypes.TypeLattice.is_dict(gen._quick_type(node.right)):
         return _lower_percent_dict(gen, node)
     # `b'...' % args` -> MojoBytes. Detected BEFORE the str literal branch:
     # a bytes literal LHS is also a StringLiteral (is_bytes=True), but its
@@ -11879,34 +11816,6 @@ def _lower_percent_dict(gen, node: gimple_ctypes.BinaryOp):
     # so a caller in a TU with no reflection block is not made worse by this.
     t = gen._rt_call('char *', 'mojo_str_format_dict', [f"{lvs}", f"{rvs}", '_mojo_repr_dict'])
     return 'char *', t
-
-
-def _lower_percent_bytes_dict(gen, node: gimple_ctypes.BinaryOp):
-    """Lower `<bytes template> % <dict>` to the runtime bytes dict formatter.
-
-    The bytes twin of `_lower_percent_dict` above, and the dispatch that
-    matters is the RESULT TYPE: `mojo_bytes_format_dict` returns a fresh
-    `MojoBytes *` (length-aware template, bytes key domain, raw-byte
-    `%c`), where the str primitive `_lower_percent_dict` calls returns
-    `char *` -- every bytes consumer reinterpreted that pointer as a
-    MojoBytes header and printed garbage for every dict-keyed bytes
-    template. Both operands are lowered normally (side effects preserved)
-    and coerced to the callee's parameter types exactly as there: a no-op
-    for a genuinely-typed operand, and the cast through its own temp for
-    a mistyped one. The three generated repr walkers travel in for the
-    `%r`/`%a` of a container value (and an unkeyed `%r` of the mapping
-    itself), the same bargain `_mojo_repr_dict` makes in the str
-    spelling; naming them here is also what keeps the reachability-gated
-    repr cluster in this TU (module_gen's REPR_CLUSTER gate counts
-    emitted text)."""
-    lt, lv = gen.lower_expr(node.left)
-    rt, rv = gen.lower_expr(node.right)
-    lvs = lv if gimple_ctypes.TypeLattice.is_bytes(lt) else gen._cast('MojoBytes *', lv)
-    rvs = rv if gimple_ctypes.TypeLattice.is_dict(rt) else gen._cast('MojoDict *', rv)
-    t = gen._rt_call('MojoBytes *', 'mojo_bytes_format_dict',
-                     [f"{lvs}", f"{rvs}", '_mojo_repr_dict', '_mojo_repr_list',
-                      '_mojo_repr_set'])
-    return 'MojoBytes *', t
 
 
 class _PercentPart:

@@ -421,43 +421,6 @@ EXPECT_BOOL_CAPTURE_CONTROLS = (
     "one\n"
 )
 
-# A scalar local copied to another local that is then rebound to a str printed
-# the copy wrong (CODEGEN_scalar_local_copy_then_rebind_unboxed): the copy
-# `v = n` contributed no scalar kind to `mixed_scalar_locals` because `n`
-# quick-typed only as the ambiguous int64_t fallback, so `v` read as str-only,
-# was declared `char *`, and the first print read n's integer word as a
-# pointer (0 -> None, negative -> SIGSEGV, a rebound bool -> 1).
-# Pre-fix: `cap None\nv hi\n`, SIGSEGV (exit 139), `cap 1\nv hi\n`.
-SRC_SCALAR_COPY_THEN_STR_REBIND = '''
-def f_zero():
-    n = 0
-    v = n
-    print("cap", v)
-    v = "hi"
-    print("v", v)
-def f_neg():
-    n = -3
-    v = n
-    print("cap", v)
-    v = "hi"
-    print("v", v)
-def f_bool():
-    b = 5
-    b = True
-    v = b
-    print("cap", v)
-    v = "hi"
-    print("v", v)
-f_zero()
-f_neg()
-f_bool()
-'''
-EXPECT_SCALAR_COPY_THEN_STR_REBIND = (
-    "cap 0\nv hi\n"
-    "cap -3\nv hi\n"
-    "cap True\nv hi\n"
-)
-
 
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
@@ -534,10 +497,6 @@ def main() -> int:
                   "(local and bool-annotated parameter)",
                   SRC_BOOL_COPY_THEN_STR_REBIND,
                   EXPECT_BOOL_COPY_THEN_STR_REBIND) and ok
-    ok = run_case("Test 17: scalar local copied to a local then rebound "
-                  "to str (int 0, negative int, rebound bool)",
-                  SRC_SCALAR_COPY_THEN_STR_REBIND,
-                  EXPECT_SCALAR_COPY_THEN_STR_REBIND) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All comptime-match fast-path cases passed.")

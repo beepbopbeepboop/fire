@@ -123,19 +123,6 @@ even emitted; the same fold fired for any non-constant RHS, e.g.
 rebinds (a second constant assign, a non-constant assign, an
 augmented/multi/unpack assign); singly-bound names and alias chains fold
 exactly as before (byte-identical generated C on those shapes).
-
-Test 26 (2026-12-15) is the dict-VALUES half of the same None-vs-0
-question, from the dict-values None-kind-loss bug (its doc was deleted
-with the fix): the value list
-`d.values()` builds carried no slot-kinds mark for a mixed value domain,
-so a comprehension/for over it read every slot with the plain int
-accessor and a stored None arrived as the bare 0 -- the same word as the
-integer 0. Measured pre-fix: `dictvals: []` and `dictvals-none: [0, 0, 7]`
-where CPython prints `[None]` and `[0, 7]`. The fix marks the value list
-when the dict's value domain is 'mixed'/'mixedbox'
-(`emit_methods._ldm_values`), routing the reads through the boxed/tagged
-accessor the way kinded lists do; the homogeneous all-int dict is pinned
-as the fix's guard (its single accessor is exact and stays that way).
 """
 
 import sys
@@ -1810,6 +1797,11 @@ def probes():
     xs = [0, 7]
     print("named-list-none:", [1 for n in xs if n is None])
     print("named-list-not-none:", [1 for n in xs if n is not None])
+    print("enum-none:", [i is None for i, v in enumerate(xs)])
+    for i, v in enumerate(xs):
+        print("enum-stmt:", i is None)
+    for i in range(3):
+        print("range-stmt:", i is None)
 probes()
 '''
 
@@ -1820,41 +1812,44 @@ EXPECT_INT_ZERO_NONE = (
     "range-none: []\n"
     "named-list-none: []\n"
     "named-list-not-none: [1, 1]\n"
+    "enum-none: [False, False]\n"
+    "enum-stmt: False\n"
+    "enum-stmt: False\n"
+    "range-stmt: False\n"
+    "range-stmt: False\n"
+    "range-stmt: False\n"
 )
 
-# Test 26 (2026-12-15) is the dict-values None-kind loss
-# (its doc was deleted with this fix): a comprehension/for over
-# `d.values()` of a mixed dict read each slot with the plain int accessor
-# -- the value-list temp carried no slot-kinds mark -- so a stored None
-# arrived as the bare 0, the same word as the integer 0, and the iteration
-# could not tell them apart. Measured pre-fix (reference-compiled):
-# `dictvals: []` and `dictvals-none: [0, 0, 7]` where CPython prints
-# `[None]` and `[0, 7]`; the `for` statement over the same list missed the
-# None too (`forvals: []`). The all-int `h = {...}` block is the fix's own
-# guard: a homogeneous domain's single accessor is exact and must stay
-# that way (the containers/19 paths depend on it).
-SRC_DICT_VALUES_NONE = '''
+# Test 26 (2026-12-15) is the globcompiled gate job's exact shape: a local
+# bound from an erased-pointer call result (`m = rx.search(s)`), whose None
+# is the bare NULL word. The integer fold took the C type `int64_t` as
+# plain-integer proof and answered "not None" for the NULL match, so every
+# recursive glob came back empty; the dyn-word kind read then answered the
+# same on the carried record. Both must keep the word compare.
+SRC_ERASED_CALL_NONE = '''
+import re
+
+def search_of(p, s):
+    if s == "x":
+        return None
+    return p
+
 def probes():
-    d = {"a": 0, "b": None, "c": 7}
-    print("dictvals:", [v for v in d.values() if v is None])
-    print("dictvals-none:", [v for v in d.values() if v is not None])
-    got = []
-    for v in d.values():
-        if v is None:
-            got.append("GOTNONE")
-    print("forvals:", got)
-    h = {"p": 3, "q": 0, "r": 7}
-    print("homo-none:", [v for v in h.values() if v is None])
-    print("homo-not-none:", [v for v in h.values() if v is not None])
+    rx = re.compile("a")
+    m = rx.search("b")
+    print("re-local-none:", m is None)
+    m2 = rx.search("a")
+    print("re-local-hit:", m2 is None)
+    mu = search_of(rx, "x")
+    print("ut-local-none:", mu is None)
+
 probes()
 '''
 
-EXPECT_DICT_VALUES_NONE = (
-    "dictvals: [None]\n"
-    "dictvals-none: [0, 7]\n"
-    "forvals: ['GOTNONE']\n"
-    "homo-none: []\n"
-    "homo-not-none: [3, 0, 7]\n"
+EXPECT_ERASED_CALL_NONE = (
+    "re-local-none: True\n"
+    "re-local-hit: False\n"
+    "ut-local-none: True\n"
 )
 
 
@@ -1964,10 +1959,10 @@ def main() -> int:
     ok = run_case("Test 25: a plain integer loop/comprehension target "
                   "(`is None` / `is not None` over 0 and 7, no dict)",
                   SRC_INT_ZERO_NONE, EXPECT_INT_ZERO_NONE) and ok
-    ok = run_case("Test 26: `d.values()` over a mixed dict keeps the None "
-                  "slot's kind (comprehension, for statement, and the "
-                  "homogeneous all-int guard)",
-                  SRC_DICT_VALUES_NONE, EXPECT_DICT_VALUES_NONE) and ok
+    ok = run_case("Test 26: a local bound from an erased-pointer call "
+                  "result (`m = rx.search(s)`) keeps the word compare for "
+                  "`is None` (globcompiled)",
+                  SRC_ERASED_CALL_NONE, EXPECT_ERASED_CALL_NONE) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")
