@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6 (landed, doc deleted), FORMAL_PEP750_tstring_proof_model-part7 (landed, doc deleted)
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -1517,6 +1517,88 @@ terminal theorem proper; `str(t)`/`repr(t)`/`f"{t}"` spellings;
 conversion-text string methods/subscript/containment; and the
 ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
+
+### 2026-12-15 (twenty-fourth round, a20n454 census): ancestry re-verified; PARKED item 4 already landed; conversion subscript measured crashing
+
+Census on branch `work/a20n454-formal-pep750-tstring-proof-mo`
+at master `7620946da` (focus-lane resume; no code changed yet
+this round):
+
+- **Ancestry**: every prerequisite commit the doc names is an
+  ancestor of HEAD (`git merge-base --is-ancestor`): `dd1cb2882`
+  (Lean Template types), `4bc6a8084` (two-out-of-image-calls
+  lift), parts 5/6/7 (`16f213af0`, `7a3e8aab0`, `aa863e090`,
+  `1fc8ead15`, `dca2f6357` — their docs are deleted; the SPLIT
+  line above has been corrected to say so), parts 1–4
+  (`0c68f4f8c`, `3c6440635`, `900a428c2`), rounds 8–22
+  (`211405511`, `c0e63f81c`, `2c9d78921`, `998da2f11`,
+  `3d7ba223b`, `c75657d26`, `a36c8fecf`, `c709c1a34`) and round
+  23 `b33100e0d` (store-established framed field readback).
+- **PARKED item 4 is stale**: the PARKED record below lists
+  store-established field readback as remaining, but round 23
+  landed it (`b33100e0d`, layer 16).  Its remainder is round
+  23's own list (one-field emitter door, name-valued store fold
+  gating, holder provenance without a construction).
+- **External block pre-registered**: gb30 from-tree builds fail
+  at link on undefined `__mojo_dispatch_*`/`__mojo_repr_*`
+  prelude symbols (the `ec65f01d9c` merge regression, lane
+  a20n446-owned).  This lane's loci are formal-emitter/proof
+  shapes measured through the python-interpreted reference
+  (`fire.py build --formal`), which needs no from-tree binary;
+  no gb30 build is owed for them and none was run.  Baseline
+  deltas, where a run reports them, are against `test_gimple.py`
+  499/19 — untouched by formal-only edits.
+- **Measured this round** (emitter level, `--formal --no-prove`,
+  both backends unless noted; CPython 3.15 host for the oracle):
+  - Conversion subscript is a live crash, not a refusal:
+    `printf("%s", c[0])` (via-name) and
+    `printf("%s", t.interpolations[0].conversion[0])` (direct)
+    BUILD and die SIGSEGV in `strlen` walking the byte value
+    as a pointer (exit 139), both backends.  The plain-string
+    control `printf("%s", s[0])` for `s = "r"` refuses by name
+    on both backends, so the hole is conversion-specific: the
+    `%s` text evidence answers permissive `None` for a
+    subscript of a conversion base (no own-shape evidence), the
+    byte load emits, and `%s` dereferences the byte.  `%d` of
+    the same subscript prints the byte (114 for `'r'`) — the
+    byte semantics plain strings take here — and
+    `c[0] = 65` BUILDS and overwrites the helper's text buffer
+    (prints `[A]`), where CPython raises `TypeError` (both
+    `None` and `'r'` are immutable/unsubscriptable).  A slice
+    of a conversion is refused by the generic string-slice
+    refusal on both spellings — that half is honest.
+  - Conversion text methods/containment half-work: via-name
+    `c.upper()` and `"r" in c` build and answer correctly for
+    the `!r` case on both backends; the DIRECT receiver
+    `t.interpolations[0].conversion.upper()` refuses at the
+    bind audit naming a phantom symbol `conversion.upper`
+    (the method receiver is a MemberExpr, so method dispatch
+    composes a flat callee instead of taking the value-method
+    arm) — the same bind-audit refusal measured for direct
+    `.expression.upper()`.
+  - `str(t)` refuses via the generic string-constructor guard
+    (both backends, name and literal bases); `repr(t)` refuses
+    at the bind audit (`repr` nothing provides); `f"{t}"`
+    refuses in the f-string lowering; CPython answers all
+    three with the repr text
+    (`Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', None, ''),))`)
+    and `str(t) == repr(t)`.  Measured incidentally, pre-existing
+    and out of scope: `print(f"{t:>5}")` BUILDS and prints
+    `>5` on both backends where CPython raises `TypeError`
+    for a format spec on a Template.
+
+Plan for this lane, in order (each locus lands only with its
+both-arch test rows green, formal-only): (a) refuse subscript
+(read/store/augmented) of a conversion value at the
+`_emit_subscript_addr` choke point on both backends, reusing
+`template_conversion_refusal` — the crash above; (b) value-method
+dispatch for a direct Template field-read receiver
+(`.conversion.upper()`, `.expression.upper()`), via-name parity
+as the control; (c) `str(t)`/`repr(t)` spellings through
+`mojo_template_repr` (the `print(t)` helper) — `f"{t}"` stays
+with the f-string programme, named there.  Items 1/2/3/5/6 of
+the PARKED list and round 23's store remainders are unchanged
+programmes, recorded below; none is started until (a)–(c) land.
 
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
