@@ -2591,6 +2591,93 @@ general f-string programme; and the ELF container's own doc.
 The doc stays open for this remainder; its Done-when remains
 met.
 
+### 2026-12-15 (twenty-eighth round, a20n498 census): ancestry of r27 stack re-verified; remainders (1)–(5) re-measured verbatim, both archs
+
+Census on branch `work/a20n498-formal-pep750-tstring-proof-mo`
+at HEAD `337b7c378` (focus-lane resume; no code changed yet this
+round):
+
+- **Ancestry**: r27 locus1 `9fa98360b`, locus2 `a0db3359b`,
+  locus3 `428b329c5`, locus4 `4060e38e5`, locus5 `9180dc9c8`,
+  locus6 `f781f46cd`, locus7 `76f48c75f`, wrap-up `21f312352`
+  and land merge `337b7c378` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted;
+  "generator's own word" = tail after that phrase, verbatim;
+  one gb8 run, peak 0.5 GB):
+  - **(1) `TemplatePinned` discharge**: param supply (literal),
+    helper-return via-name, and forwarding all GENERATE on both
+    archs with `_instantiates_*` + `_discharges_*` + `_carries_*`,
+    and every carry still takes the agreement as a fresh
+    hypothesis verbatim, e.g. `theorem main_carries_f_t_0 (n :
+    UInt64) (w : UInt64) (mem : Nat → UInt8) (memEntry : Nat →
+    UInt8) (hT : TemplateAt mem w.toNat (main_template_0 n))
+    (hPin : TemplatePinned mem memEntry w.toNat
+    (main_template_0 n))` concluding over `memEntry` via
+    `templatePinned hPin hT` — the entry-state `TemplateAt` is
+    stated as the intermediate `hT'`, but NO theorem discharges
+    `TemplatePinned` from a walked argument-setup segment.
+  - **(2) Same-callee-twice + conditional halt in callee**:
+    same callee twice (non-leaf `f` calling `printf`, and leaf
+    control `return a(n) + a(n)`) — arm64 refuses verbatim:
+    "universal theorem: a call into the same image cannot be
+    followed by this walk, and there are 2 calls into the same
+    image (0x10000077c -> 0x100000804, 0x100000790 ->
+    0x100000804) and two of them target the same callee: its
+    blocks would be entered from two call sites, so one return
+    address does not serve them and the block certificates
+    cannot be told apart."  Halt behind a conditional inside
+    the followed callee (`f` prints only under `if n > 0:`) —
+    arm64 refuses verbatim with the "behind a CONDITIONAL, so
+    whether the run reaches it is a fact about the test input
+    rather than about the CFG" halt-address refusal (census
+    r27 (2) wording).  x86_64 generates all of (2).
+  - **(3) Trap terminal proper**: straight-line
+    `printf("%d", 10 // n)` — arm64 refuses verbatim:
+    "universal theorem: CFG decomposition unsupported for this
+    function shape … it is the call at 0x1000007c8 in main's
+    own code, targeting 0x100072210 (OUTSIDE this export's own
+    range [#0x100000714, #0x100000814))."  Div in one arm —
+    arm64 GENERATES with the Slice G weakened disjunction and
+    the `trap-stop terminal` NOTE, and NO `reaches_trap_at`
+    theorem.  x86_64 generates both.
+  - **(4) Forwarded bound direct `.value` + param-as-entry**:
+    `x = fwd(t"n={n}").interpolations[0].value` — both archs
+    refuse verbatim: "model: a struct field read has no value
+    in the semantic model (a `UInt64 → UInt64` function over
+    the source's arithmetic); refusing rather than modelling
+    it as 0".  Returned twin — arm64 refuses identically;
+    x86_64 "generates" only through its placeholder
+    degradation (never read as a tie).  Param-as-entry
+    (`def main(s: S)` reading `s.t.strings[0]`, multi-field and
+    one-field) — arm64 refuses with (3)'s verbatim CFG-
+    decomposition/OUTSIDE wording; x86_64 generates.  The
+    one-field param-holder control (`get(s)` with construction
+    in caller) generates on both archs (r27 locus 5).
+  - **(5) `f"{t}"`**: `printf("%s", f"{t}")` refuses at the
+    emitter on both archs with the general f-string word ("an
+    f-string literal on line 3 is refused on this path: its
+    value is its INTERPOLATED text, and this path has no
+    buffer to compose one in").  Measured only; scope not
+    expanded (lane brief (5)); ELF stays its own doc.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close): (1) discharging `TemplatePinned` from a
+walked argument-setup segment (call-step composition); (2)
+return-address-keyed duplicate-target certificates +
+conditional halts inside followed callees; (3) trap terminal
+proper (halt-or-trap disjunction, guard-edge forced walks) +
+straight-line div; (4) forwarded-parameter bound direct
+`.value`; param-as-entry arm64 proof (walk CFG); (5) `f"{t}"`
+measured only.  Baselines to delta against (own fresh counts
+this round, to be re-run on the finished tree): `test_formal_run.py`
+t-string set 179/0 (a20n494 tree, parent-recorded), readback
+layers 1–28, `TestCallProofs` + tie 23.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
