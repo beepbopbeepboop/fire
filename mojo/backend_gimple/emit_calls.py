@@ -18510,6 +18510,10 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     _dflts = _pdefs_for(gen, fname, fname_raw)
     if not _dflts:
         _dflts = _as_dict(gen._csym_defaults).get(fname) or _imported_function_param_defaults(gen, fname_raw)
+    # Plain unpacked keys + `_as_str` lookup (below): the value twin's
+    # measured-correct pair in the self-hosted binary — the statement
+    # twin aligns to it (see `_gen_stmt_ExprStmt`'s build comment, where
+    # the cross-module str view measured as missing outright).
     _dflt_by_pos = {pn: _dv for pn, _dv in _dflts}
     # `param_defaults` only holds entries for params THAT HAVE one,
     # starting at the first defaulted position — i.e. the last

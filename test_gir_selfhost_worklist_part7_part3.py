@@ -28,6 +28,20 @@ through a nested `.get(mangled, .get(f"{struct_name}_{method}", True))`. That
 reader now goes through `ggc._callee_has_vararg` — the one implementation of
 the lookup — instead of duplicating it in the nested-`.get` shape.
 
+Both padding loops have a second by-name lookup of the same class, left
+explicitly "for the next pass" by part 1: the DEFAULT lookup for an omitted
+argument. The value twin (`_lnc_pad_args`, `emit_calls.py`) builds
+`_dflt_by_pos` from the raw tuple-unpacked name and looks it up through the
+imported `_as_str`; the statement twin (`_gen_stmt_ExprStmt`,
+`emit_stmts.py`) builds `_dflt_by_pos_s` and looks it up through `_as_str` on
+both sides. Neither side uses the same-module `str` view the loops' sibling
+`_kwn_here` lookup was converted to, so on the self-hosted path the lookup
+can miss in the int-word domain and an omitted `show(1)` pads `0` instead of
+the declared defaults (`b=10, c=100` in funcs/41's omitted shape). Both
+builds and both lookups now go through that view (`_ggc_as_str` in
+`emit_calls.py`, `ggc._ggc_as_str` in `emit_stmts.py`); in the reference the
+names are already `str`, so the helper is the identity there.
+
 Parts, all cheap:
   1. Structural guard: parses `mojo/backend_gimple/emit_calls.py` and requires both
      key conversions in `_callee_has_vararg` (`_a = ...`, `_b = ...`) to be
@@ -41,7 +55,11 @@ Parts, all cheap:
      over every table combination (primary True/False, secondary-only,
      neither, primary-wins) to pin that the reuse preserves the lookup's
      semantics. Fails before the fix (the nested `.get` is there).
-  3. The reference corpus program `funcs/26_kwargs_sorted_items.py` is registered in
+  3. Structural guard: parses both padding loops (`_lnc_pad_args` in
+     `emit_calls.py`, `_gen_stmt_ExprStmt` in `emit_stmts.py`) and requires
+     the default-by-name dict BUILD and LOOKUP on each side to go through
+     the same-module `str` view. Fails before the fix (raw/`_as_str` keys).
+  4. The reference corpus program `funcs/26_kwargs_sorted_items.py` is registered in
      `tools/pydiff_ok.txt` and matches CPython under `tools/pydiff.py` — the reference
      half of the verdict. The self-hosted verdict itself needs the built binary:
      `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py` (funcs/26 AND
@@ -57,6 +75,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_calls.py')
 SRC_METHODS = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_methods.py')
+SRC_STMTS = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_stmts.py')
 PYDIFF = os.path.join(HERE, 'tools', 'pydiff.py')
 PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', 'funcs', '26_kwargs_sorted_items.py')
 OK_LIST = os.path.join(HERE, 'tools', 'pydiff_ok.txt')
@@ -171,6 +190,91 @@ def check_method_repack_uses_helper() -> int:
     return 0
 
 
+def _is_str_view_call(node: ast.AST, qualified: bool) -> bool:
+    if not (isinstance(node, ast.Call) and len(node.args) == 1):
+        return False
+    if qualified:
+        return (isinstance(node.func, ast.Attribute)
+                and node.func.attr == '_ggc_as_str'
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == 'ggc')
+    return isinstance(node.func, ast.Name) and node.func.id == '_ggc_as_str'
+
+
+def _check_default_dict(fn: ast.FunctionDef, build_name: str, qualified: bool,
+                        label: str) -> int:
+    """One padding loop's default-by-name build unpacks its pairs and its
+    lookup probes in `_as_str` — the value twin's measured-correct pair in
+    the self-hosted binary, to which the statement twin aligns (master's
+    chain-close measurement: subscripting the loop-built pairs misaligns,
+    and the cross-module str view misses outright there)."""
+    build = None
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assign) \
+                and any(isinstance(t, ast.Name) and t.id == build_name
+                        for t in n.targets):
+            build = n
+    if build is None:
+        print('FAIL: %s: no `%s = {...}` default dict build found'
+              % (label, build_name))
+        return 1
+    if not (isinstance(build.value, ast.DictComp)
+            and len(build.value.generators) == 1
+            and isinstance(build.value.generators[0].target, ast.Tuple)
+            and len(build.value.generators[0].target.elts) == 2
+            and isinstance(build.value.key, ast.Name)
+            and isinstance(build.value.generators[0].target.elts[0], ast.Name)
+            and build.value.key.id
+            == build.value.generators[0].target.elts[0].id):
+        print('FAIL: %s line %d: %s build is `%s`, not an unpacking '
+              '{pn: _dv for pn, _dv in _dflts} over plain keys'
+              % (label, build.lineno, build_name, ast.unparse(build.value)))
+        return 1
+    lookups = [n for n in ast.walk(fn)
+               if isinstance(n, ast.Call)
+               and isinstance(n.func, ast.Attribute) and n.func.attr == 'get'
+               and isinstance(n.func.value, ast.Name)
+               and n.func.value.id == build_name]
+    if not lookups:
+        print('FAIL: %s: no `%s.get(...)` default lookup found'
+              % (label, build_name))
+        return 1
+    for lk in lookups:
+        if not lk.args or not (isinstance(lk.args[0], ast.Call)
+                               and isinstance(lk.args[0].func, ast.Name)
+                               and lk.args[0].func.id == '_as_str'):
+            print('FAIL: %s line %d: %s lookup key is `%s`, not `_as_str(...)`'
+                  % (label, lk.lineno, build_name, ast.unparse(lk)))
+            return 1
+    print('PASS: %s default build unpacks plain keys, lookup uses _as_str'
+          % label)
+    return 0
+
+
+def check_default_lookup_view() -> int:
+    with open(SRC, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=SRC)
+    fn = next((n for n in tree.body
+               if isinstance(n, ast.FunctionDef) and n.name == '_lnc_pad_args'), None)
+    if fn is None:
+        print('FAIL: _lnc_pad_args not found in emit_calls.py')
+        return 1
+    rc = _check_default_dict(fn, '_dflt_by_pos', False,
+                             '_lnc_pad_args (emit_calls.py)')
+    if rc:
+        return rc
+    with open(SRC_STMTS, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=SRC_STMTS)
+    fn = next((n for n in tree.body
+               if isinstance(n, ast.FunctionDef)
+               and n.name == '_gen_stmt_ExprStmt'), None)
+    if fn is None:
+        print('FAIL: _gen_stmt_ExprStmt not found in emit_stmts.py')
+        return 1
+    return _check_default_dict(fn, '_dflt_by_pos_s', True,
+                               '_gen_stmt_ExprStmt (emit_stmts.py)')
+
+
 class _StubGen:
     """The slice of `gen` `_repack_method_call_spread_args` touches."""
 
@@ -227,6 +331,9 @@ def main() -> int:
     if rc:
         return rc
     rc = check_repack_behavior()
+    if rc:
+        return rc
+    rc = check_default_lookup_view()
     if rc:
         return rc
     return check_corpus_registered()
