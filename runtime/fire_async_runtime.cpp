@@ -485,8 +485,12 @@ typedef void (*mojo_exc_type_set_fn)(int64_t);
 typedef void (*mojo_exc_msg_set_fn)(char *);
 typedef void (*mojo_exc_obj_set_fn)(void *);
 typedef void (*mojo_raise_fn)(void);
+typedef void (*mojo_task_schedule_fn)(int64_t);
+typedef int64_t (*mojo_gen_registered_kind_fn)(int64_t);
 
 static mojo_ss_value_fn p_mojo_ss_value = nullptr;
+static mojo_task_schedule_fn p_mojo_task_schedule = nullptr;
+static mojo_gen_registered_kind_fn p_mojo_gen_registered_kind = nullptr;
 static mojo_dyn_call_fn p_mojo_dyn_call = nullptr;
 static mojo_is_bound_fn p_mojo_is_bound = nullptr;
 static mojo_list_new_fn p_mojo_list_new = nullptr;
@@ -516,6 +520,8 @@ static void mojo_dyn_resolve_all(void) {
     p_mojo_exc_msg_set = (mojo_exc_msg_set_fn)dlsym(RTLD_DEFAULT, "mojo_exc_msg_set");
     p_mojo_exc_obj_set = (mojo_exc_obj_set_fn)dlsym(RTLD_DEFAULT, "mojo_exc_obj_set");
     p_mojo_raise = (mojo_raise_fn)dlsym(RTLD_DEFAULT, "mojo_raise");
+    p_mojo_task_schedule = (mojo_task_schedule_fn)dlsym(RTLD_DEFAULT, "__mojo_async_task_schedule");
+    p_mojo_gen_registered_kind = (mojo_gen_registered_kind_fn)dlsym(RTLD_DEFAULT, "__mojo_gen_registered_kind");
 }
 /* Bound-method values (a nested async def returned as a value is
  * materialized as one: `{trampoline, env}`) are NOT function pointers:
@@ -636,6 +642,46 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
     p_mojo_raise_type_error(
         (char *)"object is not awaitable: callable value did not produce a coroutine handle");
     return 0;
+}
+
+/* `asyncio.create_task(<coro>)` from a compiled body: schedule the
+ * handle on its own family's ready queue and return it as the task
+ * word. Decision order mirrors `__mojo_async_run_dyn_value` above
+ * with one deliberate narrowing: the dyn-ops registry (exact,
+ * pointer-keyed) first -- stack-switch records schedule on the
+ * shared SS queue via `__mojo_async_task_schedule` (dlsym-resolved,
+ * absent in scaffold links without fire_coro_gen.c, where an SS
+ * handle cannot exist), C++ records on this scheduler's ready
+ * queue -- then the SS registered-kind registry (exact, this
+ * copy). The allocation-shape fallback `__mojo_async_run_ss_value`
+ * uses for DRIVING is deliberately not used for scheduling: a C++
+ * coroutine frame can satisfy its byte guards (measured SIGBUS on
+ * the drive path), and mis-scheduling it as a MojoGen would corrupt
+ * the same way. A word no registry proves is refused by name. */
+int64_t __mojo_async_task_schedule_dyn(int64_t h) {
+    mojo_dyn_resolve_all();
+    void *hv = (void *)(intptr_t)h;
+    const mojo_dyn_async_ops_t *ops_ptr = h ? mojo_dyn_async_lookup(hv) : nullptr;
+    if (ops_ptr && ops_ptr->is_stackswitch) {
+        if (p_mojo_task_schedule) p_mojo_task_schedule(h);
+        return h;
+    }
+    if (ops_ptr) {
+        mojo_async_schedule_ready(hv);
+        return h;
+    }
+    if (p_mojo_gen_registered_kind && p_mojo_task_schedule) {
+        int64_t kind = p_mojo_gen_registered_kind(h);
+        if (kind && kind != 'g') {
+            p_mojo_task_schedule(h);
+            return h;
+        }
+    }
+    if (p_mojo_raise_type_error) {
+        p_mojo_raise_type_error(
+            (char *)"object is not awaitable: create_task argument did not produce a coroutine handle");
+    }
+    return h;
 }
 
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) — deliberate

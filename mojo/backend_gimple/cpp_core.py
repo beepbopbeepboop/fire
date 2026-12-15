@@ -2826,6 +2826,21 @@ def _cpp_method_call_returns_closure(gen, call) -> bool:
     (or `self`'s unit struct), never through a bare struct NAME, which
     is a constructor call, not an instance call."""
     _func = getattr(call, 'func', None)
+    # Chained constructor instance call `Deco()(work)`: the callee is
+    # itself a call constructing a fresh `Deco`, and calling that
+    # instance is its `__call__` -- the same resolution as the
+    # IdentExpr instance spelling below, with the struct named by
+    # the constructor instead of by a local's declared type.
+    # Measured shape (a20n490): `inner = Deco()(work)` in a cpp
+    # `main_async`, then `await inner(...)` -- without this arm the
+    # local was not recorded a callable word and the await refused
+    # by name at generation while the identical shape through a
+    # named instance (`d = Deco(); inner = d(work)`) composed.
+    if (isinstance(_func, gimple_ctypes.CallExpr)
+            and isinstance(_func.func, gimple_ctypes.IdentExpr)
+            and _func.func.name in getattr(gen, 'struct_field_types', ())):
+        return ((_func.func.name, '__call__')
+                in (getattr(gen, '_closure_returning_methods', None) or {}))
     if isinstance(_func, gimple_ctypes.MemberExpr):
         _member = _func.member
         _obj = _func.obj
@@ -6345,6 +6360,94 @@ def _cpx_call_member(gen, e) -> Ex:
     if (e.func.member in _CPP_RE_DYN_METHODS
             and _cpp_re_dyn_receiver_ok(gen, e.func.obj)):
         return _cpp_re_dynamic_call_ex(gen, e)
+    # `asyncio.create_task(<coro>)` / `asyncio.ensure_future(<coro>)`
+    # on the REAL asyncio module (a local/parameter named `asyncio`
+    # keeps the generic path below): schedule the produced handle on
+    # its own family's ready queue via the runtime's dyn task
+    # scheduler and return the handle word as the task word. Checked
+    # ahead of the module-global stub below, which used to answer a
+    # silent `0` WITHOUT evaluating the argument -- dropping the
+    # whole `asyncio.create_task(setter(...))` statement, setter call
+    # included, so the task was never created, let alone scheduled
+    # (measured in the a20n490 parking shape: the generated inner
+    # body contained no setter call at all). CPython's
+    # `create_task(coro, *, name=..., context=...)` kwargs have no
+    # scheduling effect this model carries; a kwargs call keeps the
+    # stub/honest path below rather than guessing.
+    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
+            and e.func.obj.name == 'asyncio'
+            and not (gen._cpp_declared and 'asyncio' in gen._cpp_declared)
+            and e.func.member in ('create_task', 'ensure_future')
+            and len(e.args) == 1 and not getattr(e, 'kwargs', None)):
+        return _cpp_call_ex('__mojo_async_task_schedule_dyn',
+                            [f"(int64_t)({gen._cpp_expr(e.args[0])})"])
+    # Future/Event awaitable protocol in a cpp body -- the twin of
+    # the SS side's `_rewrite_async_expr` / `_lmc_native_future_api`
+    # arms (which the cpp backend never took, so `asyncio.Future()`
+    # stubbed to a silent `0` and `fut.set_result(v)` fell to a
+    # runtime getattr AttributeError): creation on the real asyncio
+    # module and the instance shims on a future handle word all
+    # lower straight to the fire_coro_gen.c runtime entries
+    # (declared in fire_async_runtime.h, which every generated .cpp
+    # includes). Gated exactly like the SS arm: never when the
+    # receiver is a struct-ptr local whose struct defines a
+    # same-named method of its own (a user class's `.set()`/`.done()`
+    # still dispatches normally below), and a local named `asyncio`
+    # keeps the generic path.
+    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
+            and e.func.obj.name == 'asyncio'
+            and not (gen._cpp_declared and 'asyncio' in gen._cpp_declared)
+            and e.func.member in ('Future', 'Event')
+            and not e.args and not getattr(e, 'kwargs', None)):
+        return _cpp_call_ex(
+            '__mojo_future_new' if e.func.member == 'Future'
+            else '__mojo_event_new', [])
+    _fut_struct = (gen._cpp_struct_ptr_local(e.func.obj.name)
+                   if isinstance(e.func.obj, gimple_ctypes.IdentExpr)
+                   else None)
+    _fut_user = bool(_fut_struct and e.func.member in
+                     gen._struct_method_names.get(_fut_struct, ()))
+    if not _fut_user and not getattr(e, 'kwargs', None):
+        _fut_recv = f"(int64_t)({gen._cpp_expr(e.func.obj)})"
+        if e.func.member == 'create_future' and not e.args:
+            return _cpp_call_ex('__mojo_future_new', [])
+        if e.func.member == 'set_result' and len(e.args) == 1:
+            return _cpp_call_ex('__mojo_future_set_result',
+                                [_fut_recv, gen._cpp_expr(e.args[0])])
+        if e.func.member == 'set_exception' and len(e.args) == 1:
+            _ea = e.args[0]
+            _ename = None
+            _emsg = None
+            if (isinstance(_ea, gimple_ctypes.CallExpr)
+                    and isinstance(_ea.func, gimple_ctypes.IdentExpr)):
+                _ename = _ea.func.name
+                if len(_ea.args) == 1 and isinstance(_ea.args[0], gimple_ctypes.StringLiteral):
+                    _emsg = _ea.args[0]
+            elif (isinstance(_ea, gimple_ctypes.IdentExpr)
+                    and _ea.name[:1].isupper()
+                    and (_ea.name.endswith('Error')
+                         or _ea.name.endswith('Exception'))):
+                _ename = _ea.name
+            _tag = gen._exc_type_id(_ename) if _ename else 0
+            _msg = gen._cpp_expr(_emsg) if _emsg is not None else '""'
+            return _cpp_call_ex('__mojo_future_set_exception',
+                                [_fut_recv, f"(int64_t){int(_tag)}", _msg])
+        if e.func.member == 'done' and not e.args:
+            return _cpp_call_ex('__mojo_future_done', [_fut_recv])
+        if e.func.member == 'result' and not e.args:
+            return _cpp_call_ex('__mojo_future_result', [_fut_recv])
+        if e.func.member == 'exception' and not e.args:
+            return _cpp_call_ex('__mojo_future_exception', [_fut_recv])
+        if e.func.member == 'cancel' and not e.args:
+            return _cpp_call_ex('__mojo_future_cancel', [_fut_recv])
+        if e.func.member == 'cancelled' and not e.args:
+            return _cpp_call_ex('__mojo_future_cancelled', [_fut_recv])
+        if e.func.member == 'set' and not e.args:
+            return _cpp_call_ex('__mojo_event_set', [_fut_recv])
+        if e.func.member == 'clear' and not e.args:
+            return _cpp_call_ex('__mojo_event_clear', [_fut_recv])
+        if e.func.member == 'is_set' and not e.args:
+            return _cpp_call_ex('__mojo_event_is_set', [_fut_recv])
     # A member call on a MODULE-GLOBAL object whose member isn't a
     # statically-known function (os.py's `sys.audit(...)`,
     # compileall.py's `os.fspath(...)`, mimetypes.py's
@@ -8419,6 +8522,40 @@ def _cpx_call_callexpr(gen, e) -> Ex:
     # `MojoBoundMethod` (see `_try_compile_closure_factory`), not a
     # C++ callable, so it is called through the same int64 dispatch a
     # plain function value uses.
+    # Chained struct-instance call `Deco()(work)`: the callee is a
+    # fresh struct instance from a constructor call naming a known
+    # struct, and calling it is that struct's `__call__` method --
+    # the same dispatch the named-instance spelling (`d = Deco();
+    # d(work)`) takes in `_cpx_call_member`'s struct-pointer arm,
+    # with the constructor expression as the receiver. Without this
+    # arm the generic call-of-a-call-result fallback below emitted
+    # `(ctor_result)(args)` -- calling a `Deco *` as a function,
+    # invalid C++ (measured a20n490: the cpp build of
+    # `inner = Deco()(work)` in main_async). Gated on a REAL
+    # compiled `__call__` for the struct, so a chained call through
+    # an ordinary factory result keeps the arms below unchanged.
+    if (isinstance(e.func, gimple_ctypes.CallExpr)
+            and isinstance(e.func.func, gimple_ctypes.IdentExpr)
+            and e.func.func.name in getattr(gen, 'struct_field_types', ())
+            and '__call__' in gen._struct_method_names.get(
+                e.func.func.name, ())):
+        _ch_struct = e.func.func.name
+        _ch_sym = gen._struct_method_csym(_ch_struct, '__call__', '')
+        gen._cpp_struct_method_refs.add((_ch_struct, '__call__'))
+        _cpp_note_dynamic_word_args(gen, _ch_struct, '__call__', e.args)
+        _ch_args = [gen._cpp_expr(a) for a in e.args]
+        _ch_bare = f"{_ch_struct}_{gimple_ctypes._safe_name('__call__')}"
+        _ch_packed = _cpp_variadic_method_call_args(
+            gen, e, _ch_sym, _ch_bare, f"{_ch_struct}___call__", _ch_args)
+        if _ch_packed is not None:
+            _ch_args = _ch_packed
+        else:
+            _ch_args = _cpp_pad_struct_method_call_args(
+                gen, _ch_sym, _ch_bare, _ch_args)
+        if f"{_ch_struct}___call__" in gen._static_methods:
+            return _cpp_call_ex(_ch_sym, list(_ch_args))
+        return _cpp_call_ex(_ch_sym,
+                            [gen._cpp_expr(e.func)] + list(_ch_args))
     _fac = getattr(gen, '_cpp_closure_factory_names', None) or ()
     if (isinstance(e.func.func, gimple_ctypes.IdentExpr)
             and e.func.func.name in _fac

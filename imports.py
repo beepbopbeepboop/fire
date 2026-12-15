@@ -130,7 +130,7 @@ def default_mojo_path():
 # run time — imports `_winapi` at module level with no guard at all. Refusing
 # those at compile time makes each of those stdlib modules uncompilable on the
 # other platform, which is the state recorded by
-# bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+# the Lib/contextlib compile-fail bug (closed a20n490)
 # as "the import closure is the first wall".
 #
 # Deliberately NOT "every module this compiler cannot resolve":

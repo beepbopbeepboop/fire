@@ -7966,10 +7966,18 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    bool await_ready() const {')
             cpp_parts.append('        if (!handle) return true;')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
+            # A future handle has no dyn-ops record: ready exactly
+            # when resolved (else await_suspend parks this coroutine
+            # on the future's waiter list -- see below).
+            cpp_parts.append('        if (!ops && __mojo_future_is_handle((int64_t)(intptr_t)handle)) return __mojo_future_done((int64_t)(intptr_t)handle) != 0;')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
             cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
+            # Future handle: park the caller on the future's waiter
+            # list; `future_resolve` (fire_coro_gen.c) schedules it
+            # back on this queue when the future resolves.
+            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) { __mojo_future_park_waiter((int64_t)(intptr_t)handle, (int64_t)(intptr_t)caller_h.address()); return std::noop_coroutine(); }')
             cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
             # Stack-switch handle: NEVER schedule it on this queue
             # (resuming a MojoGenerator * as a coroutine_handle is
@@ -7992,6 +8000,17 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
+            # Future handle (no dyn-ops record, future magic): read
+            # the resolved result/exc straight off the future -- the
+            # runtime helper reports a cancelled/failed future as a
+            # staged exc, mirroring the SS `__mojo_async_await_future`
+            # re-raise on the awaiting coroutine's own stack.
+            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) {')
+            cpp_parts.append('            int64_t _ftid = 0; char *_fmsg = nullptr;')
+            cpp_parts.append('            int64_t _fv = __mojo_future_wait_result((int64_t)(intptr_t)handle, &_ftid, &_fmsg);')
+            cpp_parts.append('            if (_ftid) throw _MojoCppExc{ _ftid, _fmsg, nullptr };')
+            cpp_parts.append('            return _fv;')
+            cpp_parts.append('        }')
             # A word with no registered record is not a compiled async
             # handle: CPython refuses the value, so it is a catchable
             # TypeError (the call that produced it has already run).
@@ -30918,6 +30937,7 @@ def gen_module_impl(self, stmts: list):
             'extern void    __mojo_future_add_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_future_remove_done_callback (int64_t, int64_t, int64_t);',
             'extern int64_t __mojo_async_await_future (int64_t, int64_t);',
+            'extern int64_t __mojo_async_await_held (int64_t, int64_t);',
             'extern int64_t __mojo_event_new (void);',
             'extern void    __mojo_event_set (int64_t);',
             'extern int64_t __mojo_event_is_set (int64_t);',

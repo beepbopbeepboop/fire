@@ -107,7 +107,7 @@ def test_platform_only_module_is_not_a_typo():
     it after their own resolution fails, so "this host's build does not carry
     it" stays a run-time ImportError instead of a compile-time refusal. The
     compiler-side wiring is the next step in
-    bugs/focus/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+    the Lib/contextlib compile-fail bug (closed a20n490)
     (2026-12-02 entry); this pins the table itself so it cannot drift into
     "every name this compiler cannot resolve", which would silence real typos.
     """
@@ -217,8 +217,7 @@ def test_os_head_folds_builtin_module_names():
       * `sys.builtin_module_names` had no fold, so `'posix' in _names` was
         CONST_UNKNOWN and the `elif` arm was emitted (`import nt` had no
         provider — the `AttributeError: builtin_module_names` measured in
-        bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_
-        something_not_a_structure_or_union.md);
+        the Lib/contextlib compile-fail bug, closed a20n490);
       * even folded, `_names = sys.builtin_module_names` lowered to a
         `_mojo_dispatch_getattr` on a bare module marker, which is obj=NULL and
         raised at run time before any branch. The module-level prefold rewrites
