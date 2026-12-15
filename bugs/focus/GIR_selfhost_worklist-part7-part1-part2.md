@@ -334,3 +334,52 @@ That reference check alone does NOT prove the part; it only proves the corpus ca
   expecting `43_kwargs_statement_default_view identical`, and on green delete
   this doc and the test's `UNREGISTERED` entry in the same commit and run the
   dangling-refs ratchet. No code change in this round; doc retained.
+- 2026-12-14 (quick-close ROUND 8, branch
+  `work/a20n430-gir-selfhost-worklist-part7-pa`, base `96213e132`):
+  reference half re-run fresh at this base. The landed fix is still present
+  (round-1 `ed65308ad`, landed `f8d065fa4`): defaults-dict build and lookup
+  both key by `ggc._ggc_as_str` (`emit_stmts.py:7997` build, `:8039` lookup).
+  `python3 test_gir_selfhost_worklist_part7_part1_part2.py` with no
+  `SELFHOST_OUT`: structural/reference half PASS (1 defaults-dict build keyed
+  by `ggc._ggc_as_str`, 1 lookup using it, funcs/43 registered and matching
+  CPython); probe half FAILs only for unset `SELFHOST_OUT`, by design, exit 1.
+  `python3 tools/pydiff.py tools/pydiff_corpus/funcs/43_kwargs_statement_default_view.py`
+  -> `1 programs: OK 1`, exit 0, with CPython output unchanged
+  (`1 bee cee-default` / `2 bee-default cee-default` /
+  `3 mid tail-default` / `4 mid-default tail-default`).
+  `python3 tools/dangling_doc_refs.py --ratchet` exits 0 at this base (no
+  file gained a citation of a deleted doc).
+  One fresh self-hosted build attempt (the sole attempt this round;
+  `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <out_dir>`,
+  no nested memcap): GREEN -- child exit 0, memcap peak 16.8 GB under the
+  30 GB ceiling, `mojo_selfhost` produced from this tree (no sibling/CAS
+  binary used).
+  Done-when probe against that binary:
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  -> exit 1, `43_kwargs_statement_default_view rc=0 utf8-ok DIFFERENT (27 diff lines)`.
+  First diff lines verbatim (`-v` probe output):
+  `-static char * _slit_10004 = "bee-default";` with `"mid"`,
+  `"tail-default"`, `"mid-default"` at 10005-10007 in the reference vs
+  `+static char * _slit_10004 = "mid";` (10005 `"tail-default"`, 10006
+  `"mid-default"`, no `"bee-default"` literal) self-hosted, and
+  `-  _t5 = _slit_10004;` / `+  _t5 = _slit_10003;` for the `show(2)` call --
+  omitted `b` takes the next slot's default instead of `"bee-default"`,
+  with the same renumber cascade as the a20n401 measurement.
+  Classification (external block, sibling-owned): this is the funcs/41
+  omitted-default padding shape, owned by lane a20n415, not a new defect
+  in this part's landed `ggc._ggc_as_str` defaults-dict view. Ancestry at
+  this base: sibling commits `c53012bd0` (unpack defaults pairs) and
+  `2be9f9737` (align statement padding defaults path with value twin,
+  measured funcs/43 `identical` on that branch's tree per `dbfd70abd`)
+  and `dbfd70abd` on branch `work/a20n415-gir-selfhost-worklist-part7-pa`
+  are NOT ancestors of base `96213e132` (`git merge-base --is-ancestor`
+  NO for `c53012bd0`/`2be9f9737`). Per this round's scope, that shape is
+  named here as a sibling-owned external block and is not duplicated or
+  re-fixed in this lane; funcs/26 was not probed this round.
+  Remaining: land a20n415's statement-twin defaults alignment, rebuild
+  once from a tree containing it (fleet gb30/240 form, no nested memcap),
+  then `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py`
+  expecting `43_kwargs_statement_default_view identical`, and on green
+  delete this doc and the test's `UNREGISTERED` entry in the same commit
+  and run the dangling-refs ratchet (zero NEW). No code change in this
+  round, so no stdlib-syntax/test_gimple run is owed; doc retained.
