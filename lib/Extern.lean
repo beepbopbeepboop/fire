@@ -859,6 +859,193 @@ theorem templateAt_mem_write_u64_outside {mem : Nat → UInt8} {addr : Nat}
     TemplateAt (mem_write_u64 mem a v) addr t :=
   templatePinned (templatePinned_mem_write_u64_outside h) hT
 
+/-! ## Heap-vs-frame freshness: discharging pinned agreement from a segment
+(round 29)
+
+The lemmas above compose pinned agreement over stores whose DISJOINTNESS
+from the pinned set is given per store.  What no lemma above states is
+where that disjointness comes from: a real argument-setup segment's
+stores are FRAME stores (slots in `[lo, hi)` the caller owns), while
+the pinned bytes are HEAP bytes (the constructor's `malloc`'d
+`Template`, the `strdup`'d runs and the `Interpolation` records).  The
+freshness fact is that the two ranges do not meet:
+
+`TemplateHeapFresh mem addr t lo hi` — every pinned byte of this
+Template (named through `mem`'s own pointer words, exactly as
+`TemplatePinnedAddr` names them) lies OUTSIDE `[lo, hi)`.
+
+With it, disjointness is arithmetic (a pinned byte is `< lo` or `≥ hi`;
+a frame store `[a, a + 8) ⊆ [lo, hi)` therefore misses it on the
+corresponding side), and agreement composes over a whole segment by
+induction (`mem_write_u64_list` are the stores in order).  The
+induction's step needs the pinned SET at the intermediate memory to be
+the same set of addresses as at the starting memory — that is
+`templatePinnedAddr_congr` (the pointer words the set is named through
+are themselves pinned bytes, so an agreeing memory names the same
+addresses) — after which each store's disjointness against the
+intermediate memory is the starting disjointness rewritten along the
+congruence, and `templatePinned_trans` chains the hops.
+
+What is NOT proved here, precisely: `TemplateHeapFresh` for a concrete
+constructor return.  `TemplateNewReturns.res` names the returned
+address and its `TemplateAt` fact, never a range, and `CtorReturn`
+carries no heap-range field — the malloc model that would state "the
+returned allocations lie outside the caller's frame interval" does not
+exist in this library yet.  So freshness is the named hypothesis the
+generated `_freshens_*` companions carry (one interval fact in place of
+`_pins_*`'s per-byte agreement), and supplying it for a concrete
+segment — with the segment's store list and the entry memory's
+identity as the fold of those stores — is the walk's remaining half,
+recorded in the doc, not smuggled here. -/
+
+/-- Every byte `TemplateAt` reads for this Template lies outside the
+interval `[lo, hi)`: the heap-vs-frame freshness fact. -/
+def TemplateHeapFresh (mem : Nat → UInt8) (addr : Nat) (t : Template)
+    (lo hi : Nat) : Prop :=
+  ∀ x, TemplatePinnedAddr mem addr t x → x < lo ∨ hi ≤ x
+
+/-- The pinned set of one record does not move under pinned agreement:
+the expression/spec pointer words are reads inside the agreed 32 struct
+bytes, so both memories name the same runs. -/
+theorem interpolationPinnedAddr_congr {mem mem' : Nat → UInt8} {addr : Nat}
+    {i : Interpolation} (hP : InterpolationPinned mem mem' addr i) (x : Nat) :
+    InterpolationPinnedAddr mem addr i x ↔
+      InterpolationPinnedAddr mem' addr i x := by
+  obtain ⟨hrec, -, -⟩ := hP
+  have he : mem_read_u64 mem' (addr + 8) = mem_read_u64 mem (addr + 8) :=
+    mem_read_u64_eq_of_agree (agree_window hrec (by omega : 8 + 8 ≤ 32))
+  have hs : mem_read_u64 mem' (addr + 24) = mem_read_u64 mem (addr + 24) :=
+    mem_read_u64_eq_of_agree (agree_window hrec (by omega : 24 + 8 ≤ 32))
+  simp only [InterpolationPinnedAddr, he, hs]
+
+/-- THE PINNED-SET CONGRUENCE: under `TemplatePinned mem mem'`, the two
+memories name the SAME set of pinned addresses.  The struct words
+(strings/interpolations pointers) agree by the 24-byte agreement, each
+slot word agrees by its 8-byte agreement, and each record's pinned set
+agrees by `interpolationPinnedAddr_congr` at the record address both
+memories read the same — so a disjointness fact stated over one
+memory's pinned set rewrites to the other's.  This is the step a
+segment fold spends at every hop. -/
+theorem templatePinnedAddr_congr {mem mem' : Nat → UInt8} {addr : Nat}
+    {t : Template} (hP : TemplatePinned mem mem' addr t) (x : Nat) :
+    TemplatePinnedAddr mem addr t x ↔ TemplatePinnedAddr mem' addr t x := by
+  obtain ⟨hstruct, hstrings, hinterps⟩ := hP
+  have hsa : mem_read_u64 mem' addr = mem_read_u64 mem addr :=
+    mem_read_u64_eq_of_agree (fun k hk => hstruct k (by omega))
+  have hia : mem_read_u64 mem' (addr + 8) = mem_read_u64 mem (addr + 8) :=
+    mem_read_u64_eq_of_agree (agree_window hstruct (by omega : 8 + 8 ≤ 24))
+  constructor
+  · intro hx
+    unfold TemplatePinnedAddr at hx ⊢
+    rcases hx with h | ⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩ |
+      ⟨i, hi, hrec⟩
+    · exact Or.inl h
+    · rw [hsa]; exact Or.inr (Or.inl ⟨i, hi, h1, h2⟩)
+    · have hslot : mem_read_u64 mem'
+          ((mem_read_u64 mem addr).toNat + 8 * i)
+          = mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i) :=
+        mem_read_u64_eq_of_agree (hstrings i hi).1
+      refine Or.inr (Or.inr (Or.inl ⟨i, hi, ?_, ?_⟩)) <;>
+        rw [hsa, hslot] <;> assumption
+    · rw [hia]; exact Or.inr (Or.inr (Or.inr (Or.inl ⟨i, hi, h1, h2⟩)))
+    · have hslot : mem_read_u64 mem'
+          ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)
+          = mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat + 8 * i) :=
+        mem_read_u64_eq_of_agree (hinterps i hi).1
+      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨i, hi, ?_⟩)))
+      rw [hia, hslot]
+      exact (interpolationPinnedAddr_congr (hinterps i hi).2 x).mp hrec
+  · intro hx
+    unfold TemplatePinnedAddr at hx ⊢
+    rcases hx with h | ⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩ |
+      ⟨i, hi, hrec⟩
+    · exact Or.inl h
+    · rw [← hsa]; exact Or.inr (Or.inl ⟨i, hi, h1, h2⟩)
+    · have hslot : mem_read_u64 mem'
+          ((mem_read_u64 mem addr).toNat + 8 * i)
+          = mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i) :=
+        mem_read_u64_eq_of_agree (hstrings i hi).1
+      refine Or.inr (Or.inr (Or.inl ⟨i, hi, ?_, ?_⟩))
+      · rw [hsa, hslot] at h1; exact h1
+      · rw [hsa, hslot] at h2; exact h2
+    · rw [← hia]; exact Or.inr (Or.inr (Or.inr (Or.inl ⟨i, hi, h1, h2⟩)))
+    · have hslot : mem_read_u64 mem'
+          ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)
+          = mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat + 8 * i) :=
+        mem_read_u64_eq_of_agree (hinterps i hi).1
+      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨i, hi, ?_⟩)))
+      rw [hia, hslot] at hrec
+      exact (interpolationPinnedAddr_congr (hinterps i hi).2 x).mpr hrec
+
+/-- A segment of 8-byte stores, folded in order over a starting memory:
+the memory a walked argument-setup segment leaves behind, as the
+discharge path names it. -/
+def mem_write_u64_list (mem : Nat → UInt8) (ws : List (Nat × UInt64)) :
+    Nat → UInt8 :=
+  ws.foldl (fun m p => mem_write_u64 m p.1 p.2) mem
+
+/-- Pinned agreement composes over a whole segment: if every store in
+`ws` is disjoint from the pinned set at the STARTING memory, it is
+stored in the pinned agreement at `ws` folded.  Induction over the
+list: each hop's disjointness against the intermediate memory is the
+starting one rewritten along `templatePinnedAddr_congr` (the pinned
+set does not move under agreement), the hop itself is
+`templatePinned_mem_write_u64_outside`, and `templatePinned_trans`
+chains them. -/
+theorem templatePinned_mem_write_u64_list_of_disjoint {mem : Nat → UInt8}
+    {addr : Nat} {t : Template} {ws : List (Nat × UInt64)}
+    (h : ∀ p ∈ ws, ∀ x, TemplatePinnedAddr mem addr t x →
+      x < p.1 ∨ p.1 + 8 ≤ x) :
+    TemplatePinned mem (mem_write_u64_list mem ws) addr t := by
+  revert h
+  induction ws generalizing mem with
+  | nil => intro _; exact templatePinned_refl
+  | cons p ws ih =>
+    intro h
+    have hp : ∀ x, TemplatePinnedAddr mem addr t x → x < p.1 ∨ p.1 + 8 ≤ x :=
+      h p (by simp)
+    have hstep : TemplatePinned mem (mem_write_u64 mem p.1 p.2) addr t :=
+      templatePinned_mem_write_u64_outside hp
+    have htail : ∀ q ∈ ws, ∀ x,
+        TemplatePinnedAddr (mem_write_u64 mem p.1 p.2) addr t x →
+        x < q.1 ∨ q.1 + 8 ≤ x := by
+      intro q hq x hx
+      exact h q (List.mem_cons_of_mem p hq) x
+        ((templatePinnedAddr_congr hstep x).mpr hx)
+    have hrest := ih htail
+    show TemplatePinned mem
+      (mem_write_u64_list (mem_write_u64 mem p.1 p.2) ws) addr t
+    exact templatePinned_trans hstep hrest
+
+/-- The frame-segment discharge: pinned agreement over a segment whose
+stores all lie in the frame interval `[lo, hi)`, GIVEN the
+heap-vs-frame freshness fact (`TemplateHeapFresh`) for the starting
+memory.  Per-store disjointness is the freshness disjunction against
+the store's frame bounds, by arithmetic. -/
+theorem templatePinned_mem_write_u64_list_of_heapFresh
+    {mem : Nat → UInt8} {addr : Nat} {t : Template} {lo hi : Nat}
+    {ws : List (Nat × UInt64)}
+    (hFresh : TemplateHeapFresh mem addr t lo hi)
+    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi) :
+    TemplatePinned mem (mem_write_u64_list mem ws) addr t :=
+  templatePinned_mem_write_u64_list_of_disjoint (fun p hp x hx => by
+    have hf := hFrame p hp
+    rcases hFresh x hx with h | h
+    · exact Or.inl (by omega)
+    · exact Or.inr (by omega))
+
+/-- The transport corollary a walked frame segment spends: `TemplateAt`
+survives every store of a frame segment, given heap-vs-frame
+freshness at the starting memory. -/
+theorem templateAt_mem_write_u64_list_of_heapFresh {mem : Nat → UInt8}
+    {addr : Nat} {t : Template} {lo hi : Nat} {ws : List (Nat × UInt64)}
+    (hT : TemplateAt mem addr t)
+    (hFresh : TemplateHeapFresh mem addr t lo hi)
+    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi) :
+    TemplateAt (mem_write_u64_list mem ws) addr t :=
+  templatePinned
+    (templatePinned_mem_write_u64_list_of_heapFresh hFresh hFrame) hT
+
 /-- The register-level view a constructor contract reads, for one architecture:
     the memory, the `i`-th integer ARGUMENT word (in the ABI's order: AAPCS64
     `x0..x3`, System V `rdi, rsi, rdx, rcx`), and the integer RESULT word
