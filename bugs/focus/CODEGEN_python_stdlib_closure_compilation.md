@@ -54,6 +54,68 @@ sole gb30 fleet-form build (`tools/memslot.py --gb 30 --minutes
 `unittest.mock`, `email.headerregistry` stay honest refusals —
 none is forced this round.
 
+**Closing addendum to the tenth entry (a20n482, commits
+`74116aa49` census + `568e7bcb9` locus): partial progress landed;
+doc stays.** The closable census locus is fixed:
+`_cps_assign_stmt`'s self-field arm (`cpp_core.py:11263`) now sets
+the presence-set suffix on the IR instruction's `note`, mirroring
+the aug-assign twin (`cpp_core.py:12102`) — the form round 2
+landed in `d8a831532` and the IR stage-7 merge dropped. Pin
+`test_cpp_minted_field_presence_assign.py` (registered
+`cpp-minted-field-presence-assign`, tiny/check): cpp-pinned
+generator-method and async-method minted-field stores carry
+`self->y = 42;` + the `__mojo_present[0] |=` suffix, and the
+generator shape builds+runs to CPython's `False`/`42`/`True`
+(hasattr across the store); red pre-fix verified by stripping the
+fix (bare `TypeError` at the same line), green post-fix.
+Standalone aftermath measured: `asyncio/base_events.py` no longer
+crashes — it reaches its honest multi-shape `RuntimeError`
+refusal naming 17 async functions (unresolved `OSError(...)`/
+`bytearray(...)`/`dict(...)` callees in coroutine bodies, awaits
+of callees this backend has not compiled, `*`/`**`-unpack call
+arguments, bare `return`s in async functions). That async family
+is the remainder for `base_events`; not forced here.
+
+Baselines on this tree (memslot throughout, cached path, no
+`--no-cache`): `test_gimple.py` **529 passed / 0 failed** (Δ0 vs
+the 529/0 at `27deb359c`); `build_stdlib_dylib.py` **rc0, 254
+modules, 0 skipped** (export table 1351/1352, the same 1 lazy
+undefined `HelpFormatter._iter_indented_subactions`; peak
+3.4 GB); `tools/suite.py stdlib-syntax` **PASS, exit 0** (peak
+4.5 GB). New pin green; suite registry lists it in check/gate.
+
+Sole gb30 fleet-form build MEASURED at HEAD `568e7bcb9`
+(`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py
+build <ABS>`): **BUILD_RC=1, peak 17.0 GB, no binary produced**
+(linker never ran; output dir empty). The gcc census is exact:
+**exactly 7 error diagnostics, every one**
+`passing argument 3 of 'myinterpreter_Interpreter__is_instance'
+makes pointer from integer without a cast [-Wint-conversion]` at
+`myinterpreter.py:4706` (×2), `:4752`, `:4775` (×3), `:6061` —
+zero other gcc errors. `126e6bd29` (a20n470's `class_name: str`
+annotation) re-verified NOT an ancestor of this HEAD, so the wall
+is lane a20n470's in-flight locus, corroborated identically by
+a20n469/a20n472/a20n473/a20n477/a20n479; probes on a built binary
+were unrunnable and no shape is claimed `identical` here. (The
+build process survived a server restart in the memslot queue and
+completed under its original admission; measured once, at this
+HEAD's code.)
+
+Disposition: **open, doc stays — full Done-when not met.**
+Remaining, in order: (1) when `126e6bd29` or its equivalent lands
+on master, re-run the sole gb30 build at the new HEAD; if it links
+rc0, probe trivial + corpus on that binary (the registration-ctor
+locus `ac0b60267` is already an ancestor here, so the ninth
+entry's DIFFERENT family has its fix in-tree — measure, do not
+assume) and re-measure this census table binary-side; (2)
+`bpayload` declaration agreement; (3) `tokenlist` polymorphic
+struct param; (4) `unittest.mock` gates, the `base_events` async
+family above, `email.headerregistry` 3-arg `type()`; (5)
+yield-delegate on the cpp backend (default-backend shapes pass;
+cpp honestly refuses — see census row). Umbrella deletion only
+when every remainder compiles standalone AND the gb30 build links
+with probes run.
+
 **Status 2026-12-15 (ninth entry, a20n464): open — the 233-symbol
 `GimpleGen *`/`void *` conflicting-types block cleared; sole gb30
 self-host build LINKS (first binary on a post-ec65 base); probe
