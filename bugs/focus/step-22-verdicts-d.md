@@ -5,7 +5,7 @@
 | 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | the module-level comptime binding 'Never' is initialized from an MLIR type template: __mlir_type.`!k | module-level `comptime Never = __mlir_type.`!kgen.never``: an MLIR type, not a value |  |
 | 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` is a method call on a generic value; the backend lowers a fixed set of methods and a trait-bound generic receiver has none |  |
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
-| 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'AnyOrigin' is initialized from an MLIR attribute template: __mlir | module-level `comptime AnyOrigin = __mlir_attr[...]`: an MLIR attribute template, no MLIR on this path |  |
+| 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template: __mlir | module-level concrete `comptime ImmStaticOrigin = Origin[_mlir_origin=__mlir_attr[...]]()`: an MLIR attribute template, no MLIR on this path. The parametric `AnyOrigin[*, mut]` template is exempt at the binding walk (round 7, 2026-12-15) -- it was never the blocker; opaque origin tokens vs MLIR-attribute lowering remains the row-37 decision gating row 40 |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fs | message fixed (f62e67127): the build now stops at `_user_home_path`'s `getpwnam` and says `` `std.pwd` binds `getpwnam` only by re-export `` instead of the false "declares no function or struct named `getpwnam` at all". `stat` (generic, `os/fstat.mojo:179`) is still behind it -- see Status | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _RandomState.random_float64: `isnan` is called, and it is imported from `std.utils.numerics` ... (advanced past _PhiloxWrapper.__init__'s `PhiloxRandom(seed=seed)`) | RESOLVED for this row's construct (400ce6db0, branch work/a20n142-step-22-verdicts-d): a bare construction assigning `self.f` under a field declared `f: Base[...]` (here `var _rng: PhiloxRandom[10]`) now states its instantiation from the FIELD annotation -- `annotated_construction_demands`' field arm, `inferred_demands_for`'s alias translation (`PhiloxRandom` -> defining `Random`), and the rewrite through `local_defining_names`. The file's next construct is the generic bare-call inference programme (`isnan(range)`): the reader half landed round 6 (2026-12-15) -- `range` now reads `Float64` off `max - min` (operator-result arm) and `Float64` decomposes as `Scalar[DType.float64]`, so the bare call infers `("DType.float64", "1")`; admission of that bare-inferred value-parameter tuple is chunk c's provenance programme (see Status round 6). Alias message half landed earlier (see Status 2026-12-13 round 1) | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a builtin origin alias (`std/origin/__init__.mojo` binds it to `Origin[_mlir_origin=__mlir_attr[...]]()`), now NAMED as such with the builtin-origin gap (rows 37/40) instead of an undecidable bare name (round 4, 25fc064bc). The refusal itself is unchanged: making the file build needs builtin origin bindings (opaque origin tokens) or the row-37 MLIR-attribute lowering. Size M, gated on row 37 | 25fc064bc |
@@ -449,6 +449,60 @@ re-confirmed by this census's first-construct readings; nothing in
 this round changes a table row. Baselines for this lane's deltas:
 `test_gimple` 517/0 and `test_formal_run` PASS=1451 FAIL=0 on this
 base; every code locus below is measured against those.
+
+## 2026-12-15 (round 7): locus 2 landed (template half) -- a parametric MLIR comptime binding is a template, not the blocker; row 37 now names the concrete `ImmStaticOrigin`
+
+**Locus 2, bounded arm.** `refuse_module_level_mlir_templates`
+(`formal/model/layout.py`, the ONE module-level walk both backends
+share via `formal/build.py:_prepare_functions`) refused every
+module-level `ComptimeVarStmt` whose initializer contains an MLIR
+template -- including PARAMETRIC bindings. Row 37's first construct
+was therefore `AnyOrigin`, whose binding is parametric
+(`comptime AnyOrigin[*, mut: Bool] = Origin[_mlir_origin=
+__mlir_attr[…]]()`): a template no use site reads as a value. The
+blockers behind it are the CONCRETE bindings (`ImmStaticOrigin`,
+`OriginSet`). Fix: a `ComptimeVarStmt` with non-empty
+`comptime_params` is exempt at the binding walk. Measured safe on
+both architectures: the parametric binding alone now builds (a
+template, exactly as a struct template's body builds
+uninstantiated); a bare read of it still refuses ("does not fold to
+a compile-time constant" -- `collect_module_symbols` records it as
+a `comptime` site with no value, so nothing fabricates a word for
+it); a bracketed instantiation still refuses at the use ("calls a
+name this unit does not compile, so the brackets cannot be bound");
+a concrete MLIR binding still refuses at the binding. No fabricated
+word is reachable through the exemption.
+
+**Row 37 re-measured live** (both architectures, identical):
+`origin/__init__.mojo` now refuses at the module-level comptime
+binding `ImmStaticOrigin` (concrete, `__mlir_attr[…]`), no longer at
+the parametric `AnyOrigin` template. Row 40's gap clause
+(`_BUILTIN_ORIGIN_GAP`) corrected to say so -- it previously asserted
+the `AnyOrigin` binding "is refused at that binding", which this
+round makes false. **What remains for rows 37/40 is the decision
+itself:** opaque origin tokens (admitting the concrete
+`ImmStaticOrigin`/`OriginSet` MLIR bindings as compile-time tokens
+that refuse wherever a runtime word would be needed, and binding
+origin parameters in the specialization pipeline) vs MLIR-attribute
+lowering. That is the programme round 4 named, size M, and it is
+not a classification slice -- recorded here as the genuine blocker,
+with the template half now landed so the programme starts at the
+concrete bindings.
+
+**Tests run 2026-12-15 (round 7).** New pins
+`test_formal_run.py::parametric_comptime_mlir_template_binding_builds_as_a_template`,
+`..._instantiated_still_refuses`, `..._read_bare_still_refuses`: all
+PASS both architectures, with the two pre-existing concrete pins
+(`limit_module_level_comptime_mlir_template`,
+`limit_module_level_comptime_nested_mlir_template`) still PASS, and
+the row-40/row-41 neighbours
+(`sub_multi_index_comptime_params_names_a_builtin_origin_alias`,
+`..._names_a_function_valued_parameter`) still PASS -- selected-case
+run under memslot gb8: PASS=127 FAIL=0 (including the always-run
+sub-suites). Live: `origin/__init__.mojo` refuses at
+`ImmStaticOrigin` on both architectures (above). No compiled-path
+file was touched (`formal/model/layout.py` refusal walk + its pins),
+so no stdlib-suite run was owed for this locus.
 
 ## 2026-12-15 (round 6): locus 1 landed -- the declared-type reader settles `range` (row 39 reader half); admission is chunk c's provenance programme
 
