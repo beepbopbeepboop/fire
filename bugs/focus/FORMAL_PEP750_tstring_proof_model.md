@@ -3038,6 +3038,52 @@ straight-line pins flip (layers 5/21), readback layers 1–30
 PASS after all loci (gb8, peak 4.4 GB — the r28 baseline
 peak).
 
+Round 29 wrap-up (a20n501, loci 1–3 above): census (ancestry
+of the r28 stack + verbatim re-measure (1)–(3) both archs);
+heap-vs-frame freshness structure (`TemplateHeapFresh` +
+pinned-set congruence + segment fold discharge, proved) with
+`_freshens_*` companions at all four supply shapes (freshness/
+segment premises named — supplying them from a concrete
+walked segment is the remaining half); return-address-keyed
+`emit_block` visits lifting the duplicate-target refusal
+(leaf + non-leaf both Lean-checked, non-leaf's post-extern
+continuation theorem omitted by name via the re-entry scan)
+and conditional halts inside followed callees as
+single-arm disjunctions (explicit-`src` forced edges);
+standalone `reaches_trap_at` for the straight-line guard
+shape (forced guard edge, hit-close at the stop, provenance
+gate), with the source-crossed shapes keeping their
+weakened forms.  `f"{t}"` boundary re-measured only (census);
+ELF untouched (own doc).  Final counts on the finished tree
+(own fresh runs, gb8): readback layers 1–30 + dead-binding
+PASS (peak 4.4 GB); `TestCallProofs` + `TestX86TemplateTie`
+PASS (23 tests, delta zero vs the recorded baseline,
+plus freshens/conditional-halt/`TestSameImageCallLean`
+neighbours in a 30-test batch PASS); `dangling_doc_refs
+--ratchet` clean (zero NEW citations).  No gate/bootstrap/
+native/full check (owner's call); touches are formal-only
+(`lib/Extern.lean`, the shared proof generator), covered by
+the rows above — the merged `test_formal_run` t-string set
+re-verification is the parent lane's, per the brief.  No
+Scaffold hole was added (the freshness discharge is proved;
+its remaining premise is a named hypothesis, and the walks
+above close their goals or omit by name).
+
+Still open here, in order: supplying `TemplateHeapFresh` +
+segment identity (`hEntry`/`hFrame`) from a concrete walked
+argument-setup segment (and with it a heap-range field on the
+constructor contracts — the malloc model); keying the
+remaining per-visit names inside twice-entered callees
+(`hprior_{pb}` rows on a repeat entry, range-loop contract
+tails — generation there fails Lean rather than stating
+falsely, recorded at locus 2); a trap terminal for
+source-crossed guards (div-in-arm keeps its weakened
+disjunction; its premise needs the selecting source edge
+conjoined with the guard edge — two forced edges, one walk);
+`f"{t}"` with the general f-string programme; and the ELF
+container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
