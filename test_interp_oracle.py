@@ -668,6 +668,35 @@ def main():
     if case == "":
         print("empty")
 ''',
+    # A `*args` pack is a TUPLE in CPython (`()` / `(1, 2)` / `(9,)`), and
+    # the interpreter bound it to a plain list (`[]` / `[1, 2]` / `[9]`):
+    # repr used brackets, the one-element case had no trailing comma, and
+    # equality against a tuple literal / the sequence protocol came from a
+    # different type. The compiled path already marks the pack as a tuple
+    # (`mojo_mark_as_tuple`), so the interpreter was the odd engine out.
+    # Exercises the operations the corpus can express on the pack: len,
+    # repr via print, indexing, iteration, and equality with a literal tuple.
+    "varargs_pack_is_a_tuple": '''\
+def f(*extra):
+    print(len(extra), extra)
+    print(extra == (1, 2))
+    print(extra == (9,))
+    if len(extra) > 0:
+        print(extra[0])
+
+def total(*nums):
+    s = 0
+    for n in nums:
+        s = s + n
+    return s
+
+def main():
+    f()
+    f(1, 2)
+    f(9)
+    print(total())
+    print(total(1, 2, 3))
+''',
 }
 
 # Shapes CPython CANNOT EXPRESS, so the corpus above cannot hold them: a

@@ -3273,7 +3273,13 @@ class MojoFunction:
             while _ri < len(args):
                 _rest.append(args[_ri])
                 _ri += 1
-            func_scope.define(_var_pos_name, _rest)
+            # CPython binds `*args` to a tuple, so repr has parentheses (and
+            # the one-element trailing comma), indexing/iteration follow the
+            # sequence protocol, and mutation (`extra.append(...)`) is the
+            # tuple immutability error rather than silently working. The old
+            # plain list here printed `0 []` / `1 [9]` where CPython prints
+            # `0 ()` / `1 (9,)` (interp-oracle: varargs_pack_is_a_tuple).
+            func_scope.define(_var_pos_name, tuple(_rest))
         if _var_kw_name:
             _rest_kw = {}
             for _kk in kwargs:
