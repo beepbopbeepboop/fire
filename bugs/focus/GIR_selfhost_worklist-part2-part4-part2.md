@@ -377,3 +377,44 @@ The part2 child doc is deleted in this commit (the closing commit;
 this lane a20n420) and the SPLIT line above is repaired. This
 parent doc is not deleted here: it stays for its own lane to close,
 now with its binary measurement recorded.
+
+## Status (2026-12-14, lane a20n438: descendant census vs master + reference half fresh; build/probe next)
+
+Branch `work/a20n438-gir-selfhost-worklist-part2-pa`, base and HEAD
+at census `bf0eb0c04` (= master at measurement time). No production
+code touched; this section records the census and the fresh
+reference measurement only — no binary verdict is claimed yet.
+
+Descendant/SPLIT-parent census vs master (all hashes below verified
+`git merge-base --is-ancestor <hash> master` = true unless noted):
+
+- This doc's part1 child: CLOSED on master by the reference
+  marker-pin commit `c9b2f2ded` (child doc deleted there; its test
+  `test_gir_selfhost_worklist_part2_part4_part2_part1.py` is in the
+  tree).
+- This doc's part2 child: CLOSED on master by probe-identical
+  commit `db05136e3`, landed as `22c438aab` (child doc deleted
+  there; the a20n420 Status above is that round).
+- SPLIT parents: `GIR_selfhost_worklist-part2-part4` OPEN on
+  master, `GIR_selfhost_worklist-part2` OPEN on master,
+  `GIR_selfhost_worklist` OPEN on master. Siblings
+  `GIR_selfhost_worklist-part2-part4-part1` and
+  `GIR_selfhost_worklist-part2-part4-part3` are also OPEN on
+  master as docs (the latter's own SPLIT line reads none open).
+- Named external leaf (not a descendant of this doc): the
+  `part2-part2-part2` leaf under the `part2-part2` parent is OPEN
+  on master and owned end-to-end by sibling lane a20n437. That
+  sibling branch was at `bf0eb0c04` with no commits ahead of
+  master and a clean worktree at census time; nothing from it was
+  cherry-picked or duplicated here.
+
+Fresh reference measurement on this tree: the part1 marker-pin
+test under gb8 (`--label a20n438-gir-part2-pa`, peak 0.1 GB,
+exit 0) — binder pop/get/extend 3/0/0, 1/0/0, 1/0/0, 1/0/0 for
+the empty-list, list-literal, positional+list-literal and
+tuple-literal shapes; fallback 0/3/1 and 0/3/0 for the two
+decline controls; `fire.py run` == CPython on all six.
+
+Remaining for this lane: the sole gb30/240 from-tree build, then
+the Done-when probes for the three shapes this doc owns must
+report `identical` rc=0 before this doc can be deleted.
