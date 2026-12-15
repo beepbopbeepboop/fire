@@ -3084,6 +3084,96 @@ conjoined with the guard edge — two forced edges, one walk);
 container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
 
+### 2026-12-15 (thirtieth round, a20n522 census): ancestry of r29 stack re-verified; remainders (1)–(3) re-measured verbatim, both archs
+
+Census on branch `work/a20n522-formal-pep750-tstring-proof-mo`
+at HEAD `65342f027` (r29 land merge; focus-lane resume; no code
+changed yet this round):
+
+- **Ancestry**: r29 census `eca528fa7`, locus1 `83a3ebc3b`,
+  locus2 `9951b07c7`, locus3 `a3589ca9c`, wrap-up `02673a539`
+  and land merge `65342f027` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted; one
+  gb8 run, peak 0.5 GB):
+  - **(1) Concrete freshness/segment supply**: param supply
+    (literal argument to a `Template` parameter read as
+    `t.strings[0]`) and helper-return via-name GENERATE on both
+    archs with `_instantiates_*` + `_discharges_*` + `_carries_*`
+    + `_pins_*` + `_freshens_*`, and every `_freshens_*` still
+    takes the three premises as fresh hypotheses verbatim, e.g.
+    `theorem main_freshens_f_t_0 (n : UInt64) (w : UInt64)
+    (mem : Nat → UInt8) (memEntry : Nat → UInt8) (lo hi : Nat)
+    (ws : List (Nat × UInt64)) (hT : TemplateAt mem w.toNat
+    (main_template_0 n)) (hFresh : TemplateHeapFresh mem
+    w.toNat (main_template_0 n) lo hi) (hEntry : memEntry =
+    mem_write_u64_list mem ws) (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧
+    p.1 + 8 ≤ hi)` — no heap-range field exists on
+    `TemplateNewReturns`/`InterpolationNewReturns` (arm64) or
+    their X86 twins (`CtorReturn`/`CtorReturnX86` carry return
+    shape only; the Bodies' `res` names an address, never a
+    range), and no theorem supplies `TemplateHeapFresh` +
+    `hEntry`/`hFrame` from a concrete walked segment.
+  - **(2) Repeat-entry `hprior`/range keying**: the r29
+    duplicate controls still GENERATE on arm64 (non-leaf
+    duplicate `f` printing, called twice: generated, 0 textual
+    sorries; leaf duplicate keyed `_r<ret>` per r29).  The
+    recorded limitation stands verbatim on a callee carrying a
+    SOURCE CONDITIONAL (`f` prints under `if n > 0: return …
+    called as f(n) + f(n)`): generation succeeds but the repeat
+    entry's prior-block facts cite the PLAIN names
+    (`hprior_0_n`, `hprior_2_n`, `hprior_9_n` recur at the second
+    entry — the same names the first entry emitted), which is
+    the recorded "fails Lean rather than stating falsely"
+    state, unchanged.  A twice-entered callee carrying a
+    `for`-range body refuses earlier at the model on arm64
+    ("model: ForStmt needs the generic loop contract"), so the
+    range-tail unkeyed names (`_emit_range_back_edge_tail`,
+    plain `hprior` references) are not yet reachable on that
+    shape; x86_64 generates all of (2) (no arm64 walk).
+  - **(3) Source-crossed trap terminal**: straight-line
+    `printf("%d", 10 // n)` GENERATES on arm64 WITH the r29
+    standalone `main_reaches_trap_at_<stop>` (`none => False`
+    at the trap stop, guard premise `¬(n ≠ 0)`); div-in-one-arm
+    (`if n > 0: printf("%d", 10 // n)`) GENERATES on arm64 with
+    the weakened disjunction and the `trap-stop terminal`
+    NOTE naming the bounded stop, and NO `reaches_trap_at`
+    theorem — the source-crossed guard keeps its weakened form
+    exactly as r29 left it.  x86_64 generates both.
+  - **`f"{t}"` boundary** (measure-only this lane): both archs
+    refuse at the emitter with the general f-string word
+    ("an f-string literal on line 4 is refused on this path:
+    its value is its INTERPOLATED text, and this path has no
+    buffer to compose one in").  ELF remains its own doc,
+    untouched.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close; 0-sorry bar for landed layers): (1)
+heap-range field on the constructor contracts (the malloc
+model: the returned allocations occupy a named heap interval,
+disjoint from the caller's frame interval — the field +
+consequence/discharge lemmas, then `_freshens_*` companions
+citing the contract field so freshness is supplied from the
+contract and only segment identity (`hEntry`/`hFrame`) remains
+the walk's hypothesis, or both supplied where a concrete
+walked segment names them); (2) repeat-entry keying for the
+remaining per-visit names (`hprior_{pb}` rows on a repeat
+entry, range-loop contract tails referencing plain names) so a
+twice-entered callee with a source conditional / range loop
+Lean-checks; (3) source-crossed trap terminal (div-in-arm:
+selecting source edge conjoined with the guard edge, one
+forced walk, `reaches_trap_at` beside the weakened
+disjunction); (4) `f"{t}"` measured only.  Baselines to delta
+against (own fresh counts this round, to be re-run on the
+finished tree): readback layers 1–30, `TestCallProofs` +
+`TestX86TemplateTie` 23, `tstring` set in `test_formal_run.py`
+(own fresh count this round; parent re-verifies the merged
+run isolated).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
