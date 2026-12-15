@@ -2587,6 +2587,25 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     subprocess.run([_driver, *_uflags, '-c', '-o', o, _src], check=True)
                     return open(o, 'rb').read()
                 _o, _ = cas.get_or_build(_key, '.o', _build_rt_obj)
+                # Deduplicate runtime objects against already-seen symbols
+                _defs = _defined_symbols(cc, _o, include_weak=True)
+                _clash = _defs & seen_syms
+                if _clash:
+                    _iedit = _localize_symbols(
+                        _o, _clash, workdir,
+                        'rtobj_' + os.path.basename(_o))
+                    if _iedit:
+                        _o = _iedit
+                        _defs = _defined_symbols(cc, _o, include_weak=True)
+                        _clash = _defs & seen_syms
+                    if _clash:
+                        # Still clashes after localization - skip this object
+                        _clash_names = sorted(_clash)[:5]
+                        print(f"  skip runtime object {os.path.basename(_o)}: "
+                              f"symbols {', '.join(_clash_names)} already defined",
+                              file=sys.stderr)
+                        continue
+                seen_syms |= _defs
                 objs.append(_o)
             rt_path = None
 
