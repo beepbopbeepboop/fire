@@ -18616,6 +18616,91 @@ def _gmp_seed_global_dict_read_records(self, _stmts, _mod) -> None:
     # settled value, not a read's word.
 
 
+def _gmp_seed_own_global_bools(self, _stmts) -> None:
+    """Seed `_own_global_bool` -- the names of THIS module's own globals
+    whose module-level binding value is a Python bool -- BEFORE any function
+    is lowered.
+
+    Function bodies are lowered before `_toplevel` is emitted, so at
+    function-lowering time the toplevel store `g = False` has not run in
+    emission order and its `_record_bool_valued` (which puts `g` in
+    `_bool_valued`, the record `exprtypes.is_python_bool_expr` consults for
+    a bare name) has not fired: a function reading the global answered
+    `print(g)` off the C `int` field as `0`/`1` while the SAME value's
+    toplevel print said `False` (an own-module global bool read inside a
+    function; the imported-global twin of this evidence already rode in
+    `_imported_global_bool`, registered by the import scan). This is the
+    same ordering problem `_gmp_seed_box_global_names` and
+    `_gmp_seed_global_dict_read_records` solve for box globals and
+    dict-read globals, and it is seeded the same way: a whole-module fact
+    decided here, consulted at the read site.
+
+    The verdict is the definer-side model the importer's export scan already
+    uses (module_loader's `py_bool` bit: the RHS is the literal `True`/
+    `False`; an augmented name is no longer a bool): a binding whose value
+    is a `BoolLiteral` records the name, every other binding shape clears
+    it -- LAST-BIND-WINS in source order, exactly as `_record_bool_valued`
+    propagate-or-clears a local, and for the same reason: a later toplevel
+    `g = 5` rebind makes the settled value an int, and a function reading
+    `g` must see `5`, not `False`. Other value shapes (a call returning a
+    bool, `x or y`, an alias copy `h = g`) are deliberately NOT guessed at:
+    an under-seed is the safe direction -- it leaves the function read at
+    its pre-fix behavior, exactly as `_gdr_dict_read_payload` puts it.
+
+    Function / lambda / class / comprehension bodies are SKIPPED: their
+    binds are not toplevel binds. A `global g` rebind inside a function is
+    mirrored into this record by `_record_bool_valued` itself at lowering
+    time, in emission order -- which is what keeps a print that FOLLOWS a
+    rebind in the same body honest, and a toplevel print that follows a
+    toplevel rebind honest too. One pass of `gen_module_impl`, which calls
+    this once."""
+    _rec = getattr(self, '_own_global_bool', None)
+    if _rec is None or _stmts is None:
+        return
+    from mojo.backend_gimple import emit_exprs as _gex_ogb
+    # Last verdict per name, in source order; only the final one seeds.
+    _last: dict = {}
+
+    def _walk_b(_node, _depth):
+        if _depth > 200 or _node is None:
+            return
+        if isinstance(_node, (list, tuple)):
+            for _item in _node:
+                _walk_b(_item, _depth + 1)
+            return
+        if isinstance(_node, (FunctionDef, LambdaExpr, StructDef, TraitDef,
+                              Comprehension)):
+            return
+        _names = _gdr_bound_names(_node)
+        if _names:
+            # The value decides only for the binding shapes that carry one
+            # (an assignment store, a `var` declaration, a walrus, a chained
+            # assignment -- every target of the last receives the SAME
+            # value); every other bind shape (for/with/except/match/import/
+            # del targets, augmented assignment) is a clear.
+            _is_bool = False
+            if isinstance(_node, (AssignStmt, VarDecl, WalrusExpr,
+                                  MultiAssignStmt)):
+                _is_bool = isinstance(getattr(_node, 'value', None),
+                                      BoolLiteral)
+            for _n in _names:
+                _nn = _as_str(_n)
+                if not _nn or ',' in _nn:
+                    continue
+                _last[_nn] = _is_bool
+        for _child in _gex_ogb._fwg_children(_node):
+            _walk_b(_child, _depth + 1)
+
+    _walk_b(_stmts, 0)
+
+    _rec_view = _as_set(_rec)
+    for _n, _is_bool in _last.items():
+        if _is_bool:
+            _rec_view.add(_n)
+        else:
+            _rec_view.discard(_n)
+
+
 def _gmp_infer_return_types_late(self, all_functions: list) -> None:
     """Infer undeclared return types again, now that parameters and closures are typed.
 
@@ -30078,6 +30163,17 @@ def gen_module_impl(self, stmts: list):
     # the store-time record cannot reach an earlier-lowered function.
     # `_lie_global_window` falls back to it when the per-scope lookup misses.
     _gmp_seed_global_dict_read_records(self, _phase17_own_stmts, _phase17_mod)
+
+    # The own-module global bool record (an own-module global whose
+    # module-level binding value is a Python bool -- `g = False` read inside
+    # a function printed 0/1 where the toplevel print said False): seeded
+    # HERE, before the first body below is lowered, for the same ordering
+    # reason as the two seeds above -- function bodies emit before
+    # `_toplevel`, and the toplevel store's own `_record_bool_valued`
+    # reaches `_bool_valued` too late for an earlier-lowered function.
+    # `_record_bool_valued` mirrors later global rebinds into the record at
+    # lowering time.
+    _gmp_seed_own_global_bools(self, _phase17_own_stmts)
 
     # CODEGEN_fw_provenance_module_globals: qualify this modules
     # annotated fixed-width globals (every write in the module

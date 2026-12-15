@@ -3587,6 +3587,23 @@ class GimpleGen:
         # a NULL set -- the SIGSEGV that ended every `mojoc --dump-full
         # fire.py` in `mojo_set_add_str`.
         self._bool_valued: set = set()
+        # Names of THIS module's own globals whose module-level binding value
+        # is a Python bool (`g = False` read inside a function): the field is
+        # a C `int` (`_TYPE_MAP` maps 'bool' to 'int'), so the bool-ness has
+        # to ride beside the name the way an imported global's rides in
+        # `_imported_global_bool`. Seeded by the module-level binding scan
+        # (`module_gen._gmp_seed_own_global_bools`) BEFORE any function body
+        # is lowered -- function bodies emit before `_toplevel`, so the
+        # toplevel store's own `_record_bool_valued` reaches the
+        # `_bool_valued` set too late for an earlier-lowered function -- and
+        # mirrored by `_record_bool_valued` at every later global rebind.
+        # Consulted by `exprtypes.is_python_bool_expr` for a bare read that
+        # is not a local (the shadow gate `bare_global_read_plan` decides
+        # by -- see that arm's comment).
+        # Declared HERE for the same self-hosting reason as `_bool_valued`
+        # directly above: a field created lazily behind `hasattr` reads as
+        # existing-but-NULL.
+        self._own_global_bool: set = set()
         # Names bound to a Python-level frame word (`f = sys._getframe()`, `f = e.__traceback__.tb_frame`):
         # `f.clear()` on one of them is a frame clear, not a list/dict clear (emit_methods._is_frame_expr).
         self._frame_vars: set = set()
