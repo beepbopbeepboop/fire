@@ -6957,6 +6957,11 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
                             _recv_expr = gimple_ctypes.IdentExpr(name=_pv)
                             _cch = gen._resolve_overload(
                                 _ccands, [], [('copy', _recv_expr)])
+                            # A `**kwargs` __init__ resolves on any name
+                            # (`_resolve_overload`'s pack exemption) but
+                            # declares no copy parameter — not a copy ctor.
+                            if _cch is not None and 'copy' not in (_cch.get('param_names') or []):
+                                _cch = None
                             if _cch is not None:
                                 gen._struct_allocs_needed.add(_csn)
                                 _cp = gen._new_temp(f'{_csn} *')

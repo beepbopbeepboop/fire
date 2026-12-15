@@ -4243,6 +4243,12 @@ def _emit_fieldwise_copy_into(gen, dst, src_local, sname, depth):
                 _fch = gen._resolve_overload(
                     _fcands, [],
                     [('copy', gimple_ctypes.IdentExpr(name=_fv))])
+            # A `**kwargs` __init__ now resolves on ANY keyword name
+            # (`_resolve_overload`'s pack exemption) — it does not declare
+            # a copy parameter, so it is not a copy constructor: keep the
+            # fieldwise copy for it, exactly as before the exemption.
+            if _fch is not None and 'copy' not in (_fch.get('param_names') or []):
+                _fch = None
             if _fch is not None:
                 init_fname = gen._struct_method_csym(
                     _fsn, '__init__', _fch['overload_id'])
@@ -4349,6 +4355,10 @@ def _lmc_copy(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[str, str]
                 _recv_expr = gimple_ctypes.IdentExpr(name=_recv_local)
                 _cch = gen._resolve_overload(
                     _ccands, [], [('copy', _recv_expr)])
+            # As at the fieldwise-copy site above: a `**kwargs` __init__
+            # resolving on the name 'copy' declares no copy parameter.
+            if _cch is not None and 'copy' not in (_cch.get('param_names') or []):
+                _cch = None
             if _cch is not None:
                 # Emit the ctor call DIRECTLY (both operands are
                 # simple locals; the preamble's prototype for the
