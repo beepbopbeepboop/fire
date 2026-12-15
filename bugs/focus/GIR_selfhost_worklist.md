@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part5, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
+SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
 
 # GIR self-hosted compiler: per-program worklist
 
@@ -401,3 +401,20 @@ min/inherit, funcs/13, 19, 34, 37, containers/31. Cause (lldb, mojoc162): `metho
 unannotated method measures `void` (`void Rectangle_area`). Fix committed this round
 (`node = _as_funcdef_node(node)`), NOT built (build budget spent): next round builds mojoc163 and re-runs the
 corpus; other untyped `node.body`/`node.params` reads in emit_funcs may need the same view.
+
+## Status 2026-12-14 (a20n418 GIR part5): NUL-string repr identical on from-tree binary, part5 doc deleted (full)
+
+The part 5 doc (the `repr("\x00")` / `strings/18_repr_string_quotes.py` defect: a
+NUL-bearing literal compiled to an empty C string) is deleted in this round's
+closing commit (a20n418 lane); its SPLIT leaves part5-part1 and part5-part2
+closed earlier and are ancestors of this tree (integrates `bf39133ea` and
+`72b3f3ad5`). Evidence on this tree (base `6dd78406a` = master; fleet green
+`3169f082c` an ancestor): fresh reference half — `test_gimple_string_nul_literal.py`
+PASS (peak 1.1 GB), `tools/pydiff.py` on strings/18 prints `1 programs: OK 1`,
+`fire.py run` matches CPython byte for byte including `'\x00'`; Done-when test
+with `SELFHOST_OUT` unset FAILs as required. Sole from-tree build
+(`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py build <abs dir>`):
+exit 0, peak 16.5 GB, no sibling/CAS binary. Done-when with that binary:
+`18_repr_string_quotes rc=0 utf8-ok identical (0 diff lines)`, exit 0. No
+production code touched. The part5 pin tests stay as regression pins; their
+doc citations are rewritten above to name the defect, not the deleted doc.
