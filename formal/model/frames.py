@@ -3084,26 +3084,8 @@ def collect_module_symbols(stmts: list, source_path: str = None) -> dict:
         kind = type(stmt).__name__
         if kind in ("ImportStmt", "FromImportStmt"):
             for name, module, defining in _imported_names(stmt):
-                _mod = module
-                # A name the imported module only RE-EXPORTS is published by
-                # the submodule it re-exports from, not by the module the
-                # file spelled. Attributing the symbol to the re-exporting
-                # module makes the build refuse a correct call --
-                # `from pkg import helper` where pkg/__init__.mojo says
-                # `from .impl import helper` -- with "pkg binds helper only
-                # by re-export", although pkg.impl is on the link line and
-                # defines it. Recording the DEFINING module lets the export
-                # rule be applied to the declaration that exists.
-                try:
-                    from formal import imports as _imports
-                    _defining_mod = _imports._reexport_defining_module(
-                        module, defining, _from_path=source_path)
-                    if _defining_mod:
-                        _mod = _defining_mod
-                except Exception:
-                    pass
                 table.setdefault(name, GlobalSymbol(
-                    name, None, "imported", _mod,
+                    name, None, "imported", module,
                     getattr(stmt, "line", 0) or 0, defining=defining))
             continue
         name = _module_binding_name(stmt)

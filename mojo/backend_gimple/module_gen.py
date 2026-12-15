@@ -7966,10 +7966,18 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    bool await_ready() const {')
             cpp_parts.append('        if (!handle) return true;')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
+            # A future handle has no dyn-ops record: ready exactly
+            # when resolved (else await_suspend parks this coroutine
+            # on the future's waiter list -- see below).
+            cpp_parts.append('        if (!ops && __mojo_future_is_handle((int64_t)(intptr_t)handle)) return __mojo_future_done((int64_t)(intptr_t)handle) != 0;')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
             cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
+            # Future handle: park the caller on the future's waiter
+            # list; `future_resolve` (fire_coro_gen.c) schedules it
+            # back on this queue when the future resolves.
+            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) { __mojo_future_park_waiter((int64_t)(intptr_t)handle, (int64_t)(intptr_t)caller_h.address()); return std::noop_coroutine(); }')
             cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
             # Stack-switch handle: NEVER schedule it on this queue
             # (resuming a MojoGenerator * as a coroutine_handle is
@@ -7992,6 +8000,17 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
+            # Future handle (no dyn-ops record, future magic): read
+            # the resolved result/exc straight off the future -- the
+            # runtime helper reports a cancelled/failed future as a
+            # staged exc, mirroring the SS `__mojo_async_await_future`
+            # re-raise on the awaiting coroutine's own stack.
+            cpp_parts.append('        if (!ops_ptr && handle && __mojo_future_is_handle((int64_t)(intptr_t)handle)) {')
+            cpp_parts.append('            int64_t _ftid = 0; char *_fmsg = nullptr;')
+            cpp_parts.append('            int64_t _fv = __mojo_future_wait_result((int64_t)(intptr_t)handle, &_ftid, &_fmsg);')
+            cpp_parts.append('            if (_ftid) throw _MojoCppExc{ _ftid, _fmsg, nullptr };')
+            cpp_parts.append('            return _fv;')
+            cpp_parts.append('        }')
             # A word with no registered record is not a compiled async
             # handle: CPython refuses the value, so it is a catchable
             # TypeError (the call that produced it has already run).
@@ -14736,12 +14755,8 @@ def _gmh_reconcile_param_container_kinds(self):
     """
     # Process functions with usage-derived parameter types
     for _rn in list(getattr(self, '_inferred_var_types', None) or {}):
-        # Membership, then indexing -- never `.get(_rn)` + truthiness, the
-        # miss-spelling hazard `_gmh_resolve_param_containers` spells out
-        # for the contract's other readers.
-        if _rn in self._inferred_param_types and self._inferred_param_types[_rn]:
-            _rp = self._inferred_param_types[_rn]
-        else:
+        _rp = self._inferred_param_types.get(_rn)
+        if not _rp:
             _rp = {}
             self._inferred_param_types[_rn] = _rp
         # Same deliberate-word exemption as the unanimous-container arm
@@ -15840,29 +15855,17 @@ def _gmh_refuse_mixed_container_params(self):
     list header: SIGSEGV)."""
     for _mc_callee, _mc_pm in list(self._param_container_obs.items()):
         _mc_ck = _as_str(_mc_callee)
-        # Membership, then indexing -- never `.get(...) or set()/{}`, the
-        # miss-spelling hazard `_gmh_resolve_param_containers` spells out
-        # for the contract's other readers.
-        _mc_nc: set = set()
-        if _mc_ck in self._param_noncontainer_obs:
-            _mc_nc = self._param_noncontainer_obs[_mc_ck]
-        _mc_str: set = set()
-        if _mc_ck in self._param_str_obs:
-            _mc_str = self._param_str_obs[_mc_ck]
-        _mc_num: set = set()
-        if _mc_ck in self._param_numeric_obs:
-            _mc_num = self._param_numeric_obs[_mc_ck]
-        _mc_inf: dict = {}
-        if _mc_ck in self._inferred_param_types:
-            _mc_inf = _as_dict(self._inferred_param_types[_mc_ck])
+        _mc_nc = self._param_noncontainer_obs.get(_mc_ck) or set()
+        _mc_str = self._param_str_obs.get(_mc_ck) or set()
+        _mc_num = self._param_numeric_obs.get(_mc_ck) or set()
+        _mc_inf = self._inferred_param_types.get(_mc_ck) or {}
         for _mc_pname, _mc_types in list(self._param_container_obs[_mc_ck].items()):
             _mc_pk = _as_str(_mc_pname)
             if not _mc_types or (_mc_pk not in _mc_nc and _mc_pk not in _mc_str):
                 continue
-            _mc_inf_ct = _as_str(_mc_inf[_mc_pk]) if _mc_pk in _mc_inf else ''
-            if not (gimple_ctypes.TypeLattice.is_list(_mc_inf_ct)
-                    or gimple_ctypes.TypeLattice.is_dict(_mc_inf_ct)
-                    or gimple_ctypes.TypeLattice.is_set(_mc_inf_ct)):
+            if not (gimple_ctypes.TypeLattice.is_list(_as_str(_mc_inf.get(_mc_pk)))
+                    or gimple_ctypes.TypeLattice.is_dict(_as_str(_mc_inf.get(_mc_pk)))
+                    or gimple_ctypes.TypeLattice.is_set(_as_str(_mc_inf.get(_mc_pk)))):
                 continue
             if _mc_pk in _mc_num:
                 raise RuntimeError(
@@ -15874,12 +15877,11 @@ def _gmh_refuse_mixed_container_params(self):
                     "arguments)")
             # Only strings beside the container(s): the word dispatch answers both.
             self._inferred_param_types[_mc_ck][_mc_pk] = 'int64_t'
-            if _mc_ck in self._container_param_kinds:
-                _mc_kinds = self._container_param_kinds[_mc_ck]
-                if _mc_pk in _mc_kinds:
-                    _mc_kinds.pop(_mc_pk, None)
-            if _mc_ck in self._param_container_types:
-                _mc_ct = self._param_container_types[_mc_ck]
+            _mc_kinds = self._container_param_kinds.get(_mc_ck)
+            if _mc_kinds is not None and _mc_pk in _mc_kinds:
+                _mc_kinds.pop(_mc_pk, None)
+            _mc_ct = self._param_container_types.get(_mc_ck)
+            if _mc_ct is not None:
                 _mc_ct[_mc_pk] = ''
 
 
@@ -23075,36 +23077,6 @@ def _gmp_declare_module_globals(self, _declared_global_inits: dict, _declared_gl
                         self._global_to_module[local_name] = current_mod_name
 
 
-def _gmi_module_qualified_callee(owner, call, free_params):
-    """The free-function name a `module.func(...)` call targets, or None.
-
-    The caller has already established that `call.func` is a `MemberExpr`
-    whose `obj` is an `IdentExpr`. The base resolves to a known module
-    (`_global_to_module`, or a `_compiled_modules` entry) and the member is
-    a free function in the closure (`free_params`) -- that is what lets the
-    contract rounds collect container evidence for the member instead of
-    skipping the call site.
-
-    Membership, then indexing -- never a one-arg `.get()` on the
-    `getattr(...) or {}` local `_g2m`: that local's value type is not
-    recorded, so a miss has no single spelling across the reference and
-    self-hosted paths (an inferred domain misses to its absent value, an
-    unknown one to the shared None box), and the `is not None` test below
-    would answer True for the box and treat a non-module base as a module.
-    The rule `_gmh_resolve_param_containers` and
-    `funcs_shared._callsite_container_ctype` already follow.
-    """
-    base_name = _as_str(call.func.obj.name)
-    _g2m: dict = getattr(owner, '_global_to_module', None) or {}
-    _mod_of_base = _g2m[base_name] if base_name in _g2m else None
-    if (_mod_of_base is not None
-            or base_name in getattr(owner, '_compiled_modules', ())):
-        member_name = _as_str(call.func.member)
-        if member_name in free_params:
-            return member_name
-    return None
-
-
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -26936,12 +26908,17 @@ def gen_module_impl(self, stmts: list):
                 callee = _as_str(call.func.name)
             elif isinstance(call.func, gimple_ctypes.MemberExpr) \
                     and isinstance(call.func.obj, IdentExpr):
+                base_name = _as_str(call.func.obj.name)
                 # Module-qualified free function: base resolves to an imported
                 # module (see _global_to_module) and member is a known free
-                # function in the closure. The lookup lives in
-                # `_gmi_module_qualified_callee` so the membership rule for
-                # the `_global_to_module` table is stated once and testable.
-                callee = _gmi_module_qualified_callee(self, call, _free_params)
+                # function in the closure.
+                _g2m = getattr(self, '_global_to_module', None) or {}
+                _mod_of_base = _g2m.get(base_name)
+                if (_mod_of_base is not None or
+                        base_name in getattr(self, '_compiled_modules', ())):
+                    member_name = _as_str(call.func.member)
+                    if member_name in _free_params:
+                        callee = member_name
             if callee is None:
                 continue
             # Membership, not `.get()`: see the note at the contract loop below.
@@ -31687,19 +31664,22 @@ def gen_module_impl(self, stmts: list):
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-
-    # For sys.modules accessors: the module's actual name (not C-safe)
-    # These must be defined even if the module has no globals/overflow
-    # because generic struct elaboration can trigger even for empty modules.
     globals_list = []
-    current_mod_str = str(current_mod_name) if current_mod_name else "root"
-    safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
-    _mo_obj_name = current_mod_str
-    _mo_obj_safe = safe_name
     _mo_acc_emitted = False
-
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # generic-instantiation unit is a private template object, not an
+    # importable module (every one of them would claim the fallback name and
+    # conflate their globals). Bound BEFORE the globals block below: the
+    # no-globals arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/
+    # `_mo_obj_safe` unconditionally, and this initialization was deleted
+    # by eaec095e1's module_gen rewrite (213 stdlib modules skipped with
+    # "cannot access local variable '_mo_obj_name'").
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
+        current_mod_str = str(current_mod_name) if current_mod_name else "root"
+        safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
         typedef_name = f"_{safe_name}_toplev"
 
         globals_struct_lines = []
