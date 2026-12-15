@@ -2305,6 +2305,47 @@ def _cpp_expr_static_ctype(gen, e):
             and e.member == 'lastgroup'
             and _cpp_re_dyn_receiver_ok(gen, e.obj)):
         return 'char *'
+    # A method call on an UNTYPED PARAMETER receiver (`head_stats:
+    # Stats | None` reaches the body as the int64_t word, so
+    # `opcode_head_stats = head_stats.get_opcode_stats(...)` typed the
+    # local int64_t and g++ rejected the OpcodeStats* assignment).
+    # `_cpp_expr` already resolves such a call by the method's UNIQUE
+    # OWNER struct — the one compiled struct defining the member —
+    # and emits the direct `Owner_member(...)` call; the local's
+    # declared type must be that call's registered return type or the
+    # declaration and the emitted call disagree. Same gate as the
+    # emission arm (parameter name, number-scalar declared ctype,
+    # exactly one owner, not a generator/async method of it); answers
+    # only the return shapes `_infer_simple_expr_ctype`'s own
+    # struct-receiver arm answers (py scalar, known-struct pointer,
+    # container/string), never a guess beyond the registry's word.
+    if (isinstance(e, gimple_ctypes.CallExpr)
+            and isinstance(e.func, gimple_ctypes.MemberExpr)
+            and isinstance(e.func.obj, gimple_ctypes.IdentExpr)
+            and e.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())
+            and gen._cpp_declared is not None
+            and gimple_ctypes.TypeLattice.is_number_scalar(
+                gen._cpp_declared.get(e.func.obj.name))):
+        _u_owners = [_s for _s, _names in gen._struct_method_names.items()
+                     if e.func.member in _names]
+        if len(_u_owners) == 1:
+            _u_owner = _u_owners[0]
+            if e.func.member not in gen._struct_generator_method_names.get(
+                    _u_owner, ()):
+                _u_rt = gen.func_return_types.get(
+                    f"{_u_owner}_{e.func.member}")
+                if _u_rt is None:
+                    _u_rt = gen.func_return_types.get(
+                        gen._struct_method_csym(_u_owner, e.func.member, ''))
+                if isinstance(_u_rt, str) and (
+                        gimple_ctypes.TypeLattice.is_py_scalar(_u_rt)
+                        or gimple_ctypes.TypeLattice.is_list(_u_rt)
+                        or gimple_ctypes.TypeLattice.is_dict(_u_rt)
+                        or gimple_ctypes.TypeLattice.is_set(_u_rt)
+                        or gimple_ctypes.TypeLattice.is_cstr(_u_rt)
+                        or (gimple_ctypes.TypeLattice.ends_in_star(_u_rt)
+                            and _u_rt[:-2] in gen.struct_field_types)):
+                    return _u_rt
     if _cpp_is_exc_attr_read(gen, e):
         return 'int64_t'
     if (isinstance(e, gimple_ctypes.CallExpr)

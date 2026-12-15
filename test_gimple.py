@@ -19120,6 +19120,8 @@ main()
                   'generator_for_over_list_returning_method_call_indexes')
     _run_isolated(test_generator_lambda_word_param_and_classattr_default_padded,
                   'generator_lambda_word_param_and_classattr_default_padded')
+    _run_isolated(test_generator_untyped_param_method_result_typed_by_unique_owner,
+                  'generator_untyped_param_method_result_typed_by_unique_owner')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21423,6 +21425,93 @@ def test_generator_lambda_word_param_and_classattr_default_padded():
         _bad.append("undeclared default temp (_t2/_t4) referenced")
     if _bad:
         print(f"FAIL  {name}: " + '; '.join(_bad))
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_generator_untyped_param_method_result_typed_by_unique_owner():
+    """A local bound from a method call on an UNTYPED (erased-word)
+    parameter is declared with the method's registered return type.
+
+    summarize_stats' `iter_specialization_tables` binds
+    `opcode_head_stats = head_stats.get_opcode_stats("opcode")` where
+    `head_stats: Stats | None` reaches the generator body as an
+    int64_t word (the `= None` else arm joins it). `_cpp_expr`
+    resolves the call by the method's unique owner and emits the
+    direct `Stats_get_opcode_stats(...)` returning `OpcodeStats *`,
+    but the assignment typer saw only an int64_t receiver and
+    declared the local `int64_t` — g++: "invalid conversion from
+    'OpcodeStats*' to 'int64_t'". `_cpp_expr_static_ctype` now
+    answers the same unique-owner lookup (same gate as the emission
+    arm) with the registry's return type. Syntax-only compile pin
+    (gcc .c, g++ .cpp) plus the declaration shape assert; pre-fix the
+    .cpp does not compile."""
+    global _PASS, _FAIL
+    name = "generator_untyped_param_method_result_typed_by_unique_owner"
+    src = (
+        'class OpcodeStats:\n'
+        '    def total(self):\n'
+        '        return 0\n'
+        '\n'
+        'class Stats:\n'
+        '    def get_opcode_stats(self, name):\n'
+        '        return OpcodeStats()\n'
+        '\n'
+        'def outer():\n'
+        '    def gen(base_stats: Stats, head_stats: Stats | None = None):\n'
+        '        if head_stats is not None:\n'
+        '            hs = head_stats.get_opcode_stats("opcode")\n'
+        '            yield hs.total()\n'
+        '        else:\n'
+        '            hs = None\n'
+        '            yield 0\n'
+        '\n'
+        '    for v in gen(Stats()):\n'
+        '        print(v)\n'
+        '\n'
+        'outer()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    if 'OpcodeStats * hs' not in cpp_src:
+        print(f"FAIL  {name}: local not declared OpcodeStats *; "
+              f"cpp lines: {[l.strip()[:120] for l in cpp_src.splitlines() if ' hs' in l or 'hs =' in l]}")
         _FAIL += 1
         return
     with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
