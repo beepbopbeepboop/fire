@@ -433,7 +433,7 @@ Measured fresh on this tree:
   `unknown_decl_check` did not fire: no unknown-declaration
   divergence on this program, so no code fix was made.
 
-The part 1 doc is deleted in this commit (the closing commit;
-this lane a20n425); the SPLIT line and the open-crashes bullet
+The part 1 doc is deleted in closing commit `a9bb69e2e`
+(this lane a20n425); the SPLIT line and the open-crashes bullet
 above are repaired, and its hard-README citation row is dropped.
 This parent doc is not deleted here: it stays for its own lane.
