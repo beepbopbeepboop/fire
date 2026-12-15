@@ -9971,7 +9971,9 @@ class Slot:
             _FAIL += 1
         else:
             _getattr_start = _runtime_c.find('int64_t mojo_obj_getattr')
-            _getattr_body = _runtime_c[_getattr_start:_getattr_start + 1200]
+            # 2200, not 1200: the cross-TU dispatcher consultation block
+            # (a20n427) sits between the head arms and the miss raise.
+            _getattr_body = _runtime_c[_getattr_start:_getattr_start + 2200]
             if 'mojo_raise_attribute_error' not in _getattr_body:
                 print(f"FAIL  {name2}: mojo_obj_getattr's own body doesn't "
                       "call mojo_raise_attribute_error on a miss")
@@ -19074,6 +19076,24 @@ main()
                   'local_generic_struct_in_own_module_keeps_methods_and_plain_overloads')
     _run_isolated(test_method_sig_registration_skips_prototype_only_methods,
                   'method_sig_registration_skips_prototype_only_methods')
+    _run_isolated(test_imported_overload_suffix_is_order_independent,
+                  'imported_overload_suffix_is_order_independent')
+    _run_isolated(test_method_double_star_forward_binds_kwargs_slot_whole,
+                  'method_double_star_forward_binds_kwargs_slot_whole')
+    _run_isolated(test_word_receiver_pop_dispatches_on_dict,
+                  'word_receiver_pop_dispatches_on_dict')
+    _run_isolated(test_callable_class_tag_word,
+                  'callable_class_tag_word')
+    _run_isolated(test_construct_through_class_tag_word,
+                  'construct_through_class_tag_word')
+    _run_isolated(test_dict_ctor_positional_plus_kwargs_merges,
+                  'dict_ctor_positional_plus_kwargs_merges')
+    _run_isolated(test_subclass_only_method_dispatches_from_base_call,
+                  'subclass_only_method_dispatches_from_base_call')
+    _run_isolated(test_field_none_store_is_none_test_answers_by_box_kind,
+                  'field_none_store_is_none_test_answers_by_box_kind')
+    _run_isolated(test_nested_class_constructible_via_self_member,
+                  'nested_class_constructible_via_self_member')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -19520,6 +19540,753 @@ def test_method_sig_registration_skips_prototype_only_methods():
         _FAIL += 1
     else:
         print(f"PASS  {name}  rows={len(rows)}")
+        _PASS += 1
+
+
+def test_imported_overload_suffix_is_order_independent():
+    """An importer compiled BEFORE its definer in the process hashes the
+    same overload suffix the definition carries.
+
+    `_home_signature_ctypes` resolved the definer's unannotated parameters
+    through the IMPORTER gen's `_inferred_param_types`, which is empty for
+    functions this unit does not define: a parameter only the definer's body
+    types (`message.format(...)` -> `char *`; `rec.title` -> the home struct
+    `a20n427_rec *`) hashed as `int64_t` importer-side while the definition
+    emitted the inferred type — two suffixes for one function, so the
+    importer TU's reference was undefined at load (`dyld: symbol not found
+    '__py_warnings__deprecated_736984'` against the definer's `..._ab3516`;
+    compiling the definer first flipped the importer via the tier-0
+    published store). The resolver now seeds the definer body's own
+    `_infer_param_types` (with the home structs visible for the
+    struct-evidence arm), a pure function of the definer's source.
+
+    Synthetic sibling pair (unique names/paths, so no published-store entry
+    can pre-exist): compile the IMPORTER first, then the definer, then the
+    importer again; all three compilations must name one symbol per helper.
+    Red pre-fix on the first compile (`..._helper_37bd8e` vs the definition's
+    `..._353b20`)."""
+    global _PASS, _FAIL
+    name = "imported_overload_suffix_is_order_independent"
+    import shutil
+    import build_stdlib_dylib
+    def_src = (
+        'class a20n427_rec(object):\n'
+        '    def __init__(self, title, value):\n'
+        '        self.title = title\n'
+        '        self.value = value\n'
+        '\n'
+        '_A20N427_MSG = "{name} gone after {remove}"\n'
+        '\n'
+        'def a20n427_helper(name, message=_A20N427_MSG, *, remove):\n'
+        '    return message.format(name=name, remove=remove)\n'
+        '\n'
+        'def a20n427_format(rec):\n'
+        '    return rec.title\n')
+    imp_src = (
+        'from a20n427def import a20n427_format, a20n427_helper\n'
+        '\n'
+        'TABLE = {"h": a20n427_helper, "f": a20n427_format}\n')
+    problems = []
+    tmpdir = tempfile.mkdtemp(prefix='a20n427pin_')
+    try:
+        def_path = os.path.join(tmpdir, 'a20n427def.py')
+        imp_path = os.path.join(tmpdir, 'a20n427imp.py')
+        with open(def_path, 'w', encoding='utf-8') as f:
+            f.write(def_src)
+        with open(imp_path, 'w', encoding='utf-8') as f:
+            f.write(imp_src)
+        c_imp1 = build_stdlib_dylib.compile_module_to_c(
+            imp_src, imp_path, 'a20n427imp')
+        c_def = build_stdlib_dylib.compile_module_to_c(
+            def_src, def_path, 'a20n427def')
+        c_imp2 = build_stdlib_dylib.compile_module_to_c(
+            imp_src, imp_path, 'a20n427imp')
+    except Exception as e:
+        print(f"FAIL  {name}: compile failed: {type(e).__name__}: {e}")
+        _FAIL += 1
+        return
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    for fn in ('a20n427_helper', 'a20n427_format'):
+        pat = r'a20n427def_' + fn + r'_[0-9a-f]+'
+        s_imp1 = sorted(set(re.findall(pat, c_imp1)))
+        s_def = sorted(set(re.findall(pat, c_def)))
+        s_imp2 = sorted(set(re.findall(pat, c_imp2)))
+        if len(s_def) != 1:
+            problems.append(f'{fn}: definer emitted {s_def}, want one symbol')
+        elif s_imp1 != s_def:
+            problems.append(
+                f'{fn}: importer-first references {s_imp1} but the '
+                f'definition is {s_def} (order-dependent suffix)')
+        elif s_imp2 != s_def:
+            problems.append(
+                f'{fn}: importer-after-definer references {s_imp2} but '
+                f'the definition is {s_def}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_method_double_star_forward_binds_kwargs_slot_whole():
+    """`self.m(*args, **kwargs)` against a method whose trailing parameter
+    is `**kwargs` binds the forwarded dict WHOLE into that slot.
+
+    `_expand_sole_spread_into_fixed_slots` derived the kwargs slot index
+    only from a root FREE function's params; a hint-named method callee
+    fell into the by-name fill, which looked the slot's own name
+    (`"**kwargs"`) up IN the forwarded dict, missed, and passed NULL as
+    the callee's kwargs dict — the callee's first `in kwargs` test then
+    segfaulted in `mojo_dict_contains` (argparse's
+    `_ActionsContainer.add_argument` forwarding into
+    `_get_positional_kwargs`, reached from the cross-unit factory pin:
+    backtrace signal=11 in `_dict_lookup_k`). The companion half is the
+    DIRECT call into a vararg method (`c.add("inp", nargs="?")`,
+    `self.add_argument('-h', '--help', action='help', ...)`):
+    `_resolve_overload`'s survivor filter required every written keyword
+    name to appear in the candidate's `param_names`, so a `**kwargs`
+    candidate declined, the call fell back to plain positional lowering,
+    and the positionals bound raw into the `*args`/`**kwargs` C slots
+    (strings cast to MojoList*/MojoDict*) while the written keywords were
+    dropped. Shape (no `"**kwargs"` key lookup; the slot is a
+    `mojo_dict_copy` of the forwarded dict) + single-TU linked run vs
+    CPython, which exercises both halves (the outer direct call packs,
+    the inner forward binds whole)."""
+    global _PASS, _FAIL
+    name = "method_double_star_forward_binds_kwargs_slot_whole"
+    src = (
+        'class C(object):\n'
+        '    def get_kw(self, dest, **kwargs):\n'
+        '        print(dest)\n'
+        "        print(kwargs.get('nargs'))\n"
+        '        return len(kwargs)\n'
+        '\n'
+        '    def add(self, *args, **kwargs):\n'
+        '        return self.get_kw(*args, **kwargs)\n'
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    print(c.add("inp", nargs="?"))\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'fwd.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if '"**kwargs"' in c_src:
+            problems.append(
+                'generated C still looks the "**kwargs" key up in the '
+                'forwarded dict instead of binding it whole')
+        if 'mojo_dict_copy (kwargs)' not in c_src:
+            problems.append(
+                'generated C does not copy the forwarded kwargs dict '
+                'into the callee kwargs slot: ' + '; '.join(
+                    l.strip()[:160] for l in c_src.splitlines()
+                    if 'get_kw' in l)[:600])
+        c_file = os.path.join(td, 'fwd.c')
+        exe = os.path.join(td, 'fwd.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_word_receiver_pop_dispatches_on_dict():
+    """`kwargs.pop(k, default)` on a word-typed (unannotated) dict
+    parameter pops the dict.
+
+    The parameter's static type is the `int64_t` word (`.pop()` is on
+    both dict and list, so usage inference cannot type it), and the
+    opaque-word guess block coerced the receiver to `char *` (its else
+    arm), so the str table stubbed the call to 0 (`TODO: char*.pop`) —
+    argparse's `_pop_action_class` answered action 0 and raised
+    `unknown action 0` inside `add_argument`. The word arm now
+    runtime-dispatches dict-vs-list via the dict registry, like
+    `remove`/`clear`/`update`. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "word_receiver_pop_dispatches_on_dict"
+    src = (
+        'class C(object):\n'
+        '    def pop_it(self, kwargs, default=None):\n'
+        "        return kwargs.pop('action', default)\n"
+        '\n'
+        '    def top(self, kwargs):\n'
+        '        return self.pop_it(kwargs)\n'
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    d = {"action": "help"}\n'
+        '    print(c.top(d))\n'
+        '    print(len(d))\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'pop.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if 'TODO: char*.pop' in c_src:
+            problems.append('generated C still stubs the word .pop() '
+                            'as a char* method')
+        c_file = os.path.join(td, 'pop.c')
+        exe = os.path.join(td, 'pop.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_callable_class_tag_word():
+    """`callable(cls)` answers 1 for a class retrieved as a bare type-tag
+    word from a dict.
+
+    A compiled class stored in a dict arrives back as its registered
+    struct TAG (the word `register('action', 'help', _HelpAction)`
+    stored), and `mojo_is_callable_word` answered only from the
+    function/bound-method/vararg registries and `dladdr` — a tag is none
+    of those (it is not an address), so argparse's
+    `if not callable(action_class)` raised `unknown action
+    <_HelpAction tag>` for a registered action. The runtime now also
+    answers 1 for tags in the struct-tag / alloc-by-tag /
+    dataclass-builder registries (the same tables `mojo_dyn_call`
+    constructs through). Single-TU linked run vs CPython, including the
+    negative arms."""
+    global _PASS, _FAIL
+    name = "callable_class_tag_word"
+    src = (
+        'class C(object):\n'
+        '    def __init__(self, x):\n'
+        '        self.x = x\n'
+        '\n'
+        'def main():\n'
+        '    c = C(1)\n'
+        '    print(c.x)\n'
+        "    d = {'c': C}\n"
+        "    print(callable(d['c']))\n"
+        '    print(callable(12345))\n'
+        "    print(callable('s'))\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'callable.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'callable.c')
+        exe = os.path.join(td, 'callable.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_construct_through_class_tag_word():
+    """Calling a class VALUE retrieved from a dict constructs it: the
+    bare type-tag word allocates through the alloc-by-tag registry and
+    binds `__init__` by name (positional words, then the kw dict through
+    the method-signature registry, then registered defaults).
+
+    `action_class(**kwargs)` in argparse's `add_argument` reaches
+    `mojo_dyn_call` with the `_HelpAction` tag its registry dict stored;
+    the fnptr/dyn dispatch called the tag as a function pointer (signal
+    at the tag address). The tag-construct arm (`mojo_tag_construct_*`)
+    now sits beside the dataclass-builder arm in `mojo_dyn_call` and
+    every `mojo_fnptr_call_N`/`_kw_N` helper, and `_gmp_method_sig_row`
+    registers methods whose defaults are non-literal globals
+    (`mode=SUPPRESS`) with has=0 instead of declining the whole row, so
+    by-name binding exists for them. The warm-up direct construction is
+    load-bearing in program mode: alloc-by-tag registration is seeded
+    by direct constructions (library units register every struct); a
+    class only ever constructed through a tag word in program mode is a
+    recorded residual. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "construct_through_class_tag_word"
+    src = (
+        'SUPPRESS = "supp"\n'
+        '\n'
+        'class C(object):\n'
+        '    def __init__(self, x, mode=SUPPRESS):\n'
+        '        self.x = x\n'
+        '        self.mode = mode\n'
+        '\n'
+        'def main():\n'
+        '    warm = C(0)\n'
+        '    print(warm.x)\n'
+        "    d = {'c': C}\n"
+        "    cls = d['c']\n"
+        "    obj = cls(7, mode='append')\n"
+        '    print(obj.x)\n'
+        '    print(obj.mode)\n'
+        '    obj2 = cls(8)\n'
+        '    print(obj2.x)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'ctor.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'ctor.c')
+        exe = os.path.join(td, 'ctor.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_dict_ctor_positional_plus_kwargs_merges():
+    """`dict(mapping, k=v)` copies the mapping AND stores the written
+    keywords over it.
+
+    `_lower_builtin_dict`'s positional branch emitted only
+    `mojo_dict_copy` and dropped `node.kwargs` outright (the
+    kwargs-only form was already handled) — argparse's
+    `return dict(kwargs, dest=dest, option_strings=option_strings)`
+    in `_get_optional_kwargs` therefore returned the bare kwargs copy,
+    the constructed action read `option_strings` as missing/empty, and
+    `add_argument` raised `action 'help' is not valid for positional
+    arguments`. The written keywords now store through the same
+    per-pair helper as the kwargs-only form (frozendict's mixed form
+    already did). Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "dict_ctor_positional_plus_kwargs_merges"
+    src = (
+        'def main():\n'
+        "    d = dict({'a': 1, 'b': 2}, b=3, c=4)\n"
+        "    print(d['a'])\n"
+        "    print(d['b'])\n"
+        "    print(d['c'])\n"
+        '    print(len(d))\n'
+        "    p = dict([('x', 1)], y=2)\n"
+        "    print(p['x'])\n"
+        "    print(p['y'])\n"
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'dictctor.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'dictctor.c')
+        exe = os.path.join(td, 'dictctor.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_subclass_only_method_dispatches_from_base_call():
+    """A base method calling `self.<subclass_only_method>()` dispatches
+    on the runtime tag.
+
+    `_ActionsContainer.add_argument` runs
+    `if hasattr(self, '_get_validation_formatter'):
+        formatter = self._get_validation_formatter()`
+    where the method lives only on `ArgumentParser`. The hasattr probe
+    (runtime dispatch) answered True, but the call read a phantom
+    presence-checked FIELD the self-reads pass minted for the name on
+    the base struct and raised AttributeError on the never-set slot.
+    The mint now skips descendant-defined method names, and the call
+    arm runtime-dispatches when a descendant genuinely defines the
+    name (an unrelated same-named method must not hijack a callable-
+    field call). Base instances still answer through the hasattr guard.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "subclass_only_method_dispatches_from_base_call"
+    src = (
+        'class Base(object):\n'
+        '    def run(self):\n'
+        "        if hasattr(self, '_sub_only'):\n"
+        '            return self._sub_only()\n'
+        "        return 'none'\n"
+        '\n'
+        'class Sub(Base):\n'
+        '    def _sub_only(self):\n'
+        "        return 'sub42'\n"
+        '\n'
+        'def main():\n'
+        '    b = Base()\n'
+        '    print(b.run())\n'
+        '    s = Sub()\n'
+        '    print(s.run())\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'sub.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'sub.c')
+        exe = os.path.join(td, 'sub.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_field_none_store_is_none_test_answers_by_box_kind():
+    """`self.cache is None` where the field's stores are a `None` literal
+    plus a call-result word answers by the box's kind.
+
+    `_cached_formatter` in argparse is exactly that shape (None in
+    `__init__`, a constructed formatter later): its store classes
+    classify 'unknown', so neither the mixed-field nor the refs-only
+    read marked the temp, `_lbt_boxed_none_compare`'s gate missed, and
+    `_lbt_identity` compared the field's box pointer against
+    `mojo_box_word(mojo_box_none())` (its bits, 0) — answering "not
+    None" for the shared box, so `_get_validation_formatter` returned
+    the None box as the formatter and `formatter._format_args`
+    AttributeError'd. A recorded None store on a non-refs field is now
+    box-kind evidence at the compare. Genuine int 0 still answers
+    False. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "field_none_store_is_none_test_answers_by_box_kind"
+    src = (
+        'class C(object):\n'
+        '    def __init__(self):\n'
+        '        self.cache = None\n'
+        '\n'
+        '    def get(self):\n'
+        '        if self.cache is None:\n'
+        '            self.cache = 42\n'
+        '        return self.cache\n'
+        '\n'
+        'def main():\n'
+        '    c = C()\n'
+        '    print(c.get())\n'
+        '    print(c.get())\n'
+        '    n = 0\n'
+        '    print(n is None)\n'
+        '    print(None is None)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'none.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'none.c')
+        exe = os.path.join(td, 'none.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_nested_class_constructible_via_self_member():
+    """A class declared in a class body is retained, hoisted, and
+    constructible through `self.<Nested>(...)`.
+
+    The parser dropped nested class statements entirely (fields/
+    methods comprehensions recognized only VarDecl/AssignStmt/
+    FunctionDef body statements), so argparse's
+    `HelpFormatter._Section` had no layout, no methods, and
+    `self._Section(self, None)` read a phantom minted field and raised
+    AttributeError. The parser now retains nested StructDefs on
+    `StructDef.nested_structs`; the hoist walk collects them and lifts
+    them to module scope like function-nested classes, recording the
+    parent in `_nested_struct_parent`; the self-reads mint skips their
+    names; the member-read and method-call arms answer the nested
+    class's tag (construction rides the alloc-by-tag + __init__-bind
+    path, with the alloc registration seeded at the call site).
+    Residuals: a bare `Outer.Inner` classattr read still misses (no
+    classattr registration for nested structs), and the interpreter
+    ignores `nested_structs` (parity with the prior drop).
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "nested_class_constructible_via_self_member"
+    src = (
+        'class Outer(object):\n'
+        '    class Inner(object):\n'
+        '        def __init__(self, val, scale=2):\n'
+        '            self.val = val\n'
+        '            self.scale = scale\n'
+        '\n'
+        '        def total(self):\n'
+        '            return self.val * self.scale\n'
+        '\n'
+        '    def make(self):\n'
+        '        return self.Inner(21, scale=3)\n'
+        '\n'
+        'def main():\n'
+        '    o = Outer()\n'
+        '    inner = o.make()\n'
+        '    print(inner.val)\n'
+        '    print(inner.total())\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nest.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if '_alloc_Inner' not in c_src:
+            problems.append('generated C has no _alloc_Inner: the nested '
+                            'class was not hoisted/registered')
+        c_file = os.path.join(td, 'nest.c')
+        exe = os.path.join(td, 'nest.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
         _PASS += 1
 
 
