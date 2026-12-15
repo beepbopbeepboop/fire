@@ -15052,9 +15052,9 @@ SUBSCRIPT_CASES = [
      "refuse:element 1 `StaticString` is a type this image knows; element "
      "2 `ImmStaticOrigin` is a builtin origin alias "
      "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-     "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
-     "token this image has no binding for. That is where the missing word "
-     "is.", None),
+     "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
+     "origin token (admitted as a token; it binds no word). That is where "
+     "the missing word is.", None),
     # A BRACKETED type as an element — `List[Int]` — is a type, and it is the
     # case a first version of the classifier got wrong by asking
     # `subscript_is_a_type_application`, which answers about the WHOLE
