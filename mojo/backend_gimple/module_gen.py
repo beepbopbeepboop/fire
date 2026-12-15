@@ -31732,14 +31732,24 @@ def gen_module_impl(self, stmts: list):
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
 
-    # For sys.modules accessors: the module's actual name (not C-safe)
-    # These must be defined even if the module has no globals/overflow
-    # because generic struct elaboration can trigger even for empty modules.
+    # `sys.modules` registration is for a NAMED module only: an unnamed
+    # unit (a bare main/`--dump` module, or a generic-instantiation
+    # template) is a private template object, not an importable module --
+    # every one of them would claim the fallback name "root" and conflate
+    # their globals. Bound BEFORE the globals block below: the no-globals
+    # arm after it reads `_mo_obj_name`/`_mo_acc_emitted`/`_mo_obj_safe`
+    # unconditionally (an unbound there skipped 213 stdlib modules with
+    # "cannot access local variable '_mo_obj_name'"). 2f5b172ec1 hoisted
+    # these definitions but bound `_mo_obj_name` to the "root" fallback,
+    # so every unnamed unit emitted a `_mojo_moduleattr_get_root`/
+    # `_set_root` pair whose `(void)name;`/`(void)out;`/`(void)v;` miss
+    # arms the typed-IR linter counts as cast-illegal -- 52 findings over
+    # the CORPUS, the gate's gimple-lint job red.
     globals_list = []
     current_mod_str = str(current_mod_name) if current_mod_name else "root"
     safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
-    _mo_obj_name = current_mod_str
-    _mo_obj_safe = safe_name
+    _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
+    _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     _mo_acc_emitted = False
 
     if len(_mg_list) > 0 or _overflow_here:
