@@ -8984,14 +8984,14 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
                                 "gap: %s" % (arch, err))
 
 
-class TestACallOnAnUntakenPathIsARefusalNotALeanError(unittest.TestCase):
-    """The ONE unfollowable call the test input does not reach.
+class TestACallOnAnUntakenPathIsADisjunctionNotALeanError(unittest.TestCase):
+    """A call behind ONE source condition is disjoined, not refused.
 
     `bugs/FORMAL_integer_overflow_at_run_time_is_still_untrapped.md (deleted)` measured
     this as a PRE-EXISTING obstacle to its own step 2 and named it exactly: a
     `BL` reachable only on a path the concrete run does not take leaves the
-    universal theorem with a premise that is FALSE, and `native_decide` says so
-    in the only way it can:
+    single-terminal universal theorem with a premise that is FALSE, and
+    `native_decide` says so in the only way it can:
 
         def main(n):
             if n > 100:
@@ -9001,15 +9001,20 @@ class TestACallOnAnUntakenPathIsARefusalNotALeanError(unittest.TestCase):
            "Tactic `native_decide` evaluated that the proposition
              main_pre_0.pc = 4294968392 is false"
 
-    No integer arithmetic is involved, which is what makes it a limit of the WALK
-    rather than of the trap that document wanted to add — and it is why the fix
-    is to NAME it (`formal/arm64_proof_gen.py::_reached_without_a_condition`,
-    asked where `_calls` is computed) rather than to prove past it.  What would
-    prove past it is that document's step 2: a trap BLOCK the walk treats as
-    terminal, so a call behind a condition is discharged rather than refused.
+    The first fix (`_reached_without_a_condition`, asked where `_calls` is
+    computed, commit 2b7e5ec86) REFUSED this shape by name.  The two-path
+    disjunction (41ecf.../b6374...) and then the single-arm generalization
+    (97971dd1/5687ef03, `_two_path_call_terminals`'s one-selection shape)
+    proved past it honestly: each arm's terminal is stated under the premise
+    that selects it, and the disjunction "reaches the call, or returns on
+    the other arm" is true for every input.  Measured 2026-12-14: this
+    program's generated proof carries `main_call_or_return` +
+    `main_reaches_call_at_*` and elaborates fresh in Lean (rc 0, 0 sorries)
+    — so the rows below pin the DISJUNCTION and its Lean closure, and the
+    refusal by name is pinned where it still owes one: a call gated by TWO
+    source conditions, which no one-selection disjunction can state.
 
-    The CONTROL is what decides whether the check is the right SIZE, and there
-    are two of them because the filter is what could be too wide.
+    The CONTROLS are what decide whether the selection is the right SIZE.
     `printf("hi"); return 0` is one opaque call on the straight-line path and it
     PROVES today (measured on this tree before the check: exit 0, proof checked),
     while the `printf` expansion alone branches five times — so blocking on every
@@ -9019,8 +9024,7 @@ class TestACallOnAnUntakenPathIsARefusalNotALeanError(unittest.TestCase):
     `if` from an emitter-internal one refuses a program whose proof is a
     measurement other rows in this file read.  Both are below, and
     `cond_branches` (the emitter's own record of which branches test an
-    `if`/`while`/ternary) is what separates the three programs: one entry for
-    the reproducer, none for either control.
+    `if`/`while`/ternary) is what separates the programs.
     """
 
     UNTAKEN = (
@@ -9038,6 +9042,15 @@ class TestACallOnAnUntakenPathIsARefusalNotALeanError(unittest.TestCase):
     #: so the guard's call sits behind the guard's branch.
     SYMBOLIC_DIVISOR = "def q(a, b):\n    return a // b\n"
 
+    #: Two source conditions gate the one call: no one-selection disjunction
+    #: can state it, so the by-name refusal is still owed here.
+    NESTED = (
+        "def main(n):\n"
+        "    if n > 100:\n"
+        "        if n > 200:\n"
+        "            printf(\"hi\")\n"
+        "    return 0\n")
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="untaken-call-")
@@ -9046,29 +9059,62 @@ class TestACallOnAnUntakenPathIsARefusalNotALeanError(unittest.TestCase):
             cls.tmp, cls.STRAIGHT, "straight_call")
         cls.symdiv, cls.symdiv_error = _generate(
             cls.tmp, cls.SYMBOLIC_DIVISOR, "symdiv_call")
+        cls.nested, cls.nested_error = _generate(
+            cls.tmp, cls.NESTED, "nested_call")
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def test_the_call_on_an_untaken_path_is_refused_by_name(self):
+    def test_the_call_on_an_untaken_path_is_disjoined_and_closes(self):
+        """The single-arm shape: disjunction emitted, and Lean accepts it.
+
+        Each terminal is stated under the premise selecting its arm, so no
+        theorem asserts the false single-terminal premise the refusal era
+        guarded against — and the whole file elaborates with no sorry.
+        """
         self.assertIsNone(
+            self.error,
+            "the single-arm call is refused instead of disjoined: %s"
+            % self.error)
+        self.assertIsNotNone(
             self.proof,
-            "the arm64 generator produced a proof for a program whose halt "
-            "address is behind a condition the test input does not take, so "
-            "the theorem's premise is false and Lean fails on it")
-        self.assertIsNotNone(self.error, "no proof and no error")
+            "no proof and no error for the untaken-path program")
+        with open(self.proof) as f:
+            text = f.read()
+        self.assertIn("main_reaches_call_at_", text,
+                      "the call terminal is not stated under its arm premise")
+        self.assertIn("main_call_or_return", text,
+                      "the call-or-return disjunction is not stated")
+        res = _check_proof(self.proof)
+        if res is None:
+            self.skipTest("Lean library not built")
+        ok, detail, n = res
+        self.assertTrue(ok, detail[-1200:])
+        self.assertEqual(n, 0, "the untaken-path proof uses a sorry: "
+                               + detail[-400:])
+
+    def test_a_call_gated_by_two_conditions_is_refused_by_name(self):
+        """Two selecting conditions: still a BUILD refusal, naming the halt.
+
+        A one-selection disjunction cannot state this shape (the safety
+        update's two-condition cases measured exactly this refusal), and a
+        bare exception would print a traceback through `fire.py`.
+        """
+        self.assertIsNone(
+            self.nested,
+            "a proof was produced for a call gated by two conditions, "
+            "which no single-selection statement can close honestly")
+        self.assertTrue(
+            (self.nested_error or "").startswith("FormalBuildError"),
+            "the refusal is not a BUILD refusal, so `fire.py` "
+            "prints a traceback for it: %s" % self.nested_error)
         self.assertTrue(
             "is the halt address, and it is behind a CONDITIONAL"
-            in (self.error or ""),
+            in (self.nested_error or ""),
             "the refusal does not name the limit — the halt address and the "
             "condition in front of it are the two facts a reader needs: %s"
-            % self.error)
-
-    def test_it_is_a_build_refusal_not_a_bare_exception(self):
-        self.assertTrue((self.error or "").startswith("FormalBuildError"),
-                        "the refusal is not a BUILD refusal, so `fire.py` "
-                        "prints a traceback for it: %s" % self.error)
+            % self.nested_error)
 
     def test_a_call_on_the_straight_line_path_still_generates(self):
         """CONTROL 1: the filter is `cond_branches` and not "every branch".
