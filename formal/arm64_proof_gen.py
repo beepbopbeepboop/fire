@@ -1027,8 +1027,17 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
     serves both models through the `typed` key.  Runs at the head of
     `_tstring_template_plan`, before that plan's own fold, so a later
     binding whose field names a direct-`.value` result resolves.
-    Forwarded-parameter and field returns name no concrete field
-    nodes here and keep their refusal (recorded remainder)."""
+    A FORWARDED-parameter callee (`fwd(t)` returning its `Template`
+    parameter, round 28 locus 4) names no field nodes of its own:
+    the field nodes are the CALL ARGUMENT's, from the argument's own
+    t-string node in THIS function (a literal argument, or a name
+    whose binding is a readback-eligible t-string binding — the
+    same infos the instantiation companions read).  Those nodes
+    live in the caller's scope, so such a registration is marked
+    `"forwarded"` and renders in the caller's env directly.  A
+    nested-call argument, a parameter of this function, or any
+    other provenance names no nodes here and keeps its refusal.
+    Field returns likewise keep theirs."""
     if scope is None or not isinstance(scope, dict):
         return
     fns_by_name = {k: v for k, v in scope.items() if hasattr(v, "body")}
@@ -1093,6 +1102,55 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
             return None
         return nodes
 
+    def field_nodes_from_node(node_):
+        """A t-string node's own field EXPRESSION nodes, or None when
+        the build refuses the shape or a field has no node — the
+        forwarded arm's node computation, the same rendering-free
+        extraction `field_nodes_for` does through a plan info."""
+        if node_ is None:
+            return None
+        try:
+            if M.tstring_build_refusal(node_) is not None:
+                return None
+            _strs, interps = M.tstring_template_parts(node_)
+            nodes = [M.tstring_expr_node(e, node_)
+                     for e, _spec, _conv in interps]
+        except Exception:
+            return None
+        if any(f is None for f in nodes):
+            return None
+        return nodes
+
+    _rb_bindings = [None]
+
+    def forwarded_field_nodes(callee, shape, call):
+        """The field nodes for a forwarded-parameter callee at THIS
+        call: the argument at the returned parameter's position,
+        when it is a t-string literal in `fn` or a name with a
+        readback-eligible t-string binding in `fn` (the callarg
+        gate the plan's infos read), else None."""
+        params = [p[0] for p in (callee.params or [])]
+        if shape[1] not in params:
+            return None
+        args = getattr(call, "args", None) or []
+        pos = params.index(shape[1])
+        if pos >= len(args):
+            return None
+        arg = args[pos]
+        if _is_tstring(arg):
+            return field_nodes_from_node(arg)
+        if isinstance(arg, Var):
+            if _rb_bindings[0] is None:
+                try:
+                    _rb_bindings[0] = _tstring_readback_bindings(fn)
+                except Exception:
+                    _rb_bindings[0] = []
+            hits = [nd for _st, nm, nd, _sites in _rb_bindings[0]
+                    if nm == arg.name]
+            if len(hits) == 1:
+                return field_nodes_from_node(hits[0])
+        return None
+
     try:
         reg = getattr(scope, "tstring_call_bases", None)
         if reg is None:
@@ -1118,6 +1176,13 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
                 if cname is not None:
                     callee = fns_by_name[cname]
                     field_nodes = field_nodes_for(callee)
+                    forwarded = False
+                    if field_nodes is None:
+                        _shape = _fn_return_template_shape(callee, sb)
+                        if _shape is not None and _shape[0] == "param":
+                            field_nodes = forwarded_field_nodes(
+                                callee, _shape, call)
+                            forwarded = field_nodes is not None
                     if field_nodes is not None \
                             and 0 <= idx < len(field_nodes):
                         reg[(typed, id(call))] = {
@@ -1125,6 +1190,7 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
                             "callee_params": [p[0] for p in
                                               (callee.params or [])],
                             "field_nodes": field_nodes,
+                            "forwarded": forwarded,
                         }
             for f in getattr(node_, "__dataclass_fields__", {}):
                 walk(getattr(node_, f))
@@ -1141,12 +1207,19 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
                 fn, fns_by_name, sb, ret_fns).items():
             _callee = fns_by_name[_cname]
             _nodes = field_nodes_for(_callee)
+            _fwd = False
+            if _nodes is None:
+                _shape = _fn_return_template_shape(_callee, sb)
+                if _shape is not None and _shape[0] == "param":
+                    _nodes = forwarded_field_nodes(_callee, _shape, _call)
+                    _fwd = _nodes is not None
             if _nodes is not None:
                 reg_list[(typed, _key[0], _key[1])] = {
                     "call": _call,
                     "callee_params": [p[0] for p in
                                       (_callee.params or [])],
                     "field_nodes": _nodes,
+                    "forwarded": _fwd,
                 }
     finally:
         inprog.discard(id(fn))
@@ -1180,9 +1253,19 @@ def _registered_field_term(reg, idx, param, env, vtypes, call_types,
     """Render a registered call's field node `idx` in the CALLER's
     env (callee params bound to the call's argument terms), or None
     when the registration/arity does not answer — the one rendering
-    both the direct-call and list-element `.value` resolvers read."""
+    both the direct-call and list-element `.value` resolvers read.
+    A `"forwarded"` registration's nodes are the caller's own
+    argument nodes (round 28, locus 4): they render in the caller's
+    env directly, with no callee-parameter binding (the argument
+    itself has no word term to bind)."""
     if reg is None or not (0 <= idx < len(reg["field_nodes"])):
         return None
+    if reg.get("forwarded"):
+        try:
+            return render(reg["field_nodes"][idx], param, env, vtypes,
+                          call_types, scope)
+        except Exception:
+            return None
     params = reg["callee_params"]
     args = getattr(reg["call"], "args", None) or []
     if len(args) != len(params):
@@ -3188,6 +3271,67 @@ def _template_carry_text(inst_name, caller_params, sig_callee_params,
         f"  exact {disch_name} {' '.join(apply_args)}")
 
 
+def _template_pins_text(inst_name, caller_params, sig_callee_params,
+                        read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_pins_*` companion to a `_carries_*` theorem
+    (round 28, locus 1): the carry with its structured `TemplatePinned`
+    hypothesis replaced by POINTWISE agreement on the pinned bytes
+    (`∀ x, TemplatePinnedAddr mem w.toNat <term> x → memEntry x =
+    mem x`), discharged by `templatePinned_of_pinnedAddr_agree`
+    (lib/Extern.lean) into the carry's own hypothesis.  The pointwise
+    form is the interface a byte-wise walked argument-setup segment
+    supplies — per-store preservation is
+    `templatePinned_mem_write_u64_outside` composed by
+    `templatePinned_trans` — and it is still a hypothesis here: the
+    segment's stores lying outside the pinned heap bytes (a
+    heap-vs-frame freshness fact) is the call-step composition's
+    remaining premise, stated in the signature, not smuggled."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_pins_", 1)
+    carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
+    h_agree = _fresh_binder("hAgree", taken + [w, mem, mem_entry])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
+                                         mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [w, mem, mem_entry, "hT", "hPin"]
+    return (
+        f"/-- Pointwise pinned agreement for {subject}: GIVEN "
+        f"`TemplateAt` for the concrete term at the constructor "
+        f"chain's returned memory AND pointwise agreement "
+        f"(`{h_agree}`) between that memory and the callee ENTRY "
+        f"state's memory on every byte `TemplateAt` reads, THEN the "
+        f"readback's conclusion at the ENTRY memory — proved by "
+        f"`templatePinned_of_pinnedAddr_agree` feeding the "
+        f"`_carries_*` companion, no `sorry`.  The pointwise "
+        f"agreement is the hypothesis a walked argument-setup segment "
+        f"supplies byte-wise (per-store preservation composed); it is "
+        f"not discharged here (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
+        f"({mem_entry} : Nat → UInt8)\n"
+        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
+        f"    ({h_agree} : ∀ x, TemplatePinnedAddr {mem} {w}.toNat "
+        f"{tmpl_app} x → {mem_entry} x = {mem} x) :\n"
+        f"    {concl} := by\n"
+        f"  have hPin : TemplatePinned {mem} {mem_entry} "
+        f"{w}.toNat {tmpl_app} :=\n"
+        f"    templatePinned_of_pinnedAddr_agree {h_agree}\n"
+        f"  exact {carry_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -3305,6 +3449,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_carry_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_pins_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3390,6 +3537,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_carry_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_pins_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3420,6 +3570,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
             out.append(_template_carry_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_pins_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3454,6 +3607,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
             out.append(_template_carry_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_pins_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out
@@ -16379,7 +16535,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            prop: str = None, no_change: bool = False,
                            halt_only: bool = False, fuel: int = None,
                            fuel_lean: str = None, entry_arity: int = 1,
-                           forced_branch: dict = None, two_path: dict = None):
+                           forced_branch: dict = None, two_path: dict = None,
+                           halt_trap_weaken: bool = False):
     """CompCert-style universal e2e driven by the control-flow graph.
 
     The generator is thin: it emits, per basic block, wrapper defs + a
@@ -16625,10 +16782,26 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # case) closes at the trap instead of falsifying a `none => False`
     # the disjunction never states.  A forced shape the walk cannot
     # close still returns None downstream and refuses by name.
-    if halt_only and forced_branch is None and two_path is None and any(
-            blocks[i]["start"] in _trap
-            for i in _cfg_pre_bl_reachable_indices(
-                blocks, func_entry, _trap, _dead_edges)):
+    # Round 28 (loci 3/4b): the statement builder below already weakens
+    # the none arm to `True` whenever `_trap_stop`/`_trap_branch_reach`
+    # fires (`_none_br`), and the walk closes a trap `BL` arm at its
+    # stop (`_emit_trap_bl_closure`) under that weakened statement.
+    # The caller may therefore SPEND that weakening for the
+    # straight-line shape — a pre-BL trap reachable crossing NO source
+    # conditional (straight-line `10 // n`, the param-as-entry Template
+    # bound-check: both measured closing at their trap stops under the
+    # weakened reaches statement, Lean-checked) — via
+    # `halt_trap_weaken`, computed once in `generate_arm64_proof` from
+    # the same helpers so the note and the statement cannot disagree.
+    # Every other halt_only walk keeps the refusal exactly: fuel walks
+    # (the dylib `total_of_halts` application takes its theorem at
+    # `none => False`) and source-crossed traps (the overflow-guard
+    # arms shape keeps its named refusal).
+    if halt_only and forced_branch is None and two_path is None \
+            and not (halt_trap_weaken and fuel is None) \
+            and any(blocks[i]["start"] in _trap
+                    for i in _cfg_pre_bl_reachable_indices(
+                        blocks, func_entry, _trap, _dead_edges)):
         return None
     if fuel is not None:
         _acyclic = all(t > b["instrs"][-1] for b in _reach for t in b["targets"])
@@ -24763,9 +24936,34 @@ def generate_arm64_proof(prog, code, info) -> str:
                    for i in range(0, len(code) - len(code) % 4, 4)}
     _trap_end = _walk_range(_trap_words, func_entry_addr)
     _trap_stop = False
+    _halt_trap_weaken = False
     if _trap_end:
         _trap_blocks = _cfg_blocks(_trap_words, func_entry_addr, _trap_end)
         _trap_stop = _reachable_trap_stop(_trap_blocks, _trap_words)
+        # Round 28 (loci 3/4b): may the halt_only walk spend the
+        # statement builder's trap weakening (`none => True`) for this
+        # shape?  Exactly when a trap block is reachable BEFORE the
+        # first BL crossing NO source conditional — the straight-line
+        # divide-by-zero guard and the param-as-entry Template
+        # bound-check, measured closing at their stops under the
+        # weakened reaches statement.  A source-crossed trap (the
+        # overflow-guard arms) keeps its named refusal.  Computed here
+        # from the same helpers the walk reads, so this caller, the
+        # walk's guard, and the boundary NOTE below cannot disagree.
+        if _trap_stop:
+            _tw_trap, _tw_dead, _tw_halt, _tw_lead = \
+                _cfg_trap_analysis(_trap_blocks, _trap_words)
+            _tw_pre = _cfg_pre_bl_reachable_indices(
+                _trap_blocks, func_entry_addr, _tw_trap, _tw_dead)
+            _tw_conds = set(info.get("cond_branches") or ())
+            _tw_crossed = any(
+                _trap_blocks[i]["kind"] == "cbz"
+                and _trap_blocks[i]["instrs"]
+                and _trap_blocks[i]["instrs"][-1] in _tw_conds
+                for i in _tw_pre)
+            _tw_pre_trap = any(_trap_blocks[i]["start"] in _tw_trap
+                               for i in _tw_pre)
+            _halt_trap_weaken = _tw_pre_trap and not _tw_crossed
 
 
     # A call out of the image changes what the universal theorem can SAY, not
@@ -25181,9 +25379,10 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"`{func_name}_reaches_call_at_{_opaque['pc']:#x}`,\n"
             f"   which is about REACHING that address.  Its proposition is a "
             f"`match`\n"
-            f"   `arm64_exec_go_exit` on `some s => True`, `none => False` -- "
+            f"   `arm64_exec_go_exit` on `some s => True`, "
+            f"{'`none => True`' if _halt_trap_weaken else '`none => False`'} -- "
             f"that is\n"
-            f"   \"the run ENDS at the call\", and `True` in the branch that "
+            f"   {chr(34)}{'the run reaches the call or halts at the bounded stop before it' if _halt_trap_weaken else 'the run ENDS at the call'}{chr(34)}, and `True` in the branch that "
             f"discharges it\n"
             f"   is how a value flow is declined: there is no `x0` in it at "
             f"all.  Nothing\n"
@@ -25208,7 +25407,8 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"theorem.\n\n"
             f"   What IS proved below is the whole of what the model supports: "
             f"the run\n"
-            f"   from the function entry reaches the call, for every input. -/")
+            f"   from the function entry "
+            f"{'reaches the call or halts at the bounded stop before it' if _halt_trap_weaken else 'reaches the call, for every input'}. -/")
     elif _trap_stop:
         # The trap's own half of the "worth nothing" class above: the concrete
         # run HALTS at the bounded-stop trap, so `run_result_exit` answers 0,
@@ -25376,6 +25576,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                                                 info.get("cond_branches") or ()),
                                             entry_arity=arity,
                                             two_path=_two_path,
+                                            halt_trap_weaken=_halt_trap_weaken,
                                             **_ukw)
     if universal_text is not None:
         universal_section = _opaque_note + universal_text

@@ -644,6 +644,221 @@ theorem templatePinned {mem mem' : Nat → UInt8} {addr : Nat} {t : Template}
   · rw [mem_read_u64_eq_of_agree (agree_window hstruct (by omega : 16 + 8 ≤ 24))]
     exact hcount
 
+/-! ## Composing pinned agreement: the walked-segment toolkit (round 28)
+
+`templatePinned` transports across ONE agreement.  A real argument-setup
+segment is a SEQUENCE of stores between the constructor's return and the
+callee's entry, so the composition needs the agreement's algebra: it is
+reflexive (`templatePinned_refl`), transitive (`templatePinned_trans` —
+the pointer words the pinned set is named through agree at each hop, so
+the two hops pin the same addresses), and preserved by a single 8-byte
+store outside the pinned set (`templatePinned_mem_write_u64_outside`).
+The interface a byte-wise walk supplies is pointwise: `TemplatePinnedAddr`
+names the pinned bytes one at a time, `templatePinned_of_pinnedAddr_agree`
+builds the structured agreement from pointwise agreement on them, and
+`templatePinned_pinnedAddr` projects it back.  What these lemmas do NOT
+supply is the disjointness premise itself (the segment's stores lie
+outside the pinned heap bytes — a heap-vs-frame freshness fact no
+contract here states yet); that premise is exactly where the remaining
+call-step composition sits, named in the generated companions'
+signatures rather than smuggled. -/
+
+/-- One byte `InterpolationAt` reads for this record: the 32 struct bytes,
+and both runs through `mem`'s own pointer words (terminators included). -/
+def InterpolationPinnedAddr (mem : Nat → UInt8) (addr : Nat)
+    (i : Interpolation) (x : Nat) : Prop :=
+  (addr ≤ x ∧ x < addr + 32) ∨
+  ((mem_read_u64 mem (addr + 8)).toNat ≤ x ∧
+    x ≤ (mem_read_u64 mem (addr + 8)).toNat +
+      (utf8Bytes i.expression).length) ∨
+  ((mem_read_u64 mem (addr + 24)).toNat ≤ x ∧
+    x ≤ (mem_read_u64 mem (addr + 24)).toNat +
+      (utf8Bytes i.format_spec).length)
+
+/-- One byte `TemplateAt` reads for this Template: the 24 struct bytes,
+each strings slot word and its run (through `mem`'s pointer words), and
+each interpolations slot word with its record's pinned bytes. -/
+def TemplatePinnedAddr (mem : Nat → UInt8) (addr : Nat) (t : Template)
+    (x : Nat) : Prop :=
+  (addr ≤ x ∧ x < addr + 24) ∨
+  (∃ i, i ≤ t.interpolations.length ∧
+    ((mem_read_u64 mem addr).toNat + 8 * i ≤ x ∧
+      x < (mem_read_u64 mem addr).toNat + 8 * i + 8)) ∨
+  (∃ i, i ≤ t.interpolations.length ∧
+    (mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i)).toNat ≤ x ∧
+    x ≤ (mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i)).toNat +
+      (utf8Bytes (t.strings.getD i "")).length) ∨
+  (∃ i, i < t.interpolations.length ∧
+    ((mem_read_u64 mem (addr + 8)).toNat + 8 * i ≤ x ∧
+      x < (mem_read_u64 mem (addr + 8)).toNat + 8 * i + 8)) ∨
+  (∃ i, i < t.interpolations.length ∧
+    InterpolationPinnedAddr mem
+      (mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)).toNat
+      (t.interpolations.getD i (mojo_interpolation_new 0 "" Conversion.none ""))
+      x)
+
+/-- Structured pinned agreement from pointwise agreement on the pinned
+bytes: each component of `TemplatePinned` is one of the pointwise cases
+at offset `k` from its base. -/
+theorem templatePinned_of_pinnedAddr_agree {mem mem' : Nat → UInt8}
+    {addr : Nat} {t : Template}
+    (h : ∀ x, TemplatePinnedAddr mem addr t x → mem' x = mem x) :
+    TemplatePinned mem mem' addr t := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro k hk
+    exact h (addr + k) (Or.inl ⟨by omega, by omega⟩)
+  · intro i hi
+    refine ⟨fun k hk => h _ (Or.inr (Or.inl ⟨i, hi, by omega, by omega⟩)),
+            fun k hk => h _ (Or.inr (Or.inr (Or.inl ⟨i, hi, by omega, by omega⟩)))⟩
+  · intro i hi
+    refine ⟨fun k hk => h _ (Or.inr (Or.inr (Or.inr (Or.inl ⟨i, hi, by omega, by omega⟩)))),
+            ?_⟩
+    refine ⟨fun k hk => h _ (Or.inr (Or.inr (Or.inr (Or.inr
+              ⟨i, hi, Or.inl ⟨by omega, by omega⟩⟩)))),
+            fun k hk => h _ (Or.inr (Or.inr (Or.inr (Or.inr
+              ⟨i, hi, Or.inr (Or.inl ⟨by omega, by omega⟩)⟩)))),
+            fun k hk => h _ (Or.inr (Or.inr (Or.inr (Or.inr
+              ⟨i, hi, Or.inr (Or.inr ⟨by omega, by omega⟩)⟩))))⟩
+
+/-- Pinned agreement projects to pointwise agreement on the pinned bytes
+(the converse reading of `templatePinned_of_pinnedAddr_agree`). -/
+theorem templatePinned_pinnedAddr {mem mem' : Nat → UInt8} {addr : Nat}
+    {t : Template} (hP : TemplatePinned mem mem' addr t) :
+    ∀ x, TemplatePinnedAddr mem addr t x → mem' x = mem x := by
+  obtain ⟨hstruct, hstrings, hinterps⟩ := hP
+  intro x hx
+  unfold TemplatePinnedAddr at hx
+  rcases hx with h | ⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩ |
+    ⟨i, hi, hrec⟩
+  · have hh := hstruct (x - addr) (by omega)
+    rwa [show addr + (x - addr) = x by omega] at hh
+  · obtain ⟨hslot, _⟩ := hstrings i hi
+    have hh := hslot (x - ((mem_read_u64 mem addr).toNat + 8 * i)) (by omega)
+    rwa [show (mem_read_u64 mem addr).toNat + 8 * i +
+        (x - ((mem_read_u64 mem addr).toNat + 8 * i)) = x by omega] at hh
+  · obtain ⟨_, hrun⟩ := hstrings i hi
+    have hh := hrun (x - (mem_read_u64 mem
+      ((mem_read_u64 mem addr).toNat + 8 * i)).toNat) (by omega)
+    rwa [show (mem_read_u64 mem
+        ((mem_read_u64 mem addr).toNat + 8 * i)).toNat +
+        (x - (mem_read_u64 mem
+          ((mem_read_u64 mem addr).toNat + 8 * i)).toNat) = x by omega] at hh
+  · obtain ⟨hslot, _⟩ := hinterps i hi
+    have hh := hslot (x - ((mem_read_u64 mem (addr + 8)).toNat + 8 * i))
+      (by omega)
+    rwa [show (mem_read_u64 mem (addr + 8)).toNat + 8 * i +
+        (x - ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)) = x by omega] at hh
+  · obtain ⟨_, hpin⟩ := hinterps i hi
+    obtain ⟨hrec32, hexpr, hspec⟩ := hpin
+    unfold InterpolationPinnedAddr at hrec
+    rcases hrec with h | h | h
+    · have hh := hrec32 (x - (mem_read_u64 mem
+        ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)).toNat) (by omega)
+      rwa [show (mem_read_u64 mem
+          ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)).toNat +
+          (x - (mem_read_u64 mem
+            ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)).toNat) = x by omega]
+        at hh
+    · have hh := hexpr (x - (mem_read_u64 mem
+        ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+          8 * i)).toNat + 8)).toNat) (by omega)
+      rwa [show (mem_read_u64 mem
+          ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+            8 * i)).toNat + 8)).toNat +
+          (x - (mem_read_u64 mem
+            ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+              8 * i)).toNat + 8)).toNat) = x by omega] at hh
+    · have hh := hspec (x - (mem_read_u64 mem
+        ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+          8 * i)).toNat + 24)).toNat) (by omega)
+      rwa [show (mem_read_u64 mem
+          ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+            8 * i)).toNat + 24)).toNat +
+          (x - (mem_read_u64 mem
+            ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+              8 * i)).toNat + 24)).toNat) = x by omega] at hh
+
+/-- Reflexivity: a memory agrees with itself on every pinned byte. -/
+theorem templatePinned_refl {mem : Nat → UInt8} {addr : Nat} {t : Template} :
+    TemplatePinned mem mem addr t :=
+  templatePinned_of_pinnedAddr_agree (fun x _ => rfl)
+
+/-- Transitivity: agreement composes — the second hop names its pinned
+addresses through the middle memory's pointer words, which the first hop
+already agreed on, so both hops pin the same bytes and the equalities
+chain componentwise. -/
+theorem templatePinned_trans {mem mem2 mem3 : Nat → UInt8} {addr : Nat}
+    {t : Template} (h1 : TemplatePinned mem mem2 addr t)
+    (h2 : TemplatePinned mem2 mem3 addr t) :
+    TemplatePinned mem mem3 addr t := by
+  obtain ⟨hs1, hstr1, hint1⟩ := h1
+  obtain ⟨hs2, hstr2, hint2⟩ := h2
+  have hsa : mem_read_u64 mem2 addr = mem_read_u64 mem addr :=
+    mem_read_u64_eq_of_agree (fun k hk => hs1 k (by omega))
+  have hia : mem_read_u64 mem2 (addr + 8) = mem_read_u64 mem (addr + 8) :=
+    mem_read_u64_eq_of_agree (agree_window hs1 (by omega : 8 + 8 ≤ 24))
+  refine ⟨fun k hk => (hs2 k hk).trans (hs1 k hk), ?_, ?_⟩
+  · intro i hi
+    obtain ⟨hslot1, hrun1⟩ := hstr1 i hi
+    obtain ⟨hslot2, hrun2⟩ := hstr2 i hi
+    have hslotread : mem_read_u64 mem2
+        ((mem_read_u64 mem addr).toNat + 8 * i)
+        = mem_read_u64 mem ((mem_read_u64 mem addr).toNat + 8 * i) :=
+      mem_read_u64_eq_of_agree hslot1
+    rw [hsa] at hslot2 hrun2
+    rw [hslotread] at hrun2
+    exact ⟨fun k hk => (hslot2 k hk).trans (hslot1 k hk),
+           fun k hk => (hrun2 k hk).trans (hrun1 k hk)⟩
+  · intro i hi
+    obtain ⟨hslot1, hpin1⟩ := hint1 i hi
+    obtain ⟨hslot2, hpin2⟩ := hint2 i hi
+    rw [hia] at hslot2 hpin2
+    obtain ⟨hr1, he1, hsp1⟩ := hpin1
+    obtain ⟨hr2, he2, hsp2⟩ := hpin2
+    have hrecRead : mem_read_u64 mem2
+        ((mem_read_u64 mem (addr + 8)).toNat + 8 * i)
+        = mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat + 8 * i) :=
+      mem_read_u64_eq_of_agree hslot1
+    have hexpRead : mem_read_u64 mem2
+        ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+          8 * i)).toNat + 8)
+        = mem_read_u64 mem
+          ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+            8 * i)).toNat + 8) :=
+      mem_read_u64_eq_of_agree (agree_window hr1 (by omega : 8 + 8 ≤ 32))
+    have hspecRead : mem_read_u64 mem2
+        ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+          8 * i)).toNat + 24)
+        = mem_read_u64 mem
+          ((mem_read_u64 mem ((mem_read_u64 mem (addr + 8)).toNat +
+            8 * i)).toNat + 24) :=
+      mem_read_u64_eq_of_agree (agree_window hr1 (by omega : 24 + 8 ≤ 32))
+    rw [hrecRead] at hr2 he2 hsp2
+    rw [hexpRead] at he2
+    rw [hspecRead] at hsp2
+    exact ⟨fun k hk => (hslot2 k hk).trans (hslot1 k hk),
+           ⟨fun k hk => (hr2 k hk).trans (hr1 k hk),
+            fun k hk => (he2 k hk).trans (he1 k hk),
+            fun k hk => (hsp2 k hk).trans (hsp1 k hk)⟩⟩
+
+/-- One 8-byte store outside every pinned byte preserves the pinned
+agreement: the write touches `[a, a + 8)`, disjoint from the pinned set
+by hypothesis (`memw_untouched`, lib/ProofLib.lean). -/
+theorem templatePinned_mem_write_u64_outside {mem : Nat → UInt8}
+    {addr : Nat} {t : Template} {a : Nat} {v : UInt64}
+    (h : ∀ x, TemplatePinnedAddr mem addr t x → x < a ∨ a + 8 ≤ x) :
+    TemplatePinned mem (mem_write_u64 mem a v) addr t :=
+  templatePinned_of_pinnedAddr_agree
+    (fun x hx => memw_untouched mem a x v (h x hx))
+
+/-- The transport corollary a single walked store spends: `TemplateAt`
+survives one 8-byte write disjoint from its pinned bytes. -/
+theorem templateAt_mem_write_u64_outside {mem : Nat → UInt8} {addr : Nat}
+    {t : Template} {a : Nat} {v : UInt64} (hT : TemplateAt mem addr t)
+    (h : ∀ x, TemplatePinnedAddr mem addr t x → x < a ∨ a + 8 ≤ x) :
+    TemplateAt (mem_write_u64 mem a v) addr t :=
+  templatePinned (templatePinned_mem_write_u64_outside h) hT
+
 /-- The register-level view a constructor contract reads, for one architecture:
     the memory, the `i`-th integer ARGUMENT word (in the ABI's order: AAPCS64
     `x0..x3`, System V `rdi, rsi, rdx, rcx`), and the integer RESULT word

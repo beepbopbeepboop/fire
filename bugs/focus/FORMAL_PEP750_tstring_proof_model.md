@@ -2591,6 +2591,251 @@ general f-string programme; and the ELF container's own doc.
 The doc stays open for this remainder; its Done-when remains
 met.
 
+### 2026-12-15 (twenty-eighth round, a20n498 census): ancestry of r27 stack re-verified; remainders (1)–(5) re-measured verbatim, both archs
+
+Census on branch `work/a20n498-formal-pep750-tstring-proof-mo`
+at HEAD `337b7c378` (focus-lane resume; no code changed yet this
+round):
+
+- **Ancestry**: r27 locus1 `9fa98360b`, locus2 `a0db3359b`,
+  locus3 `428b329c5`, locus4 `4060e38e5`, locus5 `9180dc9c8`,
+  locus6 `f781f46cd`, locus7 `76f48c75f`, wrap-up `21f312352`
+  and land merge `337b7c378` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted;
+  "generator's own word" = tail after that phrase, verbatim;
+  one gb8 run, peak 0.5 GB):
+  - **(1) `TemplatePinned` discharge**: param supply (literal),
+    helper-return via-name, and forwarding all GENERATE on both
+    archs with `_instantiates_*` + `_discharges_*` + `_carries_*`,
+    and every carry still takes the agreement as a fresh
+    hypothesis verbatim, e.g. `theorem main_carries_f_t_0 (n :
+    UInt64) (w : UInt64) (mem : Nat → UInt8) (memEntry : Nat →
+    UInt8) (hT : TemplateAt mem w.toNat (main_template_0 n))
+    (hPin : TemplatePinned mem memEntry w.toNat
+    (main_template_0 n))` concluding over `memEntry` via
+    `templatePinned hPin hT` — the entry-state `TemplateAt` is
+    stated as the intermediate `hT'`, but NO theorem discharges
+    `TemplatePinned` from a walked argument-setup segment.
+  - **(2) Same-callee-twice + conditional halt in callee**:
+    same callee twice (non-leaf `f` calling `printf`, and leaf
+    control `return a(n) + a(n)`) — arm64 refuses verbatim:
+    "universal theorem: a call into the same image cannot be
+    followed by this walk, and there are 2 calls into the same
+    image (0x10000077c -> 0x100000804, 0x100000790 ->
+    0x100000804) and two of them target the same callee: its
+    blocks would be entered from two call sites, so one return
+    address does not serve them and the block certificates
+    cannot be told apart."  Halt behind a conditional inside
+    the followed callee (`f` prints only under `if n > 0:`) —
+    arm64 refuses verbatim with the "behind a CONDITIONAL, so
+    whether the run reaches it is a fact about the test input
+    rather than about the CFG" halt-address refusal (census
+    r27 (2) wording).  x86_64 generates all of (2).
+  - **(3) Trap terminal proper**: straight-line
+    `printf("%d", 10 // n)` — arm64 refuses verbatim:
+    "universal theorem: CFG decomposition unsupported for this
+    function shape … it is the call at 0x1000007c8 in main's
+    own code, targeting 0x100072210 (OUTSIDE this export's own
+    range [#0x100000714, #0x100000814))."  Div in one arm —
+    arm64 GENERATES with the Slice G weakened disjunction and
+    the `trap-stop terminal` NOTE, and NO `reaches_trap_at`
+    theorem.  x86_64 generates both.
+  - **(4) Forwarded bound direct `.value` + param-as-entry**:
+    `x = fwd(t"n={n}").interpolations[0].value` — both archs
+    refuse verbatim: "model: a struct field read has no value
+    in the semantic model (a `UInt64 → UInt64` function over
+    the source's arithmetic); refusing rather than modelling
+    it as 0".  Returned twin — arm64 refuses identically;
+    x86_64 "generates" only through its placeholder
+    degradation (never read as a tie).  Param-as-entry
+    (`def main(s: S)` reading `s.t.strings[0]`, multi-field and
+    one-field) — arm64 refuses with (3)'s verbatim CFG-
+    decomposition/OUTSIDE wording; x86_64 generates.  The
+    one-field param-holder control (`get(s)` with construction
+    in caller) generates on both archs (r27 locus 5).
+  - **(5) `f"{t}"`**: `printf("%s", f"{t}")` refuses at the
+    emitter on both archs with the general f-string word ("an
+    f-string literal on line 3 is refused on this path: its
+    value is its INTERPOLATED text, and this path has no
+    buffer to compose one in").  Measured only; scope not
+    expanded (lane brief (5)); ELF stays its own doc.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close): (1) discharging `TemplatePinned` from a
+walked argument-setup segment (call-step composition); (2)
+return-address-keyed duplicate-target certificates +
+conditional halts inside followed callees; (3) trap terminal
+proper (halt-or-trap disjunction, guard-edge forced walks) +
+straight-line div; (4) forwarded-parameter bound direct
+`.value`; param-as-entry arm64 proof (walk CFG); (5) `f"{t}"`
+measured only.  Baselines to delta against (own fresh counts
+this round, to be re-run on the finished tree): `test_formal_run.py`
+t-string set 179/0 (a20n494 tree, parent-recorded), readback
+layers 1–28, `TestCallProofs` + tie 23.
+
+Locus (4) forwarded-parameter bound direct `.value` landed
+(a20n498 r28): `_register_tstring_call_bases`'s field-node
+computation gains the forwarded arm — a callee whose unanimous
+shape is `("param", p)` names the CALL ARGUMENT's field nodes
+(a t-string literal argument, or a name with a readback-eligible
+t-string binding in the caller, single hit only), registered
+`"forwarded"` so `_registered_field_term` renders them in the
+caller's env directly (no callee-parameter binding; the
+argument has no word term).  The list twin rides the same arm
+through `_list_call_element_map`.  Measured: bound, returned,
+via-name, and list-element forwarded `.value` generate on both
+archs with call/list readback + instantiation (`shape_term`'s
+param arm already named the argument's concrete term) +
+discharge + carry companions; the returned `main_go` IS the
+field term (`n`) on both archs, x86_64 placeholder degradation
+gone for the shape.  Boundaries pinned by name (layer 29): a
+forwarded argument that is the caller's own Template parameter
+names no concrete nodes (arm64 refuses struct-field-read; x86_64
+only its identity placeholder claiming nothing) and a
+nested-call argument (`fwd(mk(n))`) keeps the struct-field-read
+refusal on both archs.  Tests: readback layers 1–29 PASS (one
+gb8 run, peak 4.4 GB; layer 27's forwarded refusal pin flips,
+bound forwarded file Lean-checked 0 sorries at layer 29).
+
+Locus (1) `TemplatePinned` composition toolkit landed, segment
+discharge premise named (a20n498 r28): `lib/Extern.lean` gains
+`TemplatePinnedAddr`/`InterpolationPinnedAddr` (the pinned bytes
+one at a time, named through `mem`'s pointer words exactly as
+`TemplatePinned` names them), `templatePinned_of_pinnedAddr_agree`
++ `templatePinned_pinnedAddr` (the two readings of pointwise
+agreement), `templatePinned_refl`, `templatePinned_trans`
+(pointer-word agreement at the middle memory makes the hops pin
+the same bytes), and `templatePinned_mem_write_u64_outside` /
+`templateAt_mem_write_u64_outside` (one 8-byte store disjoint
+from every pinned byte preserves both facts, via ProofLib's
+`memw_untouched`) — all proved, no `sorry`, library rebuilt and
+probe-checked (the new names resolve in the built `Extern.olean`
+at 0 sorries).  Every `_carries_*` gains a `_pins_*` companion
+(all four supply shapes, both archs): the structured
+`TemplatePinned` hypothesis replaced by pointwise agreement
+`∀ x, TemplatePinnedAddr mem w.toNat <term> x → memEntry x =
+mem x`, discharged through `templatePinned_of_pinnedAddr_agree`
+into the carry.  NOT claimed, precisely: supplying that
+pointwise agreement FROM a walked argument-setup segment.  The
+per-store lemmas compose a segment whose stores are each proved
+disjoint from the pinned set, but disjointness itself (frame
+store addresses vs the heap bytes `TemplateAt` pins — a
+heap-vs-frame freshness fact no constructor contract states:
+`TemplateNewReturns.res` names the address, never its range) is
+the remaining premise, now isolated to that one fact; a walk
+certificate discharging it per store is the call-step remainder.
+Tests: readback layers 1–30 PASS (one gb8 run, peak 4.4 GB;
+layer 30 new — pins text at param/return/direct shapes both
+archs, library source pins, Lean coverage through layer 26's
+param full-file check of the same generated file).
+
+Locus (2) same-callee-twice, attempted boundedly and NOT landed
+(a20n498 r28): with BOTH the plan duplicate-target check and
+`emit_block`'s `entry_bi in path` raise lifted experimentally
+(reverted after measurement; tree clean of the experiment),
+the leaf duplicate (`return a(n) + a(n)`) dies in the walk at
+`unsupported: loop back-edge to block 9` (the second entry is
+reached while the first entry is still on the emission path),
+and the non-leaf duplicate generates a file Lean REJECTS
+(`... = mojo 10 is false`, a `native_decide` counterexample on
+the run statement — the shared callee's certificates still
+conflate the two return addresses).  The precise remaining
+programme is unchanged and now doubly measured:
+return-address-keyed block certificates in `emit_block` (the
+nested-emission path, `run_info`'s per-block certificates and
+their `ret_to` exit fact), after which the plan check falls.
+Conditional halts inside followed callees keep their verbatim
+refusal (census (2)): a disjunction terminal inside the callee
+walk is locus (3)'s family.  No code changed for (2); the check
+and its pins stand.
+
+Loci (3)+(4b) straight-line trap weakening + param-as-entry
+arm64 landed (a20n498 r28): the `halt_only` pre-BL trap guard
+refused shapes whose statement the builder ALREADY weakens —
+`_none_br` is `True` whenever `_trap_stop`/`_trap_branch_reach`
+fires, and the walk closes a trap `BL` arm at its stop under
+that statement (`_emit_trap_bl_closure`).  The caller now
+computes `halt_trap_weaken` ONCE (`generate_arm64_proof`, from
+the shared `_cfg_trap_analysis`/`_cfg_pre_bl_reachable_indices`:
+a pre-BL trap reachable crossing NO source conditional) and
+passes it to the walk, whose guard spends it only at
+`fuel is None` (dylib `total_of_halts` walks keep the refusal);
+the boundary NOTE's none-arm sentences are conditionalized on
+the same flag, so note and statement cannot disagree (the
+non-weaken text is byte-identical).  Measured: straight-line
+`printf("%d", 10 // n)` and param-as-entry
+(`s.t.strings[0]` bound-check guard at 0x100000768, trap arm
+block 0x100000790) both GENERATE arm64 with
+`main_reaches_call_at_*` at `| none => True` plus the NOTE
+naming the halt-or-trap form, Lean-checked 0 sorries both;
+param-as-entry now proves on arm64 with
+`main_template_field_read_s_t_0` like x86_64 (layer 23 flip).
+Boundaries kept by construction and pinned: source-crossed
+traps (the overflow-guard arms shape) keep their verbatim
+refusal (`TestAReachableCallBehindAnOverflowGuard` green);
+fuel/dylib walks unchanged; no `reaches_trap_at` theorem is
+claimed anywhere — the weakened match arm IS the halt-or-trap
+statement, and a standalone trap-reachability theorem remains
+unclaimed.  Incidental, recorded: straight-line overflow
+guards before a call (`n + 1`, `n * 3`) close weakened the
+same way (Lean-checked), so the spend is the straight-line
+family's, not div's alone.  Tests: readback layers 1–30 PASS
+(layer 5 + layer 21 straight-line pins flip to generated +
+Lean-checked, layer 23 arm64 flip); neighbours PASS —
+`TestCallProofs` + `TestX86TemplateTie` + overflow/merge/
+same-image classes + dead-binding test (32 tests, one gb8 run).
+
+Locus (5) `f"{t}"` measured only (a20n498 r28, scope not
+expanded per the lane brief): re-measured at the emitter
+(`--no-prove`) on both archs — `f"{t}"`, `f"n={n}"` (Int field)
+and `f"{s}"` (plain string) all refuse with the identical
+general f-string word; a field-less `f"hi"` folds and builds;
+`print(f"{t}")` refuses at print's `%d`-of-Template door
+instead.  The boundary is the general f-string programme's;
+layer 25's pins stand (green in the readback run above).
+
+Round 28 wrap-up (a20n498, loci 1–5 above): census (ancestry
+of the r27 stack + verbatim re-measure (1)–(5) both archs);
+`TemplatePinned` composition toolkit (`TemplatePinnedAddr`,
+refl/trans/write-outside, proved) + `_pins_*` companions at
+all four supply shapes; forwarded-parameter bound direct
+`.value` (and list twin) term with full companions;
+straight-line trap weakening spent via `halt_trap_weaken`
+(div + param-as-entry arm64 landed, NOTE conditionalized,
+source-crossed/fuel refusals preserved); same-callee-twice
+attempted boundedly, measured false/dead both ways, check
+stands; `f"{t}"` boundary re-measured.  Final counts on the
+finished tree (own fresh runs, gb8): readback layers 1–30 +
+dead-binding PASS; `TestCallProofs` + `TestX86TemplateTie`
+PASS (23 tests, delta zero vs the recorded baseline);
+overflow/merge/same-image neighbour classes PASS (in the
+32-test batch above); `dangling_doc_refs --ratchet` clean.
+No gate/bootstrap/native/full check (owner's call); touches
+are formal-only (`lib/Extern.lean`, the shared proof
+generator; emitters and run rows untouched — the merged
+`test_formal_run` re-verification is the parent lane's).
+
+Still open here, in order: discharging pointwise pinned
+agreement from a walked argument-setup segment (per-store
+disjointness vs the pinned heap bytes — a heap-vs-frame
+freshness fact no constructor contract states; the toolkit
+above is the composition half); the same-callee-twice
+duplicate-target follow (return-address-keyed block
+certificates; both lifts measured dead/false this round)
+and halts behind conditionals inside followed callees
+(disjunction terminal inside the callee walk); a standalone
+`reaches_trap_at` theorem (the weakened match arm is the
+halt-or-trap statement for straight-line shapes; source-
+crossed traps keep their refusal); `f"{t}"` with the general
+f-string programme; and the ELF container's own doc.  The
+doc stays open for this remainder; its Done-when remains
+met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
