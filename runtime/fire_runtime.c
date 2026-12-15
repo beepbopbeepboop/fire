@@ -30062,6 +30062,31 @@ static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
     _lookup_active = 0;
     return 0;
 }
+/* A struct INSTANCE used as a callable (`action(parser, namespace, ...)`
+ * in argparse's `take_action`, `action` a `_StoreAction`): CPython calls
+ * `type(obj).__call__`. The `mojo_fnptr_call_N` helpers consult this after
+ * every other word arm missed (vararg registry, class object, construct
+ * tags, bound method), where the word would otherwise be called as a raw
+ * code pointer and fault at the instance's address (a20n427: the factory
+ * client's `parse_args` taking its first positional). The tag read is the
+ * gate: a raw function pointer's first word (instruction bytes) is not a
+ * small positive struct tag, and a small-int/tag word never reaches the
+ * deref, so ordinary function values keep the raw call — one
+ * bounds-checked read. The lookup is the cross-TU dispatcher registry
+ * (`_getattr_any_lookup` above, reentrancy-guarded and nothrow), so a
+ * miss is silent and the caller keeps its previous fallthrough. The
+ * bound `__call__` word is handed back so each `fnptr_call_N` arm reuses
+ * its own bound-method call (variadic packing included). */
+int mojo_instance_callable(int64_t word, int64_t *out_bound)
+{
+    if (mojo_read_type_tag_safe(word) == 0) return 0;
+    int found;
+    int64_t call = _getattr_any_lookup((void *)(intptr_t)word, "__call__", &found);
+    if (!found) return 0;
+    if (!mojo_is_bound_method((void *)(intptr_t)call)) return 0;
+    *out_bound = call;
+    return 1;
+}
 int64_t mojo_getattr_any(void *obj, char *attr)
 {
     int found;

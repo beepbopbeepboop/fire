@@ -19106,6 +19106,8 @@ main()
                   'range_bound_boxed_word_unboxed')
     _run_isolated(test_erased_receiver_word_field_none_compare_asks_box_kind,
                   'erased_receiver_word_field_none_compare_asks_box_kind')
+    _run_isolated(test_instance_with_call_method_invoked_through_word,
+                  'instance_with_call_method_invoked_through_word')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20785,6 +20787,95 @@ def test_erased_receiver_word_field_none_compare_asks_box_kind():
             return
         c_file = os.path.join(td, 'nargs.c')
         exe = os.path.join(td, 'nargs.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_instance_with_call_method_invoked_through_word():
+    """Calling a struct instance through an erased word dispatches to
+    its type's `__call__`.
+
+    argparse's `take_action` does `action(self, namespace, values,
+    option_string)` with `action` an int64_t parameter holding a
+    `_StoreAction`: the call lowered to `mojo_fnptr_call_4` with the
+    instance pointer as the fnptr, and every word arm missed (not a
+    vararg fn, class object, construct tag or bound method), so the
+    instance address itself was called — SIGBUS. `fnptr_call_N` (and
+    the `_kw_`/`_d`/`_f`/`_D` twins) now consult
+    `mojo_instance_callable` before the raw call: a tagged-struct word
+    whose class defines `__call__` gets its bound method, called
+    through the ordinary bound-method arm; a raw fnptr's first word is
+    not a small positive tag, so function values keep the raw call.
+    Single-TU linked run vs CPython (list-mediated and direct)."""
+    global _PASS, _FAIL
+    name = "instance_with_call_method_invoked_through_word"
+    src = (
+        'class Act(object):\n'
+        '    def __call__(self, parser, namespace, values, option_string=None):\n'
+        '        namespace.x = values[0]\n'
+        '        return "called"\n'
+        '\n'
+        'class NS(object):\n'
+        '    def __init__(self):\n'
+        '        self.x = None\n'
+        '\n'
+        'def take(action, parser, namespace, values, option_string):\n'
+        '    if values != "SUPPRESS":\n'
+        '        return action(parser, namespace, values, option_string)\n'
+        '    return "skipped"\n'
+        '\n'
+        'def main():\n'
+        '    ns = NS()\n'
+        '    a = Act()\n'
+        '    lst = []\n'
+        '    lst.append(a)\n'
+        '    print(take(lst[0], None, ns, ["hello"], None))\n'
+        '    print(ns.x)\n'
+        '    print(take(a, None, ns, ["bye"], None))\n'
+        '    print(ns.x)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'call.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'call.c')
+        exe = os.path.join(td, 'call.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
