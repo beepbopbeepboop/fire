@@ -16535,7 +16535,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            prop: str = None, no_change: bool = False,
                            halt_only: bool = False, fuel: int = None,
                            fuel_lean: str = None, entry_arity: int = 1,
-                           forced_branch: dict = None, two_path: dict = None):
+                           forced_branch: dict = None, two_path: dict = None,
+                           halt_trap_weaken: bool = False):
     """CompCert-style universal e2e driven by the control-flow graph.
 
     The generator is thin: it emits, per basic block, wrapper defs + a
@@ -16781,10 +16782,26 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # case) closes at the trap instead of falsifying a `none => False`
     # the disjunction never states.  A forced shape the walk cannot
     # close still returns None downstream and refuses by name.
-    if halt_only and forced_branch is None and two_path is None and any(
-            blocks[i]["start"] in _trap
-            for i in _cfg_pre_bl_reachable_indices(
-                blocks, func_entry, _trap, _dead_edges)):
+    # Round 28 (loci 3/4b): the statement builder below already weakens
+    # the none arm to `True` whenever `_trap_stop`/`_trap_branch_reach`
+    # fires (`_none_br`), and the walk closes a trap `BL` arm at its
+    # stop (`_emit_trap_bl_closure`) under that weakened statement.
+    # The caller may therefore SPEND that weakening for the
+    # straight-line shape — a pre-BL trap reachable crossing NO source
+    # conditional (straight-line `10 // n`, the param-as-entry Template
+    # bound-check: both measured closing at their trap stops under the
+    # weakened reaches statement, Lean-checked) — via
+    # `halt_trap_weaken`, computed once in `generate_arm64_proof` from
+    # the same helpers so the note and the statement cannot disagree.
+    # Every other halt_only walk keeps the refusal exactly: fuel walks
+    # (the dylib `total_of_halts` application takes its theorem at
+    # `none => False`) and source-crossed traps (the overflow-guard
+    # arms shape keeps its named refusal).
+    if halt_only and forced_branch is None and two_path is None \
+            and not (halt_trap_weaken and fuel is None) \
+            and any(blocks[i]["start"] in _trap
+                    for i in _cfg_pre_bl_reachable_indices(
+                        blocks, func_entry, _trap, _dead_edges)):
         return None
     if fuel is not None:
         _acyclic = all(t > b["instrs"][-1] for b in _reach for t in b["targets"])
@@ -24919,9 +24936,34 @@ def generate_arm64_proof(prog, code, info) -> str:
                    for i in range(0, len(code) - len(code) % 4, 4)}
     _trap_end = _walk_range(_trap_words, func_entry_addr)
     _trap_stop = False
+    _halt_trap_weaken = False
     if _trap_end:
         _trap_blocks = _cfg_blocks(_trap_words, func_entry_addr, _trap_end)
         _trap_stop = _reachable_trap_stop(_trap_blocks, _trap_words)
+        # Round 28 (loci 3/4b): may the halt_only walk spend the
+        # statement builder's trap weakening (`none => True`) for this
+        # shape?  Exactly when a trap block is reachable BEFORE the
+        # first BL crossing NO source conditional — the straight-line
+        # divide-by-zero guard and the param-as-entry Template
+        # bound-check, measured closing at their stops under the
+        # weakened reaches statement.  A source-crossed trap (the
+        # overflow-guard arms) keeps its named refusal.  Computed here
+        # from the same helpers the walk reads, so this caller, the
+        # walk's guard, and the boundary NOTE below cannot disagree.
+        if _trap_stop:
+            _tw_trap, _tw_dead, _tw_halt, _tw_lead = \
+                _cfg_trap_analysis(_trap_blocks, _trap_words)
+            _tw_pre = _cfg_pre_bl_reachable_indices(
+                _trap_blocks, func_entry_addr, _tw_trap, _tw_dead)
+            _tw_conds = set(info.get("cond_branches") or ())
+            _tw_crossed = any(
+                _trap_blocks[i]["kind"] == "cbz"
+                and _trap_blocks[i]["instrs"]
+                and _trap_blocks[i]["instrs"][-1] in _tw_conds
+                for i in _tw_pre)
+            _tw_pre_trap = any(_trap_blocks[i]["start"] in _tw_trap
+                               for i in _tw_pre)
+            _halt_trap_weaken = _tw_pre_trap and not _tw_crossed
 
 
     # A call out of the image changes what the universal theorem can SAY, not
@@ -25337,9 +25379,10 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"`{func_name}_reaches_call_at_{_opaque['pc']:#x}`,\n"
             f"   which is about REACHING that address.  Its proposition is a "
             f"`match`\n"
-            f"   `arm64_exec_go_exit` on `some s => True`, `none => False` -- "
+            f"   `arm64_exec_go_exit` on `some s => True`, "
+            f"{'`none => True`' if _halt_trap_weaken else '`none => False`'} -- "
             f"that is\n"
-            f"   \"the run ENDS at the call\", and `True` in the branch that "
+            f"   {chr(34)}{'the run reaches the call or halts at the bounded stop before it' if _halt_trap_weaken else 'the run ENDS at the call'}{chr(34)}, and `True` in the branch that "
             f"discharges it\n"
             f"   is how a value flow is declined: there is no `x0` in it at "
             f"all.  Nothing\n"
@@ -25364,7 +25407,8 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"theorem.\n\n"
             f"   What IS proved below is the whole of what the model supports: "
             f"the run\n"
-            f"   from the function entry reaches the call, for every input. -/")
+            f"   from the function entry "
+            f"{'reaches the call or halts at the bounded stop before it' if _halt_trap_weaken else 'reaches the call, for every input'}. -/")
     elif _trap_stop:
         # The trap's own half of the "worth nothing" class above: the concrete
         # run HALTS at the bounded-stop trap, so `run_result_exit` answers 0,
@@ -25532,6 +25576,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                                                 info.get("cond_branches") or ()),
                                             entry_arity=arity,
                                             two_path=_two_path,
+                                            halt_trap_weaken=_halt_trap_weaken,
                                             **_ukw)
     if universal_text is not None:
         universal_section = _opaque_note + universal_text

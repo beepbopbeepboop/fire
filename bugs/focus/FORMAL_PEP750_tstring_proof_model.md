@@ -2734,6 +2734,62 @@ layer 30 new — pins text at param/return/direct shapes both
 archs, library source pins, Lean coverage through layer 26's
 param full-file check of the same generated file).
 
+Locus (2) same-callee-twice, attempted boundedly and NOT landed
+(a20n498 r28): with BOTH the plan duplicate-target check and
+`emit_block`'s `entry_bi in path` raise lifted experimentally
+(reverted after measurement; tree clean of the experiment),
+the leaf duplicate (`return a(n) + a(n)`) dies in the walk at
+`unsupported: loop back-edge to block 9` (the second entry is
+reached while the first entry is still on the emission path),
+and the non-leaf duplicate generates a file Lean REJECTS
+(`... = mojo 10 is false`, a `native_decide` counterexample on
+the run statement — the shared callee's certificates still
+conflate the two return addresses).  The precise remaining
+programme is unchanged and now doubly measured:
+return-address-keyed block certificates in `emit_block` (the
+nested-emission path, `run_info`'s per-block certificates and
+their `ret_to` exit fact), after which the plan check falls.
+Conditional halts inside followed callees keep their verbatim
+refusal (census (2)): a disjunction terminal inside the callee
+walk is locus (3)'s family.  No code changed for (2); the check
+and its pins stand.
+
+Loci (3)+(4b) straight-line trap weakening + param-as-entry
+arm64 landed (a20n498 r28): the `halt_only` pre-BL trap guard
+refused shapes whose statement the builder ALREADY weakens —
+`_none_br` is `True` whenever `_trap_stop`/`_trap_branch_reach`
+fires, and the walk closes a trap `BL` arm at its stop under
+that statement (`_emit_trap_bl_closure`).  The caller now
+computes `halt_trap_weaken` ONCE (`generate_arm64_proof`, from
+the shared `_cfg_trap_analysis`/`_cfg_pre_bl_reachable_indices`:
+a pre-BL trap reachable crossing NO source conditional) and
+passes it to the walk, whose guard spends it only at
+`fuel is None` (dylib `total_of_halts` walks keep the refusal);
+the boundary NOTE's none-arm sentences are conditionalized on
+the same flag, so note and statement cannot disagree (the
+non-weaken text is byte-identical).  Measured: straight-line
+`printf("%d", 10 // n)` and param-as-entry
+(`s.t.strings[0]` bound-check guard at 0x100000768, trap arm
+block 0x100000790) both GENERATE arm64 with
+`main_reaches_call_at_*` at `| none => True` plus the NOTE
+naming the halt-or-trap form, Lean-checked 0 sorries both;
+param-as-entry now proves on arm64 with
+`main_template_field_read_s_t_0` like x86_64 (layer 23 flip).
+Boundaries kept by construction and pinned: source-crossed
+traps (the overflow-guard arms shape) keep their verbatim
+refusal (`TestAReachableCallBehindAnOverflowGuard` green);
+fuel/dylib walks unchanged; no `reaches_trap_at` theorem is
+claimed anywhere — the weakened match arm IS the halt-or-trap
+statement, and a standalone trap-reachability theorem remains
+unclaimed.  Incidental, recorded: straight-line overflow
+guards before a call (`n + 1`, `n * 3`) close weakened the
+same way (Lean-checked), so the spend is the straight-line
+family's, not div's alone.  Tests: readback layers 1–30 PASS
+(layer 5 + layer 21 straight-line pins flip to generated +
+Lean-checked, layer 23 arm64 flip); neighbours PASS —
+`TestCallProofs` + `TestX86TemplateTie` + overflow/merge/
+same-image classes + dead-binding test (32 tests, one gb8 run).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

@@ -828,7 +828,8 @@ class TestGeneratorSource(unittest.TestCase):
         full generation on both architectures (name-bound and
         literal-base reads), a Lean check of the readback theorems
         themselves over the `TemplateAt` hypothesis, and the walk's
-        pre-BL trap guard refusing a live trap before any call.
+        pre-BL trap handling (straight-line traps close weakened,
+        round 28; source-crossed traps keep their refusal).
         """
         import formal.arm64_proof_gen as G
         import fire_compiler as F
@@ -898,9 +899,10 @@ class TestGeneratorSource(unittest.TestCase):
         # walk: its halt_only guard refused on ANY CFG-reachable trap
         # block, including the bound-check stop AFTER the halt call,
         # which the modelled run never reaches.  The guard now reads
-        # pre-BL reachability (a stop reachable before any call still
-        # refuses — layer 5 pins that shape), and this layer is the
-        # flip: name-bound reads prove on arm64 too.
+        # pre-BL reachability, and this layer is the flip:
+        # name-bound reads prove on arm64 too.  (Round 28: a stop
+        # reachable before any call on a straight-line path now
+        # closes weakened — layer 5 pins that shape.)
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
                 p, err = _generate(tmp, src_all, f"tstring_read_{arch}",
@@ -945,16 +947,30 @@ class TestGeneratorSource(unittest.TestCase):
                 "a readback theorem was admitted rather than proved: "
                 + detail[-400:])
 
-        # ── 5. The walk still refuses a LIVE trap before any call ──
-        # The pre-BL refinement must not become a blanket pass: a
-        # divide-by-zero stop reachable before the first BL falsifies
-        # the halt statement (`none => False`) exactly as before.
+        # ── 5. The straight-line trap closes weakened (round 28 flip) ──
+        # A divide-by-zero stop reachable before the first BL used to
+        # refuse here.  Round 28 spends the statement builder's trap
+        # weakening for the straight-line shape (no source conditional
+        # crossed pre-BL): `halt_trap_weaken` lets the guard pass and
+        # the reaches statement is `none => True` — reaches the call
+        # or halts at the bounded stop.  Source-crossed traps keep
+        # their refusal (`TestAReachableCallBehindAnOverflowGuard`).
         src_div = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_div, "tstring_walk_guard")
-            self.assertIsNotNone(err)
-            self.assertIn("CFG decomposition unsupported", err)
+            p, err = _generate(tmp, src_div, "tstring_walk_guard")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_reaches_call_at_", text)
+            self.assertIn("| none => True", text)
+            self.assertIn("reaches the call or halts at the bounded stop",
+                          text)
+            self.assertNotIn("reaches_trap_at", text)
+            got = _check_proof(p)
+            if got is not None:
+                ok, detail, n = got
+                self.assertTrue(ok, detail[-1200:])
+                self.assertEqual(n, 0, detail[-400:])
 
         # ── 6. Value-position `.value` reads term as the field's term ──
         # `x = t.interpolations[0].value` and `return … .value`: the
@@ -1331,8 +1347,9 @@ class TestGeneratorSource(unittest.TestCase):
         # pin): the terminals' trap weakening restates each `none` arm
         # and the forced-walk halt guard is relaxed for exactly these
         # walks, so the disjunction's call arm closes at the trap
-        # instead of refusing.  The straight-line guard (layer 5) is
-        # unchanged — no forced branch, no relaxation.
+        # instead of refusing.  (Round 28: the straight-line guard
+        # (layer 5) closes weakened too, by the caller's
+        # `halt_trap_weaken` flag rather than a forced branch.)
         src_divif = ('def main(n) -> Int:\n    if n > 0:\n'
                      '        printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
@@ -2266,10 +2283,9 @@ class TestGeneratorSource(unittest.TestCase):
         # from the single-arm shape to this one, via the one
         # `_unique_pre_bl_trap_pc` computation), with no
         # reachability-of-trap theorem claimed; the straight-line
-        # div keeps its CFG-decomposition refusal verbatim (no
-        # forced branch exists to relax the halt_only guard for —
-        # the guard-premise forced walk remains the programme, and
-        # this pin fails loudly if that walk ever lands).
+        # div now closes weakened too (round 28 flip below — no
+        # forced branch needed: the statement builder's own trap
+        # weakening, spent by `halt_trap_weaken`).
         _src_ta = ('def main(n) -> Int:\n    if n > 0:\n'
                    '        printf("%d", 10 // n)\n    else:\n'
                    '        printf("x")\n    return 0\n')
@@ -2284,10 +2300,12 @@ class TestGeneratorSource(unittest.TestCase):
         _src_sd = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, _src_sd, "tstring_trap_straight")
-            self.assertIsNotNone(err)
-            self.assertIn("CFG decomposition unsupported", err)
-            self.assertIn("OUTSIDE this export", err)
+            p, err = _generate(tmp, _src_sd, "tstring_trap_straight")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_reaches_call_at_", text)
+            self.assertIn("| none => True", text)
+            self.assertNotIn("reaches_trap_at", text)
 
         # ── 22. Direct call-base readbacks (round 26, locus 4) ──
         # A gated read whose base is a direct Template-returning
@@ -2451,20 +2469,19 @@ class TestGeneratorSource(unittest.TestCase):
                 p, err = _generate(tmp, _src_entry,
                                    f"tstring_holderentry_{arch}",
                                    arch=arch)
+                # Round 28 flips the arm64 half: the entry's Template
+                # bound-check guard is a straight-line pre-BL trap, so
+                # the weakened reaches statement closes it (layer 5's
+                # mechanism) and arm64 proves with the field readback
+                # like x86_64.  The emitter classification (round 27,
+                # locus 5) is unchanged.
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              text)
                 if arch == "arm64":
-                    # Round 27, locus 5: the emitter classification
-                    # lands (the image builds --no-prove); arm64
-                    # proof generation stops at the universal walk's
-                    # CFG-decomposition refusal for the struct-param
-                    # entry shape (the walk family of locus 3),
-                    # NOT at the emitter's field-of-field refusal.
-                    self.assertIsNotNone(err)
-                    self.assertIn("CFG decomposition unsupported", err)
-                    self.assertNotIn("field of a field", err)
-                else:
-                    self.assertIsNone(err, err)
-                    self.assertIn("theorem main_template_field_read_s_t_0",
-                                  open(p).read())
+                    self.assertIn("| none => True", text)
+                    self.assertNotIn("field of a field", text)
         _src_nc = ('struct S:\n    var t: Template\n'
                    '    var n: Int\ndef main(n) -> Int:\n'
                    '    s.t = t"n={n}"\n'
