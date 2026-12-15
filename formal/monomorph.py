@@ -2883,8 +2883,111 @@ def own_demands(module_src: str) -> dict:
         for a in args:
             if a not in want[name]:
                 want[name].append(a)
+    # The dynamic-display slice (step-22-c round 10, locus W2-d's build
+    # half): an all-literal bracket on a function template whose BODY
+    # brackets a call with a display element naming the template's own
+    # comptime parameter (`wrap[w]` calling ``tile3[[w, 2], 1]``).  The
+    # local machinery answers `wrap[9]` by emitting the generic body
+    # with `w` in a register, where the display element is a runtime
+    # word and no closed `[9, 2]` spelling exists — measured: the
+    # consumer refused at the explicit-parameter list.  Admitted under
+    # bare-inferred provenance the same call publishes the closed
+    # clone (`tile3[[9, 2], 1]`), whose inner demand the
+    # instantiated-body walks already read.  Templates without that
+    # body shape (`widen[x]`) keep the plain rule: no demand, the
+    # local machinery's body is the compiled form.
+    for name, args in _dynamic_display_own_demands(module_src).items():
+        want.setdefault(name, [])
+        for a in args:
+            if a not in want[name]:
+                want[name].append(a)
     drop_plain_bracket_demands(want)
     return want
+
+
+def _dynamic_display_fn_templates(module_src: str) -> set:
+    """The FUNCTION-template names in `module_src` whose body brackets a
+    call with a list-display element naming one of the template's own
+    comptime parameters — the shape the local-specialization machinery
+    cannot answer closed (step-22-c round 10).
+
+    Read off the AST of each template definition: a `CallExpr` whose
+    callee is a subscript whose index subtree holds a `ListExpr` with
+    an `IdentExpr` element (at any depth inside that display) naming
+    one of the enclosing template's `type_param_names`.  A bare
+    bracket argument naming a parameter (`wg[sec]`, `Pair[T]()`)
+    carries no display and does not trigger — its concrete demand
+    arrives from the instantiated body by the walks that already
+    exist.  Overloads are judged per definition and unioned by name,
+    which is the granularity every demand table here uses.
+    """
+    import elaborate                                # lazy — module docstring
+    from formal import model as M                   # lazy — cycle
+    names = set()
+    for name in template_names(module_src):
+        try:
+            if template_kind(module_src, name) == KIND_FN:
+                names.add(name)
+        except MonomorphError:
+            continue
+    if not names:
+        return set()
+    out: set = set()
+    for st in _consumer_statements(module_src):
+        if not isinstance(st, F.FunctionDef) or st.name not in names:
+            continue
+        try:
+            params = set(elaborate.type_param_names(
+                _template_source(module_src, st.name, KIND_FN)))
+        except Exception:
+            continue
+        if not params:
+            continue
+        for node in M.iter_nodes(st):
+            if not isinstance(node, F.CallExpr):
+                continue
+            fn = node.func
+            if not isinstance(fn, F.SubscriptExpr):
+                continue
+            for sub in M.iter_nodes(fn.index):
+                if isinstance(sub, F.ListExpr) and any(
+                        isinstance(e, F.IdentExpr) and e.name in params
+                        for e in M.iter_nodes(sub)):
+                    out.add(st.name)
+                    break
+    return out
+
+
+def _dynamic_display_own_demands(module_src: str) -> dict:
+    """`{template: [(arg, …), …]}` — the all-literal bracket calls to
+    `_dynamic_display_fn_templates(module_src)` that `instantiate`
+    admits under bare-inferred provenance.
+
+    The admission test is `instantiate` itself, called with the
+    provenance flag: a literal in a TYPE parameter's position still
+    refuses there and states no demand, exactly as under the bare
+    reader, so a call the local machinery would have answered badly
+    is not traded for a clone the declaration rejects.  Bracketed
+    provenance is untouched — `value_demands_for` still asks with the
+    default and all-literal function brackets stay non-demands across
+    a module boundary (`widen[3]`, `tile[2, 3]` pins hold).
+    """
+    names = _dynamic_display_fn_templates(module_src)
+    if not names:
+        return {}
+    loose = all_bracketed_calls(module_src)
+    out: dict = {}
+    for name in sorted(names):
+        for args in loose.get(name, ()):
+            try:
+                instantiate(module_src, name, tuple(args),
+                            bare_inferred=True)
+            except MonomorphError:
+                continue
+            entries = out.setdefault(name, [])
+            if tuple(args) not in entries:
+                entries.append(tuple(args))
+    return out
 
 
 def own_bare_inferred_demands(module_src: str) -> dict:
@@ -2897,8 +3000,21 @@ def own_bare_inferred_demands(module_src: str) -> dict:
     value parameter is admitted.  A subset by construction —
     `bare_inferred_calls` is read off the same walk `demands` merges into
     `own_demands`, and only ever names this module's own templates.
+
+    The dynamic-display bracket demands (round 10) ride the same subset:
+    they are in `own_demands` and are admitted by `instantiate` ONLY
+    under this provenance, so a caller handing the subset to
+    `instantiate_all` must carry them or the demand it publishes from
+    would be refused as a bracketed value specialization.
     """
-    return bare_inferred_calls(module_src)
+    out = {n: [tuple(a) for a in aa]
+           for n, aa in bare_inferred_calls(module_src).items()}
+    for n, aa in _dynamic_display_own_demands(module_src).items():
+        entries = out.setdefault(n, [])
+        for a in aa:
+            if tuple(a) not in entries:
+                entries.append(tuple(a))
+    return out
 
 
 def demap_from(made) -> dict:

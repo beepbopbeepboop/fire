@@ -2545,17 +2545,21 @@ def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
     library, and refused there (`'w' has no home`).  The display-scope
     guard (`_display_element_text`) now spells such an element as
     nothing: `value_demands_for` from the generic source is `{}`.
-    The program then refuses in the CONSUMER at the
-    explicit-parameter-list sentence on both architectures — never a
-    free-`w` clone in the defining library, never a tuple index.
-    Making it BUILD is a further slice, recorded in the doc: the
-    concrete `[[9, 2], 1]` demand would have to arrive from the
-    locally-specialized `wrap[9]` body the backends emit, which no
-    demand walk reads (an all-literal own FN bracket is the local
-    machinery's by design, so `wrap` is in no `own_demands` set whose
-    instantiated texts could be walked).  A bare bracket argument
-    naming an enclosing parameter keeps today's reading
-    (display-only guard), pinned by the neighbours in the full file."""
+    Round 9 held the build there as a refusal-hold (the consumer
+    refused at the explicit-parameter-list sentence — never a
+    free-`w` clone in the defining library, never a tuple index).
+    Round 10 builds it: `wrap`'s body brackets a call with a display
+    element naming its own parameter, so the local machinery cannot
+    answer `wrap[9]` closed — `_dynamic_display_own_demands` admits
+    that all-literal own bracket under bare-inferred provenance
+    (`instantiate` still gates it), the `wrap[9]` clone publishes
+    `tile3[[9, 2], 1]`, and the instantiated-body walks demand the
+    closed display from it.  The generic-source guard above is
+    unchanged; a template without that body shape (`widen[x]`)
+    states no such demand and keeps the local machinery's body,
+    pinned below.  A bare bracket argument naming an enclosing
+    parameter keeps today's reading (display-only guard), pinned by
+    the neighbours in the full file."""
     import formal.monomorph as MM
     lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
@@ -2583,16 +2587,30 @@ def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
           == {"tile3": [("[9, 2]", "1")]},
           f"the concrete body did not read closed: "
           f"{MM.all_bracketed_calls(concrete)!r}")
+    # The narrow admission (round 10): `wrap`'s body shape triggers,
+    # its all-literal call is demanded under bare-inferred provenance,
+    # and a `widen`-shaped template (no display element) is not.
+    check(MM._dynamic_display_fn_templates(prog) == {"wrap"},
+          f"the dynamic-display template set read wrong: "
+          f"{MM._dynamic_display_fn_templates(prog)!r}")
+    check(MM.own_demands(prog).get("wrap") == [("9",)],
+          f"the wrap[9] demand was not formed: "
+          f"{MM.own_demands(prog)!r}")
+    widen_prog = ("def widen[x: Int](v: Int) -> Int:\n"
+                  "    return v * x\n"
+                  "\n"
+                  "def main():\n"
+                  "    var y: Int = widen[3](5)\n"
+                  "    print(y)\n")
+    check(MM.own_demands(widen_prog) == {},
+          f"a widen-shaped template stated a demand: "
+          f"{MM.own_demands(widen_prog)!r}")
     py = "def main():\n    print(22)\n"
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_dyn_disp_imp", lib, prog,
-                             py, expect_ok=False, libname="tlib.mojo")
-        check("explicit-parameter list" in text
-              and "'w' has no home" not in text
-              and "index is a tuple" not in text,
-              f"[{arch}] the dynamic display refused with the wrong "
-              f"sentence: {text.strip()[:400]}")
+        got = run_pair_case(tmpdir, arch, "mm_dyn_disp_imp", lib, prog,
+                            py, libname="tlib.mojo")
+        check(got == "22\n", f"[{arch}] dynamic display printed {got!r}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
