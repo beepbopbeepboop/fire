@@ -2358,11 +2358,16 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_dv,
-                                    f"tstring_direct_boundval_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("struct field read", err)
+                # Round 27, locus 4 flips this pin: a bound direct
+                # `.value` now terms (the callee field rendered over
+                # the call's arguments) with its call readback tie —
+                # layer 27 below pins the shape in full.
+                p, err = _generate(tmp, _src_dv,
+                                   f"tstring_direct_boundval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_call_read_mk_0",
+                              open(p).read())
         # The direct strings full file Lean-checks at 0 sorries.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(
@@ -2602,6 +2607,73 @@ class TestGeneratorSource(unittest.TestCase):
                 self.skipTest(
                     "Lean library not built: the carry text checks ran, "
                     "but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+        # ── 27. Bound/returned direct `.value` (round 27, locus 4) ──
+        # `x = mk(n).interpolations[0].value` and
+        # `return mk(n).interpolations[0].value` term as the callee
+        # field rendered over the call's arguments (the literal-base
+        # `.value` twin for a call base), both archs, with the call
+        # readback + instantiation + discharge + carry companions.
+        # The returned model's answer IS the field term (`n`); the
+        # x86_64 placeholder degradation (identity model, claims
+        # nothing) is gone for this shape.  A forwarded-parameter
+        # callee names no concrete field nodes and keeps its refusal.
+        _src_bdv = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n'
+                    '    x = mk(n).interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        _src_rdv = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n'
+                    '    return mk(n).interpolations[0].value\n')
+        for _tag, _src_v in (("bound", _src_bdv), ("return", _src_rdv)):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_v,
+                                       f"tstring_directval27_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("theorem main_template_call_read_mk_0",
+                                  text, _tag)
+                    self.assertIn("theorem main_instantiates_mk_call_0",
+                                  text, _tag)
+                    self.assertIn("theorem main_discharges_mk_call_0",
+                                  text, _tag)
+                    self.assertIn("theorem main_carries_mk_call_0",
+                                  text, _tag)
+                    if _tag == "return":
+                        self.assertIn(
+                            "def main_go (n : UInt64) : UInt64 :=\n  n",
+                            text)
+                        self.assertNotIn("model below is the identity",
+                                         text)
+        _src_fdv = ('def fwd(t: Template) -> Template:\n    return t\n'
+                    'def main(n) -> Int:\n'
+                    '    x = fwd(t"n={n}").interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_fdv,
+                                    f"tstring_fwd_boundval_{arch}",
+                                    arch=arch)
+                # Both archs refuse at the fold: a forwarded
+                # parameter return names no concrete field nodes.
+                self.assertIsNotNone(err)
+                self.assertIn("struct field read", err)
+        # The bound direct file Lean-checks at 0 sorries (arm64).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_bdv, "tstring_directval27_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the direct-value text "
+                    "checks ran, but the file was not typechecked")
             ok, detail, n = got
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])

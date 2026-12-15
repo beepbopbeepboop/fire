@@ -2476,6 +2476,29 @@ at `generate_arm64_proof` (name the new disjunction instead of
 the generic unsupported).  The div-in-arm weakened form and the
 straight-line verbatim refusal stand (layer 21 pins).
 
+Locus (4) bound direct `.value` landed (a20n494 r27): a
+value-position read over a direct call base
+(`x = mk(n).interpolations[0].value`, `return mk(n)….value`)
+terms on both archs as the callee field EXPRESSION rendered in
+the caller's env with callee params bound to the call's argument
+terms (plan-head registry `_register_tstring_call_bases` keyed
+`(typed, id(call))` on the `_Scope`; unanimous literal/bound
+shapes only, `_tstring_call_value_term` in both fold arms).
+`_tstring_direct_call_sites` records value-position sites
+(`("value", i)`), so the shape carries the generic call readback
++ instantiation + discharge + carry companions like the gated
+twin.  Measured: bound and return generate both archs (return
+`main_go` IS the field term; x86 placeholder degradation gone
+for the shape, pinned); layer 22's refusal pin flips; layer 27
+pins + bound full file Lean-checked 0 sorries.  Boundaries
+pinned: a FORWARDED-parameter callee (`fwd(t"…").…value` bound)
+names no concrete field nodes and keeps the struct-field-read
+refusal both archs.  Incidental probe (not a pin): an arm64
+return over a computed-argument call (`mk(n * 2)` with field
+`n + 1`) stops at the walk's CFG-decomposition refusal while
+x86_64 generates the correctly-substituted term — the walk
+family of locus (3), not this locus.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
