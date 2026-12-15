@@ -311,15 +311,7 @@ def _collect_var_names(f: F.FunctionDef) -> list:
     # for does not consume a depth. Returns (saw_for_in, max_depth).
     def walk_for_temps(stmts, depth: int, acc: list) -> None:
         for s in stmts or []:
-            # A ComptimeForStmt whose iterable does not fold is emitted as
-            # the ordinary runtime ForStmt (`_emit_stmt`'s comptime-for arm
-            # converts it), so it consumes the same temps at the same depth
-            # — reserving only ForStmt left the fallback's `_fb0` homeless:
-            # "the register allocator collected no home for it" in a body
-            # whose comptime-for over a List parameter could not fold
-            # (step-22-c round 6, locus 4). When it DOES fold the reserved
-            # temps are simply unused, as a range loop's are.
-            if isinstance(s, (F.ForStmt, F.ComptimeForStmt)):
+            if isinstance(s, F.ForStmt):
                 if _range_args(s.iterable) is None:
                     acc[0] = True
                     acc[1] = max(acc[1], depth)
@@ -327,7 +319,7 @@ def _collect_var_names(f: F.FunctionDef) -> list:
                 else:
                     body_d = depth
                 walk_for_temps(s.body, body_d, acc)
-                walk_for_temps(getattr(s, "else_body", None), body_d, acc)
+                walk_for_temps(s.else_body, body_d, acc)
             elif isinstance(s, F.IfStmt):
                 walk_for_temps(s.then_body, depth, acc)
                 for _c, body in (s.elifs or []):
@@ -10573,12 +10565,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _template_base_by_construction(self, expr) -> bool:
         """Construction-evidence Template bases the kind map cannot see.
 
-        Three shapes, the first two answered ONLY from
-        construction/store-site evidence (the model helpers say so
-        in their docstrings; an annotation alone classifies nothing
-        here either), the third from a call binding whose callee
-        unanimously returns a Template (`call_bound_template_base` /
-        `call_expr_template_base`, round 25):
+        Two shapes, both answered ONLY from construction/store-site
+        evidence (the model helpers say so in their docstrings; an
+        annotation alone classifies nothing here either):
 
           * a bare name rewritten from a one-field holder's field
             (`s.t` reaches emission as `s`): exactly one binding, by
@@ -10610,14 +10599,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                     # store to the sole field (`s.t = t"..."`) is the
                     # evidence the construction door tombstones on.
                     return True
-                if M.call_bound_template_base(
-                        cur, expr.name, self._structs,
-                        self._functions, _kind_of):
-                    # Bound once from a call whose callee unanimously
-                    # returns a Template (a field load, a forwarded
-                    # parameter, a literal) — no construction binds
-                    # this name, so no construction door can see it.
-                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -10629,18 +10610,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                             list((self._functions or {}).values()),
                             owner.name, sole, _kind_of)
                 return False
-            if isinstance(expr, F.CallExpr):
-                # A direct call base (`mk(s).strings[0]`): the same
-                # unanimous-return evidence, asked of the call itself.
-                return M.call_expr_template_base(
-                    expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # A call-arrived list element base
-                # (`xs = [mk(n)]; xs[0].strings[0]`, round 26): the
-                # single-binding ListExpr whose element at the
-                # literal index is itself a unanimous Template call.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):

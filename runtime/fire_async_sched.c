@@ -25,7 +25,6 @@
 #include <unistd.h>
 #include <sys/time.h>
 #include <errno.h>
-#include <dlfcn.h>
 
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
 /* BSD/macOS: use kqueue */
@@ -43,81 +42,9 @@
 #define MOJO_GC_WEAK_FALLBACK 1
 #include "fire_alloc_census.h"
 
-/* ── shared scheduler state (cross-scheduler parking, Option B step 1) ──
-   The executable and libmojostdlib.dylib each link their own copy of this
-   TU. Before this hoist each copy owned PRIVATE ready/timer/futwait/task
-   tables, so a wakeup landed by one copy (`set_result` in the dylib copy)
-   was invisible to the copy driving the other scheduler -- the measured
-   cross-scheduler parking wall (bug doc COMPILE_FAIL_Lib_contextlib...
-   round 6). All scheduler tables now live in ONE heap-free
-   MojoSchedState (defined just below the macros)
-   published by whichever copy's __mojo_sched_state_publish dlsym finds
-   first -- the same RTLD_DEFAULT convergence the dyn registry in
-   fire_async_runtime.cpp already relies on. Resolution is init-once
-   under the single-threaded cooperative assumption, with a copy-local
-   zero-initialised fallback when no publisher symbol is reachable
-   (standalone links such as runtime/test_fire_async_sched.c, which link
-   this TU without the rest of the runtime). The g_* names below are
-   MACROS onto the shared state's fields so every pre-existing access
-   site keeps its exact semantics; only the storage moved. The C++
-   scheduler's priority-queue containers are deliberately NOT shared
-   (foreign objects across images); step 1 shares this TU's tables --
-   ready queue, wake tables (futwaits/taskwaits/tasks), timers and
-   reactor regs -- which is what the bounded SS<->C++ drain alternation
-   in fire_coro_gen.c needs to see a cross-copy wakeup. */
-typedef struct MojoSchedState MojoSchedState;
-static MojoSchedState *sched_state(void);
-#define g_ready        (sched_state()->ready)
-#define g_ready_n      (sched_state()->ready_n)
-#define g_ready_cap    (sched_state()->ready_cap)
-#define g_ready_head   (sched_state()->ready_head)
-#define g_timers       (sched_state()->timers)
-#define g_timers_n     (sched_state()->timers_n)
-#define g_timers_cap   (sched_state()->timers_cap)
-#define g_reads        (sched_state()->reads)
-#define g_writes       (sched_state()->writes)
-#define g_nreads       (sched_state()->nreads)
-#define g_nwrites      (sched_state()->nwrites)
-#define g_kq           (sched_state()->kq)
-#define g_epoll_fd     (sched_state()->epoll_fd)
-#define g_futwaits     (sched_state()->futwaits)
-#define g_futwaits_n   (sched_state()->futwaits_n)
-#define g_futwaits_cap (sched_state()->futwaits_cap)
-#define g_tasks        (sched_state()->tasks)
-#define g_tasks_n      (sched_state()->tasks_n)
-#define g_tasks_cap    (sched_state()->tasks_cap)
-#define g_taskwaits    (sched_state()->taskwaits)
-#define g_taskwaits_n  (sched_state()->taskwaits_n)
-#define g_taskwaits_cap (sched_state()->taskwaits_cap)
-
-/* Entry types + the shared state itself, defined here (before every
-   macro use) rather than at their historical sites below. */
-#define MAX_REGS 256
-typedef struct { uint64_t wake_ns; MojoCoro *c; } TimerEnt;
-typedef struct { int fd; MojoCoro *c; } Reg;
-typedef struct { int64_t fut; MojoCoro *c; } FutWait;
-typedef struct { MojoCoro *coro; int64_t gen; } TaskReg;
-typedef struct { MojoCoro *task; MojoCoro *waiter; } TaskWait;
-
-struct MojoSchedState {
-    MojoCoro **ready;
-    int ready_n, ready_cap, ready_head;
-    TimerEnt *timers;
-    int timers_n, timers_cap;
-    Reg reads[MAX_REGS], writes[MAX_REGS];
-    int nreads, nwrites;
-    int kq;
-    int epoll_fd;
-    FutWait *futwaits;
-    int futwaits_n, futwaits_cap;
-    TaskReg *tasks;
-    int tasks_n, tasks_cap;
-    TaskWait *taskwaits;
-    int taskwaits_n, taskwaits_cap;
-    int inited;   /* reactor fds initialised to -1 exactly once */
-};
-
 /* ── ready queue: a simple growable FIFO of MojoCoro* ─────────────────── */
+static MojoCoro **g_ready;
+static int g_ready_n, g_ready_cap, g_ready_head;
 
 static void ready_push(MojoCoro *c)
 {
@@ -140,6 +67,9 @@ static MojoCoro *ready_pop(void)
 static int ready_empty(void) { return g_ready_head >= g_ready_n; }
 
 /* ── timer min-heap, keyed by wake_time_ns ─────────────────────────────── */
+typedef struct { uint64_t wake_ns; MojoCoro *c; } TimerEnt;
+static TimerEnt *g_timers;
+static int g_timers_n, g_timers_cap;
 
 static void timer_push(uint64_t wake_ns, MojoCoro *c)
 {
@@ -174,10 +104,16 @@ static TimerEnt timer_pop(void)
 }
 
 /* ── reactor: fd -> waiting MojoCoro*, small linear tables ─────── */
+#define MAX_REGS 256
+typedef struct { int fd; MojoCoro *c; } Reg;
+static Reg g_reads[MAX_REGS], g_writes[MAX_REGS];
+static int g_nreads, g_nwrites;
 
 #if MOJO_HAVE_KQUEUE
+static int g_kq = -1;
 static int ensure_kq(void) { if (g_kq < 0) g_kq = kqueue(); return g_kq; }
 #elif MOJO_HAVE_EPOLL
+static int g_epoll_fd = -1;
 static int ensure_kq(void) { if (g_epoll_fd < 0) g_epoll_fd = epoll_create1(EPOLL_CLOEXEC); return g_epoll_fd; }
 #endif
 
@@ -200,6 +136,9 @@ static int reg_take(Reg *tab, int *n, int fd, MojoCoro **out)
 }
 
 /* ── future-wait table: (future handle -> parked outermost MojoCoro*) ──── */
+typedef struct { int64_t fut; MojoCoro *c; } FutWait;
+static FutWait *g_futwaits;
+static int g_futwaits_n, g_futwaits_cap;
 
 static void futwait_add(int64_t fut, MojoCoro *c)
 {
@@ -238,95 +177,13 @@ int __mojo_async_futwaits_pending(void) { return g_futwaits_n > 0; }
    runs off the end -- drive_once has only the MojoCoro*, not the handle.
    `await <task>` (MOJO_WD_TASK) parks the waiter keyed by the task-coro;
    finalize_task wakes every such waiter. */
-/* ── shared-state publication (state defined at the top of this file) ── */
+typedef struct { MojoCoro *coro; int64_t gen; } TaskReg;
+static TaskReg *g_tasks;
+static int g_tasks_n, g_tasks_cap;
 
-/* Copy-local fallback storage: zero-initialised, never moved, so a
-   publisher pointer found by another copy stays valid for the process
-   lifetime. All table arrays inside it are the shared state's own
-   realloc'd allocations (system malloc is process-wide, so a realloc
-   issued by a non-owning copy is sound). */
-static MojoSchedState s_local_state;
-
-/* The publisher every copy resolves through dlsym(RTLD_DEFAULT): the
-   first definition in global scope order (the executable's when it
-   exports the symbol, else the dylib's) is THE shared state for the
-   process -- every copy's sched_state() converges on it. */
-MojoSchedState *__mojo_sched_state_publish(void) { return &s_local_state; }
-
-static MojoSchedState *
-sched_state(void)
-{
-    static MojoSchedState *S = NULL;
-    if (!S) {
-        typedef MojoSchedState *(*publish_fn)(void);
-        publish_fn pub = (publish_fn)dlsym(RTLD_DEFAULT,
-                                           "__mojo_sched_state_publish");
-        S = pub ? pub() : &s_local_state;
-        if (!S) S = &s_local_state;
-        if (!S->inited) {
-            S->kq = -1;
-            S->epoll_fd = -1;
-            S->inited = 1;
-        }
-    }
-    return S;
-}
-
-/* Drop every scheduler-table entry naming `c` (ready queue, timers,
-   reactor regs, futwaits, taskwaits on either side, task registry).
-   Called when a coroutine is destroyed/closed out from under a park
-   (fire_coro_gen.c's __mojo_gen_destroy/__mojo_gen_close) so a later
-   cross-copy wakeup can never ready_push a dead coroutine. Abandonment
-   only: no task finalize runs here -- the owning handle's bookkeeping
-   stays with its caller, exactly as a never-woken park behaved before
-   the tables were shared. */
-void
-__mojo_async_forget_coro(MojoCoro *c)
-{
-    MojoSchedState *S = sched_state();
-    if (!c) return;
-    int w = 0;
-    for (int i = S->ready_head; i < S->ready_n; i++)
-        if (S->ready[i] != c) S->ready[w++] = S->ready[i];
-    S->ready_n = w;
-    S->ready_head = 0;
-    w = 0;
-    for (int i = 0; i < S->timers_n; i++)
-        if (S->timers[i].c != c) S->timers[w++] = S->timers[i];
-    S->timers_n = w;
-    for (int i = w / 2 - 1; i >= 0; i--) {   /* re-heapify (build-heap) */
-        int j = i;
-        for (;;) {
-            int l = 2 * j + 1, r = 2 * j + 2, sm = j;
-            if (l < S->timers_n && S->timers[l].wake_ns < S->timers[sm].wake_ns) sm = l;
-            if (r < S->timers_n && S->timers[r].wake_ns < S->timers[sm].wake_ns) sm = r;
-            if (sm == j) break;
-            TimerEnt t = S->timers[j]; S->timers[j] = S->timers[sm]; S->timers[sm] = t;
-            j = sm;
-        }
-    }
-    w = 0;
-    for (int i = 0; i < S->nreads; i++)
-        if (S->reads[i].c != c) S->reads[w++] = S->reads[i];
-    S->nreads = w;
-    w = 0;
-    for (int i = 0; i < S->nwrites; i++)
-        if (S->writes[i].c != c) S->writes[w++] = S->writes[i];
-    S->nwrites = w;
-    w = 0;
-    for (int i = 0; i < S->futwaits_n; i++)
-        if (S->futwaits[i].c != c) S->futwaits[w++] = S->futwaits[i];
-    S->futwaits_n = w;
-    w = 0;
-    for (int i = 0; i < S->taskwaits_n; i++)
-        if (S->taskwaits[i].waiter != c && S->taskwaits[i].task != c)
-            S->taskwaits[w++] = S->taskwaits[i];
-    S->taskwaits_n = w;
-    w = 0;
-    for (int i = 0; i < S->tasks_n; i++)
-        if (S->tasks[i].coro != c) S->tasks[w++] = S->tasks[i];
-    S->tasks_n = w;
-}
+typedef struct { MojoCoro *task; MojoCoro *waiter; } TaskWait;
+static TaskWait *g_taskwaits;
+static int g_taskwaits_n, g_taskwaits_cap;
 
 /* The concrete generator-handle layout lives in mojo_coro_gen.c (MojoGen),
    NOT the coro-abi doc struct -- so the deref/finalize half is done there.
