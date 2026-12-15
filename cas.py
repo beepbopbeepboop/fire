@@ -188,6 +188,7 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_alloc_census.h'),
     os.path.join('runtime', 'fire_gc.inc'),
     os.path.join('runtime', 'fire_re_engine.inc'),
+    os.path.join('runtime', 'fire_repr_printable.inc'),
     os.path.join('runtime', 'fire_coro.c'),
     os.path.join('runtime', 'fire_coro_gen.c'),
     os.path.join('runtime', 'fire_async_sched.c'),

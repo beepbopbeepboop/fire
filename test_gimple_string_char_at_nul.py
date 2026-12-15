@@ -23,7 +23,8 @@ C for `list(t)` spelled `mojo_strlen` + `mojo_char_at_str`; after,
 `mojo_str_codepoint_len` + `mojo_char_at_str_cp`, and no byte accessor remains.
 `sorted(s)` is deliberately not pinned: it orders the NUL character after 'b'
 (C0 80 compares bytewise above ASCII), where CPython orders codepoint 0 first
--- a compare-ordering divergence recorded in the bug doc, not this arm.
+-- a compare-ordering divergence recorded in bugs/CODEGEN_nul_str_ordering.md,
+not this arm.
 
 Run: `python3 test_gimple_string_char_at_nul.py`
 """
