@@ -2130,6 +2130,56 @@ int64_t mojo_tag_construct_words(int64_t tag, int64_t n,
     return _tag_construct_impl(tag, n, words, kw);
 }
 
+/* Calling a struct INSTANCE through a word of unknown kind (`action(...)`
+ * in argparse's nested `take_action`, where `action` is an untyped-word
+ * parameter holding a `_StoreAction`): CPython resolves `__call__` on the
+ * instance's class. The fnptr_call_N helpers consulted the bound-method,
+ * class-object, dc-tag and tag-construct registries and otherwise called
+ * the word bits as a code pointer -- the instance address was jumped to
+ * and crashed (`_parse_known_args_take_action` -> `mojo_fnptr_call_4` ->
+ * fault at the instance address). The instance arm mirrors
+ * `_tag_construct_impl` on an existing object: the tag comes from the
+ * (possibly kind-'o'-boxed) instance word, `__call__` resolves through
+ * the class table including bases (an `_StoreAction` inherits
+ * `Action.__call__`), and the call binds through the bound-method
+ * signature registry exactly as a written `obj.__call__(...)` does.
+ * `mojo_instance_callable` is the helpers' predicate: a struct instance
+ * whose class table answers `__call__`; every other word keeps today's
+ * fallthrough byte-identical. */
+static int64_t _mojo_unbox_o_word(int64_t v);
+int mojo_instance_callable(int64_t obj)
+{
+    int64_t call = 0;
+    int64_t tag;
+    if (!mojo_is_struct_instance(obj)) return 0;
+    tag = mojo_read_type_tag(_mojo_unbox_o_word(obj));
+    return tag != 0 && _class_lookup(tag, "__call__", &call, 0);
+}
+static int64_t _instance_call_impl(int64_t obj, int64_t n_pos,
+                                   const int64_t *pos, void *kw)
+{
+    int64_t o = _mojo_unbox_o_word(obj);
+    int64_t tag = mojo_read_type_tag(o);
+    int64_t call = 0;
+    MojoBoundMethod bm;
+    if (!tag || !_class_lookup(tag, "__call__", &call, 0)) return 0;
+    bm.fn = (void *)(intptr_t)call;
+    bm.self = (void *)(intptr_t)o;
+    bm.boxes = 0;
+    bm.nboxes = 0;
+    return mojo_bound_method_call_kw(&bm, kw, n_pos, (int64_t *)pos);
+}
+int64_t mojo_instance_call_words(int64_t obj, int64_t n,
+                                 int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                 int64_t a4, int64_t a5, int64_t a6, int64_t a7,
+                                 void *kw)
+{
+    int64_t words[8];
+    words[0] = a0; words[1] = a1; words[2] = a2; words[3] = a3;
+    words[4] = a4; words[5] = a5; words[6] = a6; words[7] = a7;
+    return _instance_call_impl(obj, n, words, kw);
+}
+
 /* Cross-unit module-global registry: a home TU registers the ADDRESS of
  * each word-sized global cell in its `_<mod>_globals` struct at load
  * (capitalized names first -- classes chiefly, `argparse.ArgumentParser`;
@@ -6150,6 +6200,17 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
                 _pos[i] = mojo_list_get_int(args, i);
             return _tag_construct_impl(fn, _np, _pos, kw);
         }
+    }
+    /* A struct instance word (above the tag range): CPython calls its
+     * class's `__call__`. The fnptr_call_N helpers carry the same arm for
+     * scalar-word call sites; this is its list/dict-args twin. */
+    if (mojo_instance_callable(fn)) {
+        int64_t _n = args ? mojo_list_len(args) : 0;
+        int64_t _pos[24];
+        int64_t _np = _n < 24 ? _n : 24;
+        for (int64_t i = 0; i < _np; i++)
+            _pos[i] = mojo_list_get_int(args, i);
+        return _instance_call_impl(fn, _np, _pos, kw);
     }
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;

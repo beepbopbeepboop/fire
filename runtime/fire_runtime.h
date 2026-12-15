@@ -454,6 +454,24 @@ static inline int mojo_fp_is_tag_construct(void *fp) {
     return fp && (uintptr_t)fp < (1ULL << 31)
         && mojo_tag_construct_registered((int64_t)(intptr_t)fp);
 }
+/* Calling a struct INSTANCE through a word of unknown kind (`action(...)`
+ * in argparse's nested `take_action`, its `action` parameter an untyped
+ * word holding a `_StoreAction`): the fnptr_call_N helpers below consult
+ * this after the bound-method arm and before calling the word bits as a
+ * function pointer -- the instance's class `__call__` (looked up through
+ * the class table, bases included) is bound and called through the
+ * bound-method signature registry, exactly as `_tag_construct_impl`
+ * binds `__init__` for a bare tag. `mojo_instance_callable` is the
+ * predicate (struct instance whose class table answers `__call__`);
+ * every other word keeps the fallthrough unchanged. */
+int mojo_instance_callable(int64_t obj);
+int64_t mojo_instance_call_words(int64_t obj, int64_t n,
+                                 int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                 int64_t a4, int64_t a5, int64_t a6, int64_t a7,
+                                 void *kw);
+static inline int mojo_fp_is_instance_callable(void *fp) {
+    return fp && mojo_instance_callable((int64_t)(intptr_t)fp);
+}
 
 static inline int64_t mojo_fnptr_call_0(void *fp) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_0(fp, 0));
@@ -461,6 +479,7 @@ static inline int64_t mojo_fnptr_call_0(void *fp) {
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_0((MojoBoundMethod *)fp));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 0, (int64_t *)0));
 }
 static inline int64_t mojo_fnptr_call_1(void *fp, int64_t a) {
@@ -469,6 +488,7 @@ static inline int64_t mojo_fnptr_call_1(void *fp, int64_t a) {
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_1((MojoBoundMethod *)fp, a));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, 0));
     { int64_t _v[1]; _v[0] = a; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 1, _v)); }
 }
 static inline int64_t mojo_fnptr_call_2(void *fp, int64_t a, int64_t b) {
@@ -477,6 +497,7 @@ static inline int64_t mojo_fnptr_call_2(void *fp, int64_t a, int64_t b) {
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_2((MojoBoundMethod *)fp, a, b));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, 0));
     { int64_t _v[2]; _v[0] = a; _v[1] = b; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 2, _v)); }
 }
 static inline int64_t mojo_fnptr_call_3(void *fp, int64_t a, int64_t b, int64_t c) {
@@ -496,6 +517,7 @@ static inline int64_t mojo_fnptr_call_3(void *fp, int64_t a, int64_t b, int64_t 
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_3((MojoBoundMethod *)fp, a, b, c));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, 0));
     { int64_t _v[3]; _v[0] = a; _v[1] = b; _v[2] = c; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 3, _v)); }
 }
 static inline int64_t mojo_fnptr_call_4(void *fp, int64_t a, int64_t b, int64_t c, int64_t d) {
@@ -504,6 +526,7 @@ static inline int64_t mojo_fnptr_call_4(void *fp, int64_t a, int64_t b, int64_t 
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_4((MojoBoundMethod *)fp, a, b, c, d));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, 0));
     { int64_t _v[4]; _v[0] = a; _v[1] = b; _v[2] = c; _v[3] = d; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 4, _v)); }
 }
 
@@ -513,6 +536,7 @@ static inline int64_t mojo_fnptr_call_5(void *fp, int64_t _a0, int64_t _a1, int6
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_5((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, 0));
     { int64_t _v[5]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 5, _v)); }
 }
 
@@ -522,6 +546,7 @@ static inline int64_t mojo_fnptr_call_6(void *fp, int64_t _a0, int64_t _a1, int6
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_6((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, 0));
     { int64_t _v[6]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 6, _v)); }
 }
 
@@ -531,12 +556,14 @@ static inline int64_t mojo_fnptr_call_7(void *fp, int64_t _a0, int64_t _a1, int6
     if (mojo_fp_is_dc_tag(fp)) return mojo_fpret(fp, mojo_dc_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, 0));
     if (mojo_fp_is_tag_construct(fp)) return mojo_fpret(fp, mojo_tag_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_7((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5, _a6));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, 0));
     { int64_t _v[7]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 7, _v)); }
 }
 
 static inline int64_t mojo_fnptr_call_8(void *fp, int64_t _a0, int64_t _a1, int64_t _a2, int64_t _a3, int64_t _a4, int64_t _a5, int64_t _a6, int64_t _a7) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_8(fp, 0, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_8((MojoBoundMethod *)fp, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7));
+    if (mojo_fp_is_instance_callable(fp)) return mojo_fpret(fp, mojo_instance_call_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, 0));
     { int64_t _v[8]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; _v[7] = _a7; return mojo_fpret(fp, mojo_fnptr_call_padded(fp, 8, _v)); }
 }
 
@@ -559,6 +586,7 @@ static inline int64_t mojo_fnptr_call_kw_0(void *fp, void *kw) {
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_0(fp, kw);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_0((MojoBoundMethod *)fp, kw);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 0, 0, 0, 0, 0, 0, 0, 0, 0, kw);
     return mojo_fnptr_call_padded(fp, 0, (int64_t *)0);
 }
 static inline int64_t mojo_fnptr_call_kw_1(void *fp, void *kw, int64_t a) {
@@ -566,6 +594,7 @@ static inline int64_t mojo_fnptr_call_kw_1(void *fp, void *kw, int64_t a) {
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_1(fp, kw, a);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_1((MojoBoundMethod *)fp, kw, a);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 1, a, 0, 0, 0, 0, 0, 0, 0, kw);
     { int64_t _v[1]; _v[0] = a; return mojo_fnptr_call_padded(fp, 1, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_2(void *fp, void *kw, int64_t a, int64_t b) {
@@ -573,6 +602,7 @@ static inline int64_t mojo_fnptr_call_kw_2(void *fp, void *kw, int64_t a, int64_
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_2(fp, kw, a, b);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_2((MojoBoundMethod *)fp, kw, a, b);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 2, a, b, 0, 0, 0, 0, 0, 0, kw);
     { int64_t _v[2]; _v[0] = a; _v[1] = b; return mojo_fnptr_call_padded(fp, 2, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_3(void *fp, void *kw, int64_t a, int64_t b, int64_t c) {
@@ -580,6 +610,7 @@ static inline int64_t mojo_fnptr_call_kw_3(void *fp, void *kw, int64_t a, int64_
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_3(fp, kw, a, b, c);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_3((MojoBoundMethod *)fp, kw, a, b, c);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0, 0, kw);
     { int64_t _v[3]; _v[0] = a; _v[1] = b; _v[2] = c; return mojo_fnptr_call_padded(fp, 3, _v); }
 }
 static inline int64_t mojo_fnptr_call_kw_4(void *fp, void *kw, int64_t a, int64_t b, int64_t c, int64_t d) {
@@ -587,6 +618,7 @@ static inline int64_t mojo_fnptr_call_kw_4(void *fp, void *kw, int64_t a, int64_
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_4(fp, kw, a, b, c, d);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_4((MojoBoundMethod *)fp, kw, a, b, c, d);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 4, a, b, c, d, 0, 0, 0, 0, kw);
     { int64_t _v[4]; _v[0] = a; _v[1] = b; _v[2] = c; _v[3] = d; return mojo_fnptr_call_padded(fp, 4, _v); }
 }
 
@@ -595,6 +627,7 @@ static inline int64_t mojo_fnptr_call_kw_5(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_5(fp, kw, _a0, _a1, _a2, _a3, _a4);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_5((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 5, _a0, _a1, _a2, _a3, _a4, 0, 0, 0, kw);
     { int64_t _v[5]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; return mojo_fnptr_call_padded(fp, 5, _v); }
 }
 
@@ -603,6 +636,7 @@ static inline int64_t mojo_fnptr_call_kw_6(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_6(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_6((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4, _a5);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 6, _a0, _a1, _a2, _a3, _a4, _a5, 0, 0, kw);
     { int64_t _v[6]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; return mojo_fnptr_call_padded(fp, 6, _v); }
 }
 
@@ -611,6 +645,7 @@ static inline int64_t mojo_fnptr_call_kw_7(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_7(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_7((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 7, _a0, _a1, _a2, _a3, _a4, _a5, _a6, 0, kw);
     { int64_t _v[7]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; return mojo_fnptr_call_padded(fp, 7, _v); }
 }
 
@@ -619,6 +654,7 @@ static inline int64_t mojo_fnptr_call_kw_8(void *fp, void *kw, int64_t _a0, int6
     if (mojo_fp_is_tag_construct(fp)) return mojo_tag_construct_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, kw);
     if (mojo_is_vararg_fn(fp)) return mojo_vararg_call_8(fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
     if (mojo_is_bound_method(fp)) return mojo_bound_method_call_kw_8((MojoBoundMethod *)fp, kw, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
+    if (mojo_fp_is_instance_callable(fp)) return mojo_instance_call_words((int64_t)(intptr_t)fp, 8, _a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7, kw);
     { int64_t _v[8]; _v[0] = _a0; _v[1] = _a1; _v[2] = _a2; _v[3] = _a3; _v[4] = _a4; _v[5] = _a5; _v[6] = _a6; _v[7] = _a7; return mojo_fnptr_call_padded(fp, 8, _v); }
 }
 
