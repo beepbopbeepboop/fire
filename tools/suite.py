@@ -6621,6 +6621,12 @@ test('returns-fresh-bytes-credit',
           'so read-once consumers release the result temp (declined shapes '
           'still alias)')
 BUCKETS['check'].append('returns-fresh-bytes-credit')
+test('fresh-return-transitivity',
+     [PY, 'test_fresh_return_transitivity.py'], mem='tiny',
+     desc='analyze_returns_fresh is transitive through a plain function '
+          'call (direct, local-bound and two-hop wrappers credited; '
+          'identity/decorated/cyclic callees decline)')
+BUCKETS['check'].append('fresh-return-transitivity')
 test('fw-walker-scalar-entries', [PY, 'test_fw_walker_scalar_entries.py'],
      mem='tiny',
      desc='the fw census walkers stop at scalar list/tuple entries and '

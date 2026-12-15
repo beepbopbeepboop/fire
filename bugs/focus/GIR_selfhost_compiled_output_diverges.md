@@ -1316,3 +1316,62 @@ Measurement caveat: master's own stdlib dylib is currently unloadable from any c
 in their unlanded trees); the corpus numbers above were taken with that lane's `a20n398` dylib dropped into
 `build/`. Harness: gir-artifacts/prog/cmp_one4.sh; the binary reads compiler sources from the tree it was
 built in, so keep that worktree (with an UNMERGED anchor commit) alive while measuring.
+
+## Status 2026-12-15 (lane a20n456, census first — committed before any code touch)
+
+Base `7347a4eaa` on `work/a20n456-gir-selfhost-compiled-output-d`. Every prerequisite this doc
+names was checked with `git merge-base --is-ancestor <h> HEAD` and `find bugs -name '<stem>.md'`
+before any code was touched:
+
+**Already ancestor (landed):** round 1 `daf668522`, round-2 checkpoint `36610b9c4`, park record
+`4c2fc656c` (all via merge `d5242cf75`); baselines `b02161c90`/`a6a0b8395`/`9690b16bf`; the
+2026-11-30 `char *` chain (`78b58e977`, `151fee1f3`, `377b3dda7`); GIR family closures landed since
+this doc's last Status — part6/a20n441 `a27cfa1e8` (strings/10 identical, doc deleted), part2-part3/
+a20n443 `0fc68eebc` (tuple-slot spreads identical, doc deleted), part9/a20n444 `e8cda04ca`
+(funcs/32+params/21 identical, docs deleted), part4 umbrella/a20n452 `fbce96c0a`+`88e7ebb3d` (census
+all-closed, gb30 link-red recorded), part2-part2/a20n449 `1c3cbb944`, part2-part4-part3/a20n448
+`72457e290`, fleet green `3169f082c`, last-green-for-family `71962515a`. SPLIT stems part1/part2/
+part3/part4/part5 of THIS doc: all absent (`find bugs` empty) — their landed pins stand
+(`test_ptr_registry.py --group kinds_table`, `test_statement_call_result_free.py`,
+`test_print_frees_fresh_temp.py`). The 2026-12-09d METHOD-callee planning guide is already
+implemented: `emit_methods.py:12994-13023` calls `ginf.free_fresh_nonescaping_call_args(...,
+methods= form)` and `emit_infra.py:2807` carries the generalised helper — not re-implemented here.
+
+**Known external block (present at this HEAD, pre-registered):** `ec65f01d9c` (merge resolution)
+and `eaec095e1` are ancestors; the reflection-dispatch gate at `module_gen.py:3805, 20098, 21272,
+21336, 31263, 31548` still reads `emit_registration_functions and not self._extra_no_mangle`
+(verified by grep this round). Fresh gb30 from-tree builds link-fail on undefined
+`__mojo_dispatch_*`/`__mojo_repr_*`/`__mojo_elem_repr_*` (a20n452 exit 1 peak 15.7 GB at
+`fbce96c0a`; a20n449/a20n448 corroborate on the same base). Fix commits `b563ef100`+`b1931a1a9`
+exist on lane a20n446's branch and are NOT ancestors of HEAD (`--is-ancestor` false) — not
+duplicated here. Consequence: every binary-probe clause below (PARKED items 1–2, the a20n93
+five pin-shape probes, any fresh corpus number) is blocked until that lane lands; no sibling/CAS
+binary is proof and none is claimed. `test_gimple.py` baseline on this line is 499 passed/19
+failed (a20n452 record); deltas vs that only are claimed for any code touched this round.
+`stdlib-dylib` remains registry-DISABLED behind `bugs/gate-stdlib-dylib.md` (present), so its
+skip count stays owed there, not here.
+
+**Genuinely open at this HEAD (after the census):**
+1. Binary clauses (blocked above): PARKED items 1–2 (fresh build + five pin-shape probes
+   `p_hash_int_slice`, `p_len_encode`, `p_mk_encode_len`, `p_bytes_ops`, `p_float_base` expecting
+   `identical`); the gir-hr 271/293 corpus measurement (2026-12-14 entry) is pre-ec65 and stale
+   at HEAD — its lost-vs-279 list (classes/06,09,11,17,25; containers/31; funcs/13,19,34,37) and
+   classic DIFFs are owned by the `GIR_selfhost_worklist` parts, not re-measured until a binary
+   links; `params/41` CRASH needs the `_mojo_dflt_` cell design (both engines refuse alike).
+2. a20n93 integrator step (2): bisect/own `flagged_re_compile_is_not_lowered_as_the_bare_pattern`
+   (sole failure at `a6a0b8395`, PASS at `b02161c90` and `36610b9c4`) — re-checked fresh this round.
+3. Design-(1) still-open classes (PARKED list, reference-checkable): `analyze_returns_fresh`
+   transitivity (a callee returning another fresh-returning callee's result is declined — the
+   docstring at `ownership_destruct.py:1558` states the deliberate refusal); `encode()` receivers
+   that are locals/members (declined by `_provably_str_expr`'s bound); subscript-of-slice
+   remaining receiver shapes; the raise path (b); cross-module methods beyond what landed.
+4. Whole-document scope: `native-dumpfull`/bootstrap byte-identity remains the owner's gate
+   (not run by lanes; `make gate`/`bootstrap` are owner's call per CLAUDE.md).
+
+Closing sequence for the binary clauses, in order: (1) a20n446's ec65 fix lands on master such
+that the monolith root still emits the reflection definitions while the dylib generic-instance
+dedup is kept; (2) one fresh sole gb30 fleet-form build from that master (`tools/memslot.py
+--gb 30 --minutes 240 -- tools/selfhost_probe.py build <absolute out_dir>`, no nested memcap,
+no `--no-cache`); (3) probes at step 1 above expecting `identical`, plus a fresh corpus count;
+(4) only then may this doc be deleted (with `dangling_doc_refs.py --ratchet` zero-NEW). Reference
+loci in item 3 are worked locus-by-locus below this entry as they land.

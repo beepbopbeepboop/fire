@@ -281,6 +281,51 @@ def _is_fresh_bytes_expr(node, str_params, funcs) -> bool:
     return False
 
 
+def _is_fresh_returning_call(node, funcs, methods, structs, chain: list) -> bool:
+    """True iff `node` is a call to a plain identifier-named function in the
+    `funcs` table that `_analyze_returns_fresh` itself proves fresh-returning
+    (every path returning a display / fresh-string / fresh-bytes value, or
+    itself only such transitive calls).
+
+    Transitivity is the whole point: a wrapper `def mk2(s): return mk(s)`
+    hands its caller exactly the brand-new container `mk` built, so crediting
+    `mk2` (and freeing its result at read-once consumers) is as sound as
+    crediting `mk` -- and declining it leaked the temp per call (measured:
+    the direct, local-bound and two-hop shapes all declined before this).
+
+    Bounds, each load-bearing:
+      - identifier callees only, looked up in `funcs` by PRESENCE test +
+        indexed read (an untyped `.get()` miss is the truthy None box in the
+        compiled compiler -- this module's standing trap). A method call
+        declines: which body runs depends on the receiver's type, which this
+        analysis does not prove here.
+      - a callee already on `chain` (the names `_analyze_returns_fresh` is
+        currently proving, innermost last) declines, so direct and mutual
+        recursion terminate as "not proven" instead of recursing forever;
+      - the chain is capped at 4 names (`_summarize_params` caps its own
+        chain at 2 the same way, and the two chains are threaded through
+        each other -- see `_summarize_params`): deeper wrapper chains
+        simply leak.
+      - the callee must pass the FULL analysis, so this module's existing
+        refusals carry across the hop untouched: async/generator/decorated
+        callees, a path falling off the end or returning None/a parameter/
+        a field, and a closure capturing the returned local all decline the
+        wrapper too. An identity callee (`return l`) therefore launders
+        nothing.
+    """
+    if not isinstance(node, N.CallExpr):
+        return False
+    if not isinstance(node.func, N.IdentExpr):
+        return False
+    _nm = _as_str(node.func.name)
+    if _nm == '' or _nm in chain or len(chain) >= 4:
+        return False
+    if not funcs or _nm not in funcs:
+        return False
+    _callee = funcs[_nm]
+    return _analyze_returns_fresh(_callee, funcs, methods, structs, chain)
+
+
 def _is_maybe_fresh_expr(node) -> bool:
     """A right-hand side that MAY build a brand-new container the assigned name
     would solely own: a call (a runtime function such as `.split()`/`.keys()`,
@@ -346,6 +391,16 @@ class _FuncFacts:
         # (analyze_returns_fresh only; empty for every other scan, which
         # leaves `_is_fresh_bytes_expr` declining encode() receivers).
         self.str_params = set()
+        # Chain of `analyze_returns_fresh` callees currently being proved
+        # fresh for THIS function (names, innermost last; empty outside an
+        # `analyze_returns_fresh` scan). A transitive fresh-returning call
+        # (`_is_fresh_returning_call`, consulted at the assignment site below)
+        # declines any callee already on the chain, which is what makes a
+        # direct or mutual recursion terminate as "not proven" instead of
+        # recursing forever. Kept separate from `visiting` above: that list
+        # is `_summarize_params`' own chain, and seeding it with these names
+        # would change escape summaries this scan does not own.
+        self.fresh_chain: list = []
         # Struct instances. `structs` maps a struct name to {method name:
         # FunctionDef} for the module's structs whose constructor the caller has
         # vetted (see infra_infer._build_analysis_structs); `struct_bound` maps
@@ -453,7 +508,7 @@ def _resolve_callee(func, funcs, methods):
     return None
 
 
-def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None) -> str:
+def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None, fresh_chain=None) -> str:
     """'|'-joined names of `callee`'s parameters that PROVABLY do not escape
     it, by the same escape rules this module applies to a local: analysing
     the callee's own body with its parameters treated as ordinary names, a
@@ -491,6 +546,14 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     sub = _FuncFacts()
     sub.memo = memo
     sub.visiting = visiting + [key]
+    # The fresh-return chain crosses this boundary too (a20n456): a scan
+    # here reaches `_is_fresh_returning_call` at its assignment site, which
+    # recurses into `_analyze_returns_fresh`; without inheriting the
+    # caller's chain (and appending this callee), an analyze<->summarize
+    # ping-pong reset both guards at every hop and recursed until
+    # `RecursionError` compiling fire_compiler.py (80 analyze levels
+    # measured). One accumulated chain bounds the pair together.
+    sub.fresh_chain = (fresh_chain or []) + [key]
     sub.structs = structs or {}
     _prescan_struct_binds(callee.body, sub)
     for stmt in callee.body:
@@ -554,7 +617,7 @@ def _scan_operand(op, read_only_position: bool, facts: _FuncFacts, funcs, method
 
 
 def _param_is_nonescaping(callee, pname: str, funcs, methods, facts: _FuncFacts) -> bool:
-    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs)
+    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs, facts.fresh_chain)
     return pname in summary.split('|')
 
 
@@ -877,7 +940,9 @@ def _scan_stmt(stmt, facts: _FuncFacts, funcs, methods):
                 facts.disqualify(value.name)
             facts.note_assign(name, is_ctor,
                                _is_constructor_expr(value) or _is_fresh_string_expr(value)
-                               or _is_fresh_bytes_expr(value, facts.str_params, funcs))
+                               or _is_fresh_bytes_expr(value, facts.str_params, funcs)
+                               or _is_fresh_returning_call(value, funcs, methods,
+                                                           facts.structs, facts.fresh_chain))
             _scan_expr(value, facts, funcs, methods)
         else:
             # Non-identifier target (subscript/member): its RHS is now
@@ -1529,6 +1594,10 @@ def _nested_capture_names(node) -> tuple:
 
 
 def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bool:
+    return _analyze_returns_fresh(fn, funcs, methods, structs, [])
+
+
+def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: list) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new container that
     nothing else references, so the caller may own it (and free it).
 
@@ -1550,14 +1619,25 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
         `return [a, b]`) or a fresh-bytes expression (`_is_fresh_bytes_expr`:
         a `bytes()`/`bytearray()` call, a provably-string receiver's
         `encode()`, a `b"..."` literal), or a bare local that (i) is assigned
-        exactly once, from a display, (ii) is definitely assigned on every
+        exactly once, from a fresh-producing expression (a display, a
+        fresh-string/fresh-bytes form, or a transitive fresh-returning call
+        -- the `all_display` fact), (ii) is definitely assigned on every
         path to every
         exit (else the return reads an uninitialised pointer) and (iii) never
         escapes any way OTHER than this return — the module docstring's
         rules, with `return name` recorded instead of disqualifying. A
-        returned call result is deliberately NOT accepted: whether it is
-        fresh is exactly the question being asked.
+        returned call result is accepted only TRANSITIVELY:
+        `_is_fresh_returning_call` recurses into this same analysis for a
+        plain identifier callee in `funcs`, so every condition above must
+        hold for the callee too (a wrapper around an identity callee, a
+        decorated callee, or a callee with a non-fresh return path declines);
+        a callee already on the `chain` being proved declines, as does any
+        chain past 4 names.
     """
+    _fn_name = _as_str(fn.name)
+    if _fn_name in chain:
+        return False
+    _chain = chain + [_fn_name]
     if fn.is_async or fn.is_generator or fn.decorators:
         return False
     if not fn.body or not _block_terminates(fn.body):
@@ -1568,6 +1648,7 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
         return False
     facts = _FuncFacts()
     facts.allow_return = True
+    facts.fresh_chain = _chain
     facts.structs = structs or {}
     _prescan_struct_binds(fn.body, facts)
     for pname, _ in fn.params:
@@ -1586,7 +1667,8 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
         if v is None:
             return False
         if (_is_constructor_expr(v) or _is_fresh_string_expr(v)
-                or _is_fresh_bytes_expr(v, facts.str_params, funcs)):
+                or _is_fresh_bytes_expr(v, facts.str_params, funcs)
+                or _is_fresh_returning_call(v, funcs, methods, structs, _chain)):
             continue
         nm = _moved_name(v)
         if nm == '':

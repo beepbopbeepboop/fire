@@ -22642,6 +22642,17 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
             t = gen._rt_call('MojoList *', 'mojo_list_slice_step', [_ovv, f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
         else:
             t = gen._rt_call('MojoList *', 'mojo_list_slice', [f"{ov}", f"{start_v}", f"{stop_v}"])
+        # Both slice helpers copy the element words into a NEW list and
+        # never alias the receiver (`mojo_list_slice` above; the stepped
+        # twin likewise), so a fresh receiver (`[1, 2, 3, 4, 5][1:4][1:2]`,
+        # `g(1)[::2]`) is read once and released behind the copy -- the list
+        # twin of the char*/bytes receiver frees above. The plain free is
+        # the only safe teardown: the result borrows the receiver's element
+        # pointers, so a receiver marked as owning its string elements
+        # (`s.split(",")`, `_owned_str_elem_vals`) declines here and leaks
+        # instead of freeing strings the result still names.
+        if ov not in gen._owned_str_elem_vals:
+            ginf.free_fresh_read_operand(gen, node.obj, 'MojoList *', ov)
         if gen._word_has_slot_kinds(ov):
             gen._word_mark_slot_kinds(t)
             _slice_slot_kinds(gen, ov, node, t)
