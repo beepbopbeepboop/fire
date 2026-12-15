@@ -338,3 +338,48 @@ words of `E.mem` only.
 **Why not done this round.** Steps 1-3 are a change to three emitters plus Lean iteration on
 the address normalisation (each seq2 run 85 s). Given this round's effort budget it is recorded
 here as the complete plan, with the measurements above, so the next round starts at step 1.
+
+### 2026-12-15 -- a20n475 census + re-measure on base 95fcf54a0 (commit before code)
+
+**Ancestry.** Base `95fcf54a0` (`work/a20n475-formal-eval-eq-mojo-bridge-red`) is
+identical to local `master` (0 ahead / 0 behind) and 11694 ahead / 0 behind
+`origin/master`. Every load-bearing commit is an ancestor: `2cd60b206` (part 1,
+per-arm `{S}_arm<k>_frame`), `b1c903927` (part 2, cont carries cite them),
+`29925024b` (part 3, uncited `{S}_mem_frame` emission removed), `e136d1e61`
+(ret carry cites `{S}_win_frame`), `96258d860` (this doc deleted as fixed),
+`6f6172a80` and `2fd02bba3` (sibling docs deleted as fixed). This copy exists
+because a `bugs/hard/` copy re-entered via the stack-landall3 merges and the
+reorg `1863d6031` renamed it `bugs/hard/` -> `bugs/focus/` (R100).
+
+**Named red re-measured verbatim on base** (`tools/memslot.py --gb 8` wrapper;
+peak 0.2 GB):
+
+    python3 test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps
+
+Result: **OK** (1 test, 2.173 s, exit 0). The Done-when pin already passes on
+base: no inline frame-step simp remains in any `*_cont_*` or the universal
+theorem, and each carry cites a declared lemma.
+
+**Whole-class fresh count:** `TestBridgeSimpset` ran 27 tests, **1 failure**:
+`test_no_mem_frame_is_emitted_uncited` -- `bigbody` generates 1 181 450 bytes
+against the 1 181 443 ceiling set at `20e03cdd3`. The uncited-`_mem_frame`
+sub-assertions pass; only the size assert fails, by 7 bytes.
+
+**Where the 7 bytes are (measured, generation only).** Regenerating `bigbody`
+at `20e03cdd3` in a detached worktree gives exactly 1 181 443 bytes. Diffing
+that text against base: 28 replace hunks, no insertions/deletions, identical
+declaration set. 21 hunks are same-length immediate/address changes. The
+other 7 are each +1 byte: three-digit linked-image offsets became four-digit
+(`360`/`368`/`376` -> `1400`/`1408`/`1416`, six in step lemmas and one in the
+`bigbody_b0_qS8` term). I.e. the linked image grew between `20e03cdd3` and
+base (1154 commits, runtime included), moving the referenced symbols ~1040
+bytes further; the proof text itself gains no declaration and loses none.
+1 181 450 is also well under this doc's 1 275 244-byte acceptance baseline.
+
+**Plan for the closing commits.** (1) Re-pin the sibling ceiling to the
+measured 1 181 450 with the provenance above -- the same re-measurement
+`20e03cdd3` performed at 1 181 443; the named pin is not touched. (2) Secondary
+seq2 Lean witness (`TestTheNestedMergeWalkTypechecks`, gb8). (3) Fresh
+`TestBridgeSimpset` count. (4) Delete this doc with `formal_doc_index`
+regeneration, the `bugs/hard/README.md` row removal, and the doc-refs ratchet,
+mirroring `96258d860`.
