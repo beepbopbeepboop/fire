@@ -845,3 +845,75 @@ Exact closing sequence (re-check ancestry of both fixes first):
 5. Only on exit 0: DELETE this doc in the same commit, fix the
    three citers above (re-check existence then), and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, lane a20n500 quick-close: briefed walls ancestry-checked on master; fresh gb8 blocked by a NEW external _mojo_dup dylib-load wall — doc stays, no gb30 burned)
+
+Branch `work/a20n500-gir-selfhost-worklist-part2-pa`, base
+`9569ee8ce` (= master at spawn). No production code changed.
+
+**Ancestry re-checked (twice: at spawn and again immediately before
+the build decision, after fetching `../mojo-swe` master):**
+
+- `_fwg_children` fix `1bc63a1c6` (+ land `2e0a3be96`): ancestor of
+  HEAD and of current master — LANDED, as briefed.
+- gen_module int-len: follow-ons beyond `1bc63a1c6` on the a20n493
+  branch now EXIST and have landed on master during this session:
+  locus2 `38352a9bb` ("_mkrf_round memo reads by presence...
+  TypeError int has no len on every defining program") and locus3
+  `576045936` (".get()-bound is-None ... len(int) crash in
+  _mkrf/rt_call"), landed as `1cf9c3fa6`. The land message records
+  "lane continues, fixed3 rebuild in flight": int-len is
+  dispositioned at reference level, the a20n493 binary-rebuild
+  verdict is still owed — not cleared here.
+- emit_loops char* int-conversion ×13 wall (a20n499 measured at
+  `b44d5772e`): `emit_loops.py` has ZERO commits in
+  `b44d5772e..9569ee8ce` and ZERO in `9569ee8ce..1cf9c3fa6`
+  (the range touches `emit_exprs.py`/`module_gen.py` only). The
+  wall STANDS unaddressed on current master `1cf9c3fa6`; owner
+  lane a20n493 briefed. Per the brief, no gb30 build was burned.
+
+**Fresh gb8 measurements on this tree (base `9569ee8ce`):**
+
+- Named test, `SELFHOST_OUT` unset: `PASS: reference, 6 shapes
+  match CPython`. Compiler half: all 28 shapes rc=-6 with blank
+  stdout — every compiled exe aborts at startup. The briefed
+  expectation (control prints `x`, compiler 28/28) is NOT met.
+- Written-kwarg control `label(name="x")`: `fire.py build` rc=0
+  (peak 1.1 GB) but the exe dies before any program code:
+  `dyld: symbol not found in flat namespace '_mojo_dup'`,
+  rc=134 (CPython prints `x`).
+- Discriminated as a NEW external wall, whole-dylib load abort,
+  upstream of every spread shape: `nm -u` on
+  `build/libmojostdlib.arm64.dylib` shows `_mojo_dup` undefined;
+  no HEAD source defines it (`git grep mojo_dup` empty over
+  py/c/h; the `std.sys._libc` dup-wrapper family is named at
+  `emit_infra.py:1954`). CAS was suspected mid-round (deleting
+  the artifact, the builder CAS-re-served an identical blob) but
+  is CLEARED: one sanctioned `--no-cache` genuine rebuild (254
+  modules, peak 3.3 GB, under gb8) reproduced the identical
+  undefined `_mojo_dup` and the identical control abort
+  (rc=134). Root is in HEAD sources, not the cache. The
+  `9569ee8ce..1cf9c3fa6` range contains no libc/dup change, so
+  the wall presumably stands on current master too (inference,
+  labelled as such; measured at this base).
+
+Disposition: **doc STAYS; citers untouched.** Re-verified live:
+parent `bugs/focus/GIR_selfhost_worklist-part2-part4.md` line 1
+SPLIT and `bugs/hard/README.md` row (now line 41; brief said 43);
+no live LAND citer (LAND typing-literal docs deleted at
+`9971c949d`, grep clean); no `tools/suite.py` registration names
+this doc. No shape is claimed `identical` on a binary from this
+base; no gb30 build was run (emit_loops wall stands on the
+re-checked master, and any binary would meet the `_mojo_dup`
+load abort on this tree).
+
+Exact closing sequence (re-check ancestry of all three fixes
+against the then-master first): (1) a20n493's emit_loops ×13 fix
+landed AND its int-len fixed-rebuild binary verdict recorded,
+AND the `_mojo_dup` dylib-load wall fixed at its locus;
+(2) written-kwarg control prints `x`; (3) sole gb30 fleet-form
+build, binary at `<abs-dir>/mojo_selfhost`; (4) Done-when test
+verbatim with `SELFHOST_OUT` — reference 6/6, compiler 28/28,
+self-hosted 28 shapes `identical` rc=0; (5) only on exit 0:
+DELETE this doc, fix the two live citers above (re-check then),
+`tools/dangling_doc_refs.py --ratchet` to zero-NEW.
