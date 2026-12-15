@@ -17091,7 +17091,25 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 #   (`_struct_typedef_texts`), a runtime handle type, or
                 #   the definition itself was declared in this TU
                 #   (`_sym_rec`, whose exact spelling must stand).
-                if _sym_rec is None:
+                #
+                # Per-file TUs only (`not self.do_imports`, the same
+                # switch `_def_in_this_tu` uses above): in a whole-
+                # program inline compile every definer lands in this
+                # TU and the root struct-defs pass typedefs its types
+                # here, so the definition's own spelling is valid C
+                # and must stand. `_struct_typedef_texts` is
+                # per-instance, so an importer gen compiled before
+                # the definer has none of the definer's typedefs
+                # textually yet; rewriting there spelled e.g.
+                # `GimpleGen *` as `void *` in the importer section
+                # against the definition's `GimpleGen *` prototype --
+                # 415 gcc `conflicting types` diagnostics (233
+                # symbols) in the self-host `fire.ci`, measured
+                # 2026-12-15 (a20n460; both gcc-clean bases on
+                # record predate this rewrite). A per-file or link
+                # TU defines nothing it imports, so `void *` there
+                # still cannot clash with a same-TU definition.
+                if _sym_rec is None and not self.do_imports:
                     _tu_types = set(self._struct_typedef_texts.keys())
                     for _ht in ('MojoList', 'MojoDict', 'MojoSet', 'MojoBytes',
                                 'MojoStr', 'MojoGenerator', 'MojoAsync',
