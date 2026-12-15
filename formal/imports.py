@@ -2946,21 +2946,6 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                 raise
         except Exception:
             pass
-        # The JOINT bracket×variadic demands (step-22-c round 9,
-        # locus W2-c): a bracketed call to a variadic template states
-        # its bracket and its arity together, and neither the bracket
-        # readers above nor `variadic_demands` (bare calls only) pairs
-        # them.  The joint demand subsumes the plain bracket demand
-        # for the same prefix — the plain clone is still-variadic and
-        # refuses in this module's library for want of a home.
-        for name, args in MM.joint_variadic_demands(
-                consumer_src, module_source_text(p), names,
-                own=own_here).items():
-            got.setdefault(name, [])
-            for a in args:
-                if a not in got[name]:
-                    got[name].append(a)
-        MM.drop_plain_bracket_demands(got)
         # Refuse type arguments declared only in the consumer's file.  The two
         # name sets are `_declaration_facts`, memoised on the source text, so the
         # consumer and each module of the closure are parsed once between them
@@ -4480,40 +4465,6 @@ def _is_constants_only_module(source_path: str) -> bool:
     return True
 
 
-def _resolve_binding_alias(module_spelled: str, name: str,
-                         importer_path: str, project_root: str):
-    """If `module_spelled` re-exports `name` under an alias, return the
-    (defining module, defining name) it actually publishes, else None.
-
-    `from leaf import base as aliased` in `pkg/__init__.mojo`, read by the
-    importer as `from pkg import aliased`, publishes leaf's `base` under the
-    local spelling `aliased`. The binding the importer's call site resolves
-    (`imported_bindings`, `model.import_bindings`) records the DEFINING name
-    as the name it imported -- `aliased` -- not what `pkg` re-exports it AS.
-    This follows the re-export table one hop so the gate can check the module
-    that declares `base` instead of `leaf` for `aliased`, a name it never
-    had. Returns None when the module does not re-export `name` under an
-    alias (it defines it, or the name is not a re-export), which leaves the
-    binding as the reader spelled it.
-    """
-    try:
-        from formal import imports as _I
-        dep = _I.resolve_module_path(module_spelled, relative_to=importer_path,
-                                    project_root=project_root)
-        if dep is None:
-            return None
-        reexp = _I.reexported_names(_I.module_statements(dep))
-        entry = reexp.get(name)
-        if entry is None:
-            return None
-        defining_module, _kind, defining_name = entry
-        if defining_name == name:
-            return None                      # not an alias -- leave as spelled
-        return (defining_module, defining_name)
-    except Exception:                        # noqa: BLE001
-        return None
-
-
 def check_library_free_calls(importer_path: str, stmts: list,
                              library_free: dict,
                              demands_existential: dict = None) -> None:
@@ -4556,30 +4507,16 @@ def check_library_free_calls(importer_path: str, stmts: list,
     defining_of = {}          # the importer's local spelling -> the defining name
     for src, (bindings, _why) in (library_free or {}).items():
         for bound, defining, spelled in bindings:
-            # An ALIASED re-export (`pkg/__init__.mojo` writes
-            # `from leaf import base as aliased`, and the importer writes
-            # `from pkg import aliased`) is spelled `aliased` in the importer
-            # but publishes leaf's `base`: the binding has to be resolved to
-            # the DEFINING module and DEFINING name, or the gate checks `leaf`
-            # for `aliased` -- a name leaf never declared -- and refuses a
-            # correct call. Measured: `test_formal_imports.py`'s aliased
-            # re-export through a package `__init__`.
-            _resolved = _resolve_binding_alias(
-                spelled, bound, importer_path, importer_path)
-            if _resolved is not None:
-                _mod, _dname = _resolved
-            else:
-                _mod, _dname = spelled, defining
             # BOTH spellings, for the ALIAS reason `library_free_edges` gives:
             # the call may be written as the alias or as the defining name and
             # neither has a callee, so the refusal has to reach either.  The
             # SOURCE is the defining module's, which is the key this table is
             # built under — the refusal reads it to name the rule that applied.
-            exempt.setdefault(bound, _mod)
-            exempt.setdefault(_dname, _mod)
+            exempt.setdefault(bound, spelled)
+            exempt.setdefault(defining, spelled)
             source_of.setdefault(bound, src)
-            source_of.setdefault(_dname, src)
-            defining_of.setdefault(bound, _dname)
+            source_of.setdefault(defining, src)
+            defining_of.setdefault(bound, defining)
     if not exempt:
         return
     for scope, body in _enclosing_scopes(stmts):
@@ -4604,32 +4541,6 @@ def check_library_free_calls(importer_path: str, stmts: list,
                     exempt[callee.name], _dname0,
                     _from_path=importer_path):
                 continue
-            # The resolution may have landed on a module that DECLARES the
-            # defining name rather than re-exporting it: pkg re-exports leaf's
-            # `base` as `aliased`, so the call `aliased(…)` resolves to
-            # (leaf, base) and leaf declares `base`. A module that declares the
-            # defining name is a real module with the symbol on the link line,
-            # so the gate must not refuse it either -- asking `leaf` for
-            # `aliased` (the alias) reports a name it never had. Measured:
-            # `test_formal_imports.py`'s aliased re-export through a package
-            # `__init__` that writes `from leaf import base as aliased`.
-            # The export rule is a fact about the DEFINING module's own
-            # declaration, so it is asked by the DEFINING name and read from
-            # the DEFINING module's source -- not from the source the exempt
-            # edge was built from. For an aliased re-export the exempt edge
-            # lives in the re-exporting package (pkg), which re-exports base
-            # but does not declare it; reading pkg for `base` would report
-            # "re-exported" about a name leaf declares. Measured:
-            # `test_formal_imports.py`'s aliased re-export through a package
-            # `__init__`.
-            _defsrc = resolve_module_path(
-                exempt[callee.name], relative_to=importer_path,
-                project_root=importer_path) or source_of.get(callee.name)
-            _rule0, _decl0 = M.export_rule_for(
-                _dname0, exempt[callee.name],
-                source=_defsrc)
-            if _decl0 and _rule0 is None:
-                continue
             sym = M.GlobalSymbol(callee.name, None, "imported",
                                  exempt[callee.name],
                                  getattr(callee, "line", 0) or 0)
@@ -4641,7 +4552,7 @@ def check_library_free_calls(importer_path: str, stmts: list,
             _dname = defining_of.get(callee.name, callee.name)
             rule, declared = M.export_rule_for(
                 _dname, exempt[callee.name],
-                source=_defsrc)
+                source=source_of.get(callee.name))
             from formal import monomorph as _MM
             enclosing = next((x for x in stmts
                               if isinstance(x, F.FunctionDef) and x.body is body),
@@ -4659,7 +4570,7 @@ def check_library_free_calls(importer_path: str, stmts: list,
             # the same reader so the two cannot disagree.  A call whose
             # argument names no witness (existential-typed, generic) still
             # refuses below, with the existential sentence intact.
-            _src_path = _defsrc
+            _src_path = source_of.get(callee.name)
             if _src_path and demands_existential:
                 _defs = {n: (names, some) for n, names, some
                          in _MM._existential_defs_of(
@@ -5233,10 +5144,7 @@ def _variadic_trailing_map(demap: dict, module_texts: list) -> dict:
     from formal import monomorph as MM            # lazy — pulls the middle tier
     out: dict = {}
     for (base, args), mangled in (demap or {}).items():
-        # A variadic-only key carries the tag first; a JOINT key
-        # (step-22-c round 9) carries it last, after the bracket args.
-        if not args or not any(MM._variadic_tag_parts(str(a)) is not None
-                               for a in args):
+        if not args or not str(args[0]).startswith("__variadic_"):
             continue
         for text in module_texts or ():
             trailing = MM.variadic_trailing_params(text, base)
@@ -5279,15 +5187,6 @@ def _own_demands_from_instantiated_text(module_src: str, text: str,
         for a in args:
             if a not in got[name]:
                 got[name].append(a)
-    # The joint bracket×variadic axis (step-22-c round 9), subsuming
-    # the plain bracket demand for the same prefix as everywhere else.
-    for name, args in MM.joint_variadic_demands(
-            text, module_src, own_names).items():
-        got.setdefault(name, [])
-        for a in args:
-            if a not in got[name]:
-                got[name].append(a)
-    MM.drop_plain_bracket_demands(got)
     return got, bare
 
 
@@ -5862,8 +5761,8 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 module_source_text(source_path))
             _drop_var = {n for n, aa in mine.items()
                          if n in _var_arities_here
-                         and any(a and MM._variadic_tag_parts(str(a[-1]))
-                                 is not None for a in aa)}
+                         and any(a and str(a[0]).startswith("__variadic_")
+                                 for a in aa)}
             # A FUNCTION template demanded at concrete arguments drops its
             # original body here on the same rule (step-22-c round 8, tile
             # overload 3): the published instantiations are the only

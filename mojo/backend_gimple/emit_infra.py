@@ -87,12 +87,11 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _closure_value_ctype_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_global_callable_names, _fn_def_returns_closure, _build_fresh_returning, _build_str_field_table, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_global_callable_names, _fn_def_returns_closure, _build_fresh_returning, _build_str_field_table, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
-    _seed_addressed_locals, _type_of, annotated_local_names, _each_binding
+    _seed_addressed_locals, _type_of, annotated_local_names
 )
-from mojo.middle.boundnames import _lbn_compr_targets
 # `user_dunder_repr_call` is the SHARED dunder lookup behind both the
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
@@ -1843,30 +1842,12 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
         import module_loader as _mlmod0
         if not _mlmod0.can_resolve_module_path(mod):
             continue
-        
-        # H2: Try to get the signature from cross-module signatures first
-        # (published by _publish_cross_module_signatures with full C types).
-        # This ensures imported functions use the DEFINING module's signature
-        # for extern declarations, avoiding overload suffix mismatches.
-        _xm_sig = None
-        try:
-            import mojo.middle.cross_module as _xm
-            _mod_sigs = _xm.signatures(mod)
-            if _mod_sigs:
-                for _fip9 in (getattr(stmt, 'name_alias_strs', None) or []):
-                    _name = gimple_ctypes._fi_name(_fip9)
-                    if _name in _mod_sigs:
-                        _xm_sig = _mod_sigs[_name]
-                        break
-        except Exception:
-            pass
-        
         try:
             exports = gimple_ctypes.load_module(mod)
         except Exception as e:
             gimple_ctypes._debug_note(f'load_module({mod!r}) failed; skipping import', e)
             continue
-        if not exports and not _xm_sig:
+        if not exports:
             continue
         for _fip9 in (getattr(stmt, 'name_alias_strs', None) or []):
             name = gimple_ctypes._fi_name(_fip9)
@@ -1938,22 +1919,14 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
                     sym in gen._LIBC_DECLARED
                     and sym not in gen._NEEDS_SELF_EXTERN):
                 continue
-            
-            # Use cross-module signature if available (from defining module's codegen)
-            if _xm_sig:
-                ret = _xm_sig.get('ret', 'int64_t')
-                c_params = _xm_sig.get('params', [])
-                # Build signature string from cross-module signature
-                sig = f"{ret} {name} ({', '.join(c_params)})"
-            else:
-                info = exports.get(name)
-                if not info:
-                    continue
-                sig = info.get('signature')
-                if not sig:
-                    continue
-                ret = info.get('c_return_type', 'int64_t')
-                c_params = info.get('c_parameters') or []
+            info = exports.get(name)
+            if not info:
+                continue
+            sig = info.get('signature')
+            if not sig:
+                continue
+            ret = info.get('c_return_type', 'int64_t')
+            c_params = info.get('c_parameters') or []
             # A callable-valued parameter is `std::function<...>` in the
             # exported signature (the cpp coroutine unit's own typing), but a
             # C translation unit / extern prototype can only spell that slot as
@@ -1986,36 +1959,13 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             # gcc "conflicting types for 'dup'/'pipe'" in the stdlib dylib's
             # std_io_io/std_os_process units). Pin the recorded + emitted
             # signature to the same libc truth so every declaration path for
-            # these names agrees — but ONLY when this import binds the plain
-            # libc symbol. When the name will be overload-mangled (a real
-            # Mojo wrapper definition in the named home module, e.g. this
-            # very `dup`), the definition's own prototype is the mangled
-            # symbol at the EXPORT types (`int64_t
-            # std_sys__libc_mojo_dup_9f63a2 (int64_t)`): pinning the libc
-            # types here recorded `func_param_types[sym] = ['int']`, which
-            # the suffix hash then read as `_0197ef` against the
-            # definition's `_9f63a2`, and declared the mangled name `int
-            # ...(int)` against its `int64_t ...(int64_t)` definition.
-            # `_func_mangleable` is asked now (any pre-existing entry/tier
-            # answers) and again on the export evidence alone (a signature
-            # from a real named module) because this block's own
-            # `imported_symbols` registration below is what the signature
-            # tier reads at the mangle gate (line ~2007) — both must agree
-            # before the pin may overwrite the recorded types.
-            _pin_applies = False
+            # these names agrees.
             if sym in gen._NEEDS_SELF_EXTERN:
                 _pin = gen._LIBC_SIGS.get(sym)
                 if _pin:
-                    _will_mangle = gen._func_mangleable(sym) or (
-                        bool(sig) and bool(mod) and mod != 'unknown'
-                        and sym not in gen._NO_OVERLOAD_MANGLE
-                        and sym not in gen._extra_no_mangle
-                        and sym not in gen.struct_field_types)
-                    _pin_applies = not _will_mangle
-                    if _pin_applies:
-                        ret = _pin[0]
-                        ptypes = list(_pin[1])
-                        sig = f"{ret} {name} ({', '.join(ptypes)})"
+                    ret = _pin[0]
+                    ptypes = list(_pin[1])
+                    sig = f"{ret} {name} ({', '.join(ptypes)})"
             if isinstance(ret, str) and ret.startswith('MojoTuple_'):
                 # Part 4 (measured 2026-10-21 integration, `split`'s
                 # `-> Tuple[String, String]`): the export text scan resolves a
@@ -2034,7 +1984,7 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
                     _tail = sig.split(None, 1)
                     if len(_tail) == 2:
                         sig = ret + ' ' + _tail[1]
-            if not _pin_applies:
+            if not (sym in gen._NEEDS_SELF_EXTERN and gen._LIBC_SIGS.get(sym)):
                 # Only the C++-only callable spelling is rewritten. Rebuilding the whole signature from `c_params`
                 # (as an earlier version did) dropped every parameter of an export that carries only a `signature`
                 # text and no `c_parameters`: `std_bit_mask_splat(int64_t)` became `(void)`, and 208 stdlib files
@@ -2638,32 +2588,6 @@ def carry_callable_ret_types(gen, src: str, dst: str) -> None:
             _tbl[dst] = _tbl[src]
 
 
-def factory_bound_method_ret(gen, value_node) -> str:
-    """The bound-method return type a factory CALL's result carries, read
-    off the callee's own `return` record (`_return_bound_method_ret_types`),
-    or '' when the value is not a call to such a factory.
-
-    This is the evidence `carry_callable_ret_from_call` copies onto the
-    bound NAME after the store; the declaration sites need it BEFORE
-    `_declare_var`, while the name's slot type is still being chosen,
-    because a factory result's lowered temp (`_tN`) is a plain int64_t
-    word that carries no `_bound_method_ret_types` entry of its own --
-    measured on the merged tree (`g = mk_str("<")` with a module-global
-    `g = lambda x: x > 1`): at the declare site the temp was absent from
-    that table (keys empty) while `_return_bound_method_ret_types` held
-    `{'mk_str': 'char *'}`, so the existing pin keyed on the temp never
-    fired, the local stayed `int64_t`, and `g(">")` took the fnptr arm
-    whose return lookup answered the stale same-name global record
-    (`_Bool`) and printed `True` for the str result."""
-    if not isinstance(value_node, gimple_ctypes.CallExpr):
-        return ''
-    _f = getattr(value_node, 'func', None)
-    if not isinstance(_f, gimple_ctypes.IdentExpr):
-        return ''
-    return _as_str(gen._return_ret_for(
-        _as_str(_f.name), (gen._return_bound_method_ret_types,)) or '')
-
-
 def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
     """The `_return_callable_ret_types` hop: a name bound to the RESULT of a
     call to a function that returns a CALLABLE inherits that callable's return
@@ -2713,7 +2637,7 @@ def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
     _frt = gen._return_ret_for(_fname, (gen._return_callable_ret_types,))
     if _frt:
         gen._callable_ret_types[dst] = _frt
-    _brt = factory_bound_method_ret(gen, value_node)
+    _brt = gen._return_ret_for(_fname, (gen._return_bound_method_ret_types,))
     if _brt:
         gen._bound_method_ret_types[dst] = _brt
     # Stage 5c: the same hop for the tagged-word flag. A factory that returns a
@@ -6169,8 +6093,7 @@ def _mixed_scalar_int_binding(value) -> bool:
 
 
 def _mixed_scalar_binding_kind(gen, value, dict_val_types,
-                               func_key: str = '',
-                               local_kinds=None) -> str | None:
+                               func_key: str = '') -> str | None:
     """The canonical SCALAR kind of one binding's value: 'int', 'double' or
     'str', or None when the value is not a provable scalar.
 
@@ -6188,23 +6111,9 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
     empty and `_quick_type` answers its `int64_t` fallback for a plain local
     name -- even one whose inferred type (`gen._inferred_var_types`) is
     `_Bool`. That fallback must not be trusted as an integer, but the
-    inferred `_Bool` IS provable bool evidence (see the `is_bool` arm below).
-
-    `local_kinds` maps a local proven to hold exactly one scalar kind on ALL
-    of its bindings in this function (`_provable_local_scalar_kinds`) to its
-    canonical kind. A plain copy (`v = n`) from such a local has that kind,
-    where `_quick_type` only answers its ambiguous `int64_t` fallback; the
-    arithmetic operand checks recurse through this same function so an
-    expression over proven locals (and literals) is proven too, rather than
-    trusting `int64_t` for an unknown call result."""
+    inferred `_Bool` IS provable bool evidence (see the `is_bool` arm below)."""
     if value is None:
         return None
-    if (isinstance(value, gimple_ctypes.IdentExpr)
-            and local_kinds is not None
-            and _as_str(value.name) not in (getattr(gen, 'var_types', None) or {})):
-        _lk = local_kinds.get(_as_str(value.name))
-        if _lk is not None:
-            return _lk
     t = None
     try:
         t = gen._quick_type(value)
@@ -6222,11 +6131,6 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
         if _dv is not None:
             t = _dv
     t = _as_str(t)
-    if isinstance(value, gimple_ctypes.UnaryOp) and value.op in ('+', '-'):
-        _uk = _mixed_scalar_binding_kind(gen, value.operand, dict_val_types,
-                                         func_key, local_kinds)
-        if _uk in ('int', 'double'):
-            return _uk
     # An ARITHMETIC expression of integer words is an int even when
     # `_quick_type` cannot name it (it answers '' for `n * 2`): a local whose
     # other binding is a string was then seen as str-only and declared
@@ -6238,17 +6142,6 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
     _ak = arith_expr_kind(gen, value)
     if _ak is not None:
         return 'double' if gimple_ctypes.TypeLattice.is_float(_ak) else 'int'
-    if isinstance(value, gimple_ctypes.BinaryOp):
-        _bop = _as_str(value.op)
-        if _bop == '/' or _bop in SCALAR_ARITH_OPS:
-            _lk = _mixed_scalar_binding_kind(gen, value.left, dict_val_types,
-                                             func_key, local_kinds)
-            _rk = _mixed_scalar_binding_kind(gen, value.right, dict_val_types,
-                                             func_key, local_kinds)
-            if _lk in ('int', 'double') and _rk in ('int', 'double'):
-                if _bop == '/' or _lk == 'double' or _rk == 'double':
-                    return 'double'
-                return 'int'
     if not t:
         return None
     if gimple_ctypes.TypeLattice.is_cstr(t):
@@ -6270,200 +6163,6 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
             or gimple_ctypes.TypeLattice.is_unsigned(t)):
         return 'int' if _mixed_scalar_int_binding(value) else None
     return None
-
-
-def _provable_local_scalar_kinds(gen, body, dict_val_types, func_key: str = '',
-                                 annotated=None, skip=None) -> dict:
-    """`{local name: 'int' | 'double' | 'str'}` for every local of `body`
-    whose EVERY binding is a provable scalar of that one canonical kind.
-
-    The pre-scan runs before locals are emitted, so a plain `v = n` copy
-    from a local `n` only quick-types as `_quick_type`'s ambiguous `int64_t`
-    fallback and contributed no scalar kind to `mixed_scalar_locals`: a name
-    later rebound (`v = n; v = "hi"`) was then seen as str-only, declared
-    `char *`, and the first print read n's integer 0 / -3 / 1 as a pointer
-    word (CODEGEN_scalar_local_copy_then_rebind_unboxed). A local whose every
-    binding is a literal, signed literal, copy of another proven local, or
-    arithmetic over proven ones IS evidence, and it is collected here as a
-    fixpoint so copy chains resolve in any statement order.
-
-    Sound by construction: a name touched by a binder shape this walk does
-    not model (for/with/except/comprehension/walrus/match capture, import,
-    nested def, `global`, annotated declaration), or by an expression binding
-    anywhere in the body, or a parameter/global/annotated name, is removed
-    from the candidates; and a local only enters the map once ALL of its
-    bindings classify to the SAME kind. An unknown call result still
-    classifies None and therefore never proves anything."""
-    if not body:
-        return {}
-    values: dict = {}
-    unknown: set = set()
-    for _n in (annotated or ()):
-        unknown.add(_as_str(_n))
-    for _n in (skip or ()):
-        unknown.add(_as_str(_n))
-    for _gk in (getattr(gen, '_global_var_types', None) or {}):
-        unknown.add(_as_str(_gk))
-
-    def mark_unknown(name):
-        _nm = _as_str(name)
-        if _nm:
-            unknown.add(_nm)
-
-    def add_binding(name, value):
-        _nm = _as_str(name)
-        if not _nm or _nm in unknown:
-            return
-        _vals = values.get(_nm)
-        if _vals is None:
-            values[_nm] = [value]
-        else:
-            _vals.append(value)
-
-    def mark_target_unknown(target):
-        if target is None:
-            return
-        if isinstance(target, str):
-            for _n in for_target_names(target):
-                mark_unknown(_n[1:] if _n.startswith('*') else _n)
-            return
-        if isinstance(target, gimple_ctypes.IdentExpr):
-            mark_unknown(target.name)
-            return
-        for _node in _iter_ast(target):
-            if isinstance(_node, gimple_ctypes.IdentExpr):
-                mark_unknown(_node.name)
-
-    for s in _each_binding(body, include_defs=True):
-        if isinstance(s, gimple_ctypes.AssignStmt):
-            _t = s.target
-            if getattr(s, 'type_ann', None) is not None:
-                mark_target_unknown(_t)
-                continue
-            if isinstance(_t, gimple_ctypes.IdentExpr):
-                add_binding(_t.name, s.value)
-            elif (isinstance(_t, gimple_ctypes.TupleExpr)
-                    and isinstance(s.value, gimple_ctypes.TupleExpr)
-                    and len(_t.elements) == len(s.value.elements)):
-                for _i in range(len(_t.elements)):
-                    _el = _t.elements[_i]
-                    if isinstance(_el, gimple_ctypes.IdentExpr):
-                        add_binding(_el.name, s.value.elements[_i])
-                    else:
-                        mark_target_unknown(_el)
-            else:
-                mark_target_unknown(_t)
-        elif isinstance(s, gimple_ctypes.VarDecl):
-            _nm = s.name
-            if getattr(s, 'type_ann', None) is not None \
-                    or not isinstance(_nm, str) or ',' in _nm:
-                if isinstance(_nm, str):
-                    for _pn in _nm.split(','):
-                        mark_unknown(_pn.strip())
-                else:
-                    mark_unknown(_nm)
-            else:
-                add_binding(_nm, s.value)
-        elif isinstance(s, gimple_ctypes.AugAssignStmt):
-            _t = s.target
-            if isinstance(_t, gimple_ctypes.IdentExpr) and not getattr(s, 'type_ann', None):
-                add_binding(_t.name, gimple_ctypes.BinaryOp(
-                    op=_as_str(s.op)[:-1], left=_t, right=s.value,
-                    line=getattr(s, 'line', 0), col=getattr(s, 'col', 0)))
-            else:
-                mark_target_unknown(_t)
-        elif isinstance(s, gimple_ctypes.MultiAssignStmt):
-            for _t in (s.targets or []):
-                if isinstance(_t, gimple_ctypes.IdentExpr):
-                    add_binding(_t.name, s.value)
-                else:
-                    mark_target_unknown(_t)
-        elif isinstance(s, (gimple_ctypes.ForStmt,
-                            gimple_ctypes.ComptimeForStmt)):
-            mark_target_unknown(getattr(s, 'target', None))
-        elif isinstance(s, gimple_ctypes.ComptimeVarStmt):
-            mark_target_unknown(getattr(s, 'target', None))
-        elif isinstance(s, gimple_ctypes.TryStmt):
-            for _h in (getattr(s, 'handlers', None) or ()):
-                if getattr(_h, 'name', None):
-                    mark_unknown(_h.name)
-        elif isinstance(s, gimple_ctypes.WithStmt):
-            for _it in (getattr(s, 'items', None) or ()):
-                _al = getattr(_it, 'alias', None)
-                if _al is not None:
-                    mark_target_unknown(_al)
-        elif isinstance(s, gimple_ctypes.MatchStmt):
-            for _mc in (getattr(s, 'cases', None) or ()):
-                for _pat in (getattr(_mc, 'patterns', None) or ()):
-                    _pstack = [_pat]
-                    while _pstack:
-                        _p0 = _pstack.pop()
-                        if isinstance(_p0, gimple_ctypes.IdentExpr):
-                            mark_unknown(_p0.name)
-                        elif isinstance(_p0, gimple_ctypes.BinaryOp):
-                            _pstack.append(_p0.right)
-                            _pstack.append(_p0.left)
-                        elif isinstance(_p0, gimple_ctypes.CallExpr):
-                            for _a in (getattr(_p0, 'args', None) or ()):
-                                _pstack.append(_a)
-                        elif isinstance(_p0, (gimple_ctypes.TupleExpr,
-                                              gimple_ctypes.ListExpr)):
-                            for _el in (getattr(_p0, 'elements', None) or ()):
-                                _pstack.append(_el)
-        elif isinstance(s, (gimple_ctypes.FunctionDef,
-                            gimple_ctypes.StructDef,
-                            gimple_ctypes.TraitDef)):
-            mark_unknown(getattr(s, 'name', ''))
-        elif isinstance(s, gimple_ctypes.ImportStmt):
-            mark_unknown(getattr(s, 'alias', '') or
-                         _as_str(getattr(s, 'module', '')).split('.')[0])
-            for _mod, _al in (getattr(s, 'extra', None) or ()):
-                mark_unknown(_al or _as_str(_mod).split('.')[0])
-        elif isinstance(s, gimple_ctypes.FromImportStmt):
-            for _name, _al in (getattr(s, 'names', None) or ()):
-                mark_unknown(_al or _name)
-        elif isinstance(s, (gimple_ctypes.GlobalStmt,
-                            gimple_ctypes.NonlocalStmt)):
-            for _gn in (getattr(s, 'names', None) or ()):
-                mark_unknown(_gn)
-        elif isinstance(s, gimple_ctypes.DelStmt):
-            for _dt in (getattr(s, 'targets', None) or ()):
-                mark_target_unknown(_dt)
-    # Expression-position binders (walrus, comprehension loop targets) leak
-    # into this function's scope too; the shared sweep is the one the
-    # single-store census uses, and any name it names is not proven.
-    _expr_bound: set = set()
-    for _stmt in (body or []):
-        _lbn_compr_targets(_expr_bound, _stmt)
-    for _en in _expr_bound:
-        mark_unknown(_en)
-
-    proven: dict = {}
-    if not values:
-        return proven
-    for _round in range(len(values) + 1):
-        changed = False
-        for _nm in values:
-            if _nm in unknown or _nm in proven:
-                continue
-            _ks: set = set()
-            _ok = True
-            for _v in values[_nm]:
-                _k = _mixed_scalar_binding_kind(gen, _v, dict_val_types,
-                                                func_key, proven)
-                if _k is None:
-                    _ok = False
-                    break
-                _ks.add(_k)
-            if _ok and len(_ks) == 1:
-                _only = ''
-                for _kk in _ks:
-                    _only = _kk
-                proven[_nm] = _only
-                changed = True
-        if not changed:
-            break
-    return proven
 
 
 def mixed_scalar_locals(gen) -> set:
@@ -6495,13 +6194,9 @@ def mixed_scalar_locals(gen) -> set:
     kinds: dict = {}
 
     _func_key = _as_str(getattr(gen, 'current_func_name', ''))
-    local_kinds = _provable_local_scalar_kinds(
-        gen, body, dict_val_types, _func_key, annotated,
-        cur_func_param_set(gen))
 
     def note(name, value):
-        _k = _mixed_scalar_binding_kind(gen, value, dict_val_types, _func_key,
-                                        local_kinds)
+        _k = _mixed_scalar_binding_kind(gen, value, dict_val_types, _func_key)
         if _k is not None:
             _nm = _as_str(name)
             _ks = kinds.get(_nm)
@@ -6551,8 +6246,7 @@ def mixed_scalar_locals(gen) -> set:
             # module globals are excluded -- for those a bare pattern name
             # is a value pattern and their slot is not this local box.
             _cap_kind = _mixed_scalar_binding_kind(gen, s.subject,
-                                                   dict_val_types, _func_key,
-                                                   local_kinds)
+                                                   dict_val_types, _func_key)
             if _cap_kind is None:
                 try:
                     _cap_qt = _as_str(gen._quick_type(s.subject))
@@ -6728,9 +6422,6 @@ def mixed_value_locals(gen) -> set:
     unproven: set = set()
 
     _func_key = _as_str(getattr(gen, 'current_func_name', ''))
-    local_kinds = _provable_local_scalar_kinds(
-        gen, body, dict_val_types, _func_key, annotated,
-        cur_func_param_set(gen))
 
     def note(name, value):
         _nm = _as_str(name)
@@ -6743,8 +6434,7 @@ def mixed_value_locals(gen) -> set:
             isinstance(value, gimple_ctypes.IdentExpr)
             and gimple_ctypes.TypeLattice.is_none_type(_as_str(value.name))))
         _is_contain = _qt in gimple_ctypes._CONTAINER_KIND_TYPES
-        _is_scalar = _mixed_scalar_binding_kind(
-            gen, value, dict_val_types, _func_key, local_kinds) is not None
+        _is_scalar = _mixed_scalar_binding_kind(gen, value, dict_val_types, _func_key) is not None
         if _is_contain:
             _ks.add('container')
         if _is_scalar:
@@ -8025,14 +7715,12 @@ def _pv_local_scalar_names(gen, body, func_key: str = '') -> dict:
     nested def whose captures arrive as DEFAULT arguments (`def f(.., _k=_kinds)`),
     which the compiled compiler does not lower."""
     dvt = _scalar_mixed_prescan(gen, body)[0]
-    local_kinds = _provable_local_scalar_kinds(gen, body, dvt, func_key)
     kinds: dict = {}
 
     def visit(s):
         if isinstance(s, gimple_ctypes.AssignStmt) \
                 and isinstance(s.target, gimple_ctypes.IdentExpr):
-            kn = _mixed_scalar_binding_kind(gen, s.value, dvt, func_key,
-                                            local_kinds)
+            kn = _mixed_scalar_binding_kind(gen, s.value, dvt, func_key)
             if kn is not None:
                 kinds[_as_str(s.target.name)] = _as_str(kn)
 
@@ -8846,18 +8534,6 @@ def box_word_value(gen, value_node, vtype: str, v: str,
             return v, 'int64_t'
         if gen._word_is_dyn(v) \
                 and not gimple_exprtypes.is_python_bool_expr(gen, value_node):
-            return v, 'int64_t'
-        # A dyn-object READ (a dispatch-getattr result: a Namespace
-        # attribute, an erased-receiver field) is the same unknown-kind
-        # word: it may already be the shared None box (a dynattr store
-        # of None), and `mojo_box_int` on that box answers the integer
-        # 0 — the value arrives at the callee as a REAL zero and its
-        # `x is None` test takes the value arm (a20n467:
-        # `f(args.json_output)` bound the int 0 for None). Pass the
-        # word through exactly as the unannotated-parameter arm above:
-        # a box keeps its kind, a plain integer is already the value.
-        if isinstance(value_node, gimple_ctypes.MemberExpr) \
-                and gen._word_is_dyn(v):
             return v, 'int64_t'
         _w = gen._to_int64(vtype, v)
         if gimple_exprtypes.is_python_bool_expr(gen, value_node):

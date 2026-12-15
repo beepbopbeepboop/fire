@@ -4858,6 +4858,8 @@ def _func_mangleable(gen, name: str) -> bool:
     # to mojo_abs and would otherwise collide at link).
     if name in gen._mangled_funcs:
         return True
+    if name in gen._LIBC_DECLARED:
+        return False
     # An imported Mojo function whose home unit really defines it, even when
     # `imported_symbols` carries NO `signature`: the text scan cannot produce
     # one when the home source declares the name more than once (two
@@ -4874,29 +4876,7 @@ def _func_mangleable(gen, name: str) -> bool:
     if _imported_src_def_pts(gen, name) is not None:
         return True
     info = gen.imported_symbols.get(name)
-    if info and 'signature' in info and _as_dict(info).get('kind') != 3:
-        # A libc-NAMED imported wrapper must mangle too — but only on real
-        # home evidence (a recorded defining module): `std.sys._libc`'s
-        # `dup`/`dup2` (imported by `std/io/io.mojo`,
-        # `std/testing/assert_aborts.mojo`) are DEFINED under their mangled
-        # symbols in the home TU, so an importer that answered False here
-        # emitted the unmangled `_safe_name` base (`mojo_dup`) — a symbol
-        # nothing defines — against an extern pinned to libc `dup`, and
-        # every exe linking the stdlib dylib aborted pre-main in dyld's
-        # flat namespace. In a per-file TU the home-param tiers above are
-        # unpopulated (no `_register_sym` snapshot ran), so this signature
-        # tier is the evidence that survives; a signature naming no real
-        # module proves no Mojo definition and keeps the plain libc name.
-        if name in gen._LIBC_DECLARED:
-            _home_mod = _idp_str(info, 'module')
-            if not _home_mod or _home_mod == 'unknown':
-                return False
-        return True
-    # A pure libc symbol (no recorded Mojo home definition and no imported
-    # signature above) keeps its FIXED plain name.
-    if name in gen._LIBC_DECLARED:
-        return False
-    return False
+    return bool(info and 'signature' in info and info.get('kind') != 3)
 
 
 def _func_csym(gen, bare_name: str, def_pts: list | None = None) -> str:

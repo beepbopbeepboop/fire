@@ -8542,29 +8542,17 @@ char *mojo_bytes_repr(MojoBytes *b)
     /* worst case per byte: \xNN == 4 chars, plus b'' and NUL */
     char *out = malloc((size_t)b->len * 4 + 4);
     size_t p = 0;
-    /* CPython's quote choice: double quotes when the content has a single
-     * quote and no double quote (`repr(b"a'b")` is `b"a'b"`), single
-     * quotes otherwise. Always-single-quoting here made print() of a
-     * bytes holding `'` differ from CPython -- and, via the bytes
-     * formatter's `%r`, the rendered bytes themselves. */
-    int has_sq = 0, has_dq = 0;
-    char quote = '\'';
-    for (int64_t i = 0; i < b->len; i++) {
-        if (b->data[i] == '\'') has_sq = 1;
-        else if (b->data[i] == '"') has_dq = 1;
-    }
-    if (has_sq && !has_dq) quote = '"';
-    out[p++] = 'b'; out[p++] = quote;
+    out[p++] = 'b'; out[p++] = '\'';
     for (int64_t i = 0; i < b->len; i++) {
         unsigned c = b->data[i];
-        if (c == '\\' || c == (unsigned char)quote) { out[p++] = '\\'; out[p++] = (char)c; }
+        if (c == '\\' || c == '\'') { out[p++] = '\\'; out[p++] = (char)c; }
         else if (c == '\n') { out[p++] = '\\'; out[p++] = 'n'; }
         else if (c == '\t') { out[p++] = '\\'; out[p++] = 't'; }
         else if (c == '\r') { out[p++] = '\\'; out[p++] = 'r'; }
         else if (c >= 32 && c < 127) { out[p++] = (char)c; }
         else { p += (size_t)sprintf(out + p, "\\x%02x", c); }
     }
-    out[p++] = quote;
+    out[p++] = '\'';
     out[p] = 0;
     return out;
 }
@@ -11990,125 +11978,8 @@ static _DictSlot *_dict_find_ik(MojoDict *d, int64_t k)
     return NULL;
 }
 
-/* Dict-subclass backing-store registry (a20n467): a builtin-dict
- * subclass instance (`collections.Counter` allocated cross-TU by
- * alloc-by-tag) reaches the dict entry points as a tagged struct word,
- * not a `MojoDict *` — its entries live in the hidden `_data` dict the
- * home TU synthesized as its first field. The home TU registers a
- * typed getter by tag at load (module_gen's alloc-registration
- * constructor, beside `mojo_register_struct_alloc`); the dict funnels
- * below unwrap through it, so a subscript on an erased-word
- * dict-subclass receiver (`stats[k] += v` in an importing TU, where
- * the receiver is a plain int64_t) answers from the backing dict
- * instead of reading the struct header as a MojoDict (SIGSEGV in
- * `_dict_lookup_k`). No registration -> the word is used as-is,
- * exactly as before. */
-typedef MojoDict *(*_DictsubDataFn)(void *);
-static struct { int64_t tag; _DictsubDataFn fn; } *_dictsub_tab;
-static int64_t _n_dictsub, _cap_dictsub;
-
-void mojo_register_dictsub_data(int64_t tag, void *getter)
-{
-    if (tag <= 0 || !getter) return;
-    for (int64_t i = 0; i < _n_dictsub; i++)
-        if (_dictsub_tab[i].tag == tag) { _dictsub_tab[i].fn = (_DictsubDataFn)getter; return; }
-    if (_n_dictsub == _cap_dictsub) {
-        _cap_dictsub = _cap_dictsub ? _cap_dictsub * 2 : 16;
-        _dictsub_tab = realloc(_dictsub_tab,
-            (size_t)_cap_dictsub * sizeof *_dictsub_tab);
-    }
-    _dictsub_tab[_n_dictsub].tag = tag;
-    _dictsub_tab[_n_dictsub].fn = (_DictsubDataFn)getter;
-    _n_dictsub++;
-}
-
-static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
-
-static MojoDict *_dictsub_unwrap(MojoDict *d)
-{
-    if (!d || mojo_is_registered_dict((int64_t)(intptr_t)d)) return d;
-    int64_t w = (int64_t)(intptr_t)d;
-    if (!_mojo_is_struct_word(w)) return d;
-    int64_t obj = _mojo_unbox_o_word(w);
-    if (!_mojo_tagged_addr_ok(obj)) return d;
-    int64_t tag = *(int64_t *)(intptr_t)obj;
-    for (int64_t i = 0; i < _n_dictsub; i++)
-        if (_dictsub_tab[i].tag == tag) {
-            MojoDict *inner = _dictsub_tab[i].fn((void *)(intptr_t)obj);
-            return inner ? inner : d;
-        }
-    /* Built-in dict subclasses (a20n467): the home TU cannot register
-     * a getter yet — a fresh compile of collections currently fails
-     * at gcc on master (`OrderedDict.__setitem__` signature merging),
-     * so the dylib's collections object is a CAS artifact of an older
-     * layout generation. The `_data` word is the first synthesized
-     * field in both generations (word 2 in the deployed layout, word
-     * 1 in the current emitter's), so probe both and take the word
-     * that is actually a registered dict — a wrong guess cannot be
-     * mistaken for one. Tags are `_struct_type_id` CRCs (exprtypes);
-     * the cross-unit Counter pin fails loudly if they ever drift. */
-    if (tag == 475000284LL || tag == 1650139555LL || tag == 1711004023LL) {
-        static const int64_t _offs[2] = {2, 1};
-        for (int i = 0; i < 2; i++) {
-            MojoDict *cand = *(MojoDict **)(void *)(intptr_t)(obj + _offs[i] * 8);
-            if (cand && mojo_is_registered_dict((int64_t)(intptr_t)cand))
-                return cand;
-        }
-    }
-    return d;
-}
-
-/* 1 when `d` unwrapped to a dict-subclass backing store (a20n467):
- * the subscript entry below then owes the subclass's `__missing__`
- * on a miss instead of the dict's KeyError. */
-static int _dictsub_is_subclass_word(int64_t w)
-{
-    if (!_mojo_is_struct_word(w)) return 0;
-    int64_t obj = _mojo_unbox_o_word(w);
-    if (!_mojo_tagged_addr_ok(obj)) return 0;
-    int64_t tag = *(int64_t *)(intptr_t)obj;
-    for (int64_t i = 0; i < _n_dictsub; i++)
-        if (_dictsub_tab[i].tag == tag) return 1;
-    /* The built-in tags `_dictsub_unwrap` answers for (see there). */
-    return tag == 475000284LL || tag == 1650139555LL || tag == 1711004023LL;
-}
-
-/* `collections.defaultdict` backing (a20n467): no TU in the dylib
- * defines defaultdict (the Mojo stdlib collections port has no such
- * class and the CPython Lib one is not compiled in), so the codegen
- * marker arm builds it here as a plain MojoDict plus a factory side
- * table keyed by the dict pointer. An absent-key subscript on a
- * factory-bearing dict CALLS the factory, stores, and answers the
- * fresh value — CPython's `__missing__` spelled at the one entry
- * point every subscript shape funnels through. `in` never creates
- * (it reads through `_dict_lookup`, which knows no factory). */
-static struct { uint64_t dict; int64_t factory; } *_dd_tab;
-static int64_t _n_dd, _cap_dd;
-
-int64_t mojo_defaultdict_new(int64_t factory)
-{
-    MojoDict *d = mojo_dict_new();
-    if (_n_dd == _cap_dd) {
-        _cap_dd = _cap_dd ? _cap_dd * 2 : 16;
-        _dd_tab = realloc(_dd_tab, (size_t)_cap_dd * sizeof *_dd_tab);
-    }
-    _dd_tab[_n_dd].dict = (uint64_t)(uintptr_t)d;
-    _dd_tab[_n_dd].factory = factory;
-    _n_dd++;
-    return (int64_t)(intptr_t)d;
-}
-
-static int64_t _dd_factory_for(MojoDict *d)
-{
-    uint64_t key = (uint64_t)(uintptr_t)d;
-    for (int64_t i = 0; i < _n_dd; i++)
-        if (_dd_tab[i].dict == key) return _dd_tab[i].factory;
-    return 0;
-}
-
 static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 {
-    d = _dictsub_unwrap(d);
     if (!d || !d->cap || !d->slots) return NULL;
     uint64_t mask = (uint64_t)d->cap - 1;
     uint64_t h = _ik_hash(k) & mask;
@@ -12122,7 +11993,6 @@ static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 
 static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
 {
-    d = _dictsub_unwrap(d);
     int64_t iv;
     /* The None KEY domain: `mojo_dict_key_word` spells a None-box key as this
      * sentinel (see `_none_probe_key`), and the probe must ask the keykind-3
@@ -12168,7 +12038,6 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind, int 
 static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
                                      int64_t seq, int64_t kind, int64_t keykind)
 {
-    d = _dictsub_unwrap(d);
     if (d && d->frozen) {
         mojo_raise_type_error((char *)"'frozendict' object does not support item assignment");
         return;
@@ -12552,7 +12421,6 @@ char *mojo_dict_repr_val(MojoDict *d, int64_t v)
 
 static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
 {
-    d = _dictsub_unwrap(d);
     if (!d || !d->cap || !d->slots) return NULL;
     /* A None-box key arrives as the sentinel `mojo_dict_key_word` returns;
      * probe the keykind-3 domain, not a str key of its bytes. */
@@ -12743,45 +12611,7 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 }
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
-{
-    /* A dict-subclass word (a20n467): answer from the backing dict,
-     * and on a miss dispatch the subclass's `__missing__` (Counter
-     * answers 0) instead of raising the plain dict's KeyError. */
-    if (d && _dictsub_is_subclass_word((int64_t)(intptr_t)d)) {
-        MojoDict *inner = _dictsub_unwrap(d);
-        _DictSlot *sl = _dict_lookup(inner, key);
-        if (sl) return _dict_slot_boxed(sl);
-        int64_t objw = _mojo_unbox_o_word((int64_t)(intptr_t)d);
-        int _found = 0;
-        int64_t _miss = _getattr_any_lookup((void *)(intptr_t)objw,
-                                            "__missing__", &_found);
-        if (_found)
-            return mojo_maybe_bound_call_1((void *)(intptr_t)_miss,
-                                           (int64_t)(intptr_t)key);
-        /* The deployed collections object predates the `__missing__`
-         * reflection arm (a fresh collections compile currently fails
-         * at gcc on master), and Counter's `__missing__` is defined to
-         * answer 0 — the one builtin dict subclass whose absent-key
-         * answer is a constant. */
-        if (*(int64_t *)(intptr_t)objw == 475000284LL) return 0;
-    }
-    /* A `collections.defaultdict` word: a plain dict with a factory
-     * (see `_dd_factory_for`) — an absent key calls the factory,
-     * stores, and answers the fresh value. */
-    if (d) {
-        MojoDict *_inner = _dictsub_unwrap(d);
-        int64_t _fac = _dd_factory_for(_inner);
-        if (_fac) {
-            _DictSlot *_sl = _dict_lookup(_inner, key);
-            if (_sl) return _dict_slot_boxed(_sl);
-            int64_t _v = mojo_dyn_call(_fac, mojo_list_new(), 0);
-            mojo_dict_set_int(_inner, key, _v);
-            _sl = _dict_lookup(_inner, key);
-            return _sl ? _dict_slot_boxed(_sl) : _v;
-        }
-    }
-    return _dict_slot_boxed(_dict_subscr_slot(d, key));
-}
+{ return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
 
 /* A dict-owned copy of a FRESH key string, for the subscript reads whose key
  * the lowering frees right after the lookup (`d[s[1:4]]`, `d[s.upper()]`).
@@ -13246,14 +13076,6 @@ static char *_percent_c_from_word(const char *spec, int64_t dyn1, int64_t dyn2,
                                   int64_t word, const char *key);
 static char *_percent_c_from_str(const char *spec, int64_t dyn1, int64_t dyn2,
                                  char *s, const char *key);
-/* The bytes-%c helpers, defined beside `mojo_percent_c_bytes{,_word}`
- * below: `_dict_format_core`'s bytes arm renders a keyed `%c` (and its
- * keyless error) through them, hundreds of lines before their
- * definitions, so they are declared here with the str helpers above. */
-static MojoBytes *_percent_c_bytes_type_error(const char *tn);
-static MojoBytes *_percent_c_bytes_len_error(int64_t n, int is_bytearray);
-static MojoBytes *_percent_c_bytes_render(const char *spec, int64_t dyn1,
-                                          int64_t dyn2, unsigned char byte);
 
 /* `%(key)[flags][width][.prec]c`: build the plain `%...c` spec for the shared
  * renderer and route the dict slot's value by its kind tag (0 int, 1 double,
@@ -13272,683 +13094,180 @@ static char *_percent_c_dict_val(const char *fwp, const char *key,
     return _percent_c_type_error(key, "object");
 }
 
-/* The CPython type name of one dict slot's value, for the bytes
- * formatter's keyed error messages ("... not bytes", "... not
- * bytearray", ...). Slots carry no bytes kind of their own: a bytes
- * value is kind 0 with its MojoBytes* as the word (see
- * `_dict_box_slot_kind`: a stored bytes box unwraps to its MojoBytes*,
- * and an unboxed MojoBytes* is stored as its pointer cast), so the name
- * comes from the same registry dispatch `_percent_c_bytes_from_word`
- * uses for a tagged word, plus the slot kind for the scalar kinds. A
- * struct slot (5/6) has no runtime type name here, hence "object", the
- * word helper's fallback. */
-static const char *_dict_slot_type_name(int64_t v, int64_t kind)
+char *mojo_str_format_dict(char *fmt, MojoDict *vals,
+                           char *(*dict_str)(MojoDict *))
 {
-    if (kind == 2) return "str";
-    if (kind == 1) return "float";
-    if (kind == 3) return "bool";
-    if (kind == 4) return "NoneType";
-    if (kind == 0) {
-        if (mojo_is_registered_bytes(v))
-            return ((MojoBytes *)(intptr_t)v)->readonly ? "bytes" : "bytearray";
-        if (mojo_is_registered_list(v))
-            return mojo_is_tuple((MojoList *)(intptr_t)v) ? "tuple" : "list";
-        if (mojo_is_registered_dict(v)) return "dict";
-        if (mojo_is_registered_set(v)) return "set";
-        if (mojo_boxed_is_str(v)) return "str";
-        /* A kind-0 word no registry claims is a plain int -- the name
-         * CPython gives it in "%b requires ..., not int". (The numeric
-         * and `%c` arms never ask for this slot's name: a plain int is
-         * their valid input, handled before the error path.) */
-        return "int";
-    }
-    return "object";
-}
-
-/* A kind-0 slot holding a plain int64_t (not a registered container
- * pointer masquerading as one): the slots a bytes value, a list and a
- * dict all share kind 0 with, told apart by registry membership --
- * exactly the dispatch `_percent_c_bytes_from_word` makes on a word. */
-static int _dict_slot_is_plain_int(int64_t v, int64_t kind)
-{
-    return kind == 0
-        && !mojo_is_registered_bytes(v)
-        && !mojo_is_registered_list(v)
-        && !mojo_is_registered_dict(v)
-        && !mojo_is_registered_set(v)
-        && !mojo_boxed_is_str(v);
-}
-
-static int _dict_slot_is_bytes_like(int64_t v, int64_t kind)
-{
-    return kind == 0 && mojo_is_registered_bytes(v);
-}
-
-/* Raise a keyed bytes-formatter TypeError: `format argument b'x': <tail>`.
- * `key_repr` is `mojo_bytes_repr(key)` -- CPython spells the argument name
- * in these messages as the key's repr, bytes quotes and all. Never
- * returns. */
-static void _bytes_fmt_type_error(const char *key_repr, const char *tail)
-{
-    char msg[640];
-    snprintf(msg, sizeof msg, "format argument %s: %s",
-             key_repr ? key_repr : "b''", tail);
-    mojo_raise_type_error(msg);
-}
-
-/* The repr() text of one slot's value, for the bytes formatter's
- * `%r`/`%a` conversions (`*owned` says the caller may free the result).
- * This is `_fmt_dict_val_str`'s bytes counterpart: where the str
- * formatter renders a bytes value as its pointer's decimal (it has no
- * bytes kind to tell it from an int), the bytes one renders it as
- * `mojo_bytes_repr` -- and a bytearray as `bytearray(b'...')`, which
- * `mojo_bytes_repr` does not spell. Container values go through the
- * generated per-TU walkers handed in by the caller (the same bargain
- * `dict_str` already makes for an unkeyed spec), and a kind-5 struct
- * through the dict's recorded `val_repr`, when it has one. */
-static char *_bytes_fmt_value_repr(int64_t v, int64_t kind, MojoDict *vals,
-                                   char *(*dict_str)(MojoDict *),
-                                   char *(*list_str)(MojoList *),
-                                   char *(*set_str)(MojoSet *),
-                                   int *owned)
-{
-    *owned = 0;
-    if (kind == 2) { *owned = 1; return mojo_repr_str((char *)(intptr_t)v); }
-    if (kind == 1) {
-        double dv;
-        memcpy(&dv, &v, sizeof(dv));
-        *owned = 1;
-        return mojo_repr_float(dv);
-    }
-    if (kind == 3) return v ? "True" : "False";
-    if (kind == 4) return "None";
-    if (kind == 0) {
-        if (mojo_is_registered_bytes(v)) {
-            MojoBytes *b = (MojoBytes *)(intptr_t)v;
-            char *r = mojo_bytes_repr(b);
-            *owned = 1;
-            if (!b->readonly) {
-                char *w = malloc(strlen(r) + 13);
-                sprintf(w, "bytearray(%s)", r);
-                free(r);
-                return w;
-            }
-            return r;
-        }
-        if (mojo_is_registered_dict(v) && dict_str) {
-            *owned = 1;
-            return dict_str((MojoDict *)(intptr_t)v);
-        }
-        if (mojo_is_registered_list(v) && list_str) {
-            *owned = 1;
-            return list_str((MojoList *)(intptr_t)v);
-        }
-        if (mojo_is_registered_set(v) && set_str) {
-            *owned = 1;
-            return set_str((MojoSet *)(intptr_t)v);
-        }
-        if (mojo_boxed_is_str(v)) {
-            *owned = 1;
-            return mojo_repr_str((char *)(intptr_t)v);
-        }
-        return mojo_str_from_int(v);
-    }
-    if (kind == 5 && vals) {
-        char *r = mojo_dict_repr_val(vals, v);
-        if (r) { *owned = 1; return r; }
-    }
-    return mojo_str_from_int(v);
-}
-
-/* Render one keyed bytes `%c` spec into `out`: the byte itself (from a
- * one-byte bytes/bytearray value, or an int in [0, 256)) space-padded to
- * the width by `_percent_c_bytes_render`, with CPython's keyed error
- * contract (`format argument b'x': %c requires ...`, OverflowError out
- * of range) instead of the positional helpers' keyless messages. */
-static void _bytes_fmt_put_c(_FmtBuf *out, const char *fwp,
-                             const char *key_repr, int64_t v, int64_t kind)
-{
-    char spec[48];
-    char tail[512];
-    MojoBytes *piece;
-    snprintf(spec, sizeof spec, "%%%sc", fwp);
-    if (_dict_slot_is_bytes_like(v, kind)) {
-        MojoBytes *b = (MojoBytes *)(intptr_t)v;
-        if (b->len != 1) {
-            snprintf(tail, sizeof tail,
-                     "%%c requires an integer in range(256) or a single byte, not a %s object of length %lld",
-                     b->readonly ? "bytes" : "bytearray", (long long)b->len);
-            _bytes_fmt_type_error(key_repr, tail);
-        }
-        piece = _percent_c_bytes_render(spec, 0, 0, b->data[0]);
-        _fmtbuf_putn(out, (const char *)piece->data, (size_t)piece->len);
-        return;
-    }
-    if (kind == 3 || _dict_slot_is_plain_int(v, kind)) {
-        if (v < 0 || v > 255) {
-            char msg[640];
-            snprintf(msg, sizeof msg,
-                     "format argument %s: %%c argument not in range(256)",
-                     key_repr ? key_repr : "b''");
-            mojo_raise_overflow_error(msg);
-        }
-        piece = _percent_c_bytes_render(spec, 0, 0, (unsigned char)v);
-        _fmtbuf_putn(out, (const char *)piece->data, (size_t)piece->len);
-        return;
-    }
-    snprintf(tail, sizeof tail,
-             "%%c requires an integer in range(256) or a single byte, not %s",
-             _dict_slot_type_name(v, kind));
-    _bytes_fmt_type_error(key_repr, tail);
-}
-
-/* ONE dict-keyed %-formatting core for both spellings, parameterised by
- * `is_bytes`. The str mode is the original `mojo_str_format_dict` loop
- * (char* template scanned to its NUL, str key domain, `_fmt_dict_val_str`
- * renders, lenient copy-through for an unsupported combination) --
- * preserved arm for arm so the str spelling cannot drift. The bytes mode
- * is the same skeleton with CPython's bytes answers at every point the
- * two spellings differ: length-aware template, bytes key domain, `%s`
- * splicing a bytes-like value by length (TypeError otherwise), the
- * single-raw-byte `%c`, keyed error messages naming the argument
- * (`format argument b'x': ...`), and ValueError -- not copy-through --
- * for a malformed spec (stray `%`, unsupported conversion, `*` beside a
- * mapping key, an unkeyed spec after a keyed one), matching CPython's
- * parse. Keyed validation order also matches CPython's: the key is
- * looked up FIRST (`"%(y)z" % {b"x": 1}` is a KeyError, not a
- * ValueError), the spec's shape is judged second. Output accumulates
- * in the caller's `_FmtBuf`; a raise abandons it (the buffer is freed
- * at the raise sites, as the original loop did). */
-static void _dict_format_core(const unsigned char *fmt, size_t fmtlen,
-                              MojoDict *vals,
-                              char *(*dict_str)(MojoDict *),
-                              char *(*list_str)(MojoList *),
-                              char *(*set_str)(MojoSet *),
-                              int is_bytes, _FmtBuf *out)
-{
-    size_t i = 0;
+    if (!fmt) return NULL;
+    _FmtBuf out = {0};
+    const char *p = fmt;
     /* CPython gives a non-tuple right operand to exactly ONE spec (see the
      * header): `'%s' % d` is `str(d)`, and a SECOND unkeyed spec has nothing
      * left to consume and is a real TypeError — "'%s %s' % d" answers "not
      * enough arguments for format string". One flag, because a keyed spec
      * (`%(k)s`) draws from `vals` slot by slot and does not consume it. */
     int whole_consumed = 0;
-    /* Bytes mode only: CPython forbids an unkeyed spec once a keyed one
-     * has started the mapping mode ("format requires a parenthesised
-     * mapping key"), while an unkeyed spec FIRST still leaves the mapping
-     * available for a later keyed one. */
-    int saw_keyed = 0;
-    while (i < fmtlen) {
-        if (fmt[i] != '%') {
-            size_t start = i;
-            while (i < fmtlen && fmt[i] != '%') i++;
-            _fmtbuf_putn(out, (const char *)(fmt + start), i - start);
+    while (*p) {
+        if (*p != '%') {
+            const char *start = p;
+            while (*p && *p != '%') p++;
+            _fmtbuf_putn(&out, start, (size_t)(p - start));
             continue;
         }
         /* At a '%'. */
-        if (i + 1 < fmtlen && fmt[i + 1] == '%') { _fmtbuf_putn(out, "%", 1); i += 2; continue; }
+        if (p[1] == '%') { _fmtbuf_putn(&out, "%", 1); p += 2; continue; }
         /* Dict-keyed form: %(key)[flags][width][.prec]conv */
-        if (i + 1 >= fmtlen || fmt[i + 1] != '(') {
-            if (is_bytes) {
-                /* An UNKEYED spec, and the mapping itself is its operand.
-                 * CPython's answers, in its own precedence order (each
-                 * probed against CPython 3.14): a keyed spec already seen
-                 * ("format requires a parenthesised mapping key"), a
-                 * spec with no conversion left ("stray %"), a second
-                 * unkeyed spec or a `*` width ("not enough arguments for
-                 * format string (got 1)" -- the dict is the one operand,
-                 * and a `*` would need another), an unknown conversion
-                 * ("unsupported format"), and only then the operand's own
-                 * type errors keyless ("format argument: %b requires ...
-                 * not dict"). `%r`/`%a` of the mapping renders through
-                 * the caller's generated dict walker, as the str arm's
-                 * unkeyed `%s` does. */
-                size_t spec_start = i;
-                size_t s;
-                char fwp[32];
-                size_t fwplen = 0;
-                int has_star = 0;
-                char conv;
-                char msg[384];
-                if (saw_keyed) {
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg,
-                             "format requires a parenthesised mapping key at position %llu",
-                             (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
+        if (p[1] != '(') {
+            /* An UNKEYED spec, and the mapping itself is its operand — which is
+             * what `'%s' % d` is, and CPython's answer for it is `str(d)`. The
+             * dict's repr is the generated `_mojo_repr_dict`, handed in by the
+             * caller for exactly the reason `MojoDict.val_repr` travels on the
+             * value: this file cannot render a dict with its slot kinds and
+             * its recorded struct repr without becoming a second, drifting
+             * copy of that walker. */
+            /* `p++` FIRST: this scan starts AT the '%', so a scan written as
+             * `while (*p && *p != '%') p++;` would not advance at all and the
+             * loop would come back here with the mapping already consumed —
+             * which is how the first version of this arm raised "not enough
+             * arguments" on `'%s' % d`, the very case it was written for. */
+            const char *spec = p;
+            p++;
+            while (*p && *p != '%') p++;
+            if (dict_str && !whole_consumed) {
+                char *_d = dict_str(vals);
+                if (_d) {
+                    _fmtbuf_puts(&out, _d);
+                    free(_d);
                 }
-                s = i + 1;
-                while (s < fmtlen && (strchr("-+ #.0123456789", fmt[s]) || fmt[s] == '*')) {
-                    if (fmt[s] == '*') has_star = 1;
-                    else if (fwplen + 1 < sizeof(fwp)) fwp[fwplen++] = (char)fmt[s];
-                    s++;
-                }
-                fwp[fwplen] = '\0';
-                if (s >= fmtlen) {
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg, "stray %% at position %llu",
-                             (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
-                }
-                conv = (char)fmt[s];
-                s++;
-                if (whole_consumed || has_star) {
-                    free(out->buf); out->buf = NULL;
-                    mojo_raise_type_error(
-                        (char *)"not enough arguments for format string (got 1)");
-                }
-                if (!strchr("sbracdiuoxXeEfFgG", conv)) {
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg, "unsupported format %%%c at position %llu",
-                             conv, (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
-                }
-                if (conv == 'r' || conv == 'a') {
-                    if (dict_str) {
-                        char *_d = dict_str(vals);
-                        if (_d) {
-                            char pspec[48];
-                            int need;
-                            char *piece;
-                            snprintf(pspec, sizeof pspec, "%%%ss", fwp);
-                            need = snprintf(NULL, 0, pspec, _d);
-                            piece = malloc((size_t)need + 1);
-                            snprintf(piece, (size_t)need + 1, pspec, _d);
-                            _fmtbuf_putn(out, piece, (size_t)need);
-                            free(piece);
-                            free(_d);
-                        }
-                        whole_consumed = 1;
-                    } else {
-                        /* No walker (a TU with no reflection block): copy
-                         * the spec through, the str arm's leniency. */
-                        _fmtbuf_putn(out, (const char *)(fmt + spec_start), s - spec_start);
-                    }
-                    i = s;
-                    continue;
-                }
-                free(out->buf); out->buf = NULL;
-                if (conv == 's' || conv == 'b') {
-                    mojo_raise_type_error(
-                        (char *)"format argument: %b requires a bytes-like object, or an object that implements __bytes__, not dict");
-                } else if (conv == 'c') {
-                    _percent_c_bytes_type_error("dict");
-                } else if (conv == 'd' || conv == 'i' || conv == 'u'
-                           || conv == 'e' || conv == 'E' || conv == 'f'
-                           || conv == 'F' || conv == 'g' || conv == 'G') {
-                    snprintf(msg, sizeof msg,
-                             "format argument: %%%c requires a real number, not dict", conv);
-                    mojo_raise_type_error(msg);
-                } else {
-                    snprintf(msg, sizeof msg,
-                             "format argument: %%%c requires an integer, not dict", conv);
-                    mojo_raise_type_error(msg);
-                }
-                i = s;  /* unreached: every arm above raises */
+                whole_consumed = 1;
                 continue;
             }
-            /* Str mode, unkeyed: the mapping itself is the operand, and
-             * CPython's answer for it is `str(d)` -- see the original
-             * comment this arm preserves in the git history. `i++` FIRST:
-             * this scan starts AT the '%', so a scan written as
-             * `while (fmt[i] != '%') i++;` would not advance at all. */
-            {
-                size_t spec = i;
-                i++;
-                while (i < fmtlen && fmt[i] != '%') i++;
-                if (dict_str && !whole_consumed) {
-                    char *_d = dict_str(vals);
-                    if (_d) {
-                        _fmtbuf_puts(out, _d);
-                        free(_d);
-                    }
-                    whole_consumed = 1;
-                    continue;
-                }
-                if (whole_consumed) {
-                    free(out->buf); out->buf = NULL;
-                    mojo_raise_type_error(
-                        (char *)"not enough arguments for format string");
-                    return;  /* unreached */
-                }
-                /* No renderer available (a caller in a TU with no generated
-                 * reflection block): copy the spec through, which is the
-                 * lenient degradation this function has always had for a
-                 * template that wasn't really a format string. Never
-                 * crashes. */
-                _fmtbuf_putn(out, (const char *)(fmt + spec), i - spec);
-                continue;
+            if (whole_consumed) {
+                /* A second unkeyed spec with nothing left to consume. This used
+                 * to print the spec through, which is the silent-wrong-answer
+                 * shape: it prints `%s` where CPython raises, and a template
+                 * like this is far more often a bug in the caller than an
+                 * intentional passthrough. */
+                free(out.buf);
+                mojo_raise_type_error(
+                    (char *)"not enough arguments for format string");
+                return NULL;  /* unreached */
             }
-        }
-        {
-            size_t spec_start = i;
-            size_t key_start = i + 2;
-            size_t key_end = key_start;
-            size_t s;
-            char fwp[32];
-            size_t fwplen = 0;
-            char conv;
-            int64_t v, kind;
-            _DictSlot *sl;
-            char key[256];
-            char *key_repr = NULL;
-            MojoBytes *key_obj = NULL;
-            while (key_end < fmtlen && fmt[key_end] != ')') key_end++;
-            if (key_end >= fmtlen) { /* unterminated %( */
-                if (is_bytes) {
-                    char msg[384];
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg,
-                             "stray %% or incomplete format key at position %llu",
-                             (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
-                }
-                _fmtbuf_putn(out, (const char *)(fmt + spec_start), fmtlen - spec_start);
-                break;
-            }
-            {
-                size_t keylen = key_end - key_start;
-                size_t kcp = keylen >= sizeof(key) ? sizeof(key) - 1 : keylen;
-                memcpy(key, fmt + key_start, kcp);
-                key[kcp] = '\0';
-                if (is_bytes) {
-                    /* The full-length key bytes, for the probe text and
-                     * for `KeyError: b'...'` / `format argument b'...':`
-                     * spellings. The probe itself is the NUL-terminated
-                     * copy `_dict_lookup_k` strcmp's, the same lossiness
-                     * `mojo_bytes_cstr_key` gives every bytes key. */
-                    key_obj = mojo_bytes_new_lit((const char *)(fmt + key_start), (int64_t)keylen);
-                }
-            }
-            /* Flags/width/precision run after the key. */
-            s = key_end + 1;
-            while (s < fmtlen && strchr("-+ #.0123456789", fmt[s]) && fwplen + 1 < sizeof(fwp)) {
-                fwp[fwplen++] = (char)fmt[s];
-                s++;
-            }
-            fwp[fwplen] = '\0';
-            /* Lookup FIRST, in both modes (the str arm always did): a
-             * missing key is a KeyError even when the spec after it is
-             * malformed -- CPython answers `"%(y)z" % {b"x": 1}` and
-             * `"%(y)*s" % {...}` with the KeyError, not the ValueError. */
-            if (is_bytes) {
-                sl = _dict_lookup_k(vals, (char *)(key_obj ? (const char *)key_obj->data : ""), 1);
-                /* The probe above reads key_obj->data as a C string only
-                 * when the key holds no NUL -- which is every key the
-                 * dict's own cstr storage can distinguish anyway; a key
-                 * with an embedded NUL probes as its pre-NUL text on both
-                 * the store and this lookup, so they still agree. */
-                if (!sl) {
-                    free(out->buf); out->buf = NULL;
-                    _raise_key_error_bytes(key_obj);
-                }
-                key_repr = mojo_bytes_repr(key_obj);
-                mojo_bytes_free(key_obj);
-                key_obj = NULL;
-            } else {
-                sl = _dict_lookup(vals, key);
-                if (!sl) {
-                    free(out->buf); out->buf = NULL;
-                    mojo_raise_key_error_str(key);
-                }
-            }
-            saw_keyed = 1;
-            v = sl->val; kind = sl->kind;
-            if (is_bytes) {
-                char msg[384];
-                char tail[640];
-                /* The spec's shape, judged after the lookup (above). */
-                if (s < fmtlen && fmt[s] == '*') {
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg,
-                             "* cannot be used with a parenthesised mapping key at position %llu",
-                             (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
-                }
-                if (s >= fmtlen) {
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg, "stray %% at position %llu",
-                             (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
-                }
-                conv = (char)fmt[s];
-                s++;
-                if (!strchr("sbracdiuoxXeEfFgG", conv)) {
-                    free(out->buf); out->buf = NULL;
-                    snprintf(msg, sizeof msg, "unsupported format %%%c at position %llu",
-                             conv, (unsigned long long)spec_start);
-                    mojo_raise_value_error(msg);
-                }
-                if (conv == 's' || conv == 'b') {
-                    if (!_dict_slot_is_bytes_like(v, kind)) {
-                        snprintf(tail, sizeof tail,
-                                 "%%b requires a bytes-like object, or an object that implements __bytes__, not %s",
-                                 _dict_slot_type_name(v, kind));
-                        _bytes_fmt_type_error(key_repr, tail);
-                    }
-                    {
-                        MojoBytes *b = (MojoBytes *)(intptr_t)v;
-                        int left = 0;
-                        int in_prec = 0;
-                        int64_t width = 0, prec = -1, blen, pad, pi;
-                        size_t fi;
-                        for (fi = 0; fi < fwplen; fi++) {
-                            char fc = fwp[fi];
-                            if (fc == '-') left = 1;
-                            else if (fc == '.') { in_prec = 1; prec = 0; }
-                            else if (fc >= '0' && fc <= '9') {
-                                if (in_prec) prec = prec * 10 + (fc - '0');
-                                else width = width * 10 + (fc - '0');
-                            }
-                        }
-                        blen = b->len;
-                        if (prec >= 0 && prec < blen) blen = prec;
-                        pad = width > blen ? width - blen : 0;
-                        if (!left) {
-                            for (pi = 0; pi < pad; pi++) _fmtbuf_putn(out, " ", 1);
-                        }
-                        _fmtbuf_putn(out, (const char *)b->data, (size_t)blen);
-                        if (left) {
-                            for (pi = 0; pi < pad; pi++) _fmtbuf_putn(out, " ", 1);
-                        }
-                    }
-                    i = s;
-                    continue;
-                }
-                if (conv == 'r' || conv == 'a') {
-                    int owned = 0;
-                    char *repr = _bytes_fmt_value_repr(v, kind, vals, dict_str, list_str, set_str, &owned);
-                    char pspec[48];
-                    int need;
-                    char *piece;
-                    snprintf(pspec, sizeof pspec, "%%%ss", fwp);
-                    need = snprintf(NULL, 0, pspec, repr);
-                    piece = malloc((size_t)need + 1);
-                    snprintf(piece, (size_t)need + 1, pspec, repr);
-                    _fmtbuf_putn(out, piece, (size_t)need);
-                    free(piece);
-                    if (owned) free(repr);
-                    i = s;
-                    continue;
-                }
-                if (conv == 'c') {
-                    _bytes_fmt_put_c(out, fwp, key_repr, v, kind);
-                    i = s;
-                    continue;
-                }
-                if (conv == 'd' || conv == 'i' || conv == 'u'
-                    || conv == 'o' || conv == 'x' || conv == 'X') {
-                    int is_dec = (conv == 'd' || conv == 'i' || conv == 'u');
-                    int have = 1;
-                    long long iv = 0;
-                    if (kind == 1) {
-                        double dv;
-                        memcpy(&dv, &v, sizeof dv);
-                        /* Real Python truncates %d/%i/%u of a float and
-                         * refuses the integer-base conversions of one. */
-                        if (is_dec) iv = (long long)dv;
-                        else have = 0;
-                    } else if (kind == 3 || _dict_slot_is_plain_int(v, kind)) {
-                        iv = (long long)v;
-                    } else {
-                        have = 0;
-                    }
-                    if (!have) {
-                        snprintf(tail, sizeof tail,
-                                 "%%%c requires %s, not %s", conv,
-                                 is_dec ? "a real number" : "an integer",
-                                 _dict_slot_type_name(v, kind));
-                        _bytes_fmt_type_error(key_repr, tail);
-                    }
-                    {
-                        char cconv[4];
-                        char pspec[48];
-                        char piece[512];
-                        cconv[0] = 'l'; cconv[1] = 'l';
-                        cconv[2] = (conv == 'i') ? 'd' : conv;
-                        cconv[3] = '\0';
-                        snprintf(pspec, sizeof pspec, "%%%.*s%s", (int)fwplen, fwp, cconv);
-                        snprintf(piece, sizeof piece, pspec, iv);
-                        _fmtbuf_puts(out, piece);
-                    }
-                    i = s;
-                    continue;
-                }
-                /* Float conversions. */
-                {
-                    double dv;
-                    int have = 1;
-                    if (kind == 1) memcpy(&dv, &v, sizeof dv);
-                    else if (kind == 3 || _dict_slot_is_plain_int(v, kind)) dv = (double)v;
-                    else { dv = 0; have = 0; }
-                    if (!have) {
-                        snprintf(tail, sizeof tail,
-                                 "%%%c requires a real number, not %s", conv,
-                                 _dict_slot_type_name(v, kind));
-                        _bytes_fmt_type_error(key_repr, tail);
-                    }
-                    {
-                        char pspec[48];
-                        char piece[512];
-                        snprintf(pspec, sizeof pspec, "%%%.*s%c", (int)fwplen, fwp, conv);
-                        snprintf(piece, sizeof piece, pspec, dv);
-                        _fmtbuf_puts(out, piece);
-                    }
-                    i = s;
-                    continue;
-                }
-            }
-            conv = s < fmtlen ? (char)fmt[s] : '\0';
-            if (conv) s++;
-            if (conv == 's' || conv == 'r' || conv == 'a') {
-                char dblbuf[40];
-                char *sv = _fmt_dict_val_str(v, kind, dblbuf, sizeof dblbuf);
-                if ((conv == 'r' || conv == 'a') && kind == 2) {
-                    /* repr() of a string value adds the quotes. */
-                    char *q = mojo_repr_str(sv);
-                    _fmtbuf_puts(out, q);
-                } else {
-                    /* Width/precision apply to the string too ("%10.3s"). */
-                    char pspec[48];
-                    snprintf(pspec, sizeof pspec, "%%%.*ss", (int)fwplen, fwp);
-                    char piece[512];
-                    snprintf(piece, sizeof piece, pspec, sv);
-                    _fmtbuf_puts(out, piece);
-                }
-                i = s;
-                continue;
-            }
-
-            /* Numeric / char conversions. */
-            {
-                char cconv[4];
-                int is_int_conv =
-                    (conv == 'd' || conv == 'i' || conv == 'u' ||
-                     conv == 'o' || conv == 'x' || conv == 'X');
-                int is_flt_conv =
-                    (conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' ||
-                     conv == 'g' || conv == 'G');
-                if (is_int_conv) {
-                    long long iv;
-                    if (kind == 2) goto lenient;      /* %d of a string: TypeError in Python */
-                    if (kind == 1) {
-                        double dv; memcpy(&dv, &v, sizeof dv);
-                        iv = (long long)dv;           /* real Python truncates %d of float */
-                    } else {
-                        iv = (long long)v;
-                    }
-                    cconv[0] = 'l'; cconv[1] = 'l';
-                    cconv[2] = (conv == 'i') ? 'd' : conv;   /* C has no %lli/%llu-as-i */
-                    cconv[3] = '\0';
-                    char pspec[48];
-                    snprintf(pspec, sizeof pspec, "%%%.*s%s", (int)fwplen, fwp, cconv);
-                    char piece[512];
-                    snprintf(piece, sizeof piece, pspec, iv);
-                    _fmtbuf_puts(out, piece);
-                } else if (is_flt_conv) {
-                    double dv;
-                    if (kind == 2) goto lenient;      /* %f of a string: TypeError in Python */
-                    if (kind == 1) memcpy(&dv, &v, sizeof dv);
-                    else dv = (double)v;              /* ints widen, like real Python */
-                    char pspec[48];
-                    snprintf(pspec, sizeof pspec, "%%%.*s%c", (int)fwplen, fwp, conv);
-                    char piece[512];
-                    snprintf(piece, sizeof piece, pspec, dv);
-                    _fmtbuf_puts(out, piece);
-                } else if (conv == 'c') {
-                    char *piece = _percent_c_dict_val(fwp, key, v, kind);
-                    if (piece) {
-                        _fmtbuf_puts(out, piece);
-                        free(piece);
-                    }
-                } else {
-                    goto lenient;
-                }
-                i = s;
-                continue;
-            }
-lenient:
-            /* Unsupported/invalid combination: copy the whole original spec
-             * text through unchanged (never crash, never silently misprint a
-             * wrong-typed value). Mirrors _lower_percent_format's own
-             * mismatched-arity degradation convention. */
-            _fmtbuf_putn(out, (const char *)(fmt + spec_start), s - spec_start);
-            i = s;
+            /* No renderer available (a caller in a TU with no generated
+             * reflection block): copy the spec through, which is the lenient
+             * degradation this function has always had for a template that
+             * wasn't really a format string. Never crashes. */
+            _fmtbuf_putn(&out, spec, (size_t)(p - spec));
             continue;
         }
-    }
-}
+        const char *key_start = p + 2;
+        const char *key_end = key_start;
+        while (*key_end && *key_end != ')') key_end++;
+        if (!*key_end) { /* unterminated %( — copy rest verbatim */
+            _fmtbuf_puts(&out, p);
+            break;
+        }
+        size_t keylen = (size_t)(key_end - key_start);
+        char key[256];
+        if (keylen >= sizeof(key)) keylen = sizeof(key) - 1;
+        memcpy(key, key_start, keylen);
+        key[keylen] = '\0';
 
-char *mojo_str_format_dict(char *fmt, MojoDict *vals,
-                           char *(*dict_str)(MojoDict *))
-{
-    _FmtBuf out = {0};
-    if (!fmt) return NULL;
-    _dict_format_core((const unsigned char *)fmt, strlen(fmt), vals,
-                      dict_str, NULL, NULL, 0, &out);
+        /* Flags/width/precision run after the key. */
+        const char *s = key_end + 1;
+        char fwp[32];
+        size_t fwplen = 0;
+        while (*s && strchr("-+ #.0123456789", *s) && fwplen + 1 < sizeof(fwp)) {
+            fwp[fwplen++] = *s;
+            s++;
+        }
+        fwp[fwplen] = '\0';
+        char conv = *s;
+        if (conv) s++;
+
+        _DictSlot *sl = vals ? _dict_lookup(vals, key) : NULL;
+        if (!sl) {
+            free(out.buf);
+            mojo_raise_key_error_str(key);
+            return NULL;  /* unreached */
+        }
+        int64_t v = sl->val, kind = sl->kind;
+
+        if (conv == 's' || conv == 'r' || conv == 'a') {
+            char dblbuf[40];
+            char *sv = _fmt_dict_val_str(v, kind, dblbuf, sizeof dblbuf);
+            if ((conv == 'r' || conv == 'a') && kind == 2) {
+                /* repr() of a string value adds the quotes. */
+                char *q = mojo_repr_str(sv);
+                _fmtbuf_puts(&out, q);
+            } else {
+                /* Width/precision apply to the string too ("%10.3s"). */
+                char pspec[48];
+                snprintf(pspec, sizeof pspec, "%%%.*ss", (int)fwplen, fwp);
+                char piece[512];
+                snprintf(piece, sizeof piece, pspec, sv);
+                _fmtbuf_puts(&out, piece);
+            }
+            p = s;
+            continue;
+        }
+
+        /* Numeric / char conversions. */
+        char cconv[4];
+        int is_int_conv =
+            (conv == 'd' || conv == 'i' || conv == 'u' ||
+             conv == 'o' || conv == 'x' || conv == 'X');
+        int is_flt_conv =
+            (conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' ||
+             conv == 'g' || conv == 'G');
+        if (is_int_conv) {
+            long long iv;
+            if (kind == 2) goto lenient;      /* %d of a string: TypeError in Python */
+            if (kind == 1) {
+                double dv; memcpy(&dv, &v, sizeof dv);
+                iv = (long long)dv;           /* real Python truncates %d of float */
+            } else {
+                iv = (long long)v;
+            }
+            cconv[0] = 'l'; cconv[1] = 'l';
+            cconv[2] = (conv == 'i') ? 'd' : conv;   /* C has no %lli/%llu-as-i */
+            cconv[3] = '\0';
+            char pspec[48];
+            snprintf(pspec, sizeof pspec, "%%%.*s%s", (int)fwplen, fwp, cconv);
+            char piece[512];
+            snprintf(piece, sizeof piece, pspec, iv);
+            _fmtbuf_puts(&out, piece);
+        } else if (is_flt_conv) {
+            double dv;
+            if (kind == 2) goto lenient;      /* %f of a string: TypeError in Python */
+            if (kind == 1) memcpy(&dv, &v, sizeof dv);
+            else dv = (double)v;              /* ints widen, like real Python */
+            char pspec[48];
+            snprintf(pspec, sizeof pspec, "%%%.*s%c", (int)fwplen, fwp, conv);
+            char piece[512];
+            snprintf(piece, sizeof piece, pspec, dv);
+            _fmtbuf_puts(&out, piece);
+        } else if (conv == 'c') {
+            char *piece = _percent_c_dict_val(fwp, key, v, kind);
+            if (piece) {
+                _fmtbuf_puts(&out, piece);
+                free(piece);
+            }
+        } else {
+            goto lenient;
+        }
+        p = s;
+        continue;
+lenient:
+        /* Unsupported/invalid combination: copy the whole original spec
+         * text through unchanged (never crash, never silently misprint a
+         * wrong-typed value). Mirrors _lower_percent_format's own
+         * mismatched-arity degradation convention. */
+        _fmtbuf_putn(&out, p, (size_t)(s - p));
+        p = s;
+        continue;
+    }
     if (!out.buf) return strdup("");
     return out.buf;
-}
-
-/* The bytes spelling of `mojo_str_format_dict`: see the header. The
- * template's own bytes are the scan domain (length-aware -- a `%` or a
- * key may sit past an embedded NUL), and the accumulated `_FmtBuf` is
- * wrapped as the fresh MojoBytes every bytes consumer expects, where
- * the old lowering handed them this function's char* sibling result
- * and they read its bytes as a MojoBytes header. */
-MojoBytes *mojo_bytes_format_dict(MojoBytes *fmt, MojoDict *vals,
-                                  char *(*dict_str)(MojoDict *),
-                                  char *(*list_str)(MojoList *),
-                                  char *(*set_str)(MojoSet *))
-{
-    _FmtBuf out = {0};
-    MojoBytes *r;
-    if (!fmt) return mojo_bytes_new_lit("", 0);
-    _dict_format_core(fmt->data, (size_t)fmt->len, vals,
-                      dict_str, list_str, set_str, 1, &out);
-    r = mojo_bytes_new_lit(out.buf ? out.buf : "", (int64_t)out.len);
-    free(out.buf);
-    return r;
 }
 
 /* ── MojoDictIter ─────────────────────────────────────────────────────────*/
@@ -15290,10 +14609,6 @@ void mojo_set_iter_free(MojoSetIter *it) { free(it->order); free(it); }
 int mojo_in_dispatch_str(int64_t container, char *needle)
 {
     if (container == 0) return 0;
-    /* A dict-subclass instance in an untyped word: membership answers
-     * from the backing dict (a20n467). */
-    if (_dictsub_is_subclass_word(container))
-        return mojo_dict_contains((MojoDict *)(intptr_t)container, needle);
     if (mojo_boxed_is_str(container)) {
         return mojo_str_contains((char *)(intptr_t)container, needle);
     }
@@ -15397,10 +14712,6 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
     }
     if (mojo_boxed_is_str(needle))
         return mojo_in_dispatch_str(container, (char *)(intptr_t)needle);
-    /* A dict-subclass instance in an untyped word: membership answers
-     * from the backing dict (a20n467). */
-    if (_dictsub_is_subclass_word(container))
-        return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
     if (mojo_is_registered_dict(container))
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
     if (mojo_is_registered_list(container)) {
@@ -15921,11 +15232,6 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
      * old refusal -- this word-level entry only knows how to spell a text key. */
     if (mojo_is_registered_dict(w) && mojo_boxed_is_str(i))
         return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
-    /* A dict-subclass instance in an untyped word (`collections.Counter`
-     * from alloc-by-tag): the boxed subscript answers from the backing
-     * dict, `__missing__` included (a20n467). */
-    if (_dictsub_is_subclass_word(w) && mojo_boxed_is_str(i))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
@@ -15946,10 +15252,6 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
 int64_t mojo_word_subscript_str(int64_t w, char *key)
 {
     if (mojo_is_registered_dict(w))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
-    /* A dict-subclass instance in an untyped word: the boxed subscript
-     * unwraps to the backing dict, `__missing__` included (a20n467). */
-    if (_dictsub_is_subclass_word(w))
         return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
@@ -18664,38 +17966,6 @@ static char *_fmt_group(const char *d, char sepc, int n) {
     return out;
 }
 
-/* `datetime.date` as its ISO spelling (see the header): `date(y, m, d)`
- * validates like CPython's constructor for the ranges that matter here
- * (month/day bounds per month, leap years) and answers the
- * `YYYY-MM-DD` string; `date.today()` is the local calendar date. Both
- * register their result so a word-typed consumer still discriminates it
- * as a string. */
-static int _date_is_leap(int64_t y)
-{
-    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-}
-char *mojo_date_new(int64_t year, int64_t month, int64_t day)
-{
-    static const int64_t _dim[13] =
-        {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1
-        || day > _dim[month] + (month == 2 && _date_is_leap(year) ? 1 : 0)) {
-        mojo_raise_value_error((char *)"day is out of range for month");
-    }
-    char *buf = (char *)malloc(32);
-    snprintf(buf, 32, "%04lld-%02lld-%02lld",
-             (long long)year, (long long)month, (long long)day);
-    mojo_str_register(buf);
-    return buf;
-}
-char *mojo_date_today(void)
-{
-    time_t now = time(NULL);
-    struct tm *lt = localtime(&now);
-    if (!lt) return mojo_date_new(1970, 1, 1);
-    return mojo_date_new((int64_t)lt->tm_year + 1900,
-                         (int64_t)lt->tm_mon + 1, (int64_t)lt->tm_mday);
-}
 char *mojo_fmt_str(char *s, char *spec) {
     MojoFmtSpec f = _fmt_parse(spec);
     if (!s) s = (char *)"None";
@@ -22645,7 +21915,6 @@ void mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key) {
 }
 
 MojoDict *mojo_dict_copy(MojoDict *d) {
-    d = _dictsub_unwrap(d);
     MojoDict *out = mojo_dict_new();
     if (d) mojo_dict_update(out, d);
     if (d && d->frozen) out->frozen = 1;

@@ -441,9 +441,9 @@ def _quick_type_raw(gen, node) -> str:
         # (`def make_adder(...): return add`) and call-site var typing
         # (`var add5 = make_adder(5)`) see the real value shape instead
         # of the int64_t default (which made `return add` return NULL).
-        _vc = gen._closure_value_ctype_for_ident(node.name)
-        if _vc:
-            return _vc
+        _ci = gen._closure_info_for_ident(node.name)
+        if _ci is not None:
+            return _ci.value_ctype()
         # A MODULE-LEVEL global, read by bare name. `var_types` holds only
         # locals and parameters, so a name that is not one fell to the
         # int64_t default even though the global's own SEMANTIC type is
@@ -1378,13 +1378,6 @@ def _quick_type_raw(gen, node) -> str:
         # results (see _lower_MemberExpr's matching char*-receiver case).
         if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent'):
             return 'char *'
-        # `.parents` on the same path-shaped receiver is the ancestor
-        # LIST (mojo_path_parents), whose elements are char* — the
-        # subscript arm below reads that element type for `[i]` reads
-        # (a20n467: `Path(__file__).parents[2]` bound a module global
-        # as int64_t, so `SOURCE_DIR / name` divided numerically).
-        if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member == 'parents':
-            return 'MojoList *'
         # Receiver's struct type unresolved (sn not in struct_field_types —
         # e.g. a free function's `self` param typed int64_t, so ot is
         # int64_t and _fields is empty). Fall back to the same
@@ -1506,20 +1499,6 @@ def _quick_type_raw(gen, node) -> str:
         # print() showing a raw address instead of the string).
         if (isinstance(obj, gimple_ctypes.MemberExpr) and isinstance(obj.obj, gimple_ctypes.IdentExpr)
                 and obj.obj.name == 'sys' and obj.member == 'argv'):
-            return 'char *'
-        # `<path>.parents[i]`: the ancestor list's elements are char*
-        # (mojo_path_parents, see the MemberExpr arm's `parents` case
-        # above). The receiver check mirrors that arm's char* gate,
-        # plus the opaque `Path(...)` constructor spelling whose
-        # quick type is the int64_t default even though its lowered
-        # type is char* (a20n467: `Path(__file__).parents[2]` bound
-        # the module global int64_t, so `SOURCE_DIR / name` divided
-        # the pointer bits numerically).
-        if (isinstance(obj, gimple_ctypes.MemberExpr) and obj.member == 'parents'
-                and (gimple_ctypes.TypeLattice.is_cstr(_quick_type(gen, obj.obj))
-                     or (isinstance(obj.obj, gimple_ctypes.CallExpr)
-                         and isinstance(obj.obj.func, gimple_ctypes.IdentExpr)
-                         and obj.obj.func.name == 'Path'))):
             return 'char *'
         # os.path.splitext(...)[0]: the CallExpr case above returns
         # 'MojoList *' for splitext's own type, but this needs the
@@ -3907,9 +3886,9 @@ def _record_closure_alias(gen, result: dict, tgt: str, val):
     a pointer instead of the `int` a `None`-initialized local would get."""
     if tgt in result or not isinstance(val, gimple_ctypes.IdentExpr):
         return
-    _vc = gen._closure_value_ctype_for_ident(val.name)
-    if _vc:
-        result[tgt] = _vc
+    _ci = gen._closure_info_for_ident(val.name)
+    if _ci is not None:
+        result[tgt] = _ci.value_ctype()
 
 # --- dependency KNOWN_LEAF_RETS (from gimple_gen_resolve.py) ---
 KNOWN_LEAF_RETS = {'_mojo_type': 'char *'}

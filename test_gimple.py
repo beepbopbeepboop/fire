@@ -58,7 +58,7 @@ _FAIL = 0
 # function is reported by the check below, so the table cannot rot
 # silently — it is an inventory, not a suppressions file.
 #
-# Four shapes cover every entry:
+# Three shapes cover every entry:
 #   * the written object is NOT an AST node — it is one of this
 #     compiler's own dataclasses, which happen to use field names
 #     (`name`, `value`, `items`, `fields`, `kind`, `params`, `methods`,
@@ -70,13 +70,7 @@ _FAIL = 0
 #     rewritten inside `ast_rewriter.rewrite` / `gimple_gen_coro.lower`
 #     in `_run_pipeline`, or freshly synthesized, or is reached during
 #     `gen_module` only through `hoist_awaits_from_call_args`, which
-#     invalidates the enclosing `fn` once the rewrite is done;
-#   * the written attribute is not a field of the node's dataclass AT
-#     ALL — the writer adds it at runtime (`lower_expr` caches the
-#     lowered return type as `CallExpr.ctype`), and the walk descends
-#     only `dataclasses.fields()`, so the memo answer is byte-identical
-#     with or without the write (measured, node and ancestor: the
-#     pre-write answer equals a fresh post-write walk).
+#     invalidates the enclosing `fn` once the rewrite is done.
 _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/cpp_core.py::_cpp_boxed_list_literal_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_brace_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
@@ -124,7 +118,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/elab_intu.py::_Work.enqueue": "ditto",
     "mojo/backend_gimple/elab_intu.py::run": "ditto",
     "mojo/backend_gimple/emit_exprs.py::_lower_comprehension": "`Comprehension.target` is a str and `for_target_single_name` returns a str — a scalar write",
-    "mojo/backend_gimple/emit_exprs.py::lower_expr": "`ctype` is not a field of `CallExpr` (its dataclass fields are `func`/`args`/`kwargs`/`line`/`col`): the write caches the lowered return type as an attribute THIS function adds at runtime (8a12586d3), and the walk descends only `dataclasses.fields()`, so the memo answer is byte-identical with or without it — measured: the pre-write answer equals a fresh post-write walk, for the node and for an enclosing statement. Invalidating here would charge every lowered CallExpr on the hottest codegen path for a staleness that cannot arise",
     "mojo/backend_gimple/emit_exprs.py::_PercentPart.__init__": "the %-template parser's own dataclass (`kind`/`text`/`conv`/`dyn`), not an AST node",
     "mojo/backend_gimple/emit_metal.py::MetalEmitter.__init__": "the MSL emitter's own dataclass",
     "mojo/backend_gimple/emit_nvidia.py::NvidiaEmitter.__init__": "the PTX emitter's own value object (`name`/`params` are its attributes), not an AST node",
@@ -19127,6 +19120,8 @@ main()
                   'local_copy_of_dispatch_read_keeps_none_evidence')
     _run_isolated(test_refs_field_bare_zero_is_none_keeps_word_compare,
                   'refs_field_bare_zero_is_none_keeps_word_compare')
+    _run_isolated(test_mutator_value_is_none_word_convention,
+                  'mutator_value_is_none_word_convention')
     _run_isolated(test_generator_yield_free_function_struct_result_tags_obj,
                   'generator_yield_free_function_struct_result_tags_obj')
     _run_isolated(test_generator_for_over_list_returning_method_call_indexes,
@@ -19137,10 +19132,6 @@ main()
                   'generator_untyped_param_method_result_typed_by_unique_owner')
     _run_isolated(test_generator_augassign_set_intersection_on_list_local,
                   'generator_augassign_set_intersection_on_list_local')
-    _run_isolated(test_int_subclass_ctor_value_and_format,
-                  'int_subclass_ctor_value_and_format')
-    _run_isolated(test_datetime_date_today_and_ctor,
-                  'datetime_date_today_and_ctor')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21444,18 +21435,17 @@ def test_refs_field_bare_zero_is_none_keeps_word_compare():
 
     `tools/pydiff_corpus/classes/12_linked_list_nodes.py` (the program this
     shape is taken from verbatim -- the analysis is shape-sensitive, a
-    reduced shape measured a DIFFERENT verdict both ways).
-    `LinkedList.head` is a refs-only word field (stage 5c rule 1: its
-    non-None stores are `Node(...)` references), so `self.head = None`
-    stores the bare 0 and the read side marks it refs-none. Two consumers
-    got that backwards:
+    reduced shape measured a DIFFERENT verdict both ways). `LinkedList.head`
+    is a refs-only word field (stage 5c rule 1: its non-None stores are
+    `Node(...)` references), so `self.head = None` stores the bare 0 and the
+    read side marks it refs-none. Two consumers got that backwards:
 
     - `_lbt_boxed_none_compare`'s kind-read gate fired for the read anyway
       (the member-name evidence arm, and the local-binding arm through the
-      `cur = cur.next` rebinding, set a compare-site maybe-none for a
-      DIFFERENT binding), so `ll.head is None` printed False for the None
-      head and `cur is not None` walked the NULL head into
-      `dispatch_getattr` (AttributeError: value, exit 1).
+      `cur = cur.next` rebinding, set a compare-site maybe-none for a DIFFERENT
+      binding), so `ll.head is None` printed False for the None head and
+      `cur is not None` walked the NULL head into `dispatch_getattr`
+      (AttributeError: value, exit 1).
     - the dispatch read of `cur.next` (a `=None`-parameter field whose call
       sites pass refs-only words -- `Node(value, self.head)`) took the box
       kind alone, answering "not None" for the bare 0 that terminates the
@@ -21539,6 +21529,87 @@ def test_refs_field_bare_zero_is_none_keeps_word_compare():
             return
         c_file = os.path.join(td, 'llnodes.c')
         exe = os.path.join(td, 'llnodes.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_mutator_value_is_none_word_convention():
+    """A mutator's value (Python's `None`) answers `is None` True.
+
+    The list mutators answer the bare int 0 -- the compiled convention for a
+    mutator's value ("shared with append/extend/reverse", the `sort` arm's
+    own comment). Unmarked, `_lbt_boxed_none_compare`'s plain-int fold (the
+    integer-0-element fix) read the unmarked word as a plain integer and
+    folded `r is None` to a constant False where CPython answers True
+    (`tools/pydiff_corpus/params/39_sorted_copy_vs_inplace.py`, line 4 of
+    its output). The convention temp is now MARKED refs-none (`_mutator_none_
+    value`), so the fold excludes it and the word compare answers; and a
+    function whose return arm is a mutator call (`return items.sort()`)
+    records its return slot as a rule-1 word (`_MUTATOR_NONE_METHODS`), so
+    the CALL SITE marks the result too -- the mark has to cross the function
+    boundary, where the inline `y = x.sort()` case gets it by carry. Both
+    spellings are pinned here: the function-boundary `r` and the inline `y`.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "mutator_value_is_none_word_convention"
+    src = (
+        'def sort_and_return(items):\n'
+        '    return items.sort()\n'
+        '\n'
+        '\n'
+        'def main():\n'
+        '    r = sort_and_return([2, 1])\n'
+        '    print(r is None)\n'
+        '    x = [3, 1, 2]\n'
+        '    y = x.sort()\n'
+        '    print(y is None)\n'
+        '    print(x)\n'
+        '    print([1].append(2) is None)\n'
+        '    print([1].reverse() is None)\n'
+        '\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'mutnone.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'mutnone.c')
+        exe = os.path.join(td, 'mutnone.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
@@ -22009,131 +22080,6 @@ def test_generator_augassign_set_intersection_on_list_local():
     finally:
         os.unlink(c_path)
         os.unlink(cpp_path)
-
-
-def _syntax_only_pin(name, src, must_contain, must_not_contain):
-    """Shared tail of the a20n467 syntax pins below: compile the source
-    on both pipelines, assert the emitted C++ shape, then gcc/g++
-    syntax-check both units. Counts through the module PASS/FAIL."""
-    global _PASS, _FAIL
-    try:
-        with _force_cpp_coro():
-            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
-    except Exception as e:
-        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
-        _FAIL += 1
-        return
-    _bad = []
-    for _frag in must_contain:
-        if _frag not in cpp_src and _frag not in c_src:
-            _bad.append(f"missing {_frag!r}")
-    for _frag in must_not_contain:
-        if _frag in cpp_src or _frag in c_src:
-            _bad.append(f"still emits {_frag!r}")
-    if _bad:
-        print(f"FAIL  {name}: " + '; '.join(_bad))
-        _FAIL += 1
-        return
-    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
-        f.write(c_src)
-        c_path = f.name
-    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
-        f.write(cpp_src)
-        cpp_path = f.name
-    try:
-        from build_config import find_gxx
-        r_c = subprocess.run(
-            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
-            capture_output=True, text=True)
-        r_cpp = subprocess.run(
-            [find_gxx(), '-std=c++20', '-fsyntax-only',
-             f'-I{_RUNTIME_INC}', cpp_path],
-            capture_output=True, text=True)
-        if r_c.returncode == 0 and r_cpp.returncode == 0:
-            print(f"PASS  {name}")
-            _PASS += 1
-        else:
-            print(f"FAIL  {name}")
-            if r_c.returncode != 0:
-                print("      --- gcc (.c) stderr ---")
-                for line in r_c.stderr.splitlines():
-                    print(f"      {line}")
-            if r_cpp.returncode != 0:
-                print("      --- g++ (.cpp) stderr ---")
-                for line in r_cpp.stderr.splitlines():
-                    print(f"      {line}")
-            _FAIL += 1
-    finally:
-        os.unlink(c_path)
-        os.unlink(cpp_path)
-
-
-def test_int_subclass_ctor_value_and_format():
-    """`class Count(int)` RETAINS its constructor value and
-    `format(self, ",d")` reads it back (a20n467).
-
-    summarize_stats' `Count.markdown` is `return format(self, ",d")`.
-    Pre-fix the struct had no field for the int base value: `Count(n)`
-    allocated a zeroed header-only struct and DROPPED `n`, and the
-    format arm's scalar tests (int/float/str C types) all failed on
-    the `Count *` receiver, so the call bound the weak
-    "format: unavailable in compiled mode" stub and printed the
-    pointer. module_gen now synthesizes a first `_int_value` field
-    for int-bottoming structs (the dict/bytes `_data` precedent), the
-    no-__init__ constructor's positional assignment lands the value
-    there, and the format arm reads it into `mojo_fmt_int`. The
-    build-and-run twin is
-    `test_int_subclass_value_retained_and_formatted_runs` in
-    test_regress_codegen_generator_closure_factory.py."""
-    src = (
-        'class Count(int):\n'
-        '    def markdown(self) -> str:\n'
-        '        return format(self, ",d")\n'
-        '\n'
-        'def main():\n'
-        '    c = Count(1234567)\n'
-        '    print(c.markdown())\n'
-        '    print(format(c, ",d"))\n'
-        '\n'
-        'main()\n')
-    _syntax_only_pin(
-        "int_subclass_ctor_value_and_format", src,
-        must_contain=['_int_value', '->_int_value', 'mojo_fmt_int'],
-        must_not_contain=['format (self', 'format: unavailable in compiled mode"); return'])
-
-
-def test_datetime_date_today_and_ctor():
-    """`date.today()` / `datetime.date.today()` / `date(y, m, d)` lower
-    to the runtime ISO helpers (a20n467).
-
-    `datetime` has no TU in the dylib — the Lib shim re-exports `date`
-    from `_pydatetime`, which no compile inlines — so a bare read of
-    `date` found no recorded class alias and lowered to the
-    undeclared-name placeholder 0, and even with the tag word the
-    dispatch raised AttributeError against a class table that never
-    contained `date`. The recorded alias (link-mode from-import scan +
-    the home-hop fallback in `_note_struct_import_alias`, following
-    the shim's try/except wildcard re-export) plus the emit arms in
-    `_lower_method_call` / `_lower_named_call` answer the class-value
-    shapes with `mojo_date_today` / `mojo_date_new`. Build-and-run
-    twin: `test_datetime_date_today_and_ctor_runs` in
-    test_regress_codegen_generator_closure_factory.py."""
-    src = (
-        'from datetime import date\n'
-        'import datetime\n'
-        '\n'
-        'def main():\n'
-        '    print(date.today())\n'
-        '    print(datetime.date.today())\n'
-        '    print(date(2026, 12, 15))\n'
-        '    print(datetime.date(2026, 12, 15))\n'
-        '\n'
-        'main()\n')
-    _syntax_only_pin(
-        "datetime_date_today_and_ctor", src,
-        must_contain=['mojo_date_today', 'mojo_date_new'],
-        must_not_contain=['ct param or undeclared: date',
-                          'class value datetime.date — UNRESOLVED'])
 
 
 def test_public_module_alias_is_canonicalised_at_parse_time():
