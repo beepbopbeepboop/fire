@@ -44,7 +44,7 @@ call:
 
 ## Gate ledger
 
-- **Last known working:** `bec8246dbd` integrate fix-rescue-gate-formal-doc-truth
-- **First known not working:** `2f5b172ec1` Fix stdlib dylib build: string pool forward declarations, variadic function signatures, and multiple definition errors
-- **Seen red in the full gate at:** `3ab1f88319` (log `/Users/mrs/net/chatgpt/claude/work-verify/verify-3ab1f883.log`)
-- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/gate-modcache.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
+- **Seen red in the full gate at:** `6196455bc` (log
+  `/Users/mrs/net/chatgpt/claude/work-verify/verify-6196455b.log`)
+- **Last known working / first known not working:** not bisected -- each step
+  re-runs the stage2 dylib build (~1 min); left to the fixing lane.

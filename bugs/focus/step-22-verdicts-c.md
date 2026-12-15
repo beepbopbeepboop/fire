@@ -1696,3 +1696,62 @@ No compiled-path (gimple) file was touched — `formal/monomorph.py`
 and `formal/build.py` are formal-path tooling — so no stdlib
 compile is owed, as in rounds 2–9. No gate/bootstrap/native/
 full-check run (lane rules).
+
+## 2026-12-15 (round 11): census on base `ca1272479` — W1 stack ancestry verified, rows 27/29/31/33 re-measured both architectures verbatim, rows 29/31/33 remainders owned in doc order
+
+Lane `a20n544-step-22-verdicts-c` (branch
+`work/a20n544-step-22-verdicts-c`, base `ca1272479`). Census before code.
+Ancestry (`git merge-base --is-ancestor` against HEAD, all True): round-10
+census `726955922`; locus 1 (dead FN originals, executable-only)
+`3fd352266`; locus 2 (dynamic-display build slice) `ae5e86846`; round-10
+final Status `e9fb04a58`. Siblings censused, not edited/duplicated: a DONE
+(doc gone), b and d docs present and their lanes running (census only).
+
+Rows 27/29/31/33 re-swept (`tools/formal_sweep.py -j1`, one `memslot
+--gb 8` reservation per arch/file), both architectures:
+
+- 27 `tile.mojo`: PASS both archs (1 moved other way vs baseline, 0
+  sideways, no other-refusal shape) — round 10's closure stands.
+- 29 `quick_bench.mojo`: CODEGEN both archs, verbatim first refusal:
+  `QuickBench.run: \`keep\` is called, and it is imported from
+  \`.compiler\`, so the call has to bind a symbol \`.compiler\` exports.
+  That module does not export it …` (qualified bracket tail present).
+- 31 `_format_float.mojo`: CODEGEN both archs, verbatim:
+  `_write_float: \`isnan\` is called, and it is imported from
+  \`std.utils.numerics\`, so the call has to bind a symbol
+  \`std.utils.numerics\` exports. That module does not export it …`
+  (qualified bracket tail present).
+- 33 `none.mojo`: CODEGEN both archs, verbatim:
+  `writer.write_string() is a method on a Writer — a multi-field struct,
+  so on this path the receiver is the ADDRESS of a frame of 8-byte
+  slots, not a file descriptor. …`
+
+No row moved since round 10. Measured root causes for the three
+remaining standalone refusals (unit probes, this round): (31)
+`reflect.export_exclusions` files `_write_float` as `private`, which
+outranks `generic-template`, so `monomorph.template_names` returns
+only `FP` for `_format_float.mojo` (1 name) and round 10's dead-FN drop
+never sees `_write_float` — private FN templates are outside its
+population; (29) `template_names` returns `{}` for `quick_bench.mojo`
+— `QuickBench.run[...]` are generic METHODS of a concrete struct, and
+the drop covers only top-level FunctionDefs; (33) `NoneType.write_to`
+is an existential (`Some[Writer]`) method of a concrete struct —
+likewise outside the drop, and its concrete-witness axis already
+builds by round 7's existential-witness work (cross-module method pin
+prints 16).
+
+Owned this round, in doc order: (1) row 31 — dead-original population
+extended to private FN templates, plus the concrete `_write_float`
+chain probed end-to-end (`simd.mojo`'s `_write_scalar` sites, existential
+writer); (2) row 33 — existential method originals unbound in the image
+drop executable-only, concrete axis re-pinned; (3) row 29 — generic
+method originals unbound in the image drop executable-only (the file
+axis), concrete axis measured against `keep`'s `inlined_assembly`
+body (row 28's construct). Rows 23–25/28/30/32 stay documented true
+limits (assessed only: none of their named programmes is in this
+lane's scope or invited by its remainders). Baselines (given; fresh
+counts owed at close, deltas only, zero-delta via disposable clean-wt
+compares removed after): `test_formal_run` 1481/1 (sole FAIL
+pre-existing on clean base), `test_formal_monomorph` 100/2 same names,
+`test_formal_imports` 89/13 identical names. No code touched this
+census commit.
