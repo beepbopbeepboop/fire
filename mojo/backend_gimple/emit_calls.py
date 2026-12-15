@@ -273,8 +273,14 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     lost the stored `True` and made every `*args, **kwargs` callee look
     vararg-less (the `*extra` pack was never built, params/30)."""
     _tbl: dict = gen._func_kwargs_has_vararg
-    _a: str = _as_str(primary)
-    _b: str = _as_str(secondary)
+    # Same-module `str` view for both candidate names: the imported
+    # `_as_str`'s `-> str` does not resolve at a call site in this file
+    # (see `_ggc_as_str`), so in the self-hosted binary both presence
+    # tests below missed, the caller's `True` default stood, and a
+    # `**kwargs`-only callee (`describe(**kwargs)`, funcs/26) packed a
+    # spurious empty `MojoList` temp at every call site.
+    _a: str = _ggc_as_str(primary)
+    _b: str = _ggc_as_str(secondary)
     out: bool = default
     if _a in _tbl:
         out = _tbl[_a]
@@ -15863,40 +15869,49 @@ def _spread_missing_message(fname_raw, names) -> str:
     return _msg
 
 
-def _decline_spread_dict_pair(gen, arg_pairs: list, dstar_idx: list):
-    """The `**` keyword-source pair for a call the by-name binder DECLINED.
+def _decline_spread_dict_pair(gen, arg_pairs: list, dstar_idx: list) -> str:
+    """The `**` keyword-source VALUE for a call the by-name binder DECLINED.
 
     `dstar_idx` indexes the `**` operands among `arg_pairs` (the already
-    lowered source-argument pairs, in source order). Returns one
-    `('MojoDict *', value)` pair: a single dict-typed operand passes through
-    unchanged; several operands are merged left to right (`mojo_dict_copy` +
-    `mojo_dict_union_spread`, the binder's own merge, so no caller dict is
-    mutated and a key repeated across spreads raises CPython's TypeError);
-    a statically non-mapping operand raises CPython's "Value after ** must
-    be a mapping, not X" at run time; a word-typed operand (the common
-    dict VARIABLE -- `kwargs = {...}` lowers to a word, not a `MojoDict *`)
-    keeps the binder's runtime `mojo_is_registered_dict` test and is then
-    cast. Before this helper the decline path gated on `is_dict(_kwp[0])`
-    and DECLINED the dict-variable shape outright, handing the args list
-    and the dict itself to the callee's first slots as positional arguments
-    (`add3(*args, **kwargs)` printed a heap pointer, funcs/28 family)."""
-    _dvar = None
+    lowered source-argument pairs, in source order). Returns the C value
+    expression (its type is always `MojoDict *`): a single dict-typed operand
+    passes through unchanged; several operands are merged left to right
+    (`mojo_dict_copy` + `mojo_dict_union_spread`, the binder's own merge, so
+    no caller dict is mutated and a key repeated across spreads raises
+    CPython's TypeError); a statically non-mapping operand raises CPython's
+    "Value after ** must be a mapping, not X" at run time; a word-typed
+    operand (the common dict VARIABLE -- `kwargs = {...}` lowers to a word,
+    not a `MojoDict *`) keeps the binder's runtime `mojo_is_registered_dict`
+    test and is then cast. Before this helper the decline path gated on
+    `is_dict(_kwp[0])` and DECLINED the dict-variable shape outright, handing
+    the args list and the dict itself to the callee's first slots as
+    positional arguments (`add3(*args, **kwargs)` printed a heap pointer,
+    funcs/28 family).
+
+    Returns the VALUE alone, not a `('MojoDict *', value)` pair: the caller
+    already knows the ctype, and the old pair return + `_kwp[0]`/`_kwp[1]`
+    local tuple subscripts in `_expand_sole_spread_into_fixed_slots` were the
+    last tuple-pair reads inside the compiled expander (the parent doc's
+    self-host-only variant locus). Direct `arg_pairs[i][0]`/`[1]` reads are
+    the pinned compiled-path spelling; no tuple is built or subscripted."""
+    _dvar = ''
     # `_have_dvar`, not `_dvar is None`: see the binder's identical flag --
     # a None-literal-initialized local tested with `is None` is the shape
     # that read wrong for `_kwp` in this decline path (fca35dff2).
     _have_dvar = False
     for _si in range(len(dstar_idx)):
-        _spr_t, _spr_v = arg_pairs[dstar_idx[_si]]
+        _sp_i = dstar_idx[_si]
+        _spr_t = _as_str(arg_pairs[_sp_i][0])
+        _spr_v = _as_str(arg_pairs[_sp_i][1])
         _v = _spr_v
         if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
-            _spr_t_s = _as_str(_spr_t)
-            if (gimple_ctypes.TypeLattice.is_list(_spr_t_s)
-                    or gimple_ctypes.TypeLattice.is_set(_spr_t_s)
-                    or gimple_ctypes.TypeLattice.is_bytes(_spr_t_s)
-                    or gimple_ctypes.TypeLattice.is_cstr(_spr_t_s)):
+            if (gimple_ctypes.TypeLattice.is_list(_spr_t)
+                    or gimple_ctypes.TypeLattice.is_set(_spr_t)
+                    or gimple_ctypes.TypeLattice.is_bytes(_spr_t)
+                    or gimple_ctypes.TypeLattice.is_cstr(_spr_t)):
                 _emit_binding_type_error(
                     gen, 'Value after ** must be a mapping, not %s'
-                    % _spread_operand_type_name(_spr_t_s))
+                    % _spread_operand_type_name(_spr_t))
                 _v = gen._cast('MojoDict *', _v)
             else:
                 _isd = gen._call_expr(
@@ -15919,7 +15934,7 @@ def _decline_spread_dict_pair(gen, arg_pairs: list, dstar_idx: list):
         else:
             _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union_spread',
                                  [f"{_dvar}", f"{_v}"])
-    return ('MojoDict *', _dvar)
+    return _dvar
 
 
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
@@ -16077,17 +16092,23 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # order -- the old single `_dstar_at` kept only the LAST spread aside
     # and packed any earlier one as a positional element (its pointer bits
     # into slot 0).
-    _kwp = None
+    _kwt = ''
+    _kwv = ''
     # `_has_kwp` is the presence flag: an untyped `None` is the word 0, so
-    # `_kwp is not None` is unreliable in the compiled compiler (it read true
-    # for a call with no `**` spread and subscripted the absent pair, funcs/28
-    # `add3(*args)` -> "object is not subscriptable").
+    # an `is not None` test of the pair is unreliable in the compiled
+    # compiler (it read true for a call with no `**` spread and subscripted
+    # the absent pair, funcs/28 `add3(*args)` -> "object is not
+    # subscriptable"). Capture the pair's ctype string and value word as
+    # scalars through the direct `arg_pairs[i][0]`/`[1]` reads -- the
+    # pinned compiled-path spelling -- rather than storing the pair and
+    # subscripting `_kwp[0]`/`_kwp[1]` inside the compiled expander.
     _has_kwp = False
     _dstar_idx: list = []
     for _ai in range(len(arg_kinds)):
         if arg_kinds[_ai] == 'dstar':
             _dstar_idx.append(_ai)
-            _kwp = arg_pairs[_ai]
+            _kwt = _as_str(arg_pairs[_ai][0])
+            _kwv = _as_str(arg_pairs[_ai][1])
             _has_kwp = True
     _kwnames = None
     if _has_kwp:
@@ -16102,10 +16123,11 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             # The pairs are the binder's per-parameter output (see
             # `binder_bound` above): keep the historical gate that leaves
             # them untouched unless the aligned pair is itself dict-typed.
-            if not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
+            if not gimple_ctypes.TypeLattice.is_dict(_kwt):
                 return arg_pairs
         else:
-            _kwp = _decline_spread_dict_pair(gen, arg_pairs, _dstar_idx)
+            _kwv = _decline_spread_dict_pair(gen, arg_pairs, _dstar_idx)
+            _kwt = 'MojoDict *'
     for _ai in range(len(arg_kinds)):
         if arg_kinds[_ai] == 'dstar':
             continue
@@ -16281,6 +16303,29 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                          (f"({_ptype}){_raw}"
                           if not gimple_ctypes.TypeLattice.is_word(_ptype)
                           else f"{_raw}"))
+        # The same name in the `**` dict is CPython's multiple-values
+        # TypeError, not a silent positional win (`add3(*args,
+        # **{"c": 3})` with a 3-element `args`, and the method shim's
+        # `calc.add3(*args, c=3)`, both printed the sum where CPython
+        # raises). The vararg binder makes this judgment in its
+        # in-range arm; the decline path here never did. Binder-bound
+        # pairs already had the binder's judgment, and the callee's
+        # own `**kwargs` slot (a dict-typed slot at `_kw_slot_pos`)
+        # takes the dict whole below, not by this name lookup.
+        if (_has_kwp and not binder_bound and _kwnames
+                and _pos < len(_kwnames) and _pos != _kw_slot_pos
+                and not gimple_ctypes.TypeLattice.is_dict(_ptype)):
+            _pn_dup = _as_str(_kwnames[_pos])
+            if _pn_dup and _pn_dup != '*' and _pn_dup != '...' \
+                    and not _pn_dup.startswith('**'):
+                _dup_b = gen._rt_call('int', 'mojo_dict_contains',
+                                      [_kwv, gen._intern_string(_pn_dup)])
+                _bb_dup, _bb_nodup = gen._new_bb(), gen._new_bb()
+                gen._cond_goto(f"{_dup_b} != 0", f"{_bb_dup}", f"{_bb_nodup}")
+                gen._emit_label(_bb_dup)
+                gen._emit_call('void', '', 'mojo_raise_type_error',
+                               [('char *', gen._intern_string(gimple_ctypes._c_escape(f"{_as_str(fname_raw)}() got multiple values for argument '{_pn_dup}'")))])
+                gen._emit_label(_bb_nodup)
         gen._goto(f"{_bb_merge}")
         gen._emit_label(_bb_out)
         # A required slot the packed list does not reach, with no `**`
@@ -16303,12 +16348,12 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             # as `sep` and the kwargs dict as `count`).
             _pn2 = _as_str(_kwnames[_pos])
             _has2 = gen._rt_call('int', 'mojo_dict_contains',
-                                 [_as_str(_kwp[1]), gen._intern_string(_pn2)])
+                                 [_kwv, gen._intern_string(_pn2)])
             _bb_read2, _bb_def2, _bb_done2 = (gen._new_bb(), gen._new_bb(),
                                               gen._new_bb())
             gen._cond_goto(f"{_has2} != 0", _bb_read2, _bb_def2)
             gen._emit_label(_bb_read2)
-            _read_dict_slot_into(gen, _slot, _ptype, _as_str(_kwp[1]), _pn2,
+            _read_dict_slot_into(gen, _slot, _ptype, _kwv, _pn2,
                                  boxed=bool(_boxed_slot))
             gen._goto(_bb_done2)
             gen._emit_label(_bb_def2)
@@ -16323,7 +16368,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             # expression path's `_pack_kwargs_dict` copy does): a copy, so a
             # callee mutating its kwargs cannot mutate the caller's dict.
             _dval = gen._rt_call('MojoDict *', 'mojo_dict_copy',
-                                 [_as_str(_kwp[1])])
+                                 [_kwv])
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             if not gimple_ctypes.TypeLattice.is_cstr(_dt):
                 # No string default: NULL (real Python would have raised

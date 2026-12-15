@@ -127,7 +127,6 @@ BASELINE = {
     'test_formal_x86_64_parity.py': 3,
     'test_getattr_default_miss_reg.py': 1,
     'test_gimple.py': 8,
-    'test_gir_selfhost_worklist_part4_part3_part3.py': 1,
     'test_imported_decorator_regression.py': 1,
     'test_nonlocal.py': 1,
     'test_path_word_runtime.py': 1,

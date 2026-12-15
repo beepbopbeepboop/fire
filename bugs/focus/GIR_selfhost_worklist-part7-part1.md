@@ -276,3 +276,118 @@ fix `ed65308ad` and funcs/41 corpus all landed earlier); this entry
 records the fresh reference verdicts and why no gb30 build was run.
 No compiled-path code was touched, so no stdlib/test_gimple run is
 owed.
+
+## Status (2026-12-14, lane a20n403-gir-selfhost-worklist-part7-pa): sole gb30 build green, Done-when probe DIFFERENT for both — doc stays
+
+Branch `work/a20n403-gir-selfhost-worklist-part7-pa` at base
+`b051cb759`, whose ancestors include the fleet-green close
+`3169f082c`. No code changed in this lane; the only edit is this
+Status. The landed source half is present at the current loci in
+`emit_stmts.py`: defaults-dict build line 7997, padding LOOKUP
+line 8028 and defaults `.get(...)` probe line 8039, all
+`ggc._ggc_as_str`.
+
+Reference half, fresh on this tree:
+
+- `python3 test_gir_selfhost_worklist_part7_part1.py` under an 8 GB
+  memslot: PASS both checks (`1 padding lookup(s) ... use
+  ggc._ggc_as_str`; funcs/41 registered and matches CPython), peak
+  0.3 GB, exit 0.
+- `python3 tools/pydiff.py` on funcs/41 and funcs/26 under an 8 GB
+  memslot: `2 programs: OK 2`, exit 0, peak 0.4 GB. CPython on
+  funcs/41 prints `1 20 30`, `1 20 30`, `1 10 100`, `1 20 100`,
+  `1 10 7`.
+- `python3 test_gir_selfhost_worklist_part7.py` with `SELFHOST_OUT`
+  unset still FAILs naming `SELFHOST_OUT`, exit 1, as designed.
+
+One sole build attempt (this lane's only build; reference green
+first): `python3 tools/memslot.py --gb 30 --minutes 240 --
+python3 tools/selfhost_probe.py build <abs-out-dir>` (no nested
+memcap). Memslot queued first (60.0 of 96.0 GB in use, 5 ahead),
+then the build succeeded: `built .../mojo_selfhost`, memcap peak
+17.2 GB under the 30 GB ceiling, child exit 0, binary produced
+from this tree (no sibling/CAS binary used). So the build is
+green at this base; the probe below is the first from-tree
+Done-when verdict for this doc.
+
+Done-when probe, `SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part7.py` requiring `identical`:
+exit 1, `DIFFERENT` for both programs —
+
+```
+26_kwargs_sorted_items       rc=0    utf8-ok DIFFERENT (721 diff lines)
+41_kwargs_statement_fixed_param rc=0    utf8-ok DIFFERENT (8 diff lines)
+FAIL: probe reported a difference (or did not report 26_kwargs_sorted_items)
+FAIL: probe reported a difference (or did not report 41_kwargs_statement_fixed_param)
+```
+
+First diff lines verbatim for funcs/41 (the whole diff is these
+two hunks; generated-file line numbers):
+
+```
+@@ -1457 +1457 @@
+-  _t8 = (int64_t)10;
++  _t8 = (int64_t)100;
+@@ -1473 +1473 @@
+-  _t14 = (int64_t)10;
++  _t14 = (int64_t)100;
+```
+
+These are the two omitted-`b` shapes (`show(1)` at program line
+8 and `show(1, c=7)` at program line 10): the self-hosted `.ci`
+fills `b` with `c`'s default 100 instead of `b`'s 10. Every
+explicit-keyword shape matches the reference (`b=20`/`c=30` in
+both orders, and `show(1, b=20)` with `c` defaulting to 100), so
+the padding LOOKUP this doc owns is observably working in the
+self-hosted binary; the remaining funcs/41 defect is in the
+omitted-default resolution (the defaults-dict build at line 7997
+and/or its `.get(...)` probe at line 8039, or the provenance of
+`_dflts`/`_slot_names_s` feeding them), not in the explicit-key
+lookup.
+
+First diff lines verbatim for funcs/26 (721 diff lines in all,
+dominated by temporary-declaration type divergence):
+
+```
+@@ -2099 +2099 @@
+-  MojoDict * _t2;
++  MojoList * _t2;
+@@ -2101,7 +2101,7 @@
+-  int64_t _t4;
+-  char * _t5;
+-  int64_t _t6;
+-  char * _t7;
+-  MojoDict * _t8;
++  MojoDict * _t4;
++  int64_t _t5;
++  char * _t6;
++  int64_t _t7;
++  char * _t8;
+```
+
+Still open, in order:
+
+1. Next round, read the omitted-default path in
+   `_gen_stmt_ExprStmt` first (`_dflts` provenance, the line-7997
+   dict build and the line-8039 `.get(...)` probe): in the
+   self-hosted binary the omitted-`b` lookup returns `c`'s
+   default. Do not re-edit the landed LOOKUP line (8028) for
+   this; it is proven by the explicit-key shapes above.
+2. Diagnose the funcs/26 temporary-type divergence (721 diff
+   lines) separately; it is broader than the defaults locus.
+3. Rebuild once from the fixed tree (fleet gb30 form, no nested
+   memcap), then `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part7.py` must print `identical`
+   for both funcs/26 and funcs/41. Only on that observed verdict:
+   delete this doc in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero NEW
+   citations, repairing the parent SPLIT line and citations of
+   this doc to name the closing commit.
+
+No behaviour was changed in this lane (lookup fix, part-2
+defaults fix `ed65308ad` and funcs/41 corpus all landed
+earlier); this entry records the first green from-tree build at
+this base, the resulting DIFFERENT verdicts with their first
+diff lines, and the locus they name. No compiled-path code was
+touched, so no stdlib/test_gimple run is owed. No retry build
+was run (sole-build scope for this lane).

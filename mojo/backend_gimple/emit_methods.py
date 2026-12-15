@@ -831,8 +831,17 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
         # the direct-call receiver prepend in `_lower_struct_method_call`
         # and the reflection bound arms in module_gen. Binding the
         # instance made the callee observe a struct pointer as `cls`.
+        # The tag is the RECEIVER's class when the receiver type names
+        # one: an inherited classmethod read through a subclass instance
+        # binds `cls` to the subclass (CPython), while `struct_name`
+        # here is the DEFINING struct the fn pointer was resolved
+        # against. Erased receivers (int64_t/void *) keep the defining
+        # tag, exactly as before.
+        _cls_tag_struct = gimple_exprtypes._struct_name_of(self_type)
+        if _cls_tag_struct not in (getattr(gen, 'struct_field_types', None) or {}):
+            _cls_tag_struct = struct_name
         self_void = (f'(void *)(intptr_t)'
-                     f'{gimple_exprtypes._struct_type_id(struct_name)}LL')
+                     f'{gimple_exprtypes._struct_type_id(_cls_tag_struct)}LL')
     else:
         self_void = self_val if gimple_ctypes.TypeLattice.is_voidp(self_type) else gen._cast('void *', self_val)
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
@@ -1301,6 +1310,70 @@ def _lower_bound_method_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
     return gen._lower_bound_method_call_value(bm, node, ret_type)
 
 
+def _bound_call_args_partition(gen, node):
+    """Split a bound-value call's `node.args` into the positional values
+    and the `**` spread operands, lowering each argument exactly once in
+    written order. Returns `(widened, spreads)`: widened positional value
+    strings (word-typed, as both bound call arms spell them) and the
+    spread operands' lowered `(ctype, value)` pairs in written order.
+
+    The parser puts a `**d` spelling in `args` as `UnaryOp(op='**')`
+    beside the positional arguments (never in `node.kwargs`), and
+    lowering that node is the operand identity (emit_exprs), so the
+    bound-value arms used to widen it into ONE positional word: for
+    argparse's `_ArgumentGroup.__init__` hop
+    `super_init(description=description, **kwargs)` the generated C was
+    `mojo_bound_method_call_kw_1(super_init, _kw, (int64_t)kwargs)` --
+    the kwargs dict pointer occupied slot 0 (where `description`
+    belongs) and every remaining registered slot missed its by-name
+    lookup in the description-only packed dict, padding `0` (measured:
+    `ValueError: invalid conflict_resolution value: 0` from
+    `_ActionsContainer._get_handler`, the `conflict_handler` slot).
+    A `*` spread stays in `widened` exactly as before (its runtime-arity
+    positional expansion is the direct-call path's spread consumer,
+    not this arm's -- recorded residual, unchanged)."""
+    widened = []
+    spreads = []
+    for a in node.args:
+        if isinstance(a, UnaryOp) and _as_str(a.op) == '**':
+            st, sv = gen.lower_expr(a.operand)
+            spreads.append((st, sv))
+        else:
+            at, av = gen.lower_expr(a)
+            widened.append(av if gimple_ctypes.TypeLattice.is_word(at)
+                           else gen._cast('int64_t', av))
+    return (widened, spreads)
+
+
+def _bound_call_kw_dict(gen, kwargs, spreads):
+    """Build the packed kwargs `MojoDict *` for a bound-value call: the
+    literal keywords (the existing `_pack_kwargs_dict` spelling, byte-
+    identical when there is no spread) merged over copies of the `**`
+    spread dicts in written order -- the direct-call convention
+    (`mojo_dict_copy` the first spread so the caller's dict is never
+    mutated, `mojo_dict_update` each later spread and finally the
+    literals, so a literal keyword wins). A spread operand whose
+    lowered type is not already a dict (an erased word holding the
+    pointer) is cast to `MojoDict *` first."""
+    if spreads:
+        _kw = None
+        for _sp in spreads:
+            _st = _as_str(_sp[0])
+            _sv = _sp[1]
+            if not gimple_ctypes.TypeLattice.is_dict(_st):
+                _sv = gen._cast('MojoDict *', _sv)
+            if _kw is None:
+                _kw = gen._rt_call('MojoDict *', 'mojo_dict_copy', [_sv])
+            else:
+                gen._rt_void('mojo_dict_update', [_kw, _sv])
+        if kwargs:
+            _lit = gen._pack_kwargs_dict(
+                {kn: gen.lower_expr(kv) for kn, kv in kwargs})
+            gen._rt_void('mojo_dict_update', [_kw, _lit])
+        return _kw
+    return gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in kwargs})
+
+
 def _lower_maybe_bound_call(gen, fname_raw: str,
                             node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Call through a local that may hold EITHER a `MojoBoundMethod *` or a
@@ -1317,10 +1390,9 @@ def _lower_maybe_bound_call(gen, fname_raw: str,
     elif fname_raw not in gen.var_types and fname_raw in gen._global_var_types:
         _t, fp_raw = gen.lower_expr(gimple_ctypes.IdentExpr(name=fname_raw))
     fp_void = gen._cast('void *', f"{fp_raw}")
-    widened = []
-    for a in node.args:
-        at, av = gen.lower_expr(a)
-        widened.append(av if gimple_ctypes.TypeLattice.is_word(at) else gen._cast('int64_t', av))
+    _part = _bound_call_args_partition(gen, node)
+    widened = _part[0]
+    _spreads = _part[1]
     n = len(widened)
     # A call that WRITES KEYWORD ARGUMENTS goes through the `_kw_` twin, which
     # threads the packed MojoDict through to a callee that declares
@@ -1329,8 +1401,8 @@ def _lower_maybe_bound_call(gen, fname_raw: str,
     # else, so the call site cannot know which; the `_kw_` helpers are
     # identical to their twins for every other kind of callee.
     _kwargs = getattr(node, 'kwargs', None) or []
-    if _kwargs:
-        _kw = gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in _kwargs})
+    if _kwargs or _spreads:
+        _kw = _bound_call_kw_dict(gen, _kwargs, _spreads)
         helper = f'mojo_maybe_bound_call_kw_{min(n, 8)}'
         lead = [('void *', fp_void), ('void *', _kw)]
     else:
@@ -1367,11 +1439,13 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
     # comprehension of tuple-returning calls boxes both slots on the
     # self-hosted path, so `f'(int64_t){av}'` stringified the boxed `av`
     # pointer (`add5(37)` -> `(int64_t)41453655152` instead of
-    # `(int64_t)37`).
-    widened = []
-    for a in node.args:
-        at, av = gen.lower_expr(a)
-        widened.append(av if gimple_ctypes.TypeLattice.is_word(at) else gen._cast('int64_t', av))
+    # `(int64_t)37`). The partition also lifts `**` spread operands out
+    # of the positional list (see `_bound_call_args_partition`): they
+    # merge into the packed kwargs dict below instead of occupying a
+    # positional slot as the dict pointer.
+    _part = _bound_call_args_partition(gen, node)
+    widened = _part[0]
+    _spreads = _part[1]
     n = len(widened)
     # Keyword arguments through a bound VALUE (`superinit = super(...).__init__`
     # then `superinit(description=..., ...)`): pack the dict and go through
@@ -1383,8 +1457,8 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
     # bound method with keywords keeps today's path (recorded decline: the
     # kw core returns a word).
     _kwargs = getattr(node, 'kwargs', None) or []
-    if _kwargs and not gimple_ctypes.TypeLattice.is_double(ret_type):
-        _kw = gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in _kwargs})
+    if (_kwargs or _spreads) and not gimple_ctypes.TypeLattice.is_double(ret_type):
+        _kw = _bound_call_kw_dict(gen, _kwargs, _spreads)
         helper = f'mojo_bound_method_call_kw_{min(n, 8)}'
         raw_t = gen._call_expr('int64_t', helper,
                                [('MojoBoundMethod *', bm), ('void *', _kw)] +
@@ -5614,8 +5688,20 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             kwargs=list(getattr(node, 'kwargs', None) or []))
         return gen._lower_method_call(_rewritten)
 
-    # Handle os.path.* calls
-    if isinstance(inner_obj, gimple_ctypes.IdentExpr) and inner_obj.name == 'os' and inner_member == 'path':
+    # Handle os.path.* calls. Keyed on the CANONICAL module behind the
+    # spelling (`import os as _os`): the value read of `_os.path` already
+    # canonicalizes to the os.path module marker (emit_exprs), but this
+    # call arm keyed on the bare `os`, so `_os.path.basename(x)` fell to
+    # `_mojo_dispatch_getattr(<marker 0>, "basename")` and raised
+    # `AttributeError: basename` at run time (Lib/argparse.py's
+    # `_prog_name`, measured in its generated C). Same `_canon_mod`
+    # resolution `_lmc_name_receiver` uses for `import re as _re`.
+    _os_canon = _as_str(inner_obj.name) if isinstance(inner_obj, gimple_ctypes.IdentExpr) else ''
+    if isinstance(inner_obj, gimple_ctypes.IdentExpr):
+        _os_entry = gen.imported_symbols.get(_os_canon) if isinstance(getattr(gen, 'imported_symbols', None), dict) else None
+        if isinstance(_os_entry, dict):
+            _os_canon = _as_str(_os_entry.get('module') or _os_canon) or _os_canon
+    if isinstance(inner_obj, gimple_ctypes.IdentExpr) and _os_canon == 'os' and inner_member == 'path':
         if outer_member == 'basename' and len(node.args) == 1:
             arg_type, arg_val = gen.lower_expr(node.args[0])
             if gimple_ctypes.TypeLattice.is_word_or_bytes(arg_type):
@@ -12882,9 +12968,17 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     _pairs_s = list(arg_pairs)
     _kinds_s = list(arg_kinds)
     _kw_dict_s: dict = {}
+    _kw_exprs_s: dict = {}
     for _kn_s, _kv_s in node.kwargs:
         _kw_dict_s[_gmm_as_str(_kn_s)] = gen.lower_expr(_kv_s)
-    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s))
+        _kw_exprs_s[_gmm_as_str(_kn_s)] = _kv_s
+    # The expression map is what lets `_pack_kwargs_dict` store a
+    # None/bool written keyword through the shared dict store's
+    # node-decided arm: without it `c=False` packed with
+    # `mojo_dict_set_int(0)` and read back through the consumer's
+    # boxed dict read as the plain int 0 (`1|None|0` for CPython's
+    # `1|None|False`, measured on `calc.show3(*args, b=None, c=False)`).
+    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s, _kw_exprs_s))
     _pairs_s.append(_kw_pair_s)
     _kinds_s.append('dstar')
     _saved_kwargs_s = node.kwargs

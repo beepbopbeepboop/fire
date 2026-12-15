@@ -2,8 +2,8 @@
 """GIR self-host worklist part 8: a `*extra` slot must hold exactly the extra
 positional arguments -- an EMPTY tuple when there are none, never a padded 0.
 
-Bugs doc: bugs/focus/GIR_selfhost_worklist-part8.md ("`*extra` slot padded
-with 0"). The reference-side loci are the two missing-argument padding
+Bug: GIR self-host worklist part 8, "`*extra` slot padded with 0" (closed
+2026-12-14, a20n421 lane). The reference-side loci are the two missing-argument padding
 loops (`_lnc_pad_args` in emit_calls.py and its statement-level twin in
 emit_stmts.py): when neither vararg packer ran for a call, the concrete
 `*args` slot (`MojoList *`) fell through to the generic pad and was bound

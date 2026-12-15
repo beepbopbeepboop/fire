@@ -39,8 +39,11 @@ after, and `bugs/focus/GIR_selfhost_worklist-part4-part3-part3.md` plus
   `test_mixed_kind_name_representation.py` when the machine is quiet enough that its per-case 60 s
   timeout is not the thing that fires (under load it is: that is a load timeout, not a kinds answer).
 - `python3 tools/dangling_doc_refs.py --ratchet` reports no NEW dangling citation in the deleting
-  commit (the parent hard doc's SPLIT line, `bugs/focus/GIR_selfhost_worklist-part4-part3.md`'s SPLIT
-  line and any doc that cites this one are the places to fix).
+  commit (the parent hard doc's SPLIT line and any doc that cites this one are the places to fix).
+  (GIR self-host worklist part 4 part 3 closed separately on 2026-12-14, a20n414 lane: `strings/19`
+  probed `identical` from a from-tree gb30 build with kinds rows `ipnb`/`n`, its doc deleted in that
+  commit, and this citation rewritten to name the bug — `None`/bool slots losing their `'n'`/`'b'`
+  kind bytes on the self-hosted compiled path — instead of the deleted path.)
 
 ## Done when
 
@@ -348,3 +351,64 @@ Next step unchanged: when the fleet confirmation (scan fix
 the Done-when probe on a from-tree build, record the five
 binary readings per shape in this Status, and only then delete
 this doc plus its parts in the passing commit.
+
+## Status — 2026-12-14 (lane bug-land-focus-gir-selfhost-worklist-part4-pa): ADAPT — branch pins landed; CAS five-shape evidence recorded; from-tree verdict still the integrator's step
+
+Assessed the unlanded branch `work/bug-focus-gir-selfhost-worklist-part4-pa`
+(7 commits, tip `60ca51dba`, no production code) against master `6dd78406a`
+and landed the part that is still right; the branch's doc deletions are
+left out (see below). Merge conflicts were only the `1863d6031` reorg
+rename/delete of these docs (`bugs/hard/` → `bugs/focus/`) and a one-line
+test docstring; everything else auto-merged.
+
+What landed from the branch, rewritten against today's master:
+
+- `test_gir_selfhost_worklist_part4_part3.py` extended with `FIVE_SHAPES`:
+  the Done-when probe now materialises and row-checks all five shapes
+  (`n`/`b`/`b`/`ipnb`/`n`), not just the corpus file's two rows.
+- `test_gir_selfhost_worklist_part4_part3_shapes.py` (new): pins the
+  row-checking logic itself without a binary (correct rows accepted;
+  misrecorded `'i'`, missing rows and the `ipii` composite rejected).
+- `test_gir_slot_kind_compiled_model.py` (new): drives the real
+  `_list_literal_slot_kind` / `_literal_needs_kinds` / `none_bound_locals`
+  arms and the `_record_bool_valued` round trip on erased handles
+  (`n`/`b`/`b`/`ipnb`/`o`, recording gate, `[y]` no-over-fire).
+- Citation rewrites naming the fix commits `d6c9a9042` / `7477c2c07`
+  (already ancestors of master) in the part3/part5/part4 docs and in
+  `test_gir_selfhost_worklist_part4_part3_part3.py`; dangling-refs
+  baseline entry dropped with its citation.
+
+Fresh evidence on master `6dd78406a` (each under
+`tools/memslot.py --gb 8`):
+
+- Both new pins PASS; the model pin's teeth re-verified in scratch —
+  dropping the `_as_str` route on the record side flips `[b]` from `b`
+  to `i` while the full compiled view reads `b`.
+- Reference guards PASS: part3_part1, part3_part2 (4/4),
+  part3_part3, part3_part3_part1, part3_part3_part2 (7/7 + corpus),
+  `test_rowless_list_repr.py`, `test_ptr_registry.py --group
+  kinds_table` (4/4).
+- Done-when without `SELFHOST_OUT` still fails as designed (exit 1).
+- AST comparison: every named decision-chain body
+  (`is_none_literal_expr`, `is_python_bool_expr`, `_name_set_has`,
+  `_list_literal_slot_kind`, `_literal_slot_kinds`,
+  `_literal_needs_kinds`, `none_bound_locals`, `_record_bool_valued`,
+  `is_none_type`, `_elem_name`, `_list_repr_fn`) is byte-identical at
+  `76028bc70` (the branch's CAS binary commit) and at master today.
+
+The branch's compiled-path evidence is recorded, not adopted as this
+doc's proof: its five shapes read `n`/`b`/`b`/`ipnb`/`n` and the corpus
+was `identical` on CAS blob `9fe5129f…` built at `76028bc70`. That is
+strong evidence given the byte-identical bodies above, but this doc's
+Acceptance requires a `mojo_selfhost` built from current master, and
+the branch itself notes shape1's full `.ci` verdict differs at newer
+commits in the repr-cluster helpers.
+
+Next step (integrator, gb30 — a light worker must not run it): build
+from this tree (`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <dir>`), then
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`.
+On PASS, delete this doc plus
+`bugs/focus/GIR_selfhost_worklist-part4-part3-part3.md` in the same
+commit, fix the SPLIT lines and the `bugs/hard/README.md` row, and run
+`python3 tools/dangling_doc_refs.py --ratchet`.
