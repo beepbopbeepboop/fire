@@ -3418,62 +3418,6 @@ CASES = [
      "    printf(\"[%s]\", s.t.strings[0])\n"
      "    return 0\n",
      "refuse:field access through", None),
-    # A Template RETURNED from a field load (round 25): the name
-    # bound from the call classifies from the callee's unanimous
-    # Template returns (`call_bound_template_base`), free function
-    # and method alike, and a direct call base classifies the same
-    # way.  Before: "field access through 'u'".
-    ("tstring_field_return_free_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "    var n: Int\n"
-     "def mk(s: S) -> Template:\n"
-     "    return s.t\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\", 1)\n"
-     "    u = mk(s)\n"
-     "    printf(\"[%s]\", u.strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_field_return_method_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "    var n: Int\n"
-     "    def get(self) -> Template:\n"
-     "        return self.t\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\", 1)\n"
-     "    u = s.get()\n"
-     "    printf(\"[%s]\", u.strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_field_return_direct_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "    var n: Int\n"
-     "def mk(s: S) -> Template:\n"
-     "    return s.t\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\", 1)\n"
-     "    printf(\"[%s]\", mk(s).strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    # Name- and call-arrived list elements (round 26): the element
-    # Template arrives by a bound name's value, or by a call in the
-    # list literal — the subscript base classifies from that
-    # evidence on both emitters (`list_element_template_base` for
-    # the call shape).  Before: the call shape refused "field
-    # access through 'xs[0]'".
-    ("tstring_name_element_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    xs = [t]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_call_element_builds_and_evaluates",
-     "def mk(n):\n"
-     "    return t\"n={n}\"\n"
-     "def main(n):\n"
-     "    xs = [mk(n)]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
     # The `print` door is the only one: `%s` of the Template itself
     # still refuses by name (its word is a struct pointer, not text),
     # so the repr spelling cannot be reached by dressing the pointer
@@ -28878,16 +28822,6 @@ def main():
                          "tstring_onefield_store_then_read_builds_and_"
                          "evaluates",
                          "tstring_onefield_store_then_value_builds_and_"
-                         "evaluates",
-                         "tstring_field_return_free_builds_and_"
-                         "evaluates",
-                         "tstring_field_return_method_builds_and_"
-                         "evaluates",
-                         "tstring_field_return_direct_builds_and_"
-                         "evaluates",
-                         "tstring_name_element_builds_and_"
-                         "evaluates",
-                         "tstring_call_element_builds_and_"
                          "evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}

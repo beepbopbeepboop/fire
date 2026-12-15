@@ -39,19 +39,19 @@ Expected answers are CPython's, computed by running each fixture under the
 test's own interpreter -- a fixture that is not valid Python is reported
 as a harness mistake, not a compiler verdict.
 
-Residual (stated, not papered over -- PRE-EXISTING, identical on the base
-tree, measured 2026-12-15):
+Residuals (stated, not papered over -- both PRE-EXISTING, identical on the
+base tree, measured 2026-12-15):
   * A function that rebinds the global (`global g; g = 7`) and a LATER-
     lowered function or toplevel print of the same name: the record
     follows lowering order, the runtime follows call order, so a static
     format answer cannot match both -- the same residual class the
     `_bool_valued` mechanism itself has (a toplevel `g = False` store
     re-marks the name after an earlier-lowered function unmarked it).
-
-The function-scope write-through of a global-shaped local
-(`def f(): g = 5`) is fixed and pinned by
-test_codegen_local_assign_writes_through.py -- it now binds a local as
-Python scoping requires, so `local_shadow` above leaves the global alone.
+  * A function-scope assignment to a global-shaped name WITHOUT `global`
+    (`def f(): g = 5`) writes through to the globals field instead of
+    binding a local (bugs/CODEGEN_local_assign_writes_through_global_field).
+    The in-function print is still right (the field holds the stored
+    value); the global read AFTER the call is not. Not pinned here.
 
 Run: python3 tools/memslot.py --gb 8 --label own-global-bool -- \
      python3 test_codegen_own_global_bool_print.py

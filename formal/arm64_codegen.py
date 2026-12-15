@@ -10573,12 +10573,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _template_base_by_construction(self, expr) -> bool:
         """Construction-evidence Template bases the kind map cannot see.
 
-        Three shapes, the first two answered ONLY from
-        construction/store-site evidence (the model helpers say so
-        in their docstrings; an annotation alone classifies nothing
-        here either), the third from a call binding whose callee
-        unanimously returns a Template (`call_bound_template_base` /
-        `call_expr_template_base`, round 25):
+        Two shapes, both answered ONLY from construction/store-site
+        evidence (the model helpers say so in their docstrings; an
+        annotation alone classifies nothing here either):
 
           * a bare name rewritten from a one-field holder's field
             (`s.t` reaches emission as `s`): exactly one binding, by
@@ -10610,14 +10607,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                     # store to the sole field (`s.t = t"..."`) is the
                     # evidence the construction door tombstones on.
                     return True
-                if M.call_bound_template_base(
-                        cur, expr.name, self._structs,
-                        self._functions, _kind_of):
-                    # Bound once from a call whose callee unanimously
-                    # returns a Template (a field load, a forwarded
-                    # parameter, a literal) — no construction binds
-                    # this name, so no construction door can see it.
-                    return True
                 owner = M.method_owner_struct(
                     self._structs, getattr(cur, "name", None))
                 if owner is not None \
@@ -10629,18 +10618,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                             list((self._functions or {}).values()),
                             owner.name, sole, _kind_of)
                 return False
-            if isinstance(expr, F.CallExpr):
-                # A direct call base (`mk(s).strings[0]`): the same
-                # unanimous-return evidence, asked of the call itself.
-                return M.call_expr_template_base(
-                    expr, self._structs, self._functions, _kind_of)
-            if isinstance(expr, F.SubscriptExpr):
-                # A call-arrived list element base
-                # (`xs = [mk(n)]; xs[0].strings[0]`, round 26): the
-                # single-binding ListExpr whose element at the
-                # literal index is itself a unanimous Template call.
-                return M.list_element_template_base(
-                    cur, expr, self._structs, self._functions, _kind_of)
             if isinstance(expr, F.MemberExpr) \
                     and isinstance(expr.obj, F.IdentExpr):
                 if self._template_store_established(expr, _kind_of):
