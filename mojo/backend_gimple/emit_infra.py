@@ -6937,22 +6937,28 @@ def field_value_class(gen, struct_name, field_name, depth) -> str:
     return 'unknown'
 
 
-def struct_member_none_store(gen, struct, field_name) -> bool:
+def struct_member_none_store(gen, struct, field_name) -> int:
     """Does any method of `struct` store a maybe-None-box word into
-    `field_name` (`self.<field_name> = <value>`)?
+    `field_name` (`self.<field_name> = <value>`)? Returns 2, 1 or 0.
 
-    Two evidences, per store: the value class is `none`/`mixed`
-    (`_field_store_classes`'s classification), or the stored expression is
-    a parameter DECLARED `=None` (`param_default_is_none`) -- the second
-    because a forwarded `=None` parameter's `_pv` class is `unknown` at
-    exactly the sites that matter (a dynamic `action_class(**kwargs)`
-    construction leaves no observation, and `param_value_class` ignores
-    None arguments by design), while the word it carries at run time IS
-    the shared None box whenever the caller omits it. The `refs`
-    exclusion is the caller's (`field_value_class`): this predicate only
-    asks about stores."""
+    Two evidences, per store: the stored expression is a parameter
+    DECLARED `=None` (`param_default_is_none`) -- 2, because a forwarded
+    `=None` parameter's `_pv` class is `unknown` at exactly the sites
+    that matter (a dynamic `action_class(**kwargs)` construction leaves
+    no observation, and `param_value_class` ignores None arguments by
+    design), while the word it carries at run time IS the shared None
+    box whenever the caller omits it, stored verbatim into the field
+    whatever the field's non-None value class (`Action.choices` holds
+    lists otherwise -- `refs` -- yet its omitted default is the box);
+    or the value class is `none`/`mixed`
+    (`_field_store_classes`'s classification) -- 1, subject to the
+    caller's `refs` exclusion (a refs field's literal-None stores are
+    the bare 0 by rule 1, where the kind test would answer False).
+    The param-store evidence (2) is NOT subject to that exclusion: it
+    proves the box bits themselves are what the store writes."""
     _fname = _as_str(field_name)
     _sname = _as_str(struct.name)
+    _ans = 0
     for _m in (getattr(struct, 'methods', None) or []):
         _found: list = []
         _self_field_stores(getattr(_m, 'body', []), _found)
@@ -6963,11 +6969,11 @@ def struct_member_none_store(gen, struct, field_name) -> bool:
             _fval = _found[_fi][1]
             if isinstance(_fval, gimple_ctypes.IdentExpr) \
                     and param_default_is_none(_m, _as_str(_fval.name)):
-                return True
+                return 2
             _cls = value_class_of(gen, _fval, _ckey, _sname, 1)
             if _cls == 'none' or _cls == 'mixed':
-                return True
-    return False
+                _ans = 1
+    return _ans
 
 
 def member_may_be_none_box(gen, field_name) -> bool:
@@ -6984,16 +6990,17 @@ def member_may_be_none_box(gen, field_name) -> bool:
     `elif` missed, and `_format_args` reached `range(action.nargs)` with
     the box pointer as the bound: a multi-GB allocation loop.
 
-    The answer asks every known struct's stores for this member name: a
-    `none`/`mixed` store class -- or a store of a parameter declared
-    `=None`, whose word is the box whenever the caller omits it -- in a
-    field whose value class is not `refs` means some instance's field can
-    hold the box (`refs` fields spell None as the bare 0, where the kind
-    test would answer False for None). A
-    `refs` field with a none/mixed store for the same member name
-    disqualifies: the receiver is ambiguous between the two conventions
-    and the refs case (bare 0 IS None, load-bearing for erased-pointer
-    walks) keeps today's word compare. No scan result is cached on `gen`:
+    The answer asks every known struct's stores for this member name
+    (`struct_member_none_store` tri-state): a store of a parameter
+    declared `=None` writes the box bits whatever the field's class and
+    qualifies outright; a `none`/`mixed` store class in a field whose
+    value class is not `refs` also qualifies (`refs` fields spell a
+    literal-None store as the bare 0, where the kind test would answer
+    False for None). A `refs` field with only none/mixed store evidence
+    for the same member name disqualifies: the receiver is ambiguous
+    between the two conventions and the refs case (bare 0 IS None,
+    load-bearing for erased-pointer walks) keeps today's word compare.
+    No scan result is cached on `gen`:
     the existing per-struct arm calls `_field_store_classes` per compare
     site too, and a member-keyed cache would go stale if a shared gen's
     `_pv_structs` changed under it."""
@@ -7009,12 +7016,17 @@ def member_may_be_none_box(gen, field_name) -> bool:
         _sn_s = _as_str(_sn)
         if _sn_s in _field_maps and _fname not in (_field_maps.get(_sn_s) or {}):
             continue
-        if not struct_member_none_store(gen, _sst, _fname):
-            continue
-        if field_value_class(gen, _sn_s, _fname, 0) == 'refs':
-            _saw_refs = True
-        else:
-            _ans = True
+        _code = struct_member_none_store(gen, _sst, _fname)
+        if _code == 2:
+            # A `=None`-parameter store writes the box bits themselves,
+            # whatever this field's non-None value class: qualifies
+            # outright (see struct_member_none_store).
+            return True
+        if _code == 1:
+            if field_value_class(gen, _sn_s, _fname, 0) == 'refs':
+                _saw_refs = True
+            else:
+                _ans = True
     return _ans and not _saw_refs
 
 

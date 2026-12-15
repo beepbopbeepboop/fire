@@ -19924,7 +19924,8 @@ def test_boxed_none_dict_key_round_trips():
 
 
 def test_dispatch_field_is_none_asks_box_kind():
-    """`action.nargs is None` on an untyped-word receiver asks the box kind.
+    """`action.nargs is None` (and a local copy of it) on an untyped-word
+    receiver asks the box kind.
 
     A field stored from a `=None`-defaulted parameter holds the SHARED NONE
     BOX (the bound-method signature registry pads `nargs=None` with
@@ -19938,15 +19939,21 @@ def test_dispatch_field_is_none_asks_box_kind():
     `_lbt_boxed_none_compare` now asks every known struct's stores for the
     member name (`member_may_be_none_box`): a none/mixed store in a
     non-refs field routes the test through `mojo_word_is_none`, which
-    answers True for the box and False for a bare int 0. Single-TU linked
-    run vs CPython (None / "?" / 2 / 0)."""
+    answers True for the box and False for a bare int 0. The dispatch
+    read itself is also marked maybe-None, so a local bound from it
+    (`n = action.nargs`, `choices = action.choices` in `_check_value`
+    -- whose later `choices = iter(choices)` rebind defeats a
+    single-binding source-notes test) keeps the kind test through the
+    assignment propagation. Single-TU linked run vs CPython
+    (None / "?" / 2 / 0, local-copy and choices shapes included)."""
     global _PASS, _FAIL
     name = "dispatch_field_is_none_asks_box_kind"
     src = (
         'class Action(object):\n'
-        '    def __init__(self, dest, nargs=None):\n'
+        '    def __init__(self, dest, nargs=None, choices=None):\n'
         '        self.dest = dest\n'
         '        self.nargs = nargs\n'
+        '        self.choices = choices\n'
         '\n'
         '\n'
         'class Fmt(object):\n'
@@ -19968,6 +19975,16 @@ def test_dispatch_field_is_none_asks_box_kind():
         '            return "other"\n'
         '\n'
         '\n'
+        'class Checker(object):\n'
+        '    def check(self, action, value):\n'
+        '        choices = action.choices\n'
+        '        if choices is None:\n'
+        '            return "none"\n'
+        '        if isinstance(choices, str):\n'
+        '            choices = iter(choices)\n'
+        '        return "checked"\n'
+        '\n'
+        '\n'
         'def main():\n'
         '    f = Fmt()\n'
         '    print(f.fmt(Action("inp")))\n'
@@ -19977,6 +19994,8 @@ def test_dispatch_field_is_none_asks_box_kind():
         '    print(f.fmt2(Action("inp")))\n'
         '    print(f.fmt2(Action("x", nargs="?")))\n'
         '    print(f.fmt2(Action("y", nargs=2)))\n'
+        '    print(Checker().check(Action("inp"), "v"))\n'
+        '    print(Checker().check(Action("x", choices=["a"]), "a"))\n'
         '\n'
         '\n'
         'main()\n')
