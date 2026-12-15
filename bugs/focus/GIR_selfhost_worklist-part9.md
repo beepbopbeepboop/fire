@@ -336,3 +336,68 @@ prior round.
    (`flatten`/`isinstance`, list equality in `main`, recursion,
    `shared = []` forwarding) and fix at the named locus — do not reopen
    steps 1-4 or default site B's veto.
+
+## Status (2026-12-14, lane a20n431-gir-selfhost-worklist-part9): both owned shapes identical on a fresh from-tree binary; umbrella kept open solely by swarm-held descendants
+
+Branch `work/a20n431-gir-selfhost-worklist-part9`, base `96213e132`;
+master at census time `d3d010344`. No compiler code changed this round
+(docs-only), so no stdlib/test_gimple verdict is owed.
+
+### Descendant census vs master (each verified against the master tree)
+
+- Part 1: CLOSED. Absent on master; its fix `42900519d` is an ancestor
+  of master.
+- The divmod / unknown-declaration ladder part under part 2: CLOSED,
+  deleted in `17c44e500` (a20n409 lane), an ancestor of master.
+- `GIR_selfhost_worklist-part9-part2`: OPEN on master. Swarm verdict:
+  DONE ratchet — a branch deleted it and 1 DONE task will land it
+  (task `bug-gir-selfhost-worklist-part9-part2`, branch
+  `work/bug-gir-selfhost-worklist-part9-part2` at `5af482eed`).
+- `GIR_selfhost_worklist-part9-part2-part2`: OPEN on master. Swarm
+  verdict: held by task `bug-focus-gir-selfhost-worklist-part9-pa-2`
+  (exited-ok), branch `work/bug-focus-gir-selfhost-worklist-part9-pa-2`
+  at `882a31b97`; the LAND lane for the same work is branch
+  `work/bug-mid-land-gir-selfhost-worklist-part9` at `3a43465c2`.
+- `GIR_selfhost_worklist-part9-part3`: OPEN on master. Swarm verdict:
+  in flight, task `bug-gir-selfhost-worklist-part9-part3` is abandoned
+  (archived branch tip `e18aa98d7`; no live branch).
+- This umbrella doc itself: held by external claim
+  `a20n431-gir-selfhost-worklist-part9` (this lane).
+
+None of the three open descendants was edited here.
+
+### Measurements this round
+
+- Reference half, fresh: part1 + part2 + part3 + part3-regression +
+  chain tests 29/29 OK under a gb8 memslot; the ladder test's reference
+  half 1/1 OK; `tools/pydiff.py` on both corpus programs prints
+  `2 programs: OK 2`.
+- Sole build: one from-tree build under `memslot --gb 30 --minutes 240`
+  running `tools/selfhost_probe.py build` into a fresh absolute out
+  dir (no nested memcap, no sibling/CAS binary): exit 0, peak 17.3 GB.
+- `probe` on both owned programs reports `identical (0 diff lines)`,
+  rc=0: funcs/32 recursion accumulator and params/21 early returns.
+- `chain` reports all four steps identical on both sides for
+  `digits:acc` (`container_obs ['MojoList *']`, `noncontainer_obs
+  ['n']`, `container_types`/`inferred` `'MojoList *'`) and for
+  `first_negative:items` (`container_obs ['MojoList *']`,
+  `noncontainer_obs []`, `container_types`/`inferred` `'MojoList *'`).
+- Done-when tests with the fresh binary's dir in `SELFHOST_OUT`: the
+  umbrella test, the funcs32 test, the first-negative test, and both
+  halves of the ladder test — 5/5 OK.
+- Ratchet at base: exit 0, no file gained a citation.
+
+### Verdict and exact next step
+
+The Done-when is substantively met for both shapes this doc owns: the
+chain is identical at every step and `probe` reports `identical` for
+both programs on a binary built from this tree, so there is no
+DIFFERENT locus left to fix here. This doc is NOT deleted, because its
+Done-when is wholly met only when every owned descendant is closed,
+and part2, part2-part2 and part3 above remain open on master in
+swarm-held lanes (their own Done-when tests are the same funcs32 /
+first-negative probes passed here). Sole blocker: those three
+swarm-held descendants. When each lands its deletion, delete this doc
+in the same landing commit as the last of them and run
+`python3 tools/dangling_doc_refs.py --ratchet` clean. Do not reopen
+chain steps 1-4 or default site B's veto on the way.
