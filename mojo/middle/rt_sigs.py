@@ -916,6 +916,8 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_parse': ['void *', 'char *'],
     'mojo_path_join': ['char *', 'char *', 'char *'],
     'mojo_path_parents': ['MojoList *', 'char *'],
+    'mojo_percent_c_bytes': ['MojoBytes *', 'char *', 'int64_t', 'int64_t', 'MojoBytes *'],
+    'mojo_percent_c_bytes_word': ['MojoBytes *', 'char *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_percent_c_str': ['char *', 'char *', 'int64_t', 'int64_t', 'char *'],
     'mojo_percent_c_word': ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_percent_int_word': ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t'],

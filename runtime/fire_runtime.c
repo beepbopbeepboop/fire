@@ -18162,8 +18162,8 @@ static char *_bi_digits_base(const MojoBigInt *a, unsigned base, int upper)
  * `mojo_percent_c_str` is for a statically-typed char * operand; the _word
  * entry point reads a tagged word's runtime kind (int, bool, bignum, float,
  * string box, container, ...). */
-static char *_percent_c_render(const char *spec, int64_t dyn1, int64_t dyn2,
-                               const char *body, size_t bl)
+static int64_t _percent_c_effective_width(const char *spec, int64_t dyn1,
+                                          int64_t dyn2, int *left_out)
 {
     const char *p = spec ? spec : "";
     if (*p == '%') p++;
@@ -18195,7 +18195,16 @@ static char *_percent_c_render(const char *spec, int64_t dyn1, int64_t dyn2,
         else while (*p >= '0' && *p <= '9') p++;
     }
     if (width_given && width < 0) { width = -width; left = 1; }
-    int64_t pad = (width_given && width > 1) ? width - 1 : 0;
+    *left_out = left;
+    return width_given ? width : 0;
+}
+
+static char *_percent_c_render(const char *spec, int64_t dyn1, int64_t dyn2,
+                               const char *body, size_t bl)
+{
+    int left = 0;
+    int64_t width = _percent_c_effective_width(spec, dyn1, dyn2, &left);
+    int64_t pad = width > 1 ? width - 1 : 0;
     size_t total = bl + (size_t)pad;
     char *out = (char *)malloc(total + 1);
     if (!out) return strdup("");
@@ -18326,6 +18335,134 @@ char *mojo_percent_c_word(const char *spec, int64_t dyn1, int64_t dyn2,
                           int64_t word)
 {
     return _percent_c_from_word(spec, dyn1, dyn2, word, NULL);
+}
+
+/* ── `%c` formatting (bytes % args) ───────────────────────────────────────
+ * CPython's bytes `%c` accepts an int in [0, 256) or a single-byte bytes (or
+ * bytearray) object, renders ONE RAW BYTE, and space-pads it to the width.
+ * It is not the str conversion above: a code point is never UTF-8 encoded
+ * here, and a byte of length != 1 (or a str operand, a float, ...) is a
+ * TypeError where the str form would accept a one-character string.
+ *
+ * The result is a fresh MojoBytes, never a char *: the byte may be NUL, and
+ * a char * round-trip through `mojo_bytes_from_cstr` would truncate the
+ * padded result at that byte. `mojo_percent_c_bytes` is for a statically
+ * typed MojoBytes * operand; the _word entry point reads a tagged word's
+ * runtime kind exactly as `_percent_c_from_word` does, so a dynamically
+ * typed operand (a bytes box, a str box, a float box, ...) still gets
+ * CPython's answer instead of a pointer cast. */
+static MojoBytes *_percent_c_bytes_type_error(const char *tn)
+{
+    char msg[256];
+    snprintf(msg, sizeof msg,
+             "format argument: %%c requires an integer in range(256) or a single byte, not %s",
+             tn);
+    mojo_raise_type_error(msg);
+    return NULL;  /* unreached */
+}
+
+static MojoBytes *_percent_c_bytes_len_error(int64_t n, int is_bytearray)
+{
+    char msg[288];
+    snprintf(msg, sizeof msg,
+             "format argument: %%c requires an integer in range(256) or a single byte, not a %s object of length %lld",
+             is_bytearray ? "bytearray" : "bytes", (long long)n);
+    mojo_raise_type_error(msg);
+    return NULL;  /* unreached */
+}
+
+static MojoBytes *_percent_c_bytes_overflow(void)
+{
+    char msg[160];
+    snprintf(msg, sizeof msg,
+             "format argument: %%c argument not in range(256)");
+    mojo_raise_overflow_error(msg);
+    return NULL;  /* unreached */
+}
+
+static MojoBytes *_percent_c_bytes_render(const char *spec, int64_t dyn1,
+                                          int64_t dyn2, unsigned char byte)
+{
+    int left = 0;
+    int64_t width = _percent_c_effective_width(spec, dyn1, dyn2, &left);
+    int64_t pad = width > 1 ? width - 1 : 0;
+    MojoBytes *out = mojo_bytes_alloc(1 + pad);
+    uint8_t *d = out->data;
+    if (left) {
+        d[0] = byte;
+        memset(d + 1, ' ', (size_t)pad);
+    } else {
+        memset(d, ' ', (size_t)pad);
+        d[pad] = byte;
+    }
+    return out;
+}
+
+static MojoBytes *_percent_c_bytes_from_obj(const char *spec, int64_t dyn1,
+                                            int64_t dyn2, MojoBytes *b)
+{
+    if (!b) return _percent_c_bytes_type_error("NoneType");
+    if (b->len != 1)
+        return _percent_c_bytes_len_error(b->len, !b->readonly);
+    return _percent_c_bytes_render(spec, dyn1, dyn2, b->data[0]);
+}
+
+static MojoBytes *_percent_c_bytes_from_word(const char *spec, int64_t dyn1,
+                                             int64_t dyn2, int64_t word)
+{
+    int64_t code = 0;
+
+    if (mojo_is_boxed(word)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)word;
+        char k = bx->kind;
+        if (k == 'd' || (k >= 'A' && k <= 'G'))
+            return _percent_c_bytes_type_error("float");
+        if (k == 'I') return _percent_c_bytes_overflow();
+        if (k == 'n') return _percent_c_bytes_type_error("NoneType");
+        if (k == 'p') return _percent_c_bytes_type_error("str");
+        if (k == 's')
+            return _percent_c_bytes_from_obj(spec, dyn1, dyn2,
+                                             (MojoBytes *)(intptr_t)bx->bits);
+        if (k == 'l') {
+            MojoList *l = (MojoList *)(intptr_t)bx->bits;
+            return _percent_c_bytes_type_error(
+                (l && mojo_is_tuple(l)) ? "tuple" : "list");
+        }
+        if (k == 'o') return _percent_c_bytes_type_error("object");
+        if (k == 'b' || k == 'v') code = bx->bits;
+        else if (k == 'i') code = word;
+        else return _percent_c_bytes_type_error("object");
+    } else if (mojo_is_registered_bytes(word)) {
+        return _percent_c_bytes_from_obj(spec, dyn1, dyn2,
+                                         (MojoBytes *)(intptr_t)word);
+    } else if (mojo_is_registered_list(word)) {
+        MojoList *l = (MojoList *)(intptr_t)word;
+        return _percent_c_bytes_type_error(
+            mojo_is_tuple(l) ? "tuple" : "list");
+    } else if (mojo_is_registered_dict(word)) {
+        return _percent_c_bytes_type_error("dict");
+    } else if (mojo_is_registered_set(word)) {
+        return _percent_c_bytes_type_error("set");
+    } else if (mojo_boxed_is_str(word)) {
+        return _percent_c_bytes_type_error("str");
+    } else {
+        code = word;
+    }
+
+    if (code < 0 || code > 255) return _percent_c_bytes_overflow();
+    return _percent_c_bytes_render(spec, dyn1, dyn2, (unsigned char)code);
+}
+
+MojoBytes *mojo_percent_c_bytes(const char *spec, int64_t dyn1, int64_t dyn2,
+                                MojoBytes *b)
+{
+    return _percent_c_bytes_from_obj(spec, dyn1, dyn2, b);
+}
+
+MojoBytes *mojo_percent_c_bytes_word(const char *spec, int64_t dyn1,
+                                     int64_t dyn2, int64_t word)
+{
+    return _percent_c_bytes_from_word(spec, dyn1, dyn2, word);
 }
 
 char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2,
