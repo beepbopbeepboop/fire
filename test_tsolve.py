@@ -1769,17 +1769,19 @@ class ParameterAndLayoutReports(unittest.TestCase):
 
 class AdoptParameters(unittest.TestCase):
     """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
-    the word takes the solver's pointer/_Bool/double (`funcs_shared._solver_param_adoption`)."""
+    the word takes the solver's pointer (`funcs_shared._solver_param_adoption`)."""
 
     class _Sol:
-        def __init__(self, names, answer):
-            self.names, self.answer = names, answer
+        def __init__(self, names, answer, kind='list'):
+            self.names, self.answer, self.kind = names, answer, kind
         def knows(self, path, name):
             return name == 'f'
         def param_names(self, path, name):
             return self.names
         def param_ctype(self, gen, path, name, i):
             return self.answer
+        def param_kind(self, path, name, i):
+            return self.kind
         def path_of(self, name):
             return ''
 
@@ -1790,14 +1792,17 @@ class AdoptParameters(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._param_box_names = {}
 
     class _Fn:
         name = 'f'
         params = [('a', None), ('b', None)]
 
-    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b')):
+    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b'), kind='list', box_names=None):
         from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol(list(names), answer))
+        gen = self._Gen(self._Sol(list(names), answer, kind))
+        if box_names is not None:
+            gen._param_box_names = box_names
         old = os.environ.get('FIRE_TSOLVE_PARAMS')
         os.environ['FIRE_TSOLVE_PARAMS'] = flag
         try:
@@ -1810,10 +1815,28 @@ class AdoptParameters(unittest.TestCase):
         return got, gen._tsolve_ledger
 
     def test_refines_boxed_word_and_logs_once(self):
-        for want in ('char *', 'MojoList *', '_Bool', 'double'):
+        for want in ('char *', 'MojoList *'):
             got, ledger = self._adopt(want)
             self.assertEqual(got, want)
             self.assertEqual(ledger, ['adopted f#1 solver=' + want + ' measured=int64_t'])
+
+    def test_bool_double_tuple_and_boxed_params_keep_the_word(self):
+        # Measured exclusions (flags-on corpus runtime harness): a `double`
+        # answer can be int-float promotion over mixed call sites
+        # (`flow/13` printed 3.0 for 7 // 2), a `_Bool` answer meets
+        # stage-5c call-arg boxing (`params/32`'s `show=False` read True),
+        # a tuple-kind answer changes subscript readers (`params/35`), and
+        # a stage-5c boxed parameter receives its arguments boxed by kind.
+        for answer in ('_Bool', 'double'):
+            got, ledger = self._adopt(answer)
+            self.assertEqual(got, 'int64_t', answer)
+            self.assertEqual(ledger, [])
+        got, _ = self._adopt('MojoList *', kind='tuple')
+        self.assertEqual(got, 'int64_t')
+        got, _ = self._adopt('char *', box_names={'f': {'b'}})
+        self.assertEqual(got, 'int64_t')
+        got, _ = self._adopt('char *', box_names={'f': {'a'}})
+        self.assertEqual(got, 'char *')
 
     def test_flag_off_is_the_measured_type(self):
         self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
@@ -1872,6 +1895,45 @@ class AdoptParameters(unittest.TestCase):
         self.assertNotEqual(off, on, 'FIRE_TSOLVE_PARAMS=1 left `find`\'s signature unchanged: ' + off)
         self.assertIn('MojoList *', on)
         self.assertIn('int64_t', off.split(',')[0])
+
+    def test_flagged_program_builds_and_prints_what_python_prints(self):
+        # The definition adopted `MojoList *` while the forward declaration
+        # (the inferred-params arm of `_gmp_emit_func_prototypes`, which
+        # bypasses `_param_ctype`) stayed `int64_t`: gcc rejected the pair
+        # with "conflicting types for 'find_...'" (`min/none_print.py`,
+        # `params/14` through the flags-on corpus harness). The prototype
+        # now asks the same solver decision as the definition.
+        import subprocess
+        import tempfile
+        import gimple_codegen
+        from build_config import find_gcc
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            entry = os.path.join(d, 'main.py')
+            with open(entry, 'w') as f:
+                f.write(self.SOURCE)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            self.assertEqual(expected.returncode, 0, expected.stderr[-400:])
+
+            def run():
+                return gimple_codegen.compile_to_gimple(
+                    self.SOURCE, do_imports=True, filename=entry)
+            c_src = _with_flag('FIRE_TSOLVE_PARAMS', '1', run)
+            self.assertRegex(c_src, r'int64_t find_\w+ \(MojoList \*, int64_t\);')
+            c_file = os.path.join(d, 'case.c')
+            exe = os.path.join(d, 'case.exe')
+            with open(c_file, 'w') as f:
+                f.write(c_src)
+            runtime = os.path.join(here, 'runtime')
+            cc = subprocess.run([find_gcc(), '-fgimple', '-I' + runtime, '-o', exe,
+                                 c_file, os.path.join(runtime, 'fire_runtime.c'), '-lm'],
+                                capture_output=True, text=True)
+            self.assertEqual(cc.returncode, 0,
+                             '\n'.join(ln for ln in cc.stderr.splitlines() if ' error:' in ln)[:800])
+            got = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0)
+        self.assertEqual(got.stdout, expected.stdout)
 
 
 def _with_flag(name, value, fn):
@@ -2120,6 +2182,8 @@ class AdoptCrossModule(unittest.TestCase):
             return ['self', 'start']
         def param_ctype(self, gen, path, name, i):
             return 'Node *' if path == '/t/a.py' else ''
+        def param_kind(self, path, name, i):
+            return 'struct'
         def path_of(self, name):
             return '/t/a.py' if name in ('Node.sum_two', 'sum_two') else ''
 

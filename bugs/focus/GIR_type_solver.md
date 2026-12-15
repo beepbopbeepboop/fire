@@ -1284,3 +1284,62 @@ S4-S6 unchanged.
   (4) The S3 `_gmp_infer_return_types` deletion decision (A vs B). (5) The
   `--locals` MISSING rows (two `except ... as e`, one `_Bool` local the backend
   does not declare under that name) and the 2 CAPTURED rows (by design).
+
+### 2026-12-15 (lane a20n451: S4 prototype wiring + adoption narrowing; corpus runtime harness)
+- **What the runtime harness found (the first runtime evidence for S4).** Every
+  prior S4 measurement was signature TEXT (`--params` parses C declarations) or
+  `tools/pydiff.py`, whose path has no solver at all (`compile_to_gimple_with_cpp`
+  defaults `do_imports=False`, and `_run_pipeline` builds `gen._tsolve` only
+  under `do_imports`/`link_mode`) — so the flags were inert there. A do_imports=True
+  harness over all 297 pydiff programs (compile flags off vs on, gcc-build both,
+  run vs CPython) found, with the wider adoption rule: prototype/definition
+  conflicts (`min/none_print`, `params/14`: gcc "conflicting types for 'find_...'")
+  and wrong answers exit 0 (`flow/13` printed `3.0` for `7 // 2`; `params/32`
+  read `show=False` as True; `params/35` lost a `(None, ...)` slot).
+- **Prototype wiring (the conflict).** `_gmp_emit_func_prototypes`' inferred-params
+  arm and `_gmp_fix_funcparam_ptr_types` bypass `_param_ctype`, so the forward
+  declaration and `func_param_types` stayed `int64_t` while the definition adopted
+  the solver's pointer. Both arms now ask the same
+  `funcs_shared._solver_param_adoption` decision (the Dec-13 method-registration
+  fix's free-function twin; the method arms were already wired).
+- **Adoption narrowing (the wrong answers), each measured:**
+  - `_Bool`/`double` answers are no longer taken (S5/S6 were already
+    pointer-only). A `double` answer can be the lattice's int⊔float promotion
+    over mixed call sites — not an ABI (`divide(7, 2)` beside `divide(7.0, 0)`).
+  - A stage-5c boxed parameter (`gen._param_box_names`: bool/None literal or
+    default at a call site, or a body contradiction) is never refined: callers
+    box its arguments by kind, so a refined declaration receives the box's
+    address as the value (`params/32`: `mojo_box_from_bool(0)` passed to a
+    `_Bool` parameter read True).
+  - A tuple-kind answer (`Solution.param_kind`, new) is not taken: declaring a
+    runtime-tuple parameter `MojoList *` changes its subscript readers to the
+    plain element accessors and loses per-slot boxed reads (`params/35`).
+- **Measured after the fix.** Full-corpus do_imports=True runtime harness (297
+  programs × flags off/on, run per theme): **0 regressions**, 1 improvement
+  (`classes/12_linked_list_nodes` WRONG→OK, the S5 field adoption), every other
+  program identical-in-kind (both correct, or both wrong the same pre-existing
+  way — the both-wrong set is the tree's existing corpus state on this path,
+  incl. `params/15`'s dict-value misprint recorded in the census entry).
+  `--params --corpus` flags on: MATCH 278, CONFLICT 0, REFINED 9 (the 5
+  stage-5c-boxed method rows + `divide #0` double + `maybe_print #1` _Bool +
+  `first_of #0` tuple + `set_flag #0` _Bool — all deliberate non-adoptions
+  above). `--locals` flags on unchanged from the census locus (REFINED 2).
+  Returns corpus unchanged: CONFLICT 0 / REFINED 0 / ERASED 0.
+- **Tests.** `AdoptParameters` grew the narrowing rows (bool/double/tuple/boxed
+  keep the word; pointer refines) and a gcc build+run row for the `find`
+  program (prototype regex + stdout == CPython; it gcc-fails before the wiring
+  fix). Full `test_tsolve.py`: 220 tests, 1 failure —
+  `ErasedMethodAdoption` (prints pointer addresses for `a`/`b`), reproduced
+  IDENTICALLY at the unchanged base `88064436c` in a detached baseline
+  worktree, so it is the pre-existing a20n446 string-as-address set (parent
+  baseline: test_gimple 499 passed / 19 failed), not this locus.
+  `test_import_cycle_sigs.py` PASS. `compile_stdlib.py` FAILED 0 (0 expected,
+  0 unexpected). `build_stdlib_dylib.py` exits 1 with 1 `skip` (host
+  python3.15 `warnings.py` gcc errors) and an ld fixup on `__mojo_repr_dict`:
+  that job is DISABLED on `bugs/gate-stdlib-dylib.md` (known red), and every
+  change here is inert on its no-solver path.
+- **Still open.** (1) Flipping the three defaults (evidence now: corpus runtime
+  0 regressions + reports above; the closure half — self-host reports + fleet
+  build probe — is next on this lane). (2) The 9 deliberate REFINED param rows
+  (nullable bit / promotion provenance for the double case). (3) Tuple-unpack
+  loop targets. (4) The S3 deletion decision (A vs B).
