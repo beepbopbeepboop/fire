@@ -9315,6 +9315,9 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # here (a bare int/str/list word answers False from
     # `mojo_word_is_none`; only the refs bare-0 convention would break,
     # and `member_may_be_none_box` already excludes refs fields).
+    _get_bound = (isinstance(_other_node, gimple_ctypes.CallExpr)
+                  and isinstance(_other_node.func, gimple_ctypes.MemberExpr)
+                  and _as_str(_other_node.func.member) == 'get')
     if isinstance(_other_node, gimple_ctypes.IdentExpr):
         try:
             _binds_nb = ginf._local_bindings(gen, _as_str(_other_node.name))
@@ -9328,6 +9331,22 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                         break
                 except Exception:
                     pass
+            elif (isinstance(_bnd_nb, gimple_ctypes.CallExpr)
+                    and isinstance(_bnd_nb.func, gimple_ctypes.MemberExpr)
+                    and _as_str(_bnd_nb.func.member) == 'get'):
+                # A local bound from `d.get(k)`: its miss word is the
+                # convention of the get lowering that ran -- NULL/0 for a
+                # typed get (`mojo_dict_get_str`/`_int`), the shared None
+                # box for a boxed get. Neither the box-kind arm below
+                # (miss 0 answers False from `mojo_word_is_none`) nor the
+                # plain-integer fold (miss folds False) is right for both;
+                # the union arm after `_dyn_loc` asks both, exactly like
+                # the pointer arm. Measured: `pc = SCALAR.get(p)` on a
+                # typed dict global took the box-kind arm at HEAD and
+                # `len(pc)` raised int-has-no-len on the miss (the same
+                # shape broke the self-hosted binary in `_mkrf` and in
+                # `rt_call.arg_needs_repr_cast`).
+                _get_bound = True
     # A struct FIELD with a recorded `None` store (`self._cached_formatter
     # = None` in `ArgumentParser.__init__`): its None is the shared BOX
     # (a non-refs field's None store boxes it), whatever its other stores
@@ -9426,6 +9445,22 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                 and _as_str(_other_node.name)
                 in getattr(gen, '_dyn_word_locals', ())
                 or _as_str(_other) in getattr(gen, '_dyn_word_locals', ()))
+    # A `.get()`-bound int word (see `_get_bound` above): ask BOTH miss
+    # conventions -- the None box (`mojo_word_is_none`, a boxed get's miss
+    # and a stored None) and the bare 0 (a typed get's NULL miss). The
+    # union is exact for every get shape except a typed-get stored 0,
+    # which the typed get itself already conflates with its miss (the
+    # pre-existing generic-arm answer). Pointer-typed get results keep
+    # the pointer arm's identical union below.
+    if _get_bound and gimple_ctypes.TypeLattice.is_int_word(_other_t):
+        _gw = gen._cast('int64_t', _other)
+        _gis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _gw)])
+        _gzero = gen._new_val('int64_t', '0')
+        _geqz = gen._binop('_Bool', _gw, '==', _gzero)
+        _gsum = gen._binop('int', _gis_none, '+', _geqz)
+        _gt = gen._binop('_Bool', _gsum,
+                         '!=' if op in ('==', 'is') else '==', '0')
+        return '_Bool', _gt
     # Only an int word: a `char *` name keeps its NULL-pointer test below.
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
