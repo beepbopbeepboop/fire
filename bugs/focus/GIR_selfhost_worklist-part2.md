@@ -459,24 +459,3 @@ remain for their owning lanes' rounds.
 4. When the held leaf and both parents above are closed, delete
    this doc in that commit and run the dangling-refs ratchet to
    zero-new.
-
-## Status (2026-12-14, a20n437: held leaf closed on a from-tree binary)
-
-The sole remaining leaf named above (the two `add3` list-literal spread
-shapes) is deleted in closing commit `5415aa2cf` (lane
-a20n437-gir-selfhost-worklist-part2-pa). Evidence on this tree (base
-`bf0eb0c04`; fleet green `3169f082c` verified ancestor): sole from-tree
-fleet-form build (`tools/memslot.py --gb 30 --minutes 240 -- python3
-tools/selfhost_probe.py build <abs-out>`, no nested memcap, no
-sibling/CAS binary) exit 0, peak 16.8 GB; direct probe of a trivial
-control plus both shapes all rc=0, `identical` (0 diff lines). Fresh
-reference half: `test_gir_selfhost_worklist_part2_part2_part2.py` PASS
-(3-argument dump calls, `fire.py run` == CPython 321/654), rerun PASS
-after the doc edits in the closing commit. No production code was
-touched this round (the list-literal arm is not the crash site for
-these shapes), so no stdlib/test_gimple run is owed; the pin test
-stays. The immediate parent's SPLIT line is repaired to none-open and
-the root worklist citation rewritten to name the shapes, all in the
-closing commit; `dangling_doc_refs.py --ratchet` exit 0 zero-NEW.
-This umbrella stays open: the part1 probe DIFFERENTs and the part4
-neighbour recorded above remain for their owning lanes.

@@ -5286,7 +5286,22 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                 vt = gen._quick_type(n.value)
                 if v not in _opaque and vt and ((gimple_ctypes.TypeLattice.is_list(vt) or gimple_ctypes.TypeLattice.is_cstr(vt) or gimple_ctypes.TypeLattice.is_dict(vt) or gimple_ctypes.TypeLattice.is_set(vt) or gimple_ctypes.TypeLattice.is_double(vt))
                            or gimple_ctypes.TypeLattice.ends_in_star(vt)):
-                    dict_val.setdefault(v, vt)
+                    # The same rule `_join_dict_store` applies at codegen
+                    # time: an `int64_t` already recorded for this dict is the
+                    # empty-literal STORAGE default, not evidence of an int
+                    # value domain, so a pointer store replaces it. Without
+                    # this, `d = {}; d[k] = SomeStruct(...)` kept the
+                    # literal's int64_t in the cross-call contract and the
+                    # callee's `d.get(k, 'char *')` stringified the struct
+                    # pointer as a decimal address instead of returning it.
+                    _prev_dv = dict_val.get(v)
+                    if (_prev_dv is not None
+                            and gimple_ctypes.TypeLattice.is_int_word(_prev_dv)
+                            and gimple_ctypes.TypeLattice.ends_in_star(vt)
+                            and not gimple_ctypes.TypeLattice.is_cstr(vt)):
+                        dict_val[v] = vt
+                    else:
+                        dict_val.setdefault(v, vt)
                     # `lst[i] = <float>` is a LIST store when the key is
                     # not a string literal, and it is the only evidence
                     # there is for a list this codegen built by writing
