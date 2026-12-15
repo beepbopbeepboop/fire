@@ -429,3 +429,66 @@ the name-based divergence that threading must not inherit.
 5. Row 33: by-reference frame receivers, then existential
    monomorphisation.
 6. Rows 23, 24, 25, 28, 30, 32: true limits as before.
+
+## 2026-12-15 (round 5): census on base `6cf9a52e0` — ancestry verified, all rows re-measured both architectures, no code change yet
+
+Lane `a20n465-step-22-verdicts-c` (branch
+`work/a20n465-step-22-verdicts-c`, base `6cf9a52e0`). Census before code,
+per lane protocol. Ancestry (`git merge-base --is-ancestor` against HEAD,
+all True): row 26's message collapse `0efcafd25`; row 27's sweep family
+`4befa6276` (the `has no home` rows are still present in
+`tools/formal_sweep.py:1222` and `tools/formal_sweep_causes.py:292`);
+round 2's SIMD/Scalar inference reader `7a6108fff`; round 3's qualified
+bracket promise `6c961424e`; round 4's sqrt/`count_leading_zeros` drop
+`5d4423980` (the name special case from `efe3d942d`, also an ancestor, no
+longer stands in `formal/monomorph.py` — the decision comment is at the
+bare-value refusal and `test_no_sqrt_or_count_leading_zeros_name_exception`
+is registered). Sibling step-22 docs censused on master, not edited:
+a (`8bd16be82` locus 3 and `f6b62cce0` locus 1 are ancestors via
+`dc5c085f8`; a's locus 2, parameter string concat, remains and its lane
+is still running — not duplicated here), b (`116b86409` rows 17/22
+slices are ancestors), d (unchanged since `1863d6031` on this base).
+
+All rows re-measured in ONE `memslot --gb 8` reservation
+(`tools/formal_sweep.py -j1` per file, both `--arch arm64` and
+`--arch x86_64`; rows 23/24 by minimal repros since their sweep files no
+longer exist; row 25 — which the sweep skips under `tools/` — by direct
+`fire.py build --formal --no-prove --backend=<arch>`):
+
+| row | file / repro | arm64 | x86_64 | first refusal (both archs identical unless noted) |
+|---|---|---|---|---|
+| 23 lit | `"a"+"b"` literal | PASS | PASS | folds (1/1) |
+| 23 var | `var a; var b; a+b` | CODEGEN | CODEGEN | `'+' on two strings is refused on this path…` |
+| 24 from | `from os import O_RDWR` | CODEGEN | CODEGEN | `'O_RDWR' is imported from os, and it is a module-level name of another module…` |
+| 24 attr | `os.O_RDWR` | CODEGEN | CODEGEN | `os.O_RDWR reads 'O_RDWR' out of the imported module os…` |
+| 25 | `tools/test_swarm_class_refresh.py` | refused | refused | imports `control` (SKIP_DIRS) and `unittest` (host process) — not a sweep file, direct build on both backends identical |
+| 26 | `unescape_c.py` | PASS | PASS | 1/1 (message fix `0efcafd25` ancestor; file adapted to `sys.stdin_get()`) |
+| 27 | `tile.mojo` | CODEGEN | CODEGEN | `tile: 'tile_size_list' has no home…` (classified family, no LOUD other-refusal) |
+| 28 | `compiler.mojo` | CODEGEN | CODEGEN | `inlined_assembly['', NoneType, 'r,~{memory}', True] is a subscript whose index is a tuple…` |
+| 29 | `quick_bench.mojo` | CODEGEN | CODEGEN | `QuickBench.run: keep is called, imported from .compiler…` + `_generic_inference_tail` with the qualified promise ("will carry the instantiation when the bracket names types") present verbatim in the tail |
+| 30 | `builtin_slice.mojo` | CODEGEN | CODEGEN | `Slice.write_to: FormatStruct is called…` + same qualified tail |
+| 31 | `_format_float.mojo` | CODEGEN | CODEGEN | `_write_float: isnan is called, imported from std.utils.numerics…` + same qualified tail |
+| 32 | `len.mojo` | CODEGEN | CODEGEN | `a ... stands where this path needs instructions to emit…` |
+| 33 | `none.mojo` | CODEGEN | CODEGEN | `writer.write_string() is a method on a Writer — a multi-field struct…` |
+
+No row moved since round 4: 23/24/25/28/30/32 true limits, 26 PASS,
+27/29/31/33 still C. `fault`-class check: every CODEGEN line above is a
+named refusal, no backend-crash class on either architecture.
+
+Open loci carried into this round, in round 4's order:
+
+1. The bare-inferred value-function admission (round 3 design):
+   provenance-threaded `instantiate`/`instantiate_all`; `widen[3]` /
+   `Pair[2]` still not demands; generic caller (`Scalar[dtype]`) still
+   refuses; imported bracketed value form still refused.
+2. Origin inference + function-typed-parameter return reading (row 29).
+3. Row 31's real site: concrete instantiation of `_write_float` itself.
+4. Row 27: comptime-parameter iteration.
+5. Row 33: by-reference frame receivers, then existential
+   monomorphisation.
+6. Rows 23, 24, 25, 28, 30, 32: true limits (string buffer, writable
+   descriptors, sweep premise, MLIR, existential, `...` bodies).
+
+Baselines on master at census (given, to be re-checked at close):
+`test_gimple` 517/0, `test_formal_run` PASS=1451 FAIL=0. No code touched
+this census commit.
