@@ -31174,31 +31174,37 @@ def gen_module_impl(self, stmts: list):
                 f'{c_type} {_acc_sym} (void) {{ return {instance_name}.{_c_field_name(gname)}; }}')
         globals_struct_lines.append("")
         # Cross-unit module-global registry (see mojo_register_module_global
-        # in fire_runtime.c): register each CAPITALIZED global's cell (the
-        # classes an importing TU constructs through the marker, e.g.
-        # `argparse.ArgumentParser(...)`) under this modules full name and
-        # its last component, so the importer's lookup by its own spelling
-        # of the module finds it. Lowercase/value globals keep their
-        # existing mirror/constant paths.
+        # in fire_runtime.c): register each global's cell -- the CAPITALIZED
+        # ones (the classes an importing TU constructs through the marker,
+        # e.g. `argparse.ArgumentParser(...)`), AND -- since the warnings
+        # re-export slice -- the lowercase VALUE globals a re-exporting
+        # module's `sys.modules` accessor delegates its from-imported
+        # names to: `warnings.filters` is `_py_warnings.filters`' cell,
+        # read and written through this registry) under this module's
+        # full name and its last component, so the importer's lookup by
+        # its own spelling of the module finds it. The width argument is
+        # the field's C width (4 for a 32-bit `int` cell -- the registry
+        # dereferences at that width); `double` fields are not registered
+        # (their cell holds a double, not the tagged word every consumer
+        # of this registry reads). (ec65f01d9c's resolution narrowed this
+        # to capitalized names only, so lowercase cells like
+        # `_py_warnings._lock` never registered and cross-unit reads
+        # (`_wm._lock` in `_add_filter`) answered 0 -- a20n446 locus H.
+        # The pre-eaec width test also named a predicate TypeLattice
+        # never had (`is_int64`); P2's rule needs no such term.)
         _reg_lines = []
         for _gt in globals_list:
             _rgname = _as_str(_gt[0])
-            if not _rgname[:1].isupper():
+            _rgctype = _as_str(_gt[1])
+            if gimple_ctypes.TypeLattice.is_double(_rgctype):
                 continue
+            _rgwidth = '4' if _rgctype == 'int' else '8'
             _rfield = _c_field_name(_rgname)
-            _rtype = _as_str(_gt[1])
-            # Width: 8 for pointers and 64-bit words, 4 for 32-bit ints.
-            # (`is_word` IS the int64_t test; a third `is_int64` term named a
-            # predicate TypeLattice never had, so any capitalized global that
-            # was neither a pointer nor a word raised AttributeError and the
-            # whole module -- `_colorize` first -- was skipped.)
-            _width = '8' if (gimple_ctypes.TypeLattice.ends_with_star(_rtype)
-                            or gimple_ctypes.TypeLattice.is_word(_rtype)) else '4'
             if '.' in current_mod_str:
-                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_width});')
-                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_width});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')
             else:
-                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_width});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield}, {_rgwidth});')
         if _reg_lines:
             globals_struct_lines.append(
                 f'__attribute__((constructor)) static void _mojo_reg_modglobals_{safe_name} (void) {{')
