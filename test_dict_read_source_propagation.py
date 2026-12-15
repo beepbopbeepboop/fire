@@ -120,11 +120,11 @@ augmented/multi/unpack assign); singly-bound names and alias chains fold
 exactly as before (byte-identical generated C on those shapes).
 """
 
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from exec_budget import run_captured
 from test_gimple_runner import compile_mojo_to_gimple_exe
 
 # The bool class: truthiness, `not`, `== 0`, the chain and rebind guards, and
@@ -1541,7 +1541,7 @@ def run_case(name: str, src: str, expected: str) -> bool:
         print(f"  FAIL: compilation raised: {str(e)[:300]}")
         return False
     try:
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+        r = run_captured([exe])
     except Exception as e:
         print(f"  FAIL: run raised: {str(e)[:300]}")
         return False
