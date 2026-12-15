@@ -2,6 +2,120 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (tenth entry, a20n482 census): open — census on
+base `7495aba32`; ec65/prototype/ctor ancestry verified, the
+`_is_instance` annotation (`126e6bd29`, lane a20n470) is NOT an
+ancestor; every recorded remainder re-measured verbatim
+reference-side (table below); one closable crash locus found in
+`asyncio.base_events` (presence-set `Instr`+str), fix next.**
+Ancestry (`git merge-base --is-ancestor <sha> HEAD`, HEAD
+`7495aba32`): `f08ffd1dd` (ec65 family) YES; `c4450e721`
+(prototype-spelling) YES; `ac0b60267` (a20n470 registration-ctor
+locus, landed via the interim lands) YES; `126e6bd29` (a20n470
+`Interpreter._is_instance` `class_name: str` annotation, the
+commit that clears the 7-error gb30 gcc wall) **NO** — it sits on
+`work/a20n470-gir-selfhost-compiled-output-d`, in flight in that
+lane, so the `_is_instance` int-conversion ×7 wall is expected
+present at this HEAD; the sole gb30 fleet-form build measurement
+and its precise verdict are recorded in the closing addendum to
+this entry (no shape is claimed `identical` on this base).
+
+Reference-side census (memslot gb8; per-module standalone
+`compile_to_gimple_with_cpp(src, do_imports=False, filename=<host
+stdlib path>)`, host Python 3.15 stdlib; "REFUSE" = the compiler's
+own `RuntimeError` naming the shape, "CRASH" = a bare Python
+exception escaping the honest-refusal channel):
+
+| remainder | verdict on `7495aba32` (verbatim) |
+|---|---|
+| `bpayload` (`email/message.py`) | REFUSE, unchanged: `'bpayload' (in MIMEPart_get_payload, line 323): a name bound to a container or pointer value (container value of C type 'MojoBytes *') elsewhere in this function and also to a tagged generator word here cannot also hold a value of another C type` |
+| `tokenlist` (`email/_header_value_parser.py`) | REFUSE, unchanged: `polymorphic struct parameter 'tokenlist' in '_find_mime_parameters' used as method receiver: types ContentDisposition *, ContentType * have no single C signature` |
+| `email.headerregistry` | REFUSE, unchanged: `cannot compile module: 3-argument type(name, bases, namespace) creates a class at run time … unless the bases are a literal tuple/list and the namespace a dict of string keys (bug:CODEGEN_enum_runtime_class_creation)` |
+| `unittest.mock` | REFUSE, unchanged multi-shape list: nested generators `_iter_side_effect`/`_readline_side_effect` reading enclosing `_state` (no capture model); `_execute_mock_call`: unresolved callee `_Call(...)` in a coroutine body; `patched`: callable-parameter `func` call with a non-word/str/container argument |
+| `asyncio.base_events` | **CRASH (new locus, closable):** bare `TypeError: unsupported operand type(s) for +: 'Instr' and 'str'` at `mojo/backend_gimple/cpp_core.py:11263` (`_cps_assign_stmt` self-field arm: `_cpp_assign_line(...) + (f" {_pset}" …)` — the IR-stage-7 conversion of the old f-string line reintroduced the crash round 2 (`d8a831532`) had fixed with the aug-assign twin's `_ln.note` form at `cpp_core.py:12102`; the `TypeError` is not `_UnsupportedGeneratorShape`, so it escapes the refusal catch at `module_gen.py:28727` as a bare crash instead of a named fallback). Minimal repros measured: an async generator-method and a sync generator-method on a struct, each assigning a minted (presence-tracked, not `__init__`-assigned) field, under `coro.pinned('cpp')` — both crash at the same line pre-fix |
+| yield-delegate (round-2 leftover) | No wrong-value reproduction on this base for the reconstructed shapes: build+run vs CPython PASS on the default (stack-switch) backend for 5 shapes (struct-list delegate then struct yield; struct yield then delegate; int delegate + struct yield, both orders, `isinstance`-dispatching consumer; append-built struct delegate); under `coro.pinned('cpp')` all 5 are honestly REFUSED (`gen: yields instances of two different structs, which is only compiled when every consumer is a for loop…`). Scoped claim: the round-2 exact shape was never pinned in-tree, so this covers the reconstructed shapes only |
+
+Controls: `pdb.py` standalone OK (5,166,537 bytes of C — the
+seventh entry's mapping-pattern gate holds); `tarfile.py` OK
+(2,979,416 bytes). Binary-side verdicts for every row above are
+the sole gb30 build's to give (closing addendum); the reference
+compiler's own output is what the table measures.
+
+Next, in order: (1) the presence-set `Instr.note` fix at
+`cpp_core.py:11263` with a cpp-pinned minted-field pin (red
+pre-fix, green post-fix), then re-measure `asyncio.base_events`
+past the crash (next honest gate named, not forced); (2) the
+sole gb30 fleet-form build (`tools/memslot.py --gb 30 --minutes
+240 -- tools/selfhost_probe.py build <ABS>`), recording the
+`_is_instance` wall precisely if `126e6bd29` is still absent;
+(3) baselines: `test_gimple.py` fresh delta vs 529/0 at
+`27deb359c`, `build_stdlib_dylib.py` rc0/0-skips (cached gb8),
+`tools/suite.py stdlib-syntax` exit 0. `bpayload`, `tokenlist`,
+`unittest.mock`, `email.headerregistry` stay honest refusals —
+none is forced this round.
+
+**Closing addendum to the tenth entry (a20n482, commits
+`74116aa49` census + `568e7bcb9` locus): partial progress landed;
+doc stays.** The closable census locus is fixed:
+`_cps_assign_stmt`'s self-field arm (`cpp_core.py:11263`) now sets
+the presence-set suffix on the IR instruction's `note`, mirroring
+the aug-assign twin (`cpp_core.py:12102`) — the form round 2
+landed in `d8a831532` and the IR stage-7 merge dropped. Pin
+`test_cpp_minted_field_presence_assign.py` (registered
+`cpp-minted-field-presence-assign`, tiny/check): cpp-pinned
+generator-method and async-method minted-field stores carry
+`self->y = 42;` + the `__mojo_present[0] |=` suffix, and the
+generator shape builds+runs to CPython's `False`/`42`/`True`
+(hasattr across the store); red pre-fix verified by stripping the
+fix (bare `TypeError` at the same line), green post-fix.
+Standalone aftermath measured: `asyncio/base_events.py` no longer
+crashes — it reaches its honest multi-shape `RuntimeError`
+refusal naming 17 async functions (unresolved `OSError(...)`/
+`bytearray(...)`/`dict(...)` callees in coroutine bodies, awaits
+of callees this backend has not compiled, `*`/`**`-unpack call
+arguments, bare `return`s in async functions). That async family
+is the remainder for `base_events`; not forced here.
+
+Baselines on this tree (memslot throughout, cached path, no
+`--no-cache`): `test_gimple.py` **529 passed / 0 failed** (Δ0 vs
+the 529/0 at `27deb359c`); `build_stdlib_dylib.py` **rc0, 254
+modules, 0 skipped** (export table 1351/1352, the same 1 lazy
+undefined `HelpFormatter._iter_indented_subactions`; peak
+3.4 GB); `tools/suite.py stdlib-syntax` **PASS, exit 0** (peak
+4.5 GB). New pin green; suite registry lists it in check/gate.
+
+Sole gb30 fleet-form build MEASURED at HEAD `568e7bcb9`
+(`tools/memslot.py --gb 30 --minutes 240 -- tools/selfhost_probe.py
+build <ABS>`): **BUILD_RC=1, peak 17.0 GB, no binary produced**
+(linker never ran; output dir empty). The gcc census is exact:
+**exactly 7 error diagnostics, every one**
+`passing argument 3 of 'myinterpreter_Interpreter__is_instance'
+makes pointer from integer without a cast [-Wint-conversion]` at
+`myinterpreter.py:4706` (×2), `:4752`, `:4775` (×3), `:6061` —
+zero other gcc errors. `126e6bd29` (a20n470's `class_name: str`
+annotation) re-verified NOT an ancestor of this HEAD, so the wall
+is lane a20n470's in-flight locus, corroborated identically by
+a20n469/a20n472/a20n473/a20n477/a20n479; probes on a built binary
+were unrunnable and no shape is claimed `identical` here. (The
+build process survived a server restart in the memslot queue and
+completed under its original admission; measured once, at this
+HEAD's code.)
+
+Disposition: **open, doc stays — full Done-when not met.**
+Remaining, in order: (1) when `126e6bd29` or its equivalent lands
+on master, re-run the sole gb30 build at the new HEAD; if it links
+rc0, probe trivial + corpus on that binary (the registration-ctor
+locus `ac0b60267` is already an ancestor here, so the ninth
+entry's DIFFERENT family has its fix in-tree — measure, do not
+assume) and re-measure this census table binary-side; (2)
+`bpayload` declaration agreement; (3) `tokenlist` polymorphic
+struct param; (4) `unittest.mock` gates, the `base_events` async
+family above, `email.headerregistry` 3-arg `type()`; (5)
+yield-delegate on the cpp backend (default-backend shapes pass;
+cpp honestly refuses — see census row). Umbrella deletion only
+when every remainder compiles standalone AND the gb30 build links
+with probes run.
+
 **Status 2026-12-15 (ninth entry, a20n464): open — the 233-symbol
 `GimpleGen *`/`void *` conflicting-types block cleared; sole gb30
 self-host build LINKS (first binary on a post-ec65 base); probe
