@@ -6480,7 +6480,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_cset_xd_cond(13, "eq"))
             self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
 
-    def _emit_key_blob_eq(self, n_elems: int, cand: int, ok: int) -> None:
+    def _emit_key_blob_eq(self, n_elems: int, cand: int, ok: int,
+                          str_positions=()) -> None:
         """X{ok} = 1 iff the blob in X{cand} equals the MATERIALISED needle.
 
         The needle blob pointer is at `[SP+0]` — both callers (the dict scan
@@ -6496,6 +6497,20 @@ ctor_field_value=self._ctor_field_value_for(name),
         literal inserted. Elements are words by the admission rule
         (`model.container_key_is_admissible`), the same model scalar keys
         use; a nested container element is refused there, not compared here.
+
+        `str_positions` is the CONTENT half: positions whose needle
+        element is an established string and whose every candidate is
+        established to hold a string there (`model.
+        dict_key_element_string_compare_safe`, asked by the caller).
+        Those positions compare by byte walk instead of by word — a
+        computed string (a concatenation's `strdup` buffer, a call's
+        result) is not interned, so its word differs from an equal
+        literal's while its bytes do not. The byte walk widens the
+        touched set by X14 (the second byte temp) and needs the count
+        guard below: on a count mismatch the element words past the
+        candidate's end are not elements at all, and a byte walk must
+        never be pointed at one. With no string positions the helper
+        is byte-for-byte the word compare it always was.
         """
         self.asm.emit(encode_movz_wd_imm(ok, 1))
         self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 0))   # X10 = needle blob
@@ -6504,6 +6519,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_cmp_xn_xm(11, 12))
         self.asm.emit(encode_cset_xd_cond(13, "eq"))
         self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
+        done_all = None
+        if str_positions:
+            self._while_counter += 1
+            done_all = f"{self.func_name}_kbe{self._while_counter}_done"
+            self.asm.emit(encode_cmp_xn_xm(11, 12))
+            self._emit_b_cond_to("ne", done_all)
         for j in range(n_elems):
             off = M.element_offset(j)
             if off <= 0xfff:
@@ -6515,9 +6536,35 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self.asm.emit(encode_add_xd_xn_xm(12, 10, 13))
             self.asm.emit(encode_ldr_xt_xn_imm(11, 11, 0))
             self.asm.emit(encode_ldr_xt_xn_imm(12, 12, 0))
+            if j in str_positions:
+                # Content compare: X11/X12 now hold the two char *
+                # cursors. Walk bytes until they differ (ok = 0) or
+                # both reach the NUL (equal). No call — a BL to libc
+                # would clobber caller state this scan keeps in
+                # X0-X9, which is why the walk is inline.
+                self._while_counter += 1
+                tag = f"{self.func_name}_kbs{self._while_counter}"
+                loop_j, miss_j, done_j = (f"{tag}_loop", f"{tag}_miss",
+                                          f"{tag}_done")
+                self.asm.label(loop_j)
+                self.asm.emit(encode_ldrb_wd_wn(13, 11, 0))
+                self.asm.emit(encode_ldrb_wd_wn(14, 12, 0))
+                self.asm.emit(encode_cmp_xn_xm(13, 14))
+                self._emit_b_cond_to("ne", miss_j)
+                self.asm.emit(encode_cbz_xn(0, 13))
+                self.asm.emit_label_rel(done_j, here_offset=-4)
+                self.asm.emit(encode_add_xd_xn_imm(11, 11, 1))
+                self.asm.emit(encode_add_xd_xn_imm(12, 12, 1))
+                self._emit_b_to(loop_j)
+                self.asm.label(miss_j)
+                self.asm.emit(encode_movz_wd_imm(ok, 0))
+                self.asm.label(done_j)
+                continue
             self.asm.emit(encode_cmp_xn_xm(11, 12))
             self.asm.emit(encode_cset_xd_cond(13, "eq"))
             self.asm.emit(encode_and_xd_xn_xm(ok, ok, 13))
+        if done_all is not None:
+            self.asm.label(done_all)
 
     def _emit_key_blob_eq_dyn(self, cand: int, ok: int) -> None:
         """X{ok} = 1 iff the blob in X{cand} equals the MATERIALISED needle
@@ -6658,6 +6705,16 @@ ctor_field_value=self._ctor_field_value_for(name),
                       and M.dict_scan_keys_are_containers(self._vkinds, e.obj)
                       and M.container_name_needle_is_blob(self._vkinds,
                                                           e.index))
+        # STRING positions compare by content (see `_emit_key_blob_eq`):
+        # the needle element's own kind is a string AND every candidate
+        # is established to hold one there.
+        str_positions = ()
+        if key_elems is not None:
+            str_positions = frozenset(
+                j for j, el in enumerate(key_elems)
+                if M.is_non_pointer_string(self._expr_str_kind(el))
+                and M.dict_key_element_string_compare_safe(
+                    self._vkinds, e.obj, j))
         if store:
             base_name = e.obj.name if isinstance(e.obj, F.IdentExpr) else None
             cap = self._dict_caps_by_name.get(base_name)
@@ -6689,7 +6746,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if key_elems is not None:
             # Element-wise at run time against the materialised needle at
             # [SP+0]: the candidate blob's count, then each element word.
-            self._emit_key_blob_eq(len(key_elems), 6, 8)
+            self._emit_key_blob_eq(len(key_elems), 6, 8, str_positions)
         elif dyn_needle:
             # A name-bound blob needle: the same compare at run-time
             # count (`_emit_key_blob_eq_dyn`), so the literal spelling
@@ -9365,6 +9422,33 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 32))
         _emit_add_imm(self.asm, 31, 31, 48)
 
+    def _emit_str_concat(self, e: F.BinaryOp) -> None:
+        """`a + b` on two strings via strdup + strcat — the runtime buffer.
+
+        `_emit_binop` asks the lowered shape's admission
+        (`is_non_pointer_string` on both operands; `model.
+        string_concat_refusal` answers None for exactly it) before this
+        is reached, so a `char *` here is a string's bytes and never a C
+        pointer. The buffer is a `strdup` of the LEFT operand — a literal
+        is interned read+execute and cannot be appended to in place —
+        extended by `strcat`, and lives for the program
+        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
+        live under. Byte-wise by construction, so it is correct on
+        non-ASCII text in a way a cased method is not: UTF-8 concatenation
+        is byte concatenation. Stack: `[SP+0]` = the buffer while the
+        right operand evaluates (nested emits work below SP and restore
+        it), X0 = the result on exit, `strcat`'s return being its dest.
+        """
+        _emit_sub_imm(self.asm, 31, 31, 32)
+        self._emit_expr(e.left)
+        self._emit_extern_call("strdup")
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))   # [SP+0] = buffer
+        self._emit_expr(e.right)
+        self.asm.emit(encode_mov_zr_xn(1, 0))           # X1 = right
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))   # X0 = buffer
+        self._emit_extern_call("strcat")
+        _emit_add_imm(self.asm, 31, 31, 32)
+
     def _emit_str_case(self, e: F.CallExpr, libc_fn: str) -> None:
         """`s.upper()` / `s.lower()` via strdup + toupper/tolower."""
         self._while_counter += 1
@@ -10753,6 +10837,18 @@ ctor_field_value=self._ctor_field_value_for(name),
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two strings is LOWERED onto the runtime string buffer —
+        # the gate above answers None for exactly this shape
+        # (`model.string_concat_refusal`), and asking it here, after the
+        # gate, keeps one admission rule in the model rather than two in
+        # the backends. A pointer operand never reaches this arm (the
+        # gate still refuses it); the augmented form keeps its own
+        # refusal in its own emitter.
+        if op == "+" and M.is_non_pointer_string(
+                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
+                self._expr_str_kind(e.right)):
+            self._emit_str_concat(e)
+            return
         # `|` on a container is a SET UNION only between two SETS, and it must
         # be asked HERE rather than at the concat branch below, because that
         # branch recognises a dict blob by `_is_container_expr`, which does not
@@ -17671,7 +17767,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             # X5 is the result word; the helper touches X10-X13 only (the
             # dyn form widens that to X14/X15 for its element temps).
             if _del_elems is not None:
-                self._emit_key_blob_eq(len(_del_elems), 4, 5)
+                _del_str = frozenset(
+                    j for j, el in enumerate(_del_elems)
+                    if M.is_non_pointer_string(self._expr_str_kind(el))
+                    and M.dict_key_element_string_compare_safe(
+                        self._vkinds, target.obj, j))
+                self._emit_key_blob_eq(len(_del_elems), 4, 5, _del_str)
             else:
                 self._emit_key_blob_eq_dyn(4, 5)
             self.asm.emit(encode_cbnz_xn(0, 5))

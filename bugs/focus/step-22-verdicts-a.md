@@ -556,3 +556,77 @@ by name in the emitter); membership with a container needle, which
 refuses by name today (`container_membership_refusal`) — lifting it
 for dict haystacks with the dyn compare is the same shape as this
 locus and stays separable.
+
+## 2026-12-15: locus 2 landed — binary string concat + content compare; row 9's file answers `R 2` (branch `work/a20n450-step-22-verdicts-a`)
+
+`model.string_concat_refusal` now answers None for exactly the binary
+`+` on two non-pointer strings, and both `_emit_binop`s lower it onto
+the runtime buffer that already existed under `upper`/`strip`:
+`strdup(left)` + `strcat(right)` (`_emit_str_concat` in each backend;
+the buffer lives for the program, and byte-wise concatenation is
+correct on non-ASCII text in a way a cased method is not). `-`/`-=`
+(no CPython meaning), `+=` (the augmented emitters have no string arm
+yet — its pins stand), and `+` with a `POINTER_KIND` operand keep the
+refusal, reworded to say the binary form is lowered. Behind the concat
+sat the nested-def wall slice 2 measured: a nested helper called from
+a STORE target's bracket (`d[(k("a"),)] = "R"`) kept its unlifted
+callee name because `_rewrite_closures_in_exprs_on_stmt` never walked
+assignment targets — the image refused at link ("would bind 1
+symbol(s): k") while the same call in value position rewrote to
+`main_k__def1` and answered. The walker now walks `target` (a bare
+name target is a no-op in it).
+
+That left the predicted content miss: row 9's read recomputes
+`k("a")` into a FRESH concat buffer and the key scan compared element
+WORDS, so an equal string element missed. String positions now
+compare by content when both halves are established: the needle
+element's kind is a non-pointer string, and
+`ValueKinds.dict_key_element_kind_is_string` (locus 1's writer census
+turned to element kinds — every literal pair and store key stating a
+string at that position, or no element there) holds. Arm64's
+`_emit_key_blob_eq` gained `str_positions` (inline byte walk, no call
+— a BL would clobber the scan's X0-X9 state; a count-mismatch guard
+when any string position is present, so a byte walk is never pointed
+past a candidate's end), and both x86 scans inline the same walk
+(RCX/RDX cursors in lookup, RAX/RSI cursors in del). A position whose
+writers disagree (an int-keyed tuple beside a string-keyed one)
+declines to the word compare and stops with the KeyError diagnostic —
+pinned, not dereferenced. Measured after: row 9's file answers
+`R 2` on BOTH architectures, CPython-identical (the file's own
+`# Expected: R 1` comment predates slice 2's recount — `("a",)` and
+`("a!",)` are distinct keys).
+
+Pins: `test_formal_run.py` +4 (`str_concat_name_literal`,
+`str_concat_param_nested`, `str_concat_len_and_eq`,
+`str_concat_nested_expr`; the `+=`/`-=` refusal pins unchanged);
+tuple group +3 (`t_key_concat_insert_read`, `t_key_concat_needle_hit`
+answers; `t_key_concat_mixed_pos_stop` stop). Taxonomy's built sample
+moved from `+` to the still-refused `+=` spelling (its helper asserts
+the message is live), and the fuzz audit's quoted-operator row likewise
+to the measured `+=` pair. Verification (memslot gb8): tuple group
+22 answers / 10 refusals / 3 stops per architecture;
+`test_formal_run.py` PASS=1416 FAIL=0 (+4); `test_refusal_taxonomy.py`
+PASS 366/366; `test_formal_str_methods.py` 2150/2150;
+`test_formal_str_trim_runtime.py` PASS; `test_formal_value_model.py`
+PASS=158 FAIL=0; fuzz audit/classify PASS (11/15 verdicts, no
+compiler); fuzz `--count 30` run-parts PASS 30/30 both architectures.
+The fuzz `refuses fstrings` row reports 0 refusals at seeds 0-29 on
+this tree AND identically on the pre-locus baseline (`8bd16be82`,
+t-string Template-repr MISMATCH-X86 ×5 at seeds 0-4) — a pre-existing
+delta of zero, not this locus; full-count baseline re-runs were
+memcap-resource-killed at gb8 under current machine load. No
+gate/bootstrap/native/full-check run (lane rules).
+
+### What remains
+
+Locus (4) member-rooted dict bases: placement evidence is
+bare-name-only by construction in three scans (`_dict_inits`,
+`_dict_names`, `_dict_store_evidence` — the last also feeds the row-8
+value-kind reader), so a slot-keyed writer census for `h.d` is a
+separate program touching every dict-kind consumer; member/call
+tuple-key bases keep their named refusals (placement and, since
+locus 1, the emitter) with no wrong answer and no fault. Membership
+with a container needle refuses by name (`container_membership_
+refusal`); lifting it for scan-safe DICT haystacks reuses locus 3's
+dyn compare and is the last separable dict-surface locus. `+=` on
+strings keeps its refusal (separate emitter).

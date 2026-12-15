@@ -884,6 +884,31 @@ TUPLE_CASES = [
      "is vacuous, the scan runs over zero candidates and misses, so the "
      "program STOPS with the KeyError diagnostic where CPython raises — "
      "the third outcome, not a refusal"),
+    ("t_key_concat_insert_read",
+     ["d = {}", "def k(s):", "    return s + \"!\"", "d[(k(\"a\"),)] = 7"],
+     'd[("a!",)]',
+     "a COMPUTED STRING element INSERTED under a nested helper's "
+     "concatenation, read back through the LITERAL spelling: the element "
+     "compares by CONTENT (the concat buffer is not interned, so the "
+     "word compare missed it — row 9's file), both architectures. The "
+     "nested call also sits in a STORE target's bracket, which the "
+     "closure rewrite now walks"),
+    ("t_key_concat_needle_hit",
+     ['d = {("a!",): 7}', "def k(s):", "    return s + \"!\""],
+     'd[(k("a"),)]',
+     "the reverse spelling: a literal-inserted pair read through a "
+     "COMPUTED needle element (the helper's concatenation) — content "
+     "compare meets it where the word compare stopped, both "
+     "architectures"),
+    ("t_key_concat_mixed_pos_stop",
+     ['d = {(1,): 1, ("a",): 2}', "def k(s):", "    return s + \"!\"",
+      'v = d[(k("a"),)]'], NO_ANSWER,
+     "a computed string needle on a dict whose writers DISAGREE at "
+     "position 0 (an int-keyed tuple and a string-keyed one): the "
+     "content census declines the position because a candidate there "
+     "may not be a string, so the word compare stands and the read "
+     "STOPS with the KeyError diagnostic where CPython answers 2 — a "
+     "pinned stop, not a dereference"),
 ]
 
 ALIAS_CASES = [

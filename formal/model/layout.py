@@ -310,6 +310,30 @@ def container_name_needle_is_blob(vk, index) -> bool:
     return kind is not None and is_list_kind(kind)
 
 
+def dict_key_element_string_compare_safe(vk, obj, pos) -> bool:
+    """True when position `pos` of every candidate key in `obj`'s dict is
+    established to be a string — so the element-wise scan may compare that
+    position by CONTENT instead of by word.
+
+    The per-position twin of `dict_scan_keys_are_containers`, asked beside
+    the needle-side half (the needle element's own kind is a string) at
+    the three scan sites (lookup, del, both backends): a computed string
+    element — a concatenation buffer, a call result — is not interned, so
+    the word compare misses an equal key, and the content compare is
+    sound only while no candidate can hold a non-string word at `pos`
+    for it to dereference. A NAME answers from the whole-function writer
+    census (`ValueKinds.dict_key_element_kind_is_string`); a dict LITERAL
+    base from its own pairs; every other base declines.
+    """
+    if vk is None:
+        return False
+    if isinstance(obj, F.IdentExpr):
+        return vk.dict_key_element_kind_is_string(obj.name, pos)
+    if isinstance(obj, F.DictExpr):
+        return vk.dict_literal_key_element_is_string(obj, pos)
+    return False
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.
