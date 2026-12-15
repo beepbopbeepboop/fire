@@ -7747,6 +7747,88 @@ def _erase_literal_attribute_reads(node):
     return node
 
 
+def _rewrite_isinstance_literal_answers(functions, stmts) -> None:
+    """`isinstance(<pure literal>, <plain builtin type>)` → its boolean.
+
+    The same shape of rewrite, in the same place, for the same measured
+    reason as `_rewrite_literal_attribute_reads`: the refusal pre-pass
+    (`model.not_lowered_builtin_refusal`) runs BEFORE this point and steps
+    aside for exactly the calls `model.isinstance_literal_answer` accepts,
+    so the answer has to be materialised as the literal it is before
+    anything downstream reads a call nothing classifies.
+
+    **What it buys, and what the refusal said instead.** The table row said
+    "a value's answer at run time, against a type object, is a question no
+    register here can be asked" — true of a VALUE, false of this call: in
+    `isinstance(3, int)` there is no run-time value and no type object, only
+    a literal whose kind the build can read and a plain name denoting a
+    builtin. Measured before on both architectures:
+    `printf("%d", 1 if isinstance(3, int) else 0)` refused by name while
+    CPython answers 1.
+
+    **Everything the rewrite does NOT touch keeps the refusal.** A name or
+    call receiver (`isinstance(v, int)`, `isinstance(f(), int)` — the walk
+    result in `test_regress_stale_budget_literal_fix.py`), an impure literal
+    (a call inside a list literal, an interpolated string — folding would
+    DROP its evaluation), a tuple of types, and a type name this function
+    or module binds (`var int = ...`) all stay refused, guarded by the same
+    predicate the pre-pass consumed and by this module not defining or
+    importing `isinstance` itself.
+    """
+    from formal.imports import imported_bound_names
+    module_shadow = {getattr(st, "name", None)
+                     for st in (stmts or [])
+                     if isinstance(st, (F.FunctionDef, F.StructDef))}
+    module_shadow.discard(None)
+    module_shadow |= set(imported_bound_names(stmts))
+    if "isinstance" in module_shadow:
+        return
+    for fn in functions:
+        _erase_isinstance_literal_answers(getattr(fn, "body", None),
+                                          fn, module_shadow)
+
+
+def _erase_isinstance_literal_answers(node, fn, module_shadow):
+    """`node` with every foldable `isinstance(...)` replaced by its boolean.
+
+    The `_erase_literal_attribute_reads` traversal, unchanged: functional
+    over lists, in place over dataclass fields, children first so a nested
+    `isinstance(isinstance(3, int), bool)` folds inside-out. A folded call
+    is replaced whole — sound because the predicate only accepts PURE
+    literal receivers, whose evaluation has no effects to drop.
+    """
+    if isinstance(node, (list, tuple)):
+        moved = None
+        for i, x in enumerate(node):
+            replacement = _erase_isinstance_literal_answers(x, fn,
+                                                            module_shadow)
+            if replacement is x:
+                continue
+            if moved is None:
+                moved = list(node)
+            moved[i] = replacement
+        if moved is None:
+            return node
+        return tuple(moved) if isinstance(node, tuple) else moved
+    for fname in getattr(node, "__dataclass_fields__", ()):
+        if fname in ("line", "col"):
+            continue
+        value = getattr(node, fname, None)
+        if value is None or isinstance(value, (int, float, str, bool)):
+            continue
+        replacement = _erase_isinstance_literal_answers(value, fn,
+                                                        module_shadow)
+        if replacement is not value:
+            setattr(node, fname, replacement)
+    if isinstance(node, F.CallExpr):
+        answer = M.isinstance_literal_answer(node, fn, module_shadow)
+        if answer is not None:
+            return F.BoolLiteral(value=answer,
+                                 line=getattr(node, "line", 0),
+                                 col=getattr(node, "col", 0))
+    return node
+
+
 def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
     """`len(h)` → `Struct___len__(h)`, for every `h` that holds a frame.
 
@@ -20084,6 +20166,14 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # string literal — `bugs/FORMAL_dataclass_runtime_reflection.md`'s three
     # `fields()` loops all name a field with `f.name`, and those keep refusing.
     _rewrite_literal_attribute_reads(functions, stmts)
+    # …and `isinstance(<pure literal>, <plain builtin type>)` → its boolean,
+    # for the same reason, in the same place, beside the `getattr` rewrite:
+    # the pre-pass above stepped aside for exactly the calls
+    # `model.isinstance_literal_answer` accepts, and an unanswered call left
+    # in the tree is a call nothing downstream classifies. Gated on this
+    # module not defining or importing `isinstance`, and on the type name
+    # not being bound by the enclosing function or module.
+    _rewrite_isinstance_literal_answers(functions, stmts)
     # …and a target query IN a body, which the constant substitution cannot
     # reach: `__mlir_attr[...]` is an expression, not a name, and a function
     # that asks the build what it is compiling for has to get the answer

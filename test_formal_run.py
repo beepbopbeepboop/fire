@@ -19296,6 +19296,95 @@ REPEAT_REFUSALS = [
      "refuse:multiplies two containers", None),
 ]
 
+# A LITERAL `isinstance` AGAINST A PLAIN BUILTIN TYPE folds at build time
+# (`model.isinstance_literal_answer`, rewritten in `formal/build.py` beside
+# the `getattr` erase): both sides are build facts, so what the table row
+# refuses — a run-time type question — is not asked. The refusal cases are
+# the shapes that KEEP asking it: a name, a call result, an impure literal
+# (folding would drop the call inside it), a tuple of types, and a type
+# name the function itself binds. The needle is the name's own sentence, so
+# a refusal about anything else fails the case.
+ISINSTANCE_LITERAL_CASES = [
+    ("isinstance_int_literal_is_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(3, int) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_int_literal_is_not_str",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(3, str) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_string_literal_is_str",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(\"s\", str) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_bool_literal_is_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(True, int) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_int_literal_is_not_bool",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(1, bool) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_float_literal_is_float_not_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d %d\", 1 if isinstance(1.5, float) else 0,"
+     " 1 if isinstance(1.5, int) else 0)\n"
+     "    return 0\n",
+     0, "1 0"),
+    ("isinstance_list_literal_is_list",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance([1, 2], list) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_dict_literal_is_not_list",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance({\"a\": 1}, list) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_none_literal_is_not_int",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(None, int) else 0)\n"
+     "    return 0\n",
+     0, "0"),
+    ("isinstance_any_literal_is_object",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(\"s\", object) else 0)\n"
+     "    return 0\n",
+     0, "1"),
+    ("isinstance_of_a_name_still_refuses",
+     "def main() -> Int:\n"
+     "    var v = 3\n"
+     "    printf(\"%d\", 1 if isinstance(v, int) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_of_a_call_still_refuses",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(len([1]), int) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_of_an_impure_list_still_refuses",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance([len([1])], list) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_against_a_tuple_of_types_still_refuses",
+     "def main() -> Int:\n"
+     "    printf(\"%d\", 1 if isinstance(3, (int, str)) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+    ("isinstance_against_a_bound_type_name_still_refuses",
+     "def main() -> Int:\n"
+     "    var int = 3\n"
+     "    printf(\"%d\", 1 if isinstance(3, int) else 0)\n"
+     "    return 0\n",
+     "refuse:`isinstance(...)` is not lowered on this path", None),
+]
+
 COMPREHENSION_ELEMENT_CASES = [
     # A comprehension ELEMENT that opens a container. The element site reserves
     # through the single frame ledger (`_reserve_blob` against `_list_cursor`)
@@ -28073,7 +28162,8 @@ def main():
                   + BYREF_HANDOFF_CASES + BYREF_HANDOFF_REFUSALS
                   + CROSS_MODULE_CASES + WAVE5_POSITION_CASES
                   + CONSTRUCTION_CASES + CONSTRUCTION_REFUSALS
-                  + REPEAT_REFUSALS + COMPREHENSION_ELEMENT_CASES
+                  + REPEAT_REFUSALS + ISINSTANCE_LITERAL_CASES \
+                  + COMPREHENSION_ELEMENT_CASES
                   + SOLE_FIELD_CTOR_STORE_CASES
                   + SPREAD_CONSTRUCTION_CASES + SPREAD_REFUSALS
                   + POINTER_DEREF_CASES + POINTER_DEREF_REFUSALS

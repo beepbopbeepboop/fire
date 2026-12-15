@@ -146,7 +146,11 @@ NOT_LOWERED_BUILTINS = {
     "isinstance": "a run-time type question. The build classifies values from the "
            "source — annotations, literals, constructions — but a value's "
            "answer at run time, against a type object, is a question no "
-           "register here can be asked",
+           "register here can be asked. A LITERAL receiver asked against a "
+           "plain builtin type name is not this case and is not refused "
+           "when the receiver is a pure literal: both sides are build-time "
+           "facts there, so the answer is folded at build time (the "
+           "rewrite beside `getattr`'s in `formal/build.py`)",
     "issubclass": "a question about two TYPE objects at run time; a type name "
            "read as a value has no home on this path, so there is nothing "
            "to compare and no hierarchy table to ask",
@@ -528,6 +532,22 @@ def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
                 # access through `3` — a sentence about a construct CPython
                 # never wrote. A module-defined `getattr` never reaches this
                 # line at all: it is in `compiled`/`at_module`/bound above.
+                continue
+            if name == "isinstance" and isinstance_literal_answer(
+                    node, fn, at_module) is not None:
+                # The second shape-shaped member of the family, beside
+                # `getattr` above and for the same reason: a PURE LITERAL
+                # receiver asked against a plain builtin type name —
+                # `isinstance(3, int)` — is folded to its boolean at build
+                # time by `formal/build.py`'s rewrite, which runs after
+                # this pass, so the pass steps aside for exactly the calls
+                # `isinstance_literal_answer` accepts, asked with the same
+                # `fn`/`at_module` context the rewrite consumes. Both sides
+                # of that call are build facts (the literal's kind, the
+                # plain name's builtin), so there is no run-time type
+                # question left to refuse. Every other shape — a name, a
+                # call result, a tuple of types, a shadowed type name —
+                # still refuses here with the table's sentence.
                 continue
             return (
                 f"`{name}(...)` is not lowered on this path, and the reason "
@@ -1262,6 +1282,128 @@ def literal_attribute_read(call):
     if _is_literal_receiver(args[0]):
         return None
     return args[0], name.value
+
+
+# ── a literal `isinstance` the build can fold ───────────────────────────────
+#
+# `isinstance(3, int)` asks a run-time question in CPython, but in this source
+# both sides of it are BUILD facts: the receiver's kind is in its literal, and
+# the type argument is a plain builtin name. Folding is therefore not lowering
+# the run-time question — it is noticing there isn't one. Beside the `getattr`
+# shape above for the same measured reason: that family's refusal said
+# "a value's answer at run time ... no register can be asked" over a call whose
+# answer is in the text, on both architectures.
+
+#: The plain builtin type names a folded `isinstance` may name. A tuple of
+#: types, a user type, a value through a name — every other spelling keeps the
+#: refusal, because the fold's soundness is exactly "the name denotes the
+#: builtin", which only a plain name a reader can check by eye carries.
+_ISINSTANCE_PLAIN_TYPES = frozenset({
+    "object", "int", "bool", "float", "complex", "str", "bytes",
+    "list", "dict", "tuple", "set", "frozenset",
+})
+
+
+def _pure_literal_kind(e):
+    """The CPython kind of a PURE literal receiver, or None.
+
+    Pure is the soundness condition, not an optimisation: folding replaces the
+    whole call with a boolean, so anything whose evaluation could do something
+    — a call inside a list literal, an interpolated field — must keep the
+    refusal rather than be dropped silently. Scalars are pure by node type; a
+    container is pure when every element (and dict key) is, recursively. A
+    unary sign over a number is pure and changes `bool` to `int` (`-True` is
+    the int -1 in CPython, not a bool). An interpolated or t-string literal is
+    impure here even when it interpolates nothing that matters: its fields are
+    expressions, and one of them may call.
+    """
+    if isinstance(e, F.BoolLiteral):
+        return "bool"
+    if isinstance(e, F.IntLiteral):
+        return "bool" if type(e.value) is bool else "int"
+    if isinstance(e, F.FloatLiteral):
+        return "float"
+    if isinstance(e, F.ImagLiteral):
+        return "complex"
+    if isinstance(e, F.StringLiteral):
+        if getattr(e, "is_interpolated", False) or getattr(e, "is_tstring", False):
+            return None
+        return "bytes" if getattr(e, "is_bytes", False) else "str"
+    if isinstance(e, F.NoneLiteral):
+        return "NoneType"
+    if isinstance(e, F.IdentExpr) and e.name == "None":
+        # `None` reaches this parser as a bare name, not a literal node
+        # (arm64's `_emit_key_const` says the same of its own receiver).
+        return "NoneType"
+    if isinstance(e, F.UnaryOp) and e.op in ("-", "+"):
+        inner = _pure_literal_kind(getattr(e, "operand", None))
+        if inner in ("float", "complex"):
+            return inner
+        if inner in ("int", "bool"):
+            return "int"
+        return None
+    if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr)):
+        kind = {F.ListExpr: "list", F.TupleExpr: "tuple",
+                F.SetExpr: "set"}[type(e)]
+        elems = getattr(e, "elements", None) or ()
+        return kind if all(_pure_literal_kind(x) is not None for x in elems) \
+            else None
+    if isinstance(e, F.DictExpr):
+        if getattr(e, "struct_fields", None):
+            return None
+        pairs = getattr(e, "pairs", None) or ()
+        pure = all(_pure_literal_kind(k) is not None
+                   and _pure_literal_kind(v) is not None for k, v in pairs)
+        return "dict" if pure else None
+    return None
+
+
+def isinstance_literal_answer(call, fn=None, module_names=()):
+    """The boolean `isinstance(<pure literal>, <plain builtin type>)` folds
+    to, or None when this call is not that shape.
+
+    The one consumer pair is the pre-pass in `not_lowered_builtin_refusal`
+    (which steps aside for exactly the calls this accepts) and the REWRITE in
+    `formal/build.py` (which replaces them by `BoolLiteral`), beside
+    `literal_attribute_read`'s pair — one predicate, so the pass that refuses
+    and the pass that folds cannot disagree about which program that is.
+
+    `fn` and `module_names` are the shadowing context the pre-pass already
+    asks for the CALLEE, asked here for the TYPE name too: a parameter or
+    local named `int`, or a module-level binding of that name, means the
+    second argument is that value and not the builtin, so the call keeps the
+    refusal. CPython's own matching, for the kinds a literal can have: `bool`
+    is an `int`, nothing else is a subclass of anything here except through
+    `object`, which every value is an instance of.
+    """
+    func = getattr(call, "func", None)
+    if not isinstance(func, F.IdentExpr) or func.name != "isinstance":
+        return None
+    if getattr(call, "kwargs", None):
+        return None
+    args = getattr(call, "args", None) or ()
+    if len(args) != 2:
+        return None
+    type_arg = args[1]
+    if not isinstance(type_arg, F.IdentExpr) \
+            or type_arg.name not in _ISINSTANCE_PLAIN_TYPES:
+        return None
+    if type_arg.name in (module_names or ()):
+        return None
+    if fn is not None and (callee_is_a_bound_value(fn, "isinstance")
+                           or callee_is_a_bound_value(fn, type_arg.name)):
+        return None
+    if isinstance(args[0], F.IdentExpr) and args[0].name == "None" \
+            and fn is not None and callee_is_a_bound_value(fn, "None"):
+        return None
+    kind = _pure_literal_kind(args[0])
+    if kind is None:
+        return None
+    if type_arg.name == "object":
+        return True
+    if type_arg.name == "int":
+        return kind in ("int", "bool")
+    return kind == type_arg.name
 
 
 def frame_undefined_callee_refusal(callee: str, struct_names,
