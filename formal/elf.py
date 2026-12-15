@@ -78,7 +78,9 @@ DT_STRTAB = 5
 DT_SYMTAB = 6
 DT_RELA = 7
 DT_RELASZ = 8
+DT_RELAENT = 9
 DT_STRSZ = 10
+DT_SYMENT = 11
 DT_SONAME = 14
 DT_RPATH = 15
 DT_INIT_ARRAY = 25
@@ -409,7 +411,7 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     n_exported = len(exports) if dylib else 0
     dynsym_size = (1 + len(external_syms) + n_exported) * _SYMSZ
     dynamic_size = ((len(_dynamic_tags(needed, soname, bool(init_array_size),
-                                       runpaths))
+                                       runpaths, dynamic))
                      + 1) * 16 if dynamic else 0)
     # nbucket + nchain words, the bucket heads, then one chain link per SYMBOL —
     # the exact shape `_build_hash` writes, and `_assemble` checks the emitted
@@ -417,8 +419,16 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # SYMBOLS and not over `.dynstr`: the soname and the `DT_NEEDED` names are
     # strings the image references and are not symbols, so sizing the hash from
     # the string table reserves chain links for names no lookup can ask for.
+    #
+    # EVERY dynamic image gets one, executable included: the loader searches an
+    # object's `.dynsym` THROUGH its hash table, and musl's `find_sym`
+    # dereferences it while resolving the main executable's own GLOB_DAT
+    # relocations (its `sysv_lookup` reads `hashtab[2 + h % hashtab[0]]` with no
+    # null check, and a binary with neither DT_HASH nor DT_GNU_HASH has
+    # `hashtab == NULL`). GNU ld writes a hash table for an executable too;
+    # only a static image, which has no loader and no `.dynamic`, goes without.
     hash_size = ((2 + _HASH_BUCKETS + len(external_syms) + n_exported)
-                 * _HASH_WORD if soname else 0)
+                 * _HASH_WORD if dynamic else 0)
     got_size = _GOTSLOT * len(external_syms)
     # NO relocation entries for the globals: their address-valued slots are
     # filled by CODE in the startup stub (`x86_64_codegen._emit_global_init`),
@@ -524,7 +534,8 @@ def compute_got_addrs(code_size: int, external_syms: list[str],
 
 def _dynamic_tags(needed: list[str], soname: str = None,
                   has_init_array: bool = False,
-                  runpaths: list = None) -> list:
+                  runpaths: list = None,
+                  dynamic: bool = None) -> list:
     """The `.dynamic` TAGS, in the order they are written.
 
     `_layout` sizes the array from this list and `_dynamic_for` fills the
@@ -563,14 +574,29 @@ def _dynamic_tags(needed: list[str], soname: str = None,
     before the program's own initializers, which is the position CPython gives a
     module body at import.
     """
+    if dynamic is None:
+        # A `.dynamic` exists when the image binds an extern, names a
+        # dependency/runpath, or is a shared object; every caller that already
+        # knows the answer passes it explicitly.
+        dynamic = bool(needed) or bool(runpaths) or soname is not None
     tags = [DT_NEEDED] * len(needed)
     # `_norm_runpaths` again so this list's length is the count `_layout`
     # sized from even for a caller that hands `_dynamic_for` a layout built
     # elsewhere: the tag count and the `.dynstr` must name the same strings.
     tags += [DT_RUNPATH] * len(_norm_runpaths(runpaths))
-    tags += [DT_SYMTAB, DT_STRTAB, DT_STRSZ, DT_RELA, DT_RELASZ]
+    # `DT_SYMENT` and `DT_RELAENT` are not optional companions in the gABI:
+    # they state the strides of `.dynsym` and `.rela.dyn`. glibc's
+    # `elf_get_dynamic_info` asserts `DT_RELAENT == sizeof(ElfW(Rela))`
+    # whenever `DT_RELA` is present (it dereferences `info[DT_RELAENT]`
+    # unconditionally), so an image with `DT_RELA`/`DT_RELASZ` and no
+    # `DT_RELAENT` dies in ld.so with "Inconsistency detected by ld.so ...
+    # DT_RELAENT ... failed" before the entry point runs.
+    tags += [DT_SYMTAB, DT_SYMENT, DT_STRTAB, DT_STRSZ,
+             DT_RELA, DT_RELASZ, DT_RELAENT]
+    if dynamic:
+        tags += [DT_HASH]
     if soname:
-        tags += [DT_HASH, DT_SONAME]
+        tags += [DT_SONAME]
     if has_init_array:
         tags += [DT_INIT_ARRAY, DT_INIT_ARRAYSZ]
     return tags
@@ -585,17 +611,19 @@ def _dynamic_for(lay: dict, str_offsets: dict, vaddr: int, needed: list[str],
     the array from.
     """
     values = {DT_SYMTAB: vaddr + lay["dynsym_off"],
+              DT_SYMENT: _SYMSZ,
               DT_STRTAB: vaddr + lay["dynstr_off"],
               DT_STRSZ: lay["dynstr_size"],
               DT_RELA: vaddr + lay["rela_off"],
               DT_RELASZ: lay["rela_size"],
+              DT_RELAENT: _RELASZ,
               DT_HASH: vaddr + lay["hash_off"],
               DT_SONAME: str_offsets[soname] if soname else 0,
               DT_INIT_ARRAY: vaddr + lay["init_array_off"],
               DT_INIT_ARRAYSZ: lay["init_array_size"]}
     runpaths = _norm_runpaths(lay.get("runpaths"))
     tags = _dynamic_tags(needed, soname, bool(lay["init_array_size"]),
-                         runpaths)
+                         runpaths, bool(lay["dynamic_size"]))
     if tags.count(DT_NEEDED) != len(needed):
         raise ValueError("the DT_NEEDED count and the dependency list "
                          "disagree, so one of them would be written twice")
@@ -674,8 +702,9 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     # dependency), so the bytes written and the segment that maps them agree.
     dynamic_data = (_dynamic_for(lay, str_offsets, vaddr, needed)
                     if lay["dynamic_size"] else b"")
+    hash_data = _build_hash(external_syms) if lay["hash_size"] else b""
     return _assemble(lay, code, dynstr_data, dynsym_data, dynamic_data,
-                     rela_data, gblob, ET_EXEC, entry)
+                     rela_data, gblob, ET_EXEC, entry, hash_data)
 
 
 def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,

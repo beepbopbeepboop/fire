@@ -436,3 +436,67 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
   * Verdict unchanged: neither ACTIVATED nor VOID; the Done-when command still
     requires a Linux x86_64 host, which this `Darwin arm64` worker does not
     have.
+- 2026-12-14 (branch `work/bug-x86-formal-elf-runtime-not-built-par-3`;
+  root-cause fix in the PRODUCED FILE's loader metadata landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * Found the next refusal class on the Linux execution path, after the
+    kernel's `load_elf_binary` checks the pin above covers: the produced
+    `.dynamic` was missing the mandatory table-stride entries and a symbol
+    hash table. `formal/elf.py::_dynamic_tags` emitted
+    `DT_SYMTAB/DT_STRTAB/DT_STRSZ/DT_RELA/DT_RELASZ` with NO `DT_RELAENT`
+    and NO `DT_SYMENT`; glibc's `elf/get-dynamic-info.h`
+    (`elf_get_dynamic_info`) has
+    `assert (info[DT_RELAENT]->d_un.d_val == sizeof (ElfW(Rela)))`
+    whenever `DT_RELA` is present, which dereferences a NULL entry and makes
+    ld.so die before the entry point with "Inconsistency detected by ld.so:
+    ... DT_RELAENT ... failed" (an exec-time loader failure of exactly the
+    Case B symptom this part exists for). `DT_SYMENT == sizeof(Elf64_Sym)`
+    is the gABI companion of `DT_SYMTAB`. And an ET_EXEC executable carried
+    no `DT_HASH` at all (`_layout` sized the hash only `if soname`, and
+    `build_elf` built none); ld.so searches `.dynsym` THROUGH the hash
+    table, and musl's `sysv_lookup` dereferences `dso->hashtab` with no
+    null check while resolving the main executable's own
+    `R_X86_64_GLOB_DAT` relocations, so a musl runner faults there too. GNU
+    ld emits a hash table for dynamic executables as well.
+  * Fix, all in `formal/elf.py`: added `DT_RELAENT = 9` and `DT_SYMENT = 11`
+    constants; `_layout` now sizes `hash_size` from `dynamic` rather than
+    `soname`, so every dynamic image (executable included) has a SysV
+    `DT_HASH` and only a static executable goes without; `_dynamic_tags`
+    emits `DT_SYMENT`, `DT_RELAENT` and `DT_HASH` (its write count feeds
+    `_layout`'s `dynamic_size` through the same list, so the two cannot
+    disagree); `_dynamic_for` fills `_SYMSZ` and `_RELASZ` for the two
+    stride tags; `build_elf` builds the hash over its external symbols and
+    passes it to `_assemble`, which already wrote/validated `hash_data` for
+    libraries. `compute_got_addrs` reads the same `_layout`, so call sites
+    and written GOT slots still agree with the shifted offsets.
+  * Pin, beside the kernel-refusal pin and over the SAME `_kernel_images()`
+    shape list:
+    `test_formal_elf_needed_roundtrip.py::test_dynamic_table_has_loader_required_entries`.
+    It skips the static shape (no `PT_DYNAMIC`) and asserts on each dynamic
+    image that `DT_RELA` is named, `DT_RELAENT == 24` (`_RELASZ`),
+    `DT_SYMENT == 24` (`_SYMSZ`), and `DT_HASH` is present and names a
+    readable hash table (`_HASH_BUCKETS` buckets, `nchain >= 1`). Measured
+    pre-fix on this tree under `tools/memslot.py --gb 8`:
+    `test_formal_elf_needed_roundtrip.py` `150/160`, exactly 10 failures:
+    the two ET_EXEC dynamic shapes x 3 missing items (DT_RELAENT, DT_SYMENT,
+    DT_HASH) = 6, plus the two ET_DYN shapes x 2 stride tags = 4 (the
+    libraries already had DT_HASH), with the static shape skipped; post-fix
+    `162/162` exit 0. Neighbours re-run post-fix, all exit 0:
+    `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`;
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_exit_status.py` `55/55`;
+    `test_formal_elf_dylink_command.py` `38/38`;
+    `test_formal_runtime_link.py` `235 passed, 0 failed`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step is
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above; a further loader error now has the `.dynamic`
+    metadata excluded as well as the segment table, so paste `readelf -l
+    -d` plus the stderr into this Status.

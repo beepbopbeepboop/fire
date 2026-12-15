@@ -54,6 +54,15 @@ class/type/machine, a program-header table inside the file, no PT_LOAD with
 target writable). That is what makes an exec refusal diagnosable on a
 Mach-O host, where the execution half of `test_formal_elf_runtime_run.py`
 cannot run at all.
+
+The `.dynamic` metadata case asks the same question of the NEXT reader after
+the kernel: `ld.so`, which requires `DT_RELAENT` beside `DT_RELA` (glibc
+asserts it in `elf_get_dynamic_info` and aborts before the entry point when
+it is absent), `DT_SYMENT` beside `DT_SYMTAB` (ELF gABI), and a symbol hash
+table (`DT_HASH`) to look names up in (musl dereferences it while resolving
+the executable's own GLOB_DAT relocations). Before that case existed the
+writer emitted `DT_RELA`/`DT_RELASZ` without `DT_RELAENT`, and no hash table
+on an executable, so every Linux run failed in the loader before `main`.
 """
 
 import os
@@ -545,6 +554,60 @@ def test_every_image_is_one_the_kernel_will_load():
                       repr(unwritable))
 
 
+def test_dynamic_table_has_loader_required_entries():
+    """Every dynamic image carries the mandatory ld.so table metadata.
+
+    The kernel pin above stops at `load_elf_binary`; the loader it hands the
+    image to reads `.dynamic` next, and a missing REQUIRED tag there fails
+    before the entry point even though every segment is valid. Three of
+    those facts, all properties of the produced FILE and therefore checkable
+    on any host:
+
+    * `DT_RELAENT` must be `sizeof(Elf64_Rela)` (`_RELASZ`) whenever
+      `DT_RELA` is present. glibc's `elf/get-dynamic-info.h` asserts
+      `info[DT_RELAENT]->d_un.d_val == sizeof (ElfW(Rela))` unconditionally
+      when `DT_RELA` exists, so an image with `DT_RELA`/`DT_RELASZ` and no
+      `DT_RELAENT` makes ld.so die with "Inconsistency detected by ld.so ...
+      DT_RELAENT ... failed" before `main`.
+    * `DT_SYMENT` must be `sizeof(Elf64_Sym)` (`_SYMSZ`) beside `DT_SYMTAB`
+      (the ELF gABI's required dynamic-linking pair).
+    * A dynamic image needs a symbol hash table (`DT_HASH`) for the loader
+      to search `.dynsym`; musl's `find_sym` dereferences it while resolving
+      the main executable's own `R_X86_64_GLOB_DAT` relocations, and an
+      executable had none.
+    """
+    for what, image in _kernel_images():
+        head = elf._read_header(image)
+        if not any(p[0] == elf.PT_DYNAMIC
+                   for p in elf._program_headers(image, head)):
+            continue  # a static executable carries no PT_DYNAMIC
+        dyn = elf._dyn_entries(image, head)
+        tags = {t: v for t, v in dyn}
+        check(elf.DT_RELA in tags,
+              f"{what}: the dynamic image names DT_RELA",
+              sorted(tags))
+        check(tags.get(elf.DT_RELAENT) == elf._RELASZ,
+              f"{what}: DT_RELAENT is present and is sizeof(Elf64_Rela) "
+              f"({elf._RELASZ}), the value glibc ld.so asserts before "
+              f"applying a single relocation",
+              repr(tags.get(elf.DT_RELAENT)))
+        check(tags.get(elf.DT_SYMENT) == elf._SYMSZ,
+              f"{what}: DT_SYMENT is present and is sizeof(Elf64_Sym) "
+              f"({elf._SYMSZ}), the gABI companion of DT_SYMTAB",
+              repr(tags.get(elf.DT_SYMENT)))
+        check(elf.DT_HASH in tags,
+              f"{what}: the image carries DT_HASH so the loader can search "
+              f"its .dynsym (an executable had no hash table at all)",
+              sorted(tags))
+        if elf.DT_HASH in tags:
+            raw = elf._at_vaddr(image, head, tags[elf.DT_HASH], 8)
+            nbucket, nchain = struct.unpack("<II", raw)
+            check(nbucket == elf._HASH_BUCKETS and nchain >= 1,
+                  f"{what}: DT_HASH names a readable SysV hash table "
+                  f"({elf._HASH_BUCKETS} buckets, nchain >= 1)",
+                  (nbucket, nchain))
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -562,7 +625,8 @@ def main():
                  test_static_executable_and_shared_object_have_no_interp,
                  test_got_addrs_agree_when_interp_present,
                  test_load_segments_are_congruent,
-                 test_every_image_is_one_the_kernel_will_load):
+                 test_every_image_is_one_the_kernel_will_load,
+                 test_dynamic_table_has_loader_required_entries):
         try:
             case()
         except Exception:
