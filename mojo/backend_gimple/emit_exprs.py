@@ -5274,6 +5274,11 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         _dyn_raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                                   [('void *', vp), ('char *', f'"{node.member}"')])
         gen._word_mark_dyn(_dyn_raw)
+        # The maybe-none fact rides the temp (a0): a later `x =
+        # <this read>; if x is None` sees only the local, and `carry`
+        # keeps FLAG_MAYBE_NONE across the copy.
+        if _member_word_none_evidence(gen, node.member):
+            gen._word_mark_maybe_none(_dyn_raw)
         return 'int64_t', _dyn_raw
     elif struct_name in gimple_ctypes._FIXED_RUNTIME_STRUCT_NAMES:
         # Step 4 (“setting/getting an arbitrary attribute on a generically-typed object”):
@@ -5288,8 +5293,11 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # uses instead — real per-object dynamic-attribute storage
         # (mojo_obj_getattr), not a direct field access.
         vp = gen._cast('void *', f"{ov}")
-        return 'int64_t', gen._call_expr('int64_t', '_mojo_dispatch_getattr',
+        _dyn_raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                         [('void *', vp), ('char *', f'"{node.member}"')])
+        if _member_word_none_evidence(gen, node.member):
+            gen._word_mark_maybe_none(_dyn_raw)
+        return 'int64_t', _dyn_raw
     elif ot in _GIMPLE_SCALAR_CTYPES:
         # The base is an ordinary SCALAR — `char`, `int64_t`, `_Bool`, ... —
         # so there is no struct for `.member` to select from and the
@@ -5315,8 +5323,11 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         if not gimple_ctypes.TypeLattice.is_word(ot):
             ov = gen._coerce_to_type(ot, 'int64_t', ov)
         vp = gen._cast('void *', f"{ov}")
-        return 'int64_t', gen._call_expr('int64_t', '_mojo_dispatch_getattr',
+        _dyn_raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                         [('void *', vp), ('char *', f'"{node.member}"')])
+        if _member_word_none_evidence(gen, node.member):
+            gen._word_mark_maybe_none(_dyn_raw)
+        return 'int64_t', _dyn_raw
     else:
         # Unknown struct field — fall back to opaque int64_t.
         # This avoids StructName_field(...) dispatch for untracked fields
@@ -9013,6 +9024,76 @@ def _lbt_tagged_bool_identity(gen, op: str, left_node, lt: str, lv: str, right_n
     return '_Bool', _res
 
 
+def _member_word_none_evidence(gen, member) -> bool:
+    """By NAME, a word read of `member` through an erased receiver can
+    only hold `None` as the shared box: every struct in this TU declaring
+    the member declares it a WORD field (a pointer field's None is the
+    bare NULL the word compare answers right; a name shared across
+    conventions — Token.value `char *` vs ReturnStmt.value word — is
+    not evidence), and some word-field struct demonstrably stores
+    `None` there: a literal `self.f = None` store (class 'none'), or a
+    store of a parameter declared `= None` (`_Action.__init__`'s
+    `self.nargs = nargs`, whose param class is 'unknown' precisely
+    because the None observations are ignored in `param_value_class`).
+
+    The consumers are the two places a dispatch-getattr read's None
+    convention must be decided: the None COMPARE on the read itself
+    (`_lbt_boxed_none_compare`'s MemberExpr arm), and the read TEMP
+    (`_lower_MemberExpr`'s dyn arms mark it maybe-none), because the
+    value is usually copied into a local first (`nargs =
+    action.nargs; if nargs is None:` in `_get_nargs_pattern`) and the
+    compare then sees only the local — whose word facts travel with
+    the copy (`carry` keeps FLAG_MAYBE_NONE)."""
+    _member = _as_str(member)
+    _ftab: dict = getattr(gen, 'struct_field_types', None) or {}
+    _word_decl = 0
+    _other_decl = False
+    for _sn2 in list(_ftab):
+        _flds = _ftab[_sn2] or {}
+        if _member not in _flds:
+            continue
+        _ct = _as_str(_flds[_member])
+        if gimple_ctypes.TypeLattice.is_int_word(_ct):
+            _word_decl = _word_decl + 1
+        else:
+            _other_decl = True
+    if _word_decl == 0 or _other_decl:
+        return False
+    _pv_all: dict = getattr(gen, '_pv_structs', None) or {}
+    for _sn3 in list(_pv_all):
+        _sst3 = _pv_all[_sn3]
+        if _sst3 is None:
+            continue
+        _flds3 = _ftab.get(_sn3) or {}
+        if _member not in _flds3:
+            continue
+        if not gimple_ctypes.TypeLattice.is_int_word(
+                _as_str(_flds3[_member])):
+            continue
+        try:
+            _classes3 = ginf._field_store_classes(gen, _sst3, _member, 0)
+        except Exception:
+            _classes3 = []
+        for _cls3 in _classes3:
+            if _cls3 == 'none':
+                return True
+        for _m3 in getattr(_sst3, 'methods', []) or []:
+            _found3: list = []
+            try:
+                ginf._self_field_stores(getattr(_m3, 'body', []), _found3)
+            except Exception:
+                continue
+            for _f3 in _found3:
+                if _as_str(_f3[0]) != _member:
+                    continue
+                _v3 = _f3[1]
+                if isinstance(_v3, gimple_ctypes.IdentExpr) \
+                        and ginf_mid.param_default_is_none(
+                            _m3, _as_str(_v3.name)):
+                    return True
+    return False
+
+
 def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str] | None:
     """x == None / is None on a boxed or tagged word: the answer is the box kind, which the plain word compare cannot see.
 
@@ -9097,6 +9178,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _recv_name_sb = (_as_str(_other_node.obj.name)
                          if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
         _sn_sb = ''
+        _sst_sb = None
         if _recv_name_sb == 'self':
             _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
         elif _recv_name_sb:
@@ -9117,6 +9199,25 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                                 gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
                             _maybe_none = True
                         break
+        # The receiver's struct is ERASED (`action` an int64_t parameter of
+        # `HelpFormatter._format_args`), or the receiver-known arm above
+        # could not decide because the None reaches the field through a
+        # `= None`-defaulted parameter (its store class is 'unknown', the
+        # None observations being ignored there): the read went through
+        # `_mojo_dispatch_getattr`, which returns the field's RAW word — the
+        # shared None BOX for a word field — while the test below fell to
+        # the plain word compare (`field == mojo_box_word(none)`, i.e.
+        # `== 0`), answering "not None" for the box and taking the
+        # `range(action.nargs)` else-branch into an address-walk loop
+        # (a20n427). By NAME the evidence is
+        # `_member_word_none_evidence` (the same survey the
+        # `_lower_MemberExpr` dyn arms use to mark the read temp (a0):
+        # every struct in this TU declaring the member declares it a
+        # word field, and some word-field struct demonstrably stores
+        # None there).
+        if not _maybe_none and _member_word_none_evidence(
+                gen, _other_node.member):
+            _maybe_none = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word

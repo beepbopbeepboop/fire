@@ -5447,6 +5447,13 @@ int mojo_boxed_is_str(int64_t v) {
         || mojo_is_registered_set(v) || mojo_is_boxed(v)
         || mojo_is_registered_bytes(v) || mojo_is_lazy_range(v)
         || mojo_is_re_pattern(v) || mojo_is_re_match(v)
+        /* A bound method (`f.format_usage` stored in argparse's section
+         * items as `(func, args)`): a live heap block like any of the
+         * above, and not a struct word, so without this exclusion it
+         * classified as a string -- the slot stored 'p', the read handed
+         * back a str BOX wrapping the method, and `func(*args)` called
+         * the box (a20n427). It is a callable, never text. */
+        || mojo_is_bound_method((void *)(intptr_t)v)
         /* A builtin type handle names itself, whatever the live-block half
          * below decides about its address: the handles are the constructors'
          * own addresses (__TEXT) and static blocks (__DATA), neither a live
@@ -27583,6 +27590,64 @@ int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, 
     }
 }
 
+static _MethodSig *_method_sig_lookup(void *fn)
+{
+    _MethodSig *s;
+    if (!fn || !_method_sig_tab) return 0;
+    s = _method_sig_slot(fn, _method_sig_cap, _method_sig_tab);
+    return s->fn == fn ? s : 0;
+}
+
+int mojo_sig_is_vararg(void *fn)
+{
+    _MethodSig *e = _method_sig_lookup(fn);
+    return e && (e->vararg_at >= 0 || e->kwslot_at >= 0);
+}
+
+int64_t mojo_bound_method_call_packed(MojoBoundMethod *bm, int64_t n_pos, int64_t *pos)
+{
+    /* No kwargs dict on this path: the `**kwargs` slot (when the row has
+     * one) receives a fresh empty dict, surplus positionals pack exactly
+     * as in `mojo_bound_method_call_kw`'s variadic branch. */
+    _MethodSig *e = _method_sig_lookup(bm->fn);
+    int64_t v[25];
+    int64_t total;
+    if (!e || (e->vararg_at < 0 && e->kwslot_at < 0)) {
+        v[0] = (int64_t)(intptr_t)bm->self;
+        for (int64_t i = 0; i < n_pos && i < 24; i++) v[i + 1] = pos[i];
+        total = n_pos + 1;
+        if (total > 9) total = 9;
+    } else {
+        total = e->n_params;
+        if (total > 24) total = 24;
+        MojoList *pack = mojo_list_new();
+        if (e->vararg_at >= 0)
+            for (int64_t i = e->vararg_at; i < n_pos && i < 24; i++)
+                mojo_list_append_word(pack, pos[i]);
+        v[0] = (int64_t)(intptr_t)bm->self;
+        for (int64_t i = 0; i < total; i++) {
+            if (i == e->vararg_at) { v[i + 1] = (int64_t)(intptr_t)pack; continue; }
+            if (i == e->kwslot_at) { v[i + 1] = (int64_t)(intptr_t)mojo_dict_new(); continue; }
+            if (i < n_pos && (e->vararg_at < 0 || i < e->vararg_at)) v[i + 1] = pos[i];
+            else if (e->has_default[i]) v[i + 1] = e->defaults[i];
+            else v[i + 1] = 0;
+        }
+        total += 1;
+        if (total > 9) total = 9;
+    }
+    switch (total) {
+    case 1: return ((int64_t (*)(int64_t))bm->fn)(v[0]);
+    case 2: return ((int64_t (*)(int64_t, int64_t))bm->fn)(v[0], v[1]);
+    case 3: return ((int64_t (*)(int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2]);
+    case 4: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3]);
+    case 5: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4]);
+    case 6: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5]);
+    case 7: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    case 8: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    default: return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))bm->fn)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
+    }
+}
+
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;
@@ -30128,6 +30193,31 @@ static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
     *found = 0;
     _lookup_active = 0;
     return 0;
+}
+/* A struct INSTANCE used as a callable (`action(parser, namespace, ...)`
+ * in argparse's `take_action`, `action` a `_StoreAction`): CPython calls
+ * `type(obj).__call__`. The `mojo_fnptr_call_N` helpers consult this after
+ * every other word arm missed (vararg registry, class object, construct
+ * tags, bound method), where the word would otherwise be called as a raw
+ * code pointer and fault at the instance's address (a20n427: the factory
+ * client's `parse_args` taking its first positional). The tag read is the
+ * gate: a raw function pointer's first word (instruction bytes) is not a
+ * small positive struct tag, and a small-int/tag word never reaches the
+ * deref, so ordinary function values keep the raw call — one
+ * bounds-checked read. The lookup is the cross-TU dispatcher registry
+ * (`_getattr_any_lookup` above, reentrancy-guarded and nothrow), so a
+ * miss is silent and the caller keeps its previous fallthrough. The
+ * bound `__call__` word is handed back so each `fnptr_call_N` arm reuses
+ * its own bound-method call (variadic packing included). */
+int mojo_instance_callable(int64_t word, int64_t *out_bound)
+{
+    if (mojo_read_type_tag_safe(word) == 0) return 0;
+    int found;
+    int64_t call = _getattr_any_lookup((void *)(intptr_t)word, "__call__", &found);
+    if (!found) return 0;
+    if (!mojo_is_bound_method((void *)(intptr_t)call)) return 0;
+    *out_bound = call;
+    return 1;
 }
 int64_t mojo_getattr_any(void *obj, char *attr)
 {

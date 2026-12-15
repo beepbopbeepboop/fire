@@ -516,7 +516,9 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
             pt = expected[i + _recv_slots]
             if (gimple_ctypes.TypeLattice.is_c_scalar(pt)
                     or (isinstance(pt, str) and gimple_ctypes.TypeLattice.ends_in_star(pt))):
-                casted.append(f"({pt})({a})")
+                # `_Bool` is not a C++ type name (summarize_stats'
+                # `comparative=True` padding): spell the C++ scalar.
+                casted.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(pt)})({a})")
             else:
                 casted.append(a)
         return casted
@@ -654,7 +656,7 @@ def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
         if (gimple_ctypes.TypeLattice.is_c_scalar(_pt)
                 or (isinstance(_pt, str)
                     and gimple_ctypes.TypeLattice.ends_in_star(_pt))):
-            _out.append(f"({_pt})({_txt})")
+            _out.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(_pt)})({_txt})")
         else:
             _out.append(_txt)
     return _out
@@ -8302,7 +8304,7 @@ def _cpx_call_callexpr(gen, e) -> Ex:
                     arg_exprs.append(f"(double)({ae})" if not gimple_ctypes.TypeLattice.is_double(actype) else ae)
                     continue
                 elif isinstance(expected_pt, str) and gimple_ctypes.TypeLattice.ends_with_star(expected_pt):
-                    arg_exprs.append(f"({expected_pt})({ae})")
+                    arg_exprs.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(expected_pt)})({ae})")
                     continue
                 elif gimple_ctypes.TypeLattice.is_cpp_int_scalar(expected_pt):
                     if (gimple_ctypes.TypeLattice.is_bool(actype)
@@ -8313,10 +8315,10 @@ def _cpx_call_callexpr(gen, e) -> Ex:
                         # pointer argument into an int64 slot: word-pack
                         arg_exprs.append(f"(int64_t)(intptr_t)({ae})")
                     else:
-                        arg_exprs.append(f"({expected_pt})({ae})" if not gimple_ctypes.TypeLattice.is_word(expected_pt) else (ae if gimple_ctypes.TypeLattice.is_int_word(actype) else f"(int64_t)({ae})"))
+                        arg_exprs.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(expected_pt)})({ae})" if not gimple_ctypes.TypeLattice.is_word(expected_pt) else (ae if gimple_ctypes.TypeLattice.is_int_word(actype) else f"(int64_t)({ae})"))
                     continue
                 else:
-                    arg_exprs.append(f"({expected_pt})({ae})")
+                    arg_exprs.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(expected_pt)})({ae})")
                     continue
             # Fallback to old behavior: int/bool args, plus any
             # pointer-shaped arg passed as an int64_t word.
@@ -8530,6 +8532,12 @@ def _cpp_cast_ex(ctype: str, inner) -> Ex:
     The type table canonicalises some spellings (`intptr_t` is the `int64_t` type there), which
     would change the printed cast. A spelling the table does not carry exactly is kept verbatim:
     a cast renders only its type's spelling, so the name is all the printer needs."""
+    # `_Bool` is the C spelling; the companion unit is C++, where it is
+    # not a declared name ("'_Bool' was not declared in this scope" from
+    # g++ -- summarize_stats' `comparative=True` default padding inside
+    # a generator body). `bool` is the same 1-byte type for this ABI.
+    if isinstance(ctype, str):
+        ctype = gimple_exprtypes._c_to_cpp_scalar_type(ctype)
     t = type_named(ctype)
     if t.name != ctype:
         t = Type('struct', ctype, 0, False)
@@ -10532,6 +10540,20 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                 and isinstance(_yexpr.func, gimple_ctypes.IdentExpr)
                 and _yexpr.func.name in gen.struct_field_types):
             _ystruct = _yexpr.func.name
+        elif (isinstance(_yexpr, gimple_ctypes.CallExpr)
+                and isinstance(_yexpr.func, gimple_ctypes.IdentExpr)
+                and gimple_exprtypes._is_known_struct_ptr_ctype(
+                    gen.func_return_types.get(_yexpr.func.name),
+                    gen.struct_field_types)):
+            # A free function returning a struct (`yield
+            # pair_count_section(...)` beside `yield Table(...)` in
+            # summarize_stats' `iter_optimization_tables`): the typer
+            # above is never handed `fn_return_types`, so the call
+            # stayed 'unresolved'/'other' and the struct-tagged
+            # boxing declined the whole generator. The registered
+            # return type is the same evidence the first arm reads.
+            _ystruct = gimple_ctypes._base_ctype(
+                gen.func_return_types[_yexpr.func.name])
         if _ytag == 'other' and _ystruct is not None:
             _ytag = 'obj:' + _ystruct
         # DirEntry name/path and fsencode words are int64_t runtime words but
@@ -10832,7 +10854,7 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                         arg_exprs.append(f"(double)({ae})")
                         continue
                     elif isinstance(expected_pt, str) and gimple_ctypes.TypeLattice.ends_in_star(expected_pt):
-                        arg_exprs.append(f"({expected_pt})({ae})")
+                        arg_exprs.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(expected_pt)})({ae})")
                         continue
                     elif gimple_ctypes.TypeLattice.is_cpp_int_scalar(expected_pt):
                         if (gimple_ctypes.TypeLattice.is_bool(actype)
@@ -10844,10 +10866,10 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                         elif gimple_ctypes.TypeLattice.is_word(expected_pt):
                             arg_exprs.append(ae if gimple_ctypes.TypeLattice.is_int_word(actype) else f"(int64_t)({ae})")
                         else:
-                            arg_exprs.append(f"({expected_pt})({ae})")
+                            arg_exprs.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(expected_pt)})({ae})")
                         continue
                     else:
-                        arg_exprs.append(f"({expected_pt})({ae})")
+                        arg_exprs.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(expected_pt)})({ae})")
                         continue
                 if not gimple_ctypes.TypeLattice.is_c_scalar(actype):
                     raise gimple_exprtypes._UnsupportedAsyncShape(
@@ -15295,6 +15317,25 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             _iter_elem = ('int64_t'
                           if gimple_ctypes.TypeLattice.is_bytes(_fa_ct)
                           else 'char *')
+    elif (isinstance(s.iterable, gimple_ctypes.CallExpr)
+            and isinstance(s.iterable.func, gimple_ctypes.MemberExpr)
+            and isinstance(target, str) and not for_target_is_tuple(target)
+            and gimple_ctypes.TypeLattice.is_list(
+                gen.func_return_types.get(
+                    f"{gimple_ctypes._base_ctype(_cpp_expr_static_ctype(gen, s.iterable.func.obj))}_{s.iterable.func.member}"))):
+        # `for opcode in opcode_stats.get_opcode_names():` -- a struct
+        # METHOD call used directly as the loop iterable, whose
+        # registered return type is MojoList*. The generic range-for
+        # emitted `for (auto opcode : OpcodeStats_get_opcode_names(...))`
+        # over the raw pointer ("'begin' was not declared in this
+        # scope"); route it through the same cached-local + indexed
+        # loop as the module-function arm above. Element type from
+        # `_return_elem_types` under the same key, else the boxed
+        # int64_t convention (the str-evidence upgrade below still
+        # applies when the body proves the target a string).
+        _iter_list_expr = _cpp_as('MojoList *', gen._cpp_expr_ex(s.iterable))
+        _iter_elem = gen._return_elem_types.get(
+            f"{gimple_ctypes._base_ctype(_cpp_expr_static_ctype(gen, s.iterable.func.obj))}_{s.iterable.func.member}")
     elif (isinstance(s.iterable, (gimple_ctypes.TupleExpr,
                                   gimple_ctypes.ListExpr))
             and isinstance(target, str) and not for_target_is_tuple(target)):

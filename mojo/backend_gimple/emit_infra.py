@@ -10773,11 +10773,19 @@ def _compr_range_loop(gen, node, gen0, res: str, res_type: str):
             # across a GIMPLE comparison statement) — test_deque.py's
             # `list(range(50, 150))` ctor lowering.
             stop_v = gen._cast('int64_t', stop_v)
+        elif gen._word_may_be_box(stop_v):
+            # A boxed bound (`range(action.nargs)` with nargs a kind-'i'
+            # box from a `=0` int store) compared raw walks box-address
+            # counts (the _format_args infinite append loop, a20n427).
+            # `_to_int64` unboxes by kind (an 'I' box passes through).
+            stop_v = gen._to_int64(_stop_t, stop_v)
     elif len(args) == 2:
         start_t, start_v = gen.lower_expr(args[0])
         _stop_t, stop_v  = gen.lower_expr(args[1])
         if not gimple_ctypes.TypeLattice.is_word(_stop_t):
             stop_v = gen._cast('int64_t', stop_v)
+        elif gen._word_may_be_box(stop_v):
+            stop_v = gen._to_int64(_stop_t, stop_v)
         # `start_v` (unlike `stop_v`, only ever used in a comparison,
         # which undergoes GIMPLE's usual arithmetic conversion) feeds a
         # DIRECT `{target} = {start_v};` assignment below into an
@@ -10791,6 +10799,8 @@ def _compr_range_loop(gen, node, gen0, res: str, res_type: str):
         # mirroring `one64`/the 1-arg branch's own `start_v` construction.
         if not gimple_ctypes.TypeLattice.is_word(start_t):
             start_v = gen._cast('int64_t', start_v)
+        elif gen._word_may_be_box(start_v):
+            start_v = gen._to_int64(start_t, start_v)
 # `1LL`/`0LL`, not `(int64_t)1`/`(int64_t)0`: a C-style cast is not a
 # legal gimple OPERAND, so `idx + (int64_t)1` is a hard gimplification
 # error ("expected expression before '(' token") that takes out the whole
@@ -10803,6 +10813,8 @@ def _compr_range_loop(gen, node, gen0, res: str, res_type: str):
         _stop_t, stop_v  = gen.lower_expr(args[1])
         if not gimple_ctypes.TypeLattice.is_word(_stop_t):
             stop_v = gen._cast('int64_t', stop_v)
+        elif gen._word_may_be_box(stop_v):
+            stop_v = gen._to_int64(_stop_t, stop_v)
         se = args[2]
         if isinstance(se, gimple_ctypes.IntLiteral) and se.value < 0:
             cond_op = '>'
@@ -10825,8 +10837,12 @@ def _compr_range_loop(gen, node, gen0, res: str, res_type: str):
         # > 0;`) are fine uncast, same reasoning as `stop_v` above.
         if not gimple_ctypes.TypeLattice.is_word(start_t):
             start_v = gen._cast('int64_t', start_v)
+        elif gen._word_may_be_box(start_v):
+            start_v = gen._to_int64(start_t, start_v)
         if not gimple_ctypes.TypeLattice.is_word(step_t):
             step_v = gen._cast('int64_t', step_v)
+        elif gen._word_may_be_box(step_v):
+            step_v = gen._to_int64(step_t, step_v)
     else:
         # A `range()` of more than three arguments lowers nothing. Nothing
         # downstream consumed the bind above, so undo it (a no-op for the

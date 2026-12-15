@@ -9018,8 +9018,15 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         return 'int64_t', _pb
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and _dflt_given and _pop_tagged_ok(dflt_ty)
-            and (val_mixed or dflt_is_none
+            and (val_mixed or dflt_is_none or gen._word_may_be_box(dflt_val)
                  or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
+        # `gen._word_may_be_box(dflt_val)`: a default arriving as a boxed
+        # word (a `= None` parameter's box) must ride the tagged spelling
+        # too — the typed branch below runs it through `_to_int64`, which
+        # flattens a kind-'n' box to its bits (0), and the pop answer
+        # then reads as the integer 0 downstream (`kwargs.pop('action',
+        # default)` in argparse answering 0 instead of None, and the
+        # registry lookup for the None action key missing).
         _pbv, _pbt = ginf.box_word_value(gen, args[1], dflt_ty, dflt_val)
         _pt = gen._call_expr(
             'int64_t', 'mojo_dict_pop_none_key_tagged' if _none_key else 'mojo_dict_pop_tagged',

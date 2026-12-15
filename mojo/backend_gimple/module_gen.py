@@ -14819,6 +14819,56 @@ def _gmh_reconcile_param_container_kinds(self):
                     or gimple_ctypes.TypeLattice.is_int_word(_ipt_fn[_pname])
                     or gimple_ctypes.TypeLattice.is_no_type(_ipt_fn[_pname])):
                 _ipt_fn[_pname] = _ctype
+    # Candidate snapshot refresh (a20n427): `_struct_method_signatures`
+    # rows were built by the Pass-2b-bis registration BEFORE
+    # `_gmh_record_param_box_names` proved some parameters boxed (their
+    # definition slots are the tagged word `int64_t`, while the snapshot
+    # still says the usage-inferred `char *`). A caller then coerced a
+    # None-box argument through the char* spelling (`mojo_word_cstr_value`
+    # -> NULL) into an int64_t slot, and the callee's dict-key use of the
+    # slot probed the integer domain instead of the None domain (the
+    # argparse registry `None` action key). Re-apply the definition's
+    # boxed rule (`_gen_struct_method`'s `_m_boxed` branch) to the
+    # snapshots: a boxed parameter's slot is the word.
+    _pbns_map_r: dict = getattr(self, '_param_box_names', None) or {}
+    for _sms_k in list(getattr(self, '_struct_method_signatures', None) or {}):
+        _sms_parts = _as_str(_sms_k).split('\x00')
+        if len(_sms_parts) != 2:
+            continue
+        _sms_bare = _sms_parts[0] + '_' + _sms_parts[1]
+        _sms_boxed = _pbns_map_r.get(_sms_bare) if _sms_bare in _pbns_map_r else None
+        if not _sms_boxed:
+            continue
+        for _sms_cand in self._struct_method_signatures[_sms_k]:
+            if _sms_cand.get('has_varargs'):
+                continue
+            _sms_cts = _sms_cand.get('param_ctypes') or []
+            _sms_pns = _sms_cand.get('param_names') or []
+            _sms_oid = _as_str(_sms_cand.get('overload_id') or '')
+            # The same snapshot lives in the two tables `_emit_call` reads
+            # (self slot included, so index +1); refresh them in lockstep
+            # or the caller still coerces against the stale spelling.
+            _sms_full_keys: list = []
+            _sms_fpt: dict = getattr(self, 'func_param_types', None) or {}
+            _sms_msct: dict = getattr(self, '_mangled_signature_ctypes', None) or {}
+            try:
+                _sms_full_keys.append(_as_str(self._struct_method_csym(
+                    _sms_parts[0], _sms_parts[1], _sms_oid)))
+            except Exception:
+                pass
+            _sms_full_keys.append(_sms_bare + _sms_oid)
+            for _sms_i in range(len(_sms_pns)):
+                if _sms_i >= len(_sms_cts):
+                    break
+                if _as_str(_sms_pns[_sms_i]).lstrip('*') in _sms_boxed:
+                    _sms_cts[_sms_i] = 'int64_t'
+                    for _sms_fk in _sms_full_keys:
+                        _sms_fl = _sms_fpt.get(_sms_fk)
+                        if _sms_fl is not None and len(_sms_fl) == len(_sms_cts) + 1:
+                            _sms_fl[_sms_i + 1] = 'int64_t'
+                        _sms_ml = _sms_msct.get(_sms_fk)
+                        if _sms_ml is not None and len(_sms_ml) == len(_sms_cts) + 1:
+                            _sms_ml[_sms_i + 1] = 'int64_t'
 
 
 def _gmh_aug_widen_params_of(self, func, key: str) -> None:
