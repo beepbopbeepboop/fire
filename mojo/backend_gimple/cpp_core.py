@@ -15317,6 +15317,25 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             _iter_elem = ('int64_t'
                           if gimple_ctypes.TypeLattice.is_bytes(_fa_ct)
                           else 'char *')
+    elif (isinstance(s.iterable, gimple_ctypes.CallExpr)
+            and isinstance(s.iterable.func, gimple_ctypes.MemberExpr)
+            and isinstance(target, str) and not for_target_is_tuple(target)
+            and gimple_ctypes.TypeLattice.is_list(
+                gen.func_return_types.get(
+                    f"{gimple_ctypes._base_ctype(_cpp_expr_static_ctype(gen, s.iterable.func.obj))}_{s.iterable.func.member}"))):
+        # `for opcode in opcode_stats.get_opcode_names():` -- a struct
+        # METHOD call used directly as the loop iterable, whose
+        # registered return type is MojoList*. The generic range-for
+        # emitted `for (auto opcode : OpcodeStats_get_opcode_names(...))`
+        # over the raw pointer ("'begin' was not declared in this
+        # scope"); route it through the same cached-local + indexed
+        # loop as the module-function arm above. Element type from
+        # `_return_elem_types` under the same key, else the boxed
+        # int64_t convention (the str-evidence upgrade below still
+        # applies when the body proves the target a string).
+        _iter_list_expr = _cpp_as('MojoList *', gen._cpp_expr_ex(s.iterable))
+        _iter_elem = gen._return_elem_types.get(
+            f"{gimple_ctypes._base_ctype(_cpp_expr_static_ctype(gen, s.iterable.func.obj))}_{s.iterable.func.member}")
     elif (isinstance(s.iterable, (gimple_ctypes.TupleExpr,
                                   gimple_ctypes.ListExpr))
             and isinstance(target, str) and not for_target_is_tuple(target)):

@@ -19114,6 +19114,8 @@ main()
                   'local_copy_of_dispatch_read_keeps_none_evidence')
     _run_isolated(test_generator_yield_free_function_struct_result_tags_obj,
                   'generator_yield_free_function_struct_result_tags_obj')
+    _run_isolated(test_generator_for_over_list_returning_method_call_indexes,
+                  'generator_for_over_list_returning_method_call_indexes')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21145,6 +21147,80 @@ def test_generator_yield_free_function_struct_result_tags_obj():
     if 'mojo_box_from_ptr' not in cpp_src or '_Bool' in cpp_src:
         print(f"FAIL  {name}: generated .cpp missing struct-tag boxing "
               f"or still spells _Bool")
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_generator_for_over_list_returning_method_call_indexes():
+    """`for x in obj.method_returning_list():` in a generator body
+    lowers to an indexed loop, not a C++ range-for.
+
+    summarize_stats' `iter_pre_succ_pairs_tables` iterates
+    `opcode_stats.get_opcode_names()` directly: the generic
+    range-for emitted `for (auto opcode : OpcodeStats_...(ptr))`
+    over a raw MojoList* ("'begin' was not declared in this scope").
+    A method call whose registered return type is MojoList* now
+    takes the same cached-local + indexed lowering as the
+    module-function arm. Syntax-only compile pin (gcc .c, g++
+    .cpp); pre-fix the .cpp does not compile."""
+    global _PASS, _FAIL
+    name = "generator_for_over_list_returning_method_call_indexes"
+    src = (
+        'class Src(object):\n'
+        '    def names(self):\n'
+        '        return ["a", "b"]\n'
+        '\n'
+        'def gen(src):\n'
+        '    for x in src.names():\n'
+        '        yield x\n'
+        '\n'
+        'def main():\n'
+        '    for x in gen(Src()):\n'
+        '        print(x)\n'
+        '\n'
+        'main()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    if 'for (auto' in cpp_src:
+        print(f"FAIL  {name}: generated .cpp still range-fors the "
+              f"MojoList* call result")
         _FAIL += 1
         return
     with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
