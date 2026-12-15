@@ -334,6 +334,31 @@ def dict_key_element_string_compare_safe(vk, obj, pos) -> bool:
     return False
 
 
+def container_dict_membership_admitted(vk, needle, haystack) -> bool:
+    """True when `needle in haystack` may compare a container needle
+    element-wise: the haystack is a dict every key of which is
+    established to be a container blob, and the needle is a shape with a
+    run-time element compare.
+
+    The ONE admission beside `container_membership_refusal` (which owns
+    every other haystack): membership over a LIST keeps its refusal,
+    because a list's elements may be scalars the compare would
+    dereference as blobs — the census that makes a dict's candidates
+    safe (`dict_scan_keys_are_containers`) is a statement about KEYS
+    WRITTEN, which a list's elements do not have in the same form. For a
+    dict, both needle shapes share the lookup scan's run-time-count
+    compare (`_emit_key_blob_eq_dyn` and its twin): a container-literal
+    needle materialises like a lookup key, a name-bound blob needle is
+    already a blob. Element words compare as words in this form (the
+    dyn compare's rule), so a computed string element that is not
+    interned still misses — the content half is the static scan's
+    `str_positions`, not asked here.
+    """
+    return (dict_scan_keys_are_containers(vk, haystack)
+            and (container_key_is_admissible(needle)
+                 or container_name_needle_is_blob(vk, needle)))
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.

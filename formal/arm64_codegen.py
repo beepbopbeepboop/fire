@@ -12355,8 +12355,16 @@ ctor_field_value=self._ctor_field_value_for(name),
         # refusal` holds the three-row measurement.  Asked before the RHS
         # dispatch below because a string haystack is already answered above
         # and `"ab" in s` has a blob-shaped needle only if `ab` is a name, in
-        # which case its kind is `str` and this does not fire.
-        reason = M.container_membership_refusal(
+        # which case its kind is `str` and this does not fire. ONE shape is
+        # admitted around the refusal: a dict haystack whose every key is
+        # established a container (`model.
+        # container_dict_membership_admitted` — the same census the dict
+        # lookup scan asks), compared element-wise by the dyn helper
+        # below. Every other haystack keeps the refusal.
+        is_dict = self._is_dict_subscript(right)
+        dict_needle = (is_dict and M.container_dict_membership_admitted(
+            self._vkinds, left, right))
+        reason = None if dict_needle else M.container_membership_refusal(
             M.spelled(left), M.spelled(right), self._expr_str_kind(left))
         if reason is not None:
             raise CodegenError(reason)
@@ -12368,8 +12376,11 @@ ctor_field_value=self._ctor_field_value_for(name),
                 "`in`/`not in` RHS must be a list/tuple name or literal on "
                 f"the formal arm64 path (got {type(right).__name__})")
 
-        is_dict = self._is_dict_subscript(right)
-        key_pushed = self._static_key_needle(left) is None
+        # `is_dict` was asked above, beside the needle admission.
+        # A dict-needle admission materialises the needle like a lookup
+        # key (the dyn compare reads it from [SP+0]) even when its
+        # spelling is a static literal the canonical compare could read.
+        key_pushed = dict_needle or self._static_key_needle(left) is None
         self._if_counter += 1
         mid = self._if_counter
         fn = self.func_name
@@ -12420,7 +12431,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_ldrb_wd_wn(5, 5, 0))   # the byte
         else:
             self.asm.emit(encode_ldr_xt_xn_imm(5, 5, 0))  # elem / key
-        if key_pushed:
+        if dict_needle:
+            # Element-wise at run time against the materialised needle
+            # at [SP+0] — the dict lookup scan's dyn compare, X5 the
+            # candidate key, X7 the result word the branch below reads.
+            self._emit_key_blob_eq_dyn(5, 7)
+        elif key_pushed:
             self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))  # needle from [SP]
             self.asm.emit(encode_cmp_xn_xm(5, 6))
             self.asm.emit(encode_cset_xd_cond(7, "eq"))

@@ -9732,16 +9732,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # is asked here as well as there so the two architectures cannot keep
         # disagreeing about `in`.  A SCALAR needle is a linear scan and is
         # answered below, which is why the question is about the needle alone.
-        reason = M.container_membership_refusal(
+        # ONE shape is admitted around the refusal: a dict haystack whose
+        # every key is established a container (`model.
+        # container_dict_membership_admitted` — the same census the dict
+        # lookup scan asks), compared element-wise by the dyn loop below.
+        # The dict question is asked here for the same reason the `for`-in
+        # walk asks it and for the same reason `model.walk_stride` exists:
+        # a dict is a PAIR blob, so at the element stride this scan compares
+        # half the VALUES against the needle and can only see half the
+        # keys. arm64 asks the same predicate (`_is_dict_subscript`) at the
+        # same point.
+        is_dict = self._is_dict_subscript(right)
+        dict_needle = (is_dict and M.container_dict_membership_admitted(
+            self._vkinds, left, right))
+        reason = None if dict_needle else M.container_membership_refusal(
             M.spelled(left), M.spelled(right), self._expr_str_kind(left))
         if reason is not None:
             raise CodegenError(reason)
-        # The dict question, asked here for the same reason the `for`-in walk
-        # asks it and for the same reason `model.walk_stride` exists: a dict is
-        # a PAIR blob, so at the element stride this scan compares half the
-        # VALUES against the needle and can only see half the keys. arm64 asks
-        # the same predicate (`_is_dict_subscript`) at the same point.
-        is_dict = self._is_dict_subscript(right)
         self._emit_expr(left)
         self._push_slot(Reg.RAX)                   # needle
         self._emit_expr(right)
@@ -9785,12 +9792,44 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # every iteration rather than held in registers, because the body
         # clobbers every register there is") applied to the one register the
         # body must not clobber.
-        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
-        self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
-        self._emit_setcc_bool(Reg.R11, "sete")
-        # Equal -> found. (Jumping to `found` on NOT-equal is the same
-        # inverted-polarity trap as the loop exit above.)
-        self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
+        if dict_needle:
+            # Element-wise at run time against the materialised needle
+            # in its stack slot — the dict lookup scan's dyn form.
+            # RAX/RSI are the candidate/needle cursors, R11 the
+            # remaining count (its setcc-bool use at the loop head is
+            # spent by the time the candidate loads), RCX/RDX the
+            # element temps (dead in this scan: live state is the
+            # haystack in R9, the count in R10, the index in R8, the
+            # candidate in RDI and the needle in its slot).
+            dyn_loop = f"{fn}_in{mid}_dyn"
+            next_label = f"{fn}_in{mid}_next"
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RDI, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSI, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R11))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.RDI))
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
+            self.asm.label(dyn_loop)
+            self.asm.emit(encode_cmp_r64_imm8(Reg.R11, 0))
+            self._emit_jcc(COND_E, found_label)
+            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RAX, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RDX, Reg.RSI, 0))
+            self.asm.emit(encode_cmp_r64_r64(Reg.RCX, Reg.RDX))
+            self._emit_jcc(COND_NE, next_label)
+            self.asm.emit(encode_add_r64_imm8(Reg.RAX, 8))
+            self.asm.emit(encode_add_r64_imm8(Reg.RSI, 8))
+            self.asm.emit(encode_sub_r64_imm8(Reg.R11, 1))
+            self._emit_jmp(dyn_loop)
+            self.asm.label(next_label)
+        else:
+            self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
+            self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
+            self._emit_setcc_bool(Reg.R11, "sete")
+            # Equal -> found. (Jumping to `found` on NOT-equal is the same
+            # inverted-polarity trap as the loop exit above.)
+            self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
         self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
         self._emit_jmp(loop_label)
         self.asm.label(found_label)

@@ -630,3 +630,42 @@ with a container needle refuses by name (`container_membership_
 refusal`); lifting it for scan-safe DICT haystacks reuses locus 3's
 dyn compare and is the last separable dict-surface locus. `+=` on
 strings keeps its refusal (separate emitter).
+
+## 2026-12-15: membership locus landed — container needles over scan-safe dict haystacks answer (branch `work/a20n450-step-22-verdicts-a`)
+
+`container_membership_refusal` keeps owning every haystack except
+one: a DICT whose every key is established a container blob
+(`model.container_dict_membership_admitted` — locus 1's census over
+the haystack, a container-literal or name-bound needle), where both
+membership scans now compare element-wise at run time with locus 3's
+dyn shape (arm64 `_emit_key_blob_eq_dyn` against the pushed needle;
+x86-64 inline cursor loop, R11 remaining). A LIST haystack keeps the
+refusal even when it holds tuples — its elements carry no key census,
+and a scalar element would be dereferenced as a blob by the same
+loop. The dyn form compares element words (no `str_positions`), so a
+computed string element still misses on the membership site exactly
+as it does on the dyn lookup — noted, not hidden.
+
+Pins: tuple group +4 answers (`t_in_dict_literal`, `t_in_dict_miss`,
+`t_in_dict_name`, `t_in_dict_computed`) and +2 refusals
+(`t_in_dict_scalar_r`, `t_in_list_r`); the operator group's
+`o_in_dict_container_needle` flipped from refusal to answer (it pinned
+this exact shape). Verification (memslot gb8): tuple group 26
+answers / 12 refusals / 3 stops per architecture; operator group
+green; full container file PASS=6 FAIL=0; `test_formal_run.py`
+PASS=1416 FAIL=0; `test_formal_value_model.py` PASS=158 FAIL=0.
+Probes (both architectures): literal/name/computed needles hit and
+miss correctly incl. `not in`; scalar-keyed dict and list haystacks
+refuse by name.
+
+### What remains
+
+Member-rooted tuple-key dict bases (the bare-name census block
+above — named refusal, no wrong answer) and `+=` on strings (the
+augmented emitters' missing string arm — named refusal, pins in
+`test_formal_run.py`/`test_formal_x86_64_parity.py`). Neither is one
+of this chunk's eleven rows: row 9's file answers `R 2`, rows 4 and 8
+are fixed, rows 7/11 are parse-fixed past their target facts, rows
+5/6 are settled by design, and rows 1/2/3/10 are resolved or moot
+upstream. The chunk is dispositioned; this doc closes with the final
+verification in the closing commit.
