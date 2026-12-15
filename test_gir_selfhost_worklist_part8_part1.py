@@ -2,7 +2,8 @@
 """GIR self-host worklist part 8 part 1: `*extra` followed by keyword-only
 parameters (no `**kwargs`) binds every slot by NAME.
 
-Done-when test for part 1 of bugs/focus/GIR_selfhost_worklist-part8.md. Before the fix
+Done-when test for part 1 of the GIR self-host worklist part 8 bug (`*extra`
+slot padded with 0; that part closed 2026-12-14, a20n421 lane). Before the fix
 `_pack_vararg_trailing_params` bound the fixed prefix and the trailing
 keyword-only slots by position, so an omitted defaulted fixed parameter
 shifted every later slot (`g("a")` gave `retries` the empty extra list's bits)
