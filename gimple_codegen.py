@@ -3593,6 +3593,7 @@ class GimpleGen:
         self._fresh_returning: set = set()   # names whose calls return a fresh container
         self._fresh_closure_returning: set = set()  # names whose calls return a fresh capturing closure
         self._analysis_structs: dict = {}    # see infra_infer._build_analysis_structs
+        self._str_field_table: dict = {}     # see infra_infer._build_str_field_table
         self._cur_func_body: list = []  # the AST body being lowered (see _reset_func)
         self._decl_value_node = None   # see lower_expr: the decl statement's RHS node
         self._decl_rhs_val: str = ''   # and the value it lowered to
@@ -6755,7 +6756,8 @@ class GimpleGen:
         self._closure_returning_methods = ginf._build_closure_returning_methods(stmts)
         self._cpp_global_callable_names = ginf._build_global_callable_names(
             stmts, self._closure_returning_methods)
-        self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs)
+        self._str_field_table = ginf._build_str_field_table(stmts, self._analysis_structs)
+        self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs, self._str_field_table)
         # Names whose calls return a FRESH CLOSURE (see infra_infer's
         # returns_fresh_closure): `_lower_call` credits the result temp into
         # `_fresh_closure_vals` so the binding's declaration can own — and free

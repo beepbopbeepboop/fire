@@ -227,24 +227,46 @@ def _is_fresh_string_expr(node) -> bool:
     return _is_string_percent_expr(node)
 
 
-def _provably_str_expr(node, str_params) -> bool:
+def _provably_str_expr(node, str_params, str_locals=None, recv_struct=None, str_fields=None) -> bool:
     """True iff `node`'s value is certainly a string, proved syntactically:
-    a parameter annotated `str`/`char *`, a plain string literal, a slice or
-    `+` of provably-string operands (both sides), or an f-string. A local
-    merely ASSIGNED a string is not tracked -- declining it only leaks."""
+    a parameter annotated `str`/`char *` (`str_params`), a local every one of
+    whose bindings was itself provably string (`str_locals`, name -> bool,
+    built by `_census_str_locals`), a plain string literal, a slice or `+` of
+    provably-string operands (both sides), an f-string, or a member of a
+    receiver whose struct is known (`recv_struct`: receiver name -> struct
+    name) and whose field is proven string-typed for that struct
+    (`str_fields`: struct name -> proven-string field names, built by
+    infra_infer._build_str_field_table from EVERY store in the struct)."""
+    if node is None:
+        return False
     if isinstance(node, N.IdentExpr):
-        return _as_str(node.name) in str_params
+        _nm = _as_str(node.name)
+        # A recorded local binding governs over the parameter fact: a
+        # parameter REBOUND by a non-string assignment is no longer the
+        # annotated parameter's value (the census records that binding).
+        if str_locals is not None and _nm in str_locals:
+            return bool(str_locals[_nm])
+        return _nm in str_params
     if isinstance(node, N.StringLiteral):
         return not getattr(node, 'is_bytes', False)
     if isinstance(node, N.SliceExpr):
-        return _provably_str_expr(node.obj, str_params)
+        return _provably_str_expr(node.obj, str_params, str_locals, recv_struct, str_fields)
     if isinstance(node, N.BinaryOp) and node.op == '+':
-        return (_provably_str_expr(node.left, str_params)
-                and _provably_str_expr(node.right, str_params))
+        return (_provably_str_expr(node.left, str_params, str_locals, recv_struct, str_fields)
+                and _provably_str_expr(node.right, str_params, str_locals, recv_struct, str_fields))
+    if isinstance(node, N.MemberExpr) and recv_struct is not None and str_fields is not None:
+        if isinstance(node.obj, N.IdentExpr):
+            _rn = _as_str(node.obj.name)
+            if _rn in recv_struct:
+                _sn = _as_str(recv_struct[_rn])
+                if _sn in str_fields:
+                    _sf = str_fields[_sn]
+                    return _as_str(node.member) in _sf
+        return False
     return is_fstring_literal(node)
 
 
-def _is_fresh_bytes_expr(node, str_params, funcs) -> bool:
+def _is_fresh_bytes_expr(node, str_params, funcs, str_locals=None, recv_struct=None, str_fields=None) -> bool:
     """True iff `node`'s value is a brand-new MojoBytes allocation by
     construction, so a callee returning it hands the caller sole ownership:
 
@@ -277,11 +299,11 @@ def _is_fresh_bytes_expr(node, str_params, funcs) -> bool:
         return False
     if (isinstance(node.func, N.MemberExpr)
             and _as_str(node.func.member) == 'encode'):
-        return _provably_str_expr(node.func.obj, str_params)
+        return _provably_str_expr(node.func.obj, str_params, str_locals, recv_struct, str_fields)
     return False
 
 
-def _is_fresh_returning_call(node, funcs, methods, structs, chain: list) -> bool:
+def _is_fresh_returning_call(node, funcs, methods, structs, chain: list, str_fields=None) -> bool:
     """True iff `node` is a call to a plain identifier-named function in the
     `funcs` table that `_analyze_returns_fresh` itself proves fresh-returning
     (every path returning a display / fresh-string / fresh-bytes value, or
@@ -323,7 +345,296 @@ def _is_fresh_returning_call(node, funcs, methods, structs, chain: list) -> bool
     if not funcs or _nm not in funcs:
         return False
     _callee = funcs[_nm]
-    return _analyze_returns_fresh(_callee, funcs, methods, structs, chain)
+    return _analyze_returns_fresh(_callee, funcs, methods, structs, chain, str_fields)
+
+
+def _target_ident_names(tgt, out: list) -> None:
+    """Append every plain name `tgt` binds (identifier, or tuple/list of
+    them) to `out`. A subscript/member target binds no name. ForStmt and
+    Generator targets arrive as TEXT (`'t'`, `'(a, b)'`), so a string target
+    is split on commas after stripping the brackets."""
+    if isinstance(tgt, str):
+        _s = tgt.strip()
+        if _s[:1] in ('(', '['):
+            _s = _s[1:]
+        if _s[-1:] in (')', ']'):
+            _s = _s[:-1]
+        for _part in _s.split(','):
+            _pn = _part.strip().lstrip('*')
+            if _pn != '':
+                out.append(_pn)
+    elif isinstance(tgt, N.IdentExpr):
+        out.append(_as_str(tgt.name))
+    elif isinstance(tgt, (N.TupleExpr, N.ListExpr)):
+        for _e in tgt.elements:
+            _target_ident_names(_e, out)
+
+
+def _collect_ident_names(node, out: list) -> None:
+    """Append the name of every IdentExpr under `node` to `out` (generic
+    walk; used only to POISON names found in match patterns)."""
+    if isinstance(node, (list, tuple)):
+        for _item in node:
+            _collect_ident_names(_item, out)
+        return
+    if not _is_node(node):
+        return
+    if isinstance(node, N.IdentExpr):
+        out.append(_as_str(node.name))
+        return
+    for _f in dataclasses.fields(node):
+        _collect_ident_names(getattr(node, _f.name), out)
+
+
+def _census_note(facts: _FuncFacts, name: str, proven: bool) -> None:
+    """Record one binding of `name` in the str-local census: True only while
+    EVERY binding recorded so far was proven string (presence + indexed
+    read, never `.get()` -- this module's standing trap)."""
+    if name == '':
+        return
+    _prev = True
+    if name in facts.str_locals:
+        _prev = bool(facts.str_locals[name])
+    facts.str_locals[name] = _prev and proven
+
+
+def _census_note_target(facts: _FuncFacts, tgt, rhs, ann_str: bool) -> None:
+    """Record the binding(s) of an assign/var target. A plain identifier is
+    proven iff its annotation is string-typed or its RHS is provably string
+    against the facts recorded SO FAR (the walk is sequential, so a name
+    proven only by a later assignment declines -- safe); a tuple target is
+    proven elementwise against a tuple RHS of the same length, and poisoned
+    in every other shape."""
+    if isinstance(tgt, str):
+        _proven0 = ann_str or _provably_str_expr(rhs, facts.str_params, facts.str_locals, facts.recv_struct, facts.str_fields)
+        _census_note(facts, tgt, _proven0)
+        return
+    if isinstance(tgt, N.IdentExpr):
+        _proven = ann_str or _provably_str_expr(rhs, facts.str_params, facts.str_locals, facts.recv_struct, facts.str_fields)
+        _census_note(facts, _as_str(tgt.name), _proven)
+        return
+    if isinstance(tgt, (N.TupleExpr, N.ListExpr)) and isinstance(rhs, (N.TupleExpr, N.ListExpr)) \
+            and len(tgt.elements) == len(rhs.elements):
+        for _ei in range(len(tgt.elements)):
+            _census_note_target(facts, tgt.elements[_ei], rhs.elements[_ei], False)
+        return
+    _names: list = []
+    _target_ident_names(tgt, _names)
+    for _nm in _names:
+        _census_note(facts, _nm, False)
+
+
+def _census_walk(node, facts: _FuncFacts) -> None:
+    """Sequential whole-body census of every binding form, for
+    `analyze_returns_fresh`'s encode() receivers (a20n463). Each binding is
+    recorded in `facts.str_locals` (see `_census_note`); forms whose RHS
+    cannot be proven string here -- for/comprehension/except/with targets,
+    walrus, augmented assigns, tuple unpacks of a non-tuple RHS, imports,
+    `del`, globals, match-pattern captures, and nested-scope names (whose
+    bodies are NOT walked: an inner assignment must never credit an outer
+    name) -- record False. Declining is the only failure mode; a recorded
+    True means every binding the walk reached was provably string at the
+    point it was recorded."""
+    if isinstance(node, (list, tuple)):
+        for _item in node:
+            _census_walk(_item, facts)
+        return
+    if not _is_node(node):
+        return
+    if isinstance(node, N.FunctionDef):
+        _census_note(facts, _as_str(node.name), False)
+        for _pn, _pa in (node.params or []):
+            _census_note(facts, _as_str(_pn).lstrip('*'), False)
+        for _f in dataclasses.fields(node):
+            if _f.name != 'body':
+                _census_walk(getattr(node, _f.name), facts)
+        return
+    if isinstance(node, N.LambdaExpr):
+        for _p in (node.params or []):
+            if isinstance(_p, str):
+                _census_note(facts, _p.lstrip('*'), False)
+            elif isinstance(_p, (list, tuple)) and len(_p) > 0:
+                _census_note(facts, _as_str(_p[0]).lstrip('*'), False)
+        for _f in dataclasses.fields(node):
+            if _f.name != 'body':
+                _census_walk(getattr(node, _f.name), facts)
+        return
+    if isinstance(node, N.VarDecl):
+        _ann_str = node.type_ann in ('str', 'char *')
+        _census_note_target(facts, N.IdentExpr(name=node.name), node.value, _ann_str)
+        if isinstance(node.type_ann, str) and node.type_ann != '':
+            _cn = _as_str(node.name)
+            if _cn in facts.recv_struct and facts.recv_struct[_cn] != node.type_ann:
+                facts.recv_struct[_cn] = ''
+            elif _cn not in facts.recv_struct:
+                facts.recv_struct[_cn] = node.type_ann
+        _census_walk(node.value, facts)
+        return
+    if isinstance(node, N.AssignStmt):
+        _ann_str = getattr(node, 'type_ann', None) in ('str', 'char *')
+        _census_note_target(facts, node.target, node.value, _ann_str)
+        if _ann_str and isinstance(node.target, N.IdentExpr):
+            _cn2 = _as_str(node.target.name)
+            _ta = _as_str(getattr(node, 'type_ann', ''))
+            if _cn2 in facts.recv_struct and facts.recv_struct[_cn2] != _ta:
+                facts.recv_struct[_cn2] = ''
+            elif _cn2 not in facts.recv_struct:
+                facts.recv_struct[_cn2] = _ta
+        _census_walk(node.value, facts)
+        _census_walk(node.target, facts)
+        return
+    if isinstance(node, (N.ForStmt, N.ComptimeForStmt)):
+        _names2: list = []
+        _target_ident_names(node.target, _names2)
+        for _nm2 in _names2:
+            _census_note(facts, _nm2, False)
+        _census_walk(node.iterable, facts)
+        _census_walk(node.body, facts)
+        _census_walk(getattr(node, 'else_body', None), facts)
+        return
+    if isinstance(node, N.Generator):
+        _names3: list = []
+        _target_ident_names(node.target, _names3)
+        for _nm3 in _names3:
+            _census_note(facts, _nm3, False)
+        _census_walk(node.iterable, facts)
+        _census_walk(node.conditions, facts)
+        return
+    if isinstance(node, N.ExceptHandler):
+        _hn = getattr(node, 'name', None)
+        if isinstance(_hn, str):
+            _census_note(facts, _hn, False)
+        elif isinstance(_hn, N.IdentExpr):
+            _census_note(facts, _as_str(_hn.name), False)
+        _census_walk(node.body, facts)
+        _census_walk(node.exc_type, facts)
+        return
+    if isinstance(node, N.WithItem):
+        _al = getattr(node, 'alias', None)
+        if isinstance(_al, str):
+            _census_note(facts, _al, False)
+        elif isinstance(_al, N.IdentExpr):
+            _census_note(facts, _as_str(_al.name), False)
+        _census_walk(node.expr, facts)
+        return
+    if isinstance(node, N.WalrusExpr):
+        _census_note(facts, _as_str(node.name), False)
+        _census_walk(node.value, facts)
+        return
+    if isinstance(node, N.AugAssignStmt):
+        _names4: list = []
+        _target_ident_names(node.target, _names4)
+        for _nm4 in _names4:
+            _census_note(facts, _nm4, False)
+        _census_walk(node.value, facts)
+        return
+    if isinstance(node, N.MatchCase):
+        _pats: list = []
+        _collect_ident_names(getattr(node, 'patterns', None), _pats)
+        for _pn2 in _pats:
+            _census_note(facts, _pn2, False)
+        _census_walk(node.body, facts)
+        _census_walk(getattr(node, 'guard', None), facts)
+        return
+    if isinstance(node, N.ImportStmt):
+        _im = getattr(node, 'alias', None)
+        if not (isinstance(_im, str) and _im != ''):
+            _im = _as_str(getattr(node, 'module', '')).split('.')[0]
+        _census_note(facts, _as_str(_im), False)
+        return
+    if isinstance(node, N.FromImportStmt):
+        for _src in (getattr(node, 'name_alias_strs', None) or [], getattr(node, 'names', None) or []):
+            for _ent in _src:
+                if isinstance(_ent, str):
+                    _toks = _ent.replace(',', ' ').split()
+                    if _toks:
+                        _census_note(facts, _toks[-1], False)
+        return
+    if isinstance(node, (N.GlobalStmt, N.NonlocalStmt)):
+        for _gn in (node.names or []):
+            _census_note(facts, _as_str(_gn), False)
+        return
+    if isinstance(node, N.DelStmt):
+        for _dt in (node.targets or []):
+            _dnames: list = []
+            _target_ident_names(_dt, _dnames)
+            for _dnm in _dnames:
+                _census_note(facts, _dnm, False)
+        return
+    if isinstance(node, N.ComptimeVarStmt):
+        _tgt5 = getattr(node, 'target', None)
+        _census_note_target(facts, _tgt5, getattr(node, 'value', None),
+                            getattr(node, 'type_ann', None) in ('str', 'char *'))
+        _census_walk(getattr(node, 'value', None), facts)
+        return
+    if isinstance(node, N.StructDef):
+        _census_note(facts, _as_str(node.name), False)
+        for _f2 in dataclasses.fields(node):
+            if _f2.name not in ('methods', 'nested_structs'):
+                _census_walk(getattr(node, _f2.name), facts)
+        return
+    for _f3 in dataclasses.fields(node):
+        _census_walk(getattr(node, _f3.name), facts)
+
+
+def _census_str_locals(body, facts: _FuncFacts) -> None:
+    """Run `_census_walk` over a function body (see its docstring)."""
+    _census_walk(body, facts)
+
+
+def _find_assign_rhs(node, name: str):
+    """The RHS of the (single, per the caller's assign-count gate) plain
+    `name = ...` / `var name = ...` binding under `node`, else None. Nested
+    scopes are not entered. Used only to collect definite-assignment needs
+    for a bare-returned local's encode() receiver."""
+    if isinstance(node, (list, tuple)):
+        for _item in node:
+            _r = _find_assign_rhs(_item, name)
+            if _r is not None:
+                return _r
+        return None
+    if not _is_node(node):
+        return None
+    if isinstance(node, (N.FunctionDef, N.LambdaExpr)):
+        return None
+    if isinstance(node, N.VarDecl) and _as_str(node.name) == name:
+        return node.value
+    if isinstance(node, N.AssignStmt) and isinstance(node.target, N.IdentExpr) \
+            and _as_str(node.target.name) == name:
+        return node.value
+    for _f in dataclasses.fields(node):
+        _r2 = _find_assign_rhs(getattr(node, _f.name), name)
+        if _r2 is not None:
+            return _r2
+    return None
+
+
+def _encode_receiver_names(node, facts: _FuncFacts, out: set) -> None:
+    """Collect the local names an encode() receiver expression reads through
+    the shapes `_provably_str_expr` credits (identifier, slice, `+`, member
+    root): those locals must be definitely assigned wherever the encode()
+    runs, exactly like a bare-returned local. Parameters are excluded by
+    the caller."""
+    if isinstance(node, N.CallExpr) and isinstance(node.func, N.MemberExpr) \
+            and _as_str(node.func.member) == 'encode':
+        _encode_receiver_names(node.func.obj, facts, out)
+        return
+    if isinstance(node, N.SliceExpr):
+        _encode_receiver_names(node.obj, facts, out)
+        return
+    if isinstance(node, N.BinaryOp) and node.op == '+':
+        _encode_receiver_names(node.left, facts, out)
+        _encode_receiver_names(node.right, facts, out)
+        return
+    if isinstance(node, N.MemberExpr):
+        _root = node
+        while isinstance(_root, N.MemberExpr):
+            _root = _root.obj
+        if isinstance(_root, N.IdentExpr):
+            out.add(_as_str(_root.name))
+        return
+    if isinstance(node, N.IdentExpr):
+        out.add(_as_str(node.name))
 
 
 def _is_maybe_fresh_expr(node) -> bool:
@@ -391,6 +702,20 @@ class _FuncFacts:
         # (analyze_returns_fresh only; empty for every other scan, which
         # leaves `_is_fresh_bytes_expr` declining encode() receivers).
         self.str_params = set()
+        # Binding census for `analyze_returns_fresh` (a20n463): `str_locals`
+        # maps a local name to True iff EVERY binding of it the census walk
+        # found was provably string when recorded (any binding form the
+        # census cannot prove -- a for/comprehension/except/walrus/import
+        # target, a tuple unpack, an augmented assign -- records False, and
+        # False is sticky). `recv_struct` maps a receiver name to its struct
+        # name (from a parameter annotation, a `Struct(...)` prescan bind, or
+        # a `var x: Struct` annotation) for member-receiver `encode()` proofs;
+        # `str_fields` maps a struct name to its proven-string field names.
+        # All three stay empty outside an `analyze_returns_fresh` scan, which
+        # leaves every encode() receiver but a parameter's declined there.
+        self.str_locals: dict[str, bool] = {}
+        self.recv_struct: dict[str, str] = {}
+        self.str_fields: dict = {}
         # Chain of `analyze_returns_fresh` callees currently being proved
         # fresh for THIS function (names, innermost last; empty outside an
         # `analyze_returns_fresh` scan). A transitive fresh-returning call
@@ -940,9 +1265,9 @@ def _scan_stmt(stmt, facts: _FuncFacts, funcs, methods):
                 facts.disqualify(value.name)
             facts.note_assign(name, is_ctor,
                                _is_constructor_expr(value) or _is_fresh_string_expr(value)
-                               or _is_fresh_bytes_expr(value, facts.str_params, funcs)
+                               or _is_fresh_bytes_expr(value, facts.str_params, funcs, facts.str_locals, facts.recv_struct, facts.str_fields)
                                or _is_fresh_returning_call(value, funcs, methods,
-                                                           facts.structs, facts.fresh_chain))
+                                                           facts.structs, facts.fresh_chain, facts.str_fields))
             _scan_expr(value, facts, funcs, methods)
         else:
             # Non-identifier target (subscript/member): its RHS is now
@@ -1216,6 +1541,14 @@ def _dfa_stmt(stmt, assigned: set, terminals: list) -> None:
     branch's locals unique names alone)."""
     if isinstance(stmt, N.AssignStmt) and isinstance(stmt.target, N.IdentExpr):
         assigned.add(_as_str(stmt.target.name))
+        return
+    if isinstance(stmt, N.AssignStmt) and isinstance(stmt.target, (N.TupleExpr, N.ListExpr)):
+        # `t, u = ...` definitely assigns every plain name in the target on
+        # the paths that reach past it (a failed unpack raises instead).
+        _tnames: list = []
+        _target_ident_names(stmt.target, _tnames)
+        for _tn in _tnames:
+            assigned.add(_tn)
         return
     if isinstance(stmt, N.VarDecl):
         assigned.add(_as_str(stmt.name))
@@ -1593,11 +1926,11 @@ def _nested_capture_names(node) -> tuple:
     return complete, names
 
 
-def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bool:
-    return _analyze_returns_fresh(fn, funcs, methods, structs, [])
+def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None, str_fields=None) -> bool:
+    return _analyze_returns_fresh(fn, funcs, methods, structs, [], str_fields)
 
 
-def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: list) -> bool:
+def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: list, str_fields=None) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new container that
     nothing else references, so the caller may own it (and free it).
 
@@ -1659,16 +1992,39 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
     for _pn, _pa in fn.params:
         if _pa in ('str', 'char *'):
             facts.str_params.add(_pn.lstrip('*'))
+    # Receiver structs for member `.encode()` proofs: a parameter annotated
+    # with a struct this analysis knows, or a local the prescan bound to a
+    # `Struct(...)` construction. The local census below adds `var x: Struct`
+    # annotations as it walks.
+    facts.str_fields = str_fields or {}
+    for _pn2, _pa2 in fn.params:
+        if _pa2 in facts.structs or _pa2 in facts.str_fields:
+            facts.recv_struct[_pn2.lstrip('*')] = _pa2
+    for _rn3 in facts.struct_bound:
+        facts.recv_struct[_rn3] = _as_str(facts.struct_bound[_rn3])
+    _census_str_locals(fn.body, facts)
     for stmt in fn.body:
         _scan_stmt(stmt, facts, funcs, methods)
     names = set()
+    _param_names: set = set()
+    for _epn, _epa in fn.params:
+        _param_names.add(_epn.lstrip('*'))
     for r in rets:
         v = r.value
         if v is None:
             return False
         if (_is_constructor_expr(v) or _is_fresh_string_expr(v)
-                or _is_fresh_bytes_expr(v, facts.str_params, funcs)
-                or _is_fresh_returning_call(v, funcs, methods, structs, _chain)):
+                or _is_fresh_bytes_expr(v, facts.str_params, funcs, facts.str_locals, facts.recv_struct, facts.str_fields)
+                or _is_fresh_returning_call(v, funcs, methods, structs, _chain, facts.str_fields)):
+            # An encode() receiver local (or struct-receiver local) must be
+            # definitely assigned wherever this return runs, exactly like a
+            # bare-returned local below: parameters are always assigned, so
+            # only non-parameter receiver names join the gate.
+            _recv: set = set()
+            _encode_receiver_names(v, facts, _recv)
+            for _rn4 in _recv:
+                if _rn4 not in _param_names:
+                    names.add(_rn4)
             continue
         nm = _moved_name(v)
         if nm == '':
@@ -1681,6 +2037,15 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
                 or nm not in facts.all_display or not facts.all_display[nm]):
             return False
         names.add(nm)
+        # The returned local's sole assignment may itself be an encode() of
+        # a receiver local: that receiver joins the same gate.
+        _rhs = _find_assign_rhs(fn.body, nm)
+        if _rhs is not None:
+            _recv2: set = set()
+            _encode_receiver_names(_rhs, facts, _recv2)
+            for _rn5 in _recv2:
+                if _rn5 not in _param_names:
+                    names.add(_rn5)
     if names:
         _da = _definitely_assigned(fn, names)
         for nm in names:
