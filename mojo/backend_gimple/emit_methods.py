@@ -12438,12 +12438,8 @@ def _repack_method_call_spread_args(gen, mangled: str, struct_name: str,
             break
     if not has_spread:
         return arg_pairs
-    # Through `_callee_has_vararg` (typed-local presence tests, bool read
-    # back by `== True` comparison): an untyped `.get()` chain here read a
-    # stored `False` back as a truthy box word, the same defect that file
-    # documents for `_pack_kwargs_slot_call`'s readers.
-    has_vararg = ggc._callee_has_vararg(
-        gen, mangled, f"{struct_name}_{method}", True)
+    has_vararg = gen._func_kwargs_has_vararg.get(
+        mangled, gen._func_kwargs_has_vararg.get(f"{struct_name}_{method}", True))
     # kw_i counts `self` at index 0 and the vararg (`*args`, collapsed
     # to one MojoList* slot) immediately before it -- so the real
     # number of ordinary fixed params AFTER self is kw_i - 2 (or
@@ -12993,7 +12989,7 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
 
 
 def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
-                                  arg_pairs, arg_kinds, full_param_list: list,
+                                  arg_pairs, arg_kinds, full_param_list,
                                   has_receiver, cand):
     """`obj.m(*args)` (and `**kw` beside it) against an ordinary method: expand
     the unknown-arity spread across the method's non-self slots.
@@ -13015,18 +13011,7 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
     _exp: list = []
     _start0: int = 1 if has_receiver else 0
     for _ei in range(_start0, len(full_param_list)):
-        # A `str`-typed local for the element read: `full_param_list` reaches
-        # this function as an untyped word, so the bare subscript compiles to
-        # `mojo_word_subscript`, whose str element comes back BOXED; appending
-        # that box word stored the box pointer as the type string. Downstream
-        # the fixed-slot consumer unboxed it once and used the inner box's
-        # bytes as the C type (`\x01 _t18;` declarations, body identical —
-        # `method_var_spread` probe, 11 diff lines), and the `'...'` fallback
-        # below compared the box bytes instead of the sentinel. The typed
-        # local makes the compiled read unbox to the string value
-        # (`mojo_unbox_plain` on the box, the bare pointer otherwise).
-        _ep_m: str = _gmm_as_str(full_param_list[_ei])
-        _exp.append(_ep_m)
+        _exp.append(_gmm_as_str(full_param_list[_ei]))
     if not _exp:
         return None
     _names_m: list = []
@@ -13034,10 +13019,7 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
     if cand is not None:
         _names_m = _slot_param_names(cand)
         for _ni in range(len(_names_m)):
-            # Same typed-read reason as `_ep_m` above: the element may be a
-            # boxed string word, and a raw compare reads the box header.
-            _nm_m: str = _gmm_as_str(_names_m[_ni])
-            if _nm_m == '*':
+            if _gmm_as_str(_names_m[_ni]) == '*':
                 _star_m = _ni
     if _star_m < 0:
         for _ei2 in range(len(_exp)):
@@ -13045,24 +13027,11 @@ def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
                 _star_m = _ei2
     _fname_raw_m = f"{struct_name}.{method}"
     if _star_m >= 0:
-        if len(_names_m) == len(_exp) - 1:
-            # The star was found on `_exp`'s `'...'` sentinel but the
-            # candidate names arrived unspliced (no `'*'` slot): splice it
-            # at the star index so the binder's slot alignment holds. In
-            # the reference execution `_slot_param_names` already spliced,
-            # so this is unreachable there; compiled, a names read that
-            # missed the splice (or an absent candidate row for a pure
-            # `*args` method, whose fixed-name list is empty) lands here
-            # and previously declined to the generic pack path with the
-            # container bound as one vararg element
-            # (`method_vararg_spread` probe, 57 diff lines).
-            _names_m = _names_m[:_star_m] + ['*'] + _names_m[_star_m:]
         if not _names_m or len(_names_m) != len(_exp):
             return None
         _kw_m: int = -1
         for _ni2 in range(len(_names_m)):
-            _nm_k: str = _gmm_as_str(_names_m[_ni2])
-            if _nm_k.startswith('**'):
+            if _gmm_as_str(_names_m[_ni2]).startswith('**'):
                 _kw_m = _ni2
         return ggc._bind_spread_vararg_call(
             gen, mangled, _fname_raw_m, node, arg_pairs, _kw_m, _names_m,
@@ -13098,17 +13067,9 @@ def _expand_method_spread_with_kwargs(gen, node, mangled, struct_name, method,
     _pairs_s = list(arg_pairs)
     _kinds_s = list(arg_kinds)
     _kw_dict_s: dict = {}
-    _kw_exprs_s: dict = {}
     for _kn_s, _kv_s in node.kwargs:
         _kw_dict_s[_gmm_as_str(_kn_s)] = gen.lower_expr(_kv_s)
-        _kw_exprs_s[_gmm_as_str(_kn_s)] = _kv_s
-    # The expression map is what lets `_pack_kwargs_dict` store a
-    # None/bool written keyword through the shared dict store's
-    # node-decided arm: without it `c=False` packed with
-    # `mojo_dict_set_int(0)` and read back through the consumer's
-    # boxed dict read as the plain int 0 (`1|None|0` for CPython's
-    # `1|None|False`, measured on `calc.show3(*args, b=None, c=False)`).
-    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s, _kw_exprs_s))
+    _kw_pair_s = ('MojoDict *', gen._pack_kwargs_dict(_kw_dict_s))
     _pairs_s.append(_kw_pair_s)
     _kinds_s.append('dstar')
     _saved_kwargs_s = node.kwargs

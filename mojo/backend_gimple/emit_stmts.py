@@ -7969,18 +7969,8 @@ def _gen_stmt_ExprStmt(gen, node):
             # trailing-run offset (`param_defaults` only holds entries for
             # params THAT HAVE one, starting at the first defaulted
             # position).
-            # The recorded defaults through `_pdefs_for`'s typed-local
-            # presence tests, exactly as `_lnc_pad_args` reads them: an
-            # untyped `.get(a) or .get(b) or []` chain stops at a miss,
-            # whose None box is truthy in the compiled compiler (see
-            # `_pdefs_for`'s own docstring). Measured in the self-hosted
-            # binary: this twin's omitted-default slots padded with the
-            # next slot's default (subscript build) or with 0 (unpacking
-            # build), while the value twin — `_pdefs_for` source, plain
-            # unpacked keys, `_as_str` lookup — pads its own defaults
-            # correctly (`identical` on a value-position omitted-default
-            # probe against the same binary). Mirror those forms here.
-            _dflts = ggc._pdefs_for(gen, fname, raw_name)
+            _dflts = (gen._func_param_defaults.get(fname)
+                      or gen._func_param_defaults.get(raw_name) or [])
             _n_req = len(expected_params) - len(_dflts)
             kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
             # By parameter NAME when the callee's names line up with its C
@@ -7998,24 +7988,13 @@ def _gen_stmt_ExprStmt(gen, node):
                 _star_s = gen._func_vararg_slot.get(fname, -1)
                 if _star_s < 0:
                     _star_s = gen._func_vararg_slot.get(raw_name, -1)
-            # UNPACK each pair (`for _dpn_s, _dpv_s in _dflts`), never
-            # subscript it (`_dp[0]` / `_dp[1]`), and key by the plain
-            # unpacked name — the value twin `_lnc_pad_args`'s exact build
-            # (`{pn: _dv for pn, _dv in _dflts}`, lookup `_as_str(...)`
-            # below). The recorded pairs are built by
-            # `param_default_pairs`' explicit loop-append; reading those
-            # loop-built pairs back by subscript is measured-misaligning
-            # in the self-hosted binary (an omitted `b` padded with `c`'s
-            # default, funcs/41 `_t8`/`_t14` and funcs/43 likewise), and
-            # routing the unpacking build's key/lookup through the
-            # cross-module `ggc._ggc_as_str` view missed outright
-            # (omitted slots padded 0) against the same binary — while
-            # the value twin's plain-key/`_as_str` forms pad correctly
-            # there. A miniature of this loop (loop-built pairs +
-            # subscript comprehension + runtime-string slot lookup) is
-            # likewise WRONG/CRASH under the reference compiler while
-            # the unpacking form is OK.
-            _dflt_by_pos_s = {_dpn_s: _dpv_s for _dpn_s, _dpv_s in _dflts}
+            # One `str` view for both ends: the imported `_as_str`
+            # quick-types an erased-word in the self-hosted binary, and the
+            # key (from the recorded defaults) and the lookup (from
+            # `_callee_slot_layout`'s names) are different string objects,
+            # so a pointer-stringified key would miss. Same view as the
+            # kwarg LOOKUP above (`ggc._ggc_as_str`).
+            _dflt_by_pos_s = {ggc._ggc_as_str(_dp[0]): _dp[1] for _dp in _dflts}
             _pos = len(arg_pairs)
             while _pos < len(expected_params):
                 # A `'...'` packing sentinel is not a fillable parameter —
@@ -8057,11 +8036,7 @@ def _gen_stmt_ExprStmt(gen, node):
                     continue
                 _dv = None
                 if _slot_names_s is not None:
-                    # `_as_str` lookup, the value twin's form (see the
-                    # build comment above): the plain unpacked keys and
-                    # this lookup agree in the self-hosted binary, as
-                    # `_lnc_pad_args`'s identical pair does.
-                    _dv = _dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))
+                    _dv = _dflt_by_pos_s.get(ggc._ggc_as_str(_slot_names_s[_pos]))
                 elif _dflts and 0 <= _pos - _n_req < len(_dflts):
                     _dv = _dflts[_pos - _n_req][1]
                 # The declared parameter type decides the shape of "no
