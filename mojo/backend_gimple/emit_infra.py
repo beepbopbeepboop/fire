@@ -1101,6 +1101,10 @@ def _reset_func(gen, body: list = None, params: list = None,
     # "Residual gap: caught exception objects" section for why that
     # broader fix was rejected as too risky).
     gen._except_as_names: set          = set()
+    # name -> int64_t temp holding the caught exception's runtime type tag,
+    # captured at handler entry while that tag is the live one (nested
+    # handlers can overwrite the global slot). Read by `type(e).__name__`.
+    gen._except_as_name_tags: dict     = {}
     # Names bound by `except <UserExcClass as e>` where that class is a
     # compiled STRUCT: those objects are instances, not message strings, so
     # print()/str() of the name is the message their `__init__` recorded (see
@@ -1290,6 +1294,7 @@ class FuncState:
         self.fs_inner_func_name: str = ''
         self.fs_c_names: dict = {}
         self.fs_except_as_names: set = set()
+        self.fs_except_as_name_tags: dict = {}
         self.fs_exc_obj_names: set = set()
         self.fs_func_declared_globals: set = set()
         self.fs_func_declared_nonlocals: set = set()
@@ -1425,6 +1430,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_inner_func_name = gen._inner_func_name
     st.fs_c_names = gen._c_names
     st.fs_except_as_names = gen._except_as_names
+    st.fs_except_as_name_tags = gen._except_as_name_tags
     st.fs_exc_obj_names = gen._exc_obj_names
     st.fs_func_declared_globals = gen._func_declared_globals
     st.fs_func_declared_nonlocals = gen._func_declared_nonlocals
@@ -1570,6 +1576,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._inner_func_name = st.fs_inner_func_name
     gen._c_names = st.fs_c_names
     gen._except_as_names = st.fs_except_as_names
+    gen._except_as_name_tags = st.fs_except_as_name_tags
     gen._exc_obj_names = st.fs_exc_obj_names
     gen._func_declared_globals = st.fs_func_declared_globals
     gen._func_declared_nonlocals = st.fs_func_declared_nonlocals

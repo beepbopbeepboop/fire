@@ -22059,6 +22059,14 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
                 if _msym in self._prototype_only_syms:
                     continue   # refused body, prototype only in this TU (see the fallback above)
                 parts.append(f'    mojo_class_setattr({_sdtag}LL, "{_c_escape(_mname_s)}", (int64_t)(intptr_t){_msym});')
+        # Exception tag -> class name, so `type(e).__name__` on a handler-bound
+        # exception can name a user-defined class (`class MyError(Exception)`)
+        # through the same runtime lookup that holds the builtin names.
+        _exc_names = getattr(self, '_exc_type_ids', None) or {}
+        for _en in sorted(_exc_names):
+            _en_s = _as_str(_en)
+            _etag = _exc_names[_en]
+            parts.append(f'    mojo_exc_class_register({_etag}LL, "{_c_escape(_en_s)}");')
         parts.append('}')
         parts.append('')
 

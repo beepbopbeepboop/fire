@@ -3289,6 +3289,16 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
 
     Answers None for anything it cannot classify (so the caller keeps the
     existing tag-only path)."""
+    # `type(e).__name__` where `e` is an `except ... as e` binding: the bound
+    # value is the exception's message text (a `char *`), whose static type
+    # would classify as "str". The caught class is the tag snapshotted at
+    # handler entry (see `_emit_except_handler`), named through the runtime's
+    # tag registry (builtins there, compiled user classes registered by their
+    # module constructor).
+    if (isinstance(arg, gimple_ctypes.IdentExpr)
+            and _as_str(arg.name) in (getattr(gen, '_except_as_name_tags', None) or {})):
+        _etag = _as_str(gen._except_as_name_tags[_as_str(arg.name)])
+        return 'char *', gen._rt_call('char *', 'mojo_exc_type_name', [f"{_etag}"])
     # A LITERAL's Python type is certain whatever its C spelling is, and it has
     # no side effects, so it is answered without lowering: `True` is an
     # `int64_t` 1, whose word classifies as "int" — `type(True).__name__`

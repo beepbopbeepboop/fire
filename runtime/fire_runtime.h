@@ -954,6 +954,11 @@ extern int64_t _mojo_exc_type;
 void    mojo_exc_type_set(int64_t type_id);
 void    mojo_exc_set_empty(int64_t type_id);
 int64_t mojo_exc_type_get(void);
+/* Class name for an exception type tag (`type(e).__name__` on a bound
+ * exception). `mojo_exc_class_register` adds compiled user classes; unknown
+ * tags answer "Exception" rather than the bound message string's "str". */
+char *  mojo_exc_type_name(int64_t tag);
+void    mojo_exc_class_register(int64_t tag, const char *name);
 
 /* ── Cleanup-thunk registry (doc/OWNERSHIP_MODEL.md, exception-handling
  * option 2) ──────────────────────────────────────────────────────────────
