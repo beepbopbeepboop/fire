@@ -1006,9 +1006,15 @@ def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
     `probe_nan[DType.float32, 1]` under bare-inferred provenance, the edge
     is kept (no library-free refusal in the generic body, which is in no
     image), and the instantiated body's call rewrites to the mangled name.
-    Builds and prints 9 on both architectures (CPython differential); the
-    generic-caller neighbour (no concrete instantiation anywhere) still
-    refuses at the imported template."""
+    Builds and prints 9 on both architectures (CPython differential).
+
+    Round 7 (locus 3 executable half): the `wrap[dtype]` neighbour below
+    is concretely instantiated by `main`'s call, so its instantiated body
+    states the `wf` demand the generic source could not — `_resolve_imports`
+    now walks the executable's own instantiated bodies before the dep
+    libraries are built, and `imported_instantiations` walks the same bodies
+    for the rewrite — and it builds too.  The literal neighbour (no declared
+    argument type anywhere) still refuses at the imported template."""
     nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
               "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
     wflib = ("from nanlib import probe_nan\n"
@@ -1041,6 +1047,25 @@ def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
                     "def main():\n"
                     "    var v: Scalar[DType.float32] = 1.0\n"
                     "    print(wrap(v))\n")
+    literal_prog = ("from wflib import wf\n"
+                    "\n"
+                    "def main():\n"
+                    "    print(wf(0, 1.0))\n")
+    # The executable-resident outer template: `wf` defined in `main` itself,
+    # calling imported `probe_nan` — the demand exists only in `wf`'s
+    # instantiated body, on the executable path.
+    own_prog = ("from nanlib import probe_nan\n"
+                "\n"
+                "def wf[W: AnyType, dtype: DType, //]"
+                "(writer: W, value: Scalar[dtype]) -> Int:\n"
+                "    if probe_nan(value):\n"
+                "        return 9\n"
+                "    return 7\n"
+                "\n"
+                "def main():\n"
+                "    var w: Int = 0\n"
+                "    var v: Scalar[DType.float32] = 1.0\n"
+                "    print(wf(w, v))\n")
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(
@@ -1048,12 +1073,26 @@ def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
             libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
         check(got == "9\n", f"[{arch}] printed {got!r}, expected '9\\n'")
         fresh_cas()
-        text = run_pair_case(
+        got = run_pair_case(
             tmpdir, arch, "mm_nested_wf_generic", wflib, generic_prog, cpython,
+            libname="wflib.mojo", extra={"nanlib.mojo": nanlib})
+        check(got == "9\n",
+              f"[{arch}] the concretely-instantiated wrap printed {got!r}, "
+              f"expected '9\\n'")
+        fresh_cas()
+        got = run_pair_case(
+            tmpdir, arch, "mm_nested_wf_own", nanlib, own_prog, cpython,
+            libname="nanlib.mojo")
+        check(got == "9\n",
+              f"[{arch}] the executable-resident wf printed {got!r}, "
+              f"expected '9\\n'")
+        fresh_cas()
+        text = run_pair_case(
+            tmpdir, arch, "mm_nested_wf_literal", wflib, literal_prog, "",
             expect_ok=False, libname="wflib.mojo",
             extra={"nanlib.mojo": nanlib})
         check("`wf` is called" in text and "does not export it" in text,
-              f"[{arch}] the generic-caller neighbour no longer refuses "
+              f"[{arch}] the literal neighbour no longer refuses "
               f"at the imported outer template: {text.strip()[-400:]}")
 
 

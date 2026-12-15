@@ -4934,6 +4934,44 @@ def _existential_rewrite_tables(made: list) -> tuple:
     return defs, demap, known, mdefs, mdemap
 
 
+def _own_nested_instantiated_texts(source_path: str) -> list:
+    """The concrete bodies THIS module's own template demands publish — the
+    executable-path twin of the fixpoint `build_module_dylib` grows over
+    `mine` (step-22-c round 7, locus 3 executable half).
+
+    A demand is read off call sites, and a call site inside a template body
+    states its arguments in the template's PARAMETERS: bare `probe_nan(v)`
+    under `v: Scalar[dtype]` infers nothing, correctly, while the concrete
+    instantiation (`v: Scalar[DType.float32]`) binds it (locus 1).  On the
+    dylib path `_nested_instantiated_texts` walks those bodies before the
+    dep libraries are built; on the executable path the same walk was
+    missing in both demand readers — `_resolve_imports` (which decides what
+    the dep libraries publish) read only the generic source, and
+    `imported_instantiations` (which rewrites the calls) read only the
+    generic source — so a concretely-instantiated own template's inner
+    imported call arrived with no demand and no demap entry in both.  The
+    mine set here is the own half only (the executable has no importer):
+    `own_demands` + annotation demands + bare-inferred provenance, exactly
+    as `_own_instantiations` derives it."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    src = module_source_text(source_path)
+    if not src:
+        return []
+    mine: dict = {}
+    for tmpl, args in MM.own_demands(src).items():
+        mine[tmpl] = sorted(set(mine.get(tmpl, [])) | set(args))
+    for tmpl, args in MM.own_annotation_demands(
+            src, module_statements(source_path)).items():
+        mine[tmpl] = sorted(set(mine.get(tmpl, [])) | set(args))
+    if not mine:
+        return []
+    mine_bare = {n: sorted({tuple(a) for a in aa})
+                 for n, aa in MM.own_bare_inferred_demands(src).items()}
+    _mine, _bare, texts = _nested_instantiated_texts(
+        source_path, mine, mine_bare)
+    return texts
+
+
 def _own_demands_from_instantiated_text(module_src: str, text: str,
                                         own_names) -> tuple:
     """`(demands, bare_inferred)` this module's OWN templates are asked for by
@@ -5787,8 +5825,26 @@ def imported_instantiations(source_path: str, stmts: list,
         _consumer_text = module_source_text(source_path)
         _exist_closure = template_closure(
             _exist_paths, project_root=project_root or source_path)
+        # The instantiated-body half (round 7, locus 3 executable): this
+        # file's OWN concretely-instantiated template bodies are consumers
+        # too — a bare inner call there binds at its concrete types what its
+        # generic source could not state — so their demands enter both the
+        # demap below (the rewrite) and the existential fixpoint (the
+        # clones), from the same `_own_nested_instantiated_texts` walk
+        # `_resolve_imports` made the dep libraries publish from.
+        _nested_texts = _own_nested_instantiated_texts(source_path)
+        for _text in _nested_texts:
+            _ndemap, _nout = _demap_for_consumer_text(
+                _text, _exist_paths,
+                project_root=project_root or source_path,
+                closure=_exist_closure)
+            for _k, _v in _ndemap.items():
+                demap.setdefault(_k, _v)
+            for _k, _v in _nout.items():
+                out.setdefault(_k, _v)
         _exist_made, _exist_demands = _existential_clone_fixpoint(
-            [_consumer_text], _exist_paths, closure=_exist_closure,
+            [_consumer_text] + list(_nested_texts), _exist_paths,
+            closure=_exist_closure,
             project_root=project_root or source_path)
         if _exist_made:
             for _dp, _nm, _wit, _mg, _clone_path in _exist_made:

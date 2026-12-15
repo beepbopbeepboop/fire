@@ -1070,3 +1070,39 @@ file, recorded as such.  No compiled-path (gimple) file was touched.
    demands).
 2. Row 27 remainder (tile overloads/variadic name-home; the existential
    workgroup function is now the same witness programme — measured next).
+
+## 2026-12-15 (round 7, locus 2): locus 3 executable-path half landed — `_resolve_imports` and `imported_instantiations` walk own instantiated bodies
+
+Round 6 landed the dylib half (demands from instantiated bodies in
+`build_module_dylib`); the executable half was the same walk missing in
+both executable readers.  `_resolve_imports`
+(`formal/build.py`) now asks `_own_nested_instantiated_texts`
+(`formal/imports.py` — the own-only twin of `_nested_instantiated_texts`:
+`own_demands` + annotation demands + bare-inferred provenance grown to a
+fixpoint over the concrete bodies) for this program's instantiated texts
+and merges their template, bare-inferred, and existential demands into
+the tables the dep builds consume, before any dep is built.
+`imported_instantiations` walks the same texts through
+`_demap_for_consumer_text` for the rewrite and seeds the existential
+fixpoint with them.  One walk, both readers — they cannot disagree about
+which inner demand exists.
+
+Measured (both architectures, CPython differential): the round-6 pin's
+generic neighbour — `wrap[dtype]` in the executable calling imported
+`wf`, concretely instantiated by `main` — now builds and prints 9 (was
+refused at `wf`: the instantiated `wrap` body states the `wf[Int,
+DType.float32]` demand its generic source could not); the
+executable-resident outer template (`wf` defined in `main`, bare inner
+`probe_nan(value)`) builds and prints 9.  Pin flipped:
+`test_a_concrete_outer_instantiation_demands_an_inner_bare_call` (concrete
++ wrap + own-resident all build-and-run; the literal-argument neighbour —
+no declared type anywhere — still refuses at the imported template).
+Locus 3(iii)'s remaining half is now only row 31's real chain
+(`_write_float` under a generic `SIMD.write_to` with an existential
+writer): the demand shapes all exist; a concrete top-level caller is
+what the stdlib file itself does not contain.
+
+### Remaining, in order
+
+1. Row 27 remainder (tile overloads/variadic name-home; the existential
+   workgroup function as a function-valued witness — measured next).
