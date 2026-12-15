@@ -2120,6 +2120,130 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIsNone(err, err)
                 self.assertNotIn("_template_return_read_", open(p).read())
 
+        # ── 19. Discharged instantiations (round 26, locus 1) ──
+        # Every `_instantiates_*` composition now carries its
+        # `_discharges_*` companion: the word equality `hw` is
+        # discharged by `rfl` (`addr := w.toNat`) and the TemplateAt
+        # hypothesis is in the constructor chain's conclusion form
+        # (`TemplateAt mem w.toNat <term>`, instantiate with the
+        # chain theorem at its returned state).  The transport
+        # across the argument-setup segment to the callee ENTRY
+        # state is not claimed by either theorem (pinned by the
+        # doc Status, not by text here).
+        _src_d1 = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_d1,
+                                   f"tstring_disch_param_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_discharges_f_t_0", text)
+                self.assertIn("(hT : TemplateAt mem w.toNat "
+                              "(main_template_0 n))", text)
+                # The discharged theorem carries no hw hypothesis:
+                # its segment (to the next declaration) has none.
+                _seg = text.split("theorem main_discharges_f_t_0", 1)[1]
+                _seg = _seg.split("\ntheorem ", 1)[0].split("\ndef ", 1)[0]
+                self.assertNotIn("(hw :", _seg)
+        _src_d2 = ('def mk(n):\n    return t"n={n}"\n'
+                   'def main(n) -> Int:\n    u = mk(n)\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_d2,
+                                   f"tstring_disch_ret_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_discharges_mk_return_u_0",
+                              text)
+                self.assertIn("(hT : TemplateAt mem w.toNat "
+                              "(mk_template_0 n2))", text)
+        _src_d3 = ('def fwd(t: Template) -> Template:\n    return t\n'
+                   'def main(n) -> Int:\n    u = fwd(t"n={n}")\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_d3,
+                                   f"tstring_disch_fwd_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_discharges_fwd_t_0", text)
+                self.assertIn("theorem main_discharges_fwd_return_u_0",
+                              text)
+        # The param-supply full file Lean-checks at 0 sorries (arm64).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_d1, "tstring_disch_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the discharged text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+        # ── 20. Multi-site non-leaf follow + halt-after-leaf (round 26, locus 2) ──
+        # Two DISTINCT callees that call out of the image are both
+        # followed on arm64 (execution-order halt in the first
+        # callee; the same callee twice keeps its duplicate-target
+        # refusal — plan-unit pins above).  A halt AFTER a followed
+        # leaf call (`printf("%d", f(n))`) generates: the composed
+        # caller-extent post-dominance legs exclude the callee RET
+        # bypass the whole-range question read.  Two Template-param
+        # supplies in one caller generate with both discharges.
+        _src_m2 = ('def f(n):\n    printf("f")\n    return n\n'
+                   'def g(n):\n    printf("g")\n    return n\n'
+                   'def main(n) -> Int:\n    x = f(n)\n    y = g(n)\n'
+                   '    return x + y\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_m2,
+                                   f"tstring_multi2_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+        _src_hl = ('def f(n):\n    return n + 1\n'
+                   'def main(n) -> Int:\n    printf("%d", f(n))\n'
+                   '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_hl,
+                                   f"tstring_haltleaf_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+        _src_pm = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def g(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    x = f(t"n={n}")\n'
+                   '    y = g(t"m={n}")\n    return x + y\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_pm,
+                                   f"tstring_parammulti_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_discharges_f_t_0", text)
+                self.assertIn("theorem main_discharges_g_t_0", text)
+        # The multi-distinct full file Lean-checks at 0 sorries.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_m2, "tstring_multi2_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the multi-site text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
@@ -7221,9 +7345,12 @@ class TestCallProofs(unittest.TestCase):
         recursion, and a `BL` out of it is the halt-address family.
 
         Round 25 (Slice F): a SINGLE call site to such a callee is
-        followed to its out-call as the halt (the map is accepted);
-        the refusal survives only for the multi-site shape, and it
-        must still say OUT, never RECURSION.
+        followed to its out-call as the halt (the map is accepted).
+        Round 26: DISTINCT multi-site callees that call out are
+        followed the same way (two return addresses, execution-order
+        halt selection); the refusal survives only for the
+        same-callee-twice shape, and no shape here says RECURSION
+        about an out-of-image call.
         """
         import tempfile
         import formal.arm64_proof_gen as G
@@ -7254,8 +7381,9 @@ class TestCallProofs(unittest.TestCase):
                          f"a `printf` in the callee is not recursion, and a "
                          f"reader sent looking for recursion will not find "
                          f"any: {why}")
-        # The multi-site shape keeps the refusal — and it must say
-        # OUT, never RECURSION.
+        # Round 26: the DISTINCT multi-site shape is followed too
+        # (two return addresses, one per site) — and the acceptance
+        # must not say RECURSION about the out-calls either.
         tmp2 = tempfile.mkdtemp(prefix="a2-leaf2-")
         try:
             path2 = os.path.join(tmp2, "p2.mojo")
@@ -7275,8 +7403,10 @@ class TestCallProofs(unittest.TestCase):
                                          r2["info"]["base_addr"])
         got, why = G._same_image_call_plan(r2["code"], r2["info"]["base_addr"],
                                            entry2)
-        self.assertIsNone(got, "two non-leaf call sites stay refused")
-        self.assertIn("OUT of the image", why)
+        self.assertEqual(len(got or {}), 2,
+                         f"two distinct non-leaf call sites are followed "
+                         f"to their halts: {why}")
+        self.assertEqual(why, "")
         self.assertNotIn("RECURSION", why)
 
     def test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion(
@@ -7297,9 +7427,10 @@ class TestCallProofs(unittest.TestCase):
         import formal.arm64_proof_gen as G
         nop, ret = 0xd503201f, 0xd65f03c0
         base = 0x1000
-        # Two call sites to two callees (round 25: a single site to
-        # an out-calling callee is now followed, so the split pin
-        # uses the multi-site refusal shape).
+        # Two call sites to two callees (rounds 25-26: sites to
+        # out-calling callees are followed to the callee's out-call
+        # as the halt, single- and multi-site; the split pin is that
+        # the acceptance never calls the unlinked BL recursion).
         words = [0x94000005,      # BL -> 0x1014: callee 1
                  0x94000007,      # BL -> 0x1020: callee 2
                  ret,             # caller RET
@@ -7312,9 +7443,10 @@ class TestCallProofs(unittest.TestCase):
                  ret]             # callee 2 RET
         code = b"".join(_struct.pack("<I", w) for w in words)
         got, why = G._same_image_call_plan(code, base, base)
-        self.assertIsNone(got, "a callee with an out-of-image call is not a "
-                               "return address")
-        self.assertIn("OUT of the image", why)
+        self.assertEqual(len(got or {}), 2,
+                         f"both sites are followed to their unlinked "
+                         f"halts: {why}")
+        self.assertEqual(why, "")
         self.assertNotIn("RECURSION", why,
                          f"an unlinked `BL` is an external call the linker "
                          f"relocates, not a call back into this image: {why}")

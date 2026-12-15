@@ -2095,6 +2095,37 @@ commits.  Baselines to delta against (own fresh counts):
 `test_formal_run.py` t-string set 175/0, `TestCallProofs` +
 `TestX86TemplateTie` 25, readback layers 1–18.
 
+Loci (1)+(2) landed (a20n491 r26):
+- (1) `hw` discharge: every `_instantiates_*` composition now
+  carries a `_discharges_*` companion (`_template_discharge_text`,
+  shared chunks, both archs): the word equality is discharged by
+  `rfl` at `addr := w.toNat` and the `TemplateAt` hypothesis is in
+  the constructor chain's conclusion form (`TemplateAt mem
+  w.toNat <term>` — instantiate with `<fn>_post_extern_template_*`
+  at its returned state).  Proved by `exact` of the instantiation;
+  no `sorry`.  NOT claimed: transport across the argument-setup
+  segment to the callee ENTRY state (frame stores change `mem`
+  extensionally; a `templatePinned`-agreement lemma is the named
+  next step, recorded in the census plan).
+- (2) Multi-site + halt-after-leaf: `_same_image_call_plan`
+  accepts any number of DISTINCT non-leaf callees (duplicate-
+  target refusal unchanged); `generate_arm64_proof` widens the
+  call filter through every followed callee with out-calls,
+  selects the halt in execution order (caller-before-first-site,
+  per-site callee outs, caller between/after sites), and composes
+  halt post-dominance leg by leg (`_composed_halt_reached`:
+  caller-extent legs over fall-throughs, callee leg over the
+  callee extent).  The halt-after-leaf shape
+  (`printf("%d", f(n))`, leaf `f`) generates on arm64 where the
+  whole-range question refused it via the callee RET bypass.
+  Measured: two-distinct-non-leaf, halt-after-leaf (both
+  spellings), two-Template-param-supplies generate on arm64;
+  same-callee-twice keeps its verbatim duplicate-target refusal.
+  Plan-unit pins restated (multi-site accepted; unlinked-BL
+  synthetic accepted as follow-to-halt, still never RECURSION).
+  Tests: readback layers 1–20 PASS (gb8, peak 4.1 GB; new
+  layers 19–20 incl. full-file Lean checks at 0 sorries).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

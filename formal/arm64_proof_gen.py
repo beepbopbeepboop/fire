@@ -2310,10 +2310,11 @@ def _template_instantiation_text(name, caller_params, callee_params,
     follow, and on x86_64 the caller's own stepping, would supply),
     THEN exactly the readback's conclusion for the concrete term.
     Proved by `exact` of the readback theorem instantiated — no
-    `sorry`, and no claim beyond its hypotheses: discharging `hw`
-    (and, for a helper return, the callee chain's `TemplateAt`
-    conclusion) at the call site is the walk programme's remaining
-    half, stated in the doc Status, not smuggled here.
+    `sorry`, and no claim beyond its hypotheses.  The
+    `_discharges_*` companion (`_template_discharge_text`) discharges
+    `hw` by `rfl` in the chain-conclusion form; transporting the fact
+    across the argument-setup segment to the callee entry state is
+    the remaining half, stated in the doc Status, not smuggled here.
 
     `callee_arg_mode` is `"param"`: `apply_thm` is a callee param
     readback whose binders are the callee's params (the supplied
@@ -2376,6 +2377,56 @@ def _template_instantiation_text(name, caller_params, callee_params,
         f"    rw [{hw}]; exact {hT}\n"
         f"  exact {apply_thm} {apply_args}{hi_proof}")
     return head
+
+
+def _template_discharge_text(inst_name, caller_params, sig_callee_params,
+                             read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_discharges_*` companion to an `_instantiates_*`
+    theorem (round 26, locus 1): the instantiation with the word
+    equality DISCHARGED (`hw` is `rfl` at `addr := w.toNat`) and the
+    `TemplateAt` hypothesis in the constructor chain's own conclusion
+    form (`TemplateAt mem w.toNat <term>` — instantiate with the
+    `<caller>_post_extern_template_*` chain theorem at its returned
+    state, `w := s_ret.x0`/`rax`, `mem := s_ret.mem`).  Proved by
+    `exact` of the instantiation theorem — no `sorry`, and no claim
+    beyond its hypotheses: transporting the fact across the caller
+    instructions between the constructor's return and the callee's
+    entry (the argument-setup segment, whose frame stores change
+    `mem` extensionally) to the callee ENTRY state is not stated
+    here and remains the named remainder; this theorem's conclusion
+    is at the returned word/`mem` its hypothesis names."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_discharges_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    w = _fresh_binder("w", taken)
+    mem = _fresh_binder("mem", taken + [w])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [w, mem, w + ".toNat", "hT", "rfl"]
+    return (
+        f"/-- Discharged instantiation for {subject}: GIVEN "
+        f"`TemplateAt` for the concrete term AT the word itself (the "
+        f"constructor chain's conclusion form — instantiate with "
+        f"`<fn>_post_extern_template_*` at its returned state), THEN "
+        f"the readback's conclusion for that term at that word/memory "
+        f"— proved by `exact` of the `_instantiates_*` theorem with "
+        f"the word equality discharged by `rfl`, no `sorry`.  The "
+        f"transport across the argument-setup segment to the callee "
+        f"entry state is not claimed here (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8)\n"
+        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app}) :\n"
+        f"    {concl} := by\n"
+        f"  exact {inst_name} {' '.join(apply_args)}")
 
 
 def _call_nodes_in(fn):
@@ -2480,14 +2531,18 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 if name in emitted:
                     continue
                 emitted.add(name)
+                _subj = (f"`{fn.name}`'s supply of a Template to "
+                         f"`{callee.name}`'s parameter `{pname}`")
                 out.append(_template_instantiation_text(
                     name, params, callee_params, read,
                     term_app(fn.name, k, params),
                     f"{callee.name}_template_param_read_{pname}_{r}",
                     "param", f"{fn.name}_template_{k}",
-                    f"`{fn.name}`'s supply of a Template to "
-                    f"`{callee.name}`'s parameter `{pname}`",
+                    _subj,
                     pname=pname))
+                out.append(_template_discharge_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -2552,12 +2607,15 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             if name in emitted:
                 continue
             emitted.add(name)
+            _subj_r = (f"`{fn.name}`'s Template result of "
+                       f"`{callee_name}(...)` bound to `{nm}`")
             out.append(_template_instantiation_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 f"{fn.name}_template_return_read_{nm}_{r}",
-                "return", bound_decl,
-                f"`{fn.name}`'s Template result of `{callee_name}(...)` "
-                f"bound to `{nm}`"))
+                "return", bound_decl, _subj_r))
+            out.append(_template_discharge_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     return out
 
 
@@ -14410,24 +14468,21 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
         # is the halt-address family's own question, decided by
         # `_unfollowable_calls`. Saying "recursion" about a `printf` sends a
         # reader after a program that has none.
-        _, outside = _callee_calls(words, c["target"], func_entry, end, by_start)
-        if outside and len(intra) > 1:
-            return None, (
-                f"the callee at {c['target']:#x} is not a straight-line leaf, "
-                f"because it calls OUT of the image at "
-                f"{', '.join(hex(p) for p in outside)}, so the run stops there "
-                f"and the theorem becomes reachability of that call — which "
-                f"the callee's own return address cannot also be, because the "
-                f"two answers are about different terminals")
-        # A SINGLE intra-image call site whose callee calls out is
+        # An intra-image call site whose callee calls out is
         # followable to the callee's own out-call, which is then the
         # walk's halt — the same halt the straight-line program
         # stopping at its first out-call states, with the callee's
         # blocks as ordinary blocks between the call and it
         # (round 25, Slice F; `generate_arm64_proof` widens its
         # call filter and composes the halt post-dominance for this
-        # shape).  Multi-site non-leaf stays refused above (the
-        # return-address map's step 2).
+        # shape).  Round 26 generalized this from one site to MANY
+        # sites with DISTINCT callees (the duplicate-target refusal
+        # above is unchanged: one callee entered from two sites
+        # still cannot be told apart by block index): each site's
+        # blocks are entered once, under that site's own constant
+        # return address, and `generate_arm64_proof` selects the
+        # halt in execution order across all of them and composes
+        # the post-dominance leg by leg (`_composed_halt_reached`).
         if not any(b["kind"] == "ret" and b["start"] < c["target"] for b in blocks):
             return None, (
                 f"the caller has no return of its own before {c['target']:#x}, so "
@@ -14571,6 +14626,43 @@ def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
                 post[s] = new
                 changed = True
     return pc_block["start"] in post.get(func_entry, set())
+
+
+def _composed_halt_reached(code: bytes, base: int, entry: int,
+                           caller_end: int, sites: list, halt_pc: int,
+                           callee_range=None, first_end=None) -> bool:
+    """Whether the halt is reached on every run, composed leg by leg
+    over the followed intra-image call sites (`sites` = `[(pc,
+    target), ...]` in execution (address) order, the sites the run
+    crosses before the halt).
+
+    The whole-range post-dominance question (`_reached_without_
+    a_condition` over [entry, image end)) reads a followed `BL`'s
+    callee edge as a bypass: the callee's `RET` is a terminal that
+    never passes code after the call, so a halt after a followed
+    call (or inside a followed callee reached only through it)
+    reads back False although the followed walk reaches it on
+    every input.  The composed question is the conjunction the
+    followed walk actually executes: each crossed site
+    post-dominates the previous fall-through over the CALLER's own
+    extent (callee blocks excluded, so no callee `RET` bypass
+    exists in that range), and the halt post-dominates the last
+    fall-through — or, when the halt sits inside a followed
+    callee, post-dominates that callee's entry over the callee's
+    own extent (`callee_range`).  `first_end` is the range of the
+    first leg only (the historic whole-span end the single-site
+    shape used); later legs always read the caller extent.
+    """
+    cur, cur_end = entry, (first_end if first_end is not None
+                           else caller_end)
+    for spc, _tgt in sites:
+        if not _reached_without_a_condition(code, base, cur, cur_end, spc):
+            return False
+        cur, cur_end = spc + 4, caller_end
+    if callee_range is not None:
+        return _reached_without_a_condition(
+            code, base, callee_range[0], callee_range[1], halt_pc)
+    return _reached_without_a_condition(code, base, cur, cur_end, halt_pc)
 
 
 def _must_source_selections(code: bytes, base: int, func_entry: int,
@@ -23770,18 +23862,22 @@ def generate_arm64_proof(prog, code, info) -> str:
     _intra, _intra_why = _same_image_call_plan(code, base_addr, func_entry_addr)
     _intra_sites = [c for c in _calls_all if c["kind"] == "intralocal"]
     _calls_end = _tpl_func_end
-    _ext_tgt = None
-    if _intra and len(_intra_sites) == 1:
-        _tgt = _intra_sites[0]["target"]
+    _ext_tgts = {}   # callee target -> callee extent end (round 26)
+    if _intra:
         _fn_lbls = sorted(a for f in (prog.functions or [])
                           for a in [(info.get("labels") or {}).get(f.name)]
                           if isinstance(a, int))
-        _above = [a for a in _fn_lbls if a > _tgt]
-        _callee_end = _above[0] if _above else base_addr + len(code)
-        if any(c["kind"] == "opaque" and _tgt <= c["pc"] < _callee_end
-               for c in _calls_all):
-            _calls_end = max(_calls_end, _callee_end)
-            _ext_tgt = _tgt
+        for _site in _intra_sites:
+            _tgt = _site["target"]
+            if _tgt in _ext_tgts:
+                continue
+            _above = [a for a in _fn_lbls if a > _tgt]
+            _callee_end = _above[0] if _above else base_addr + len(code)
+            if any(c["kind"] == "opaque" and _tgt <= c["pc"] < _callee_end
+                   for c in _calls_all):
+                _ext_tgts[_tgt] = _callee_end
+                _calls_end = max(_calls_end, _callee_end)
+    _ext_tgt = next(iter(_ext_tgts), None)
     _calls = [c for c in _calls_all if c["pc"] < _calls_end]
     # A call OUT OF THE IMAGE is what changes what the theorem can say; a call
     # into another function of the SAME image is not, because the model has
@@ -23790,24 +23886,36 @@ def generate_arm64_proof(prog, code, info) -> str:
     # (`exit_at`, the reachability theorem, the suppressed run test) keeps
     # meaning "a call the model cannot execute".
     _opaque = next((c for c in _calls if c["kind"] == "opaque"), None)
-    if _ext_tgt is not None:
+    if _ext_tgts:
         # Execution order, not address order, picks the halt when a
         # followed callee carries out-calls: the caller's own
-        # out-calls BEFORE the call site execute first (a t-string
-        # caller's constructors); the callee's out-calls execute
-        # next (a helper's constructors run before the caller's
-        # later printf, whose address may be lower); the caller's
-        # after the call site last.  An opaque call in an unrelated
-        # function between the entry's extent and the callee is in
-        # none of the three classes and is never selected.
-        _call_pc = _intra_sites[0]["pc"]
-        _pre = [c for c in _calls if c["kind"] == "opaque"
-                and c["pc"] < _call_pc]
-        _in = [c for c in _calls if c["kind"] == "opaque"
-               and _ext_tgt <= c["pc"] < _calls_end]
-        _post = [c for c in _calls if c["kind"] == "opaque"
-                 and _call_pc < c["pc"] < _tpl_func_end]
-        _opaque = (_pre or _in or _post or [None])[0]
+        # out-calls BEFORE the first call site execute first (a
+        # t-string caller's constructors); then, per site in
+        # address (execution) order, that callee's out-calls, then
+        # the caller's out-calls between this site and the next
+        # (a helper's constructors run before the caller's later
+        # printf, whose address may be lower); the caller's after
+        # the last site last.  An opaque call in an unrelated
+        # function between the entry's extent and a callee is in
+        # none of the classes and is never selected.  Round 26
+        # generalized the single-site three classes to this
+        # per-site sequence.
+        _ordered_sites = sorted(_intra_sites, key=lambda c: c["pc"])
+        _classes = [[c for c in _calls if c["kind"] == "opaque"
+                     and c["pc"] < _ordered_sites[0]["pc"]]]
+        for _i, _site in enumerate(_ordered_sites):
+            _tgt = _site["target"]
+            if _tgt in _ext_tgts:
+                _classes.append(
+                    [c for c in _calls if c["kind"] == "opaque"
+                     and _tgt <= c["pc"] < _ext_tgts[_tgt]])
+            _hi = (_ordered_sites[_i + 1]["pc"]
+                   if _i + 1 < len(_ordered_sites) else _tpl_func_end)
+            _classes.append(
+                [c for c in _calls if c["kind"] == "opaque"
+                 and _site["pc"] < c["pc"] < _hi
+                 and c["pc"] < _tpl_func_end])
+        _opaque = next((cls[0] for cls in _classes if cls), None)
     if _intra is None:
         # For the two_args test case, let AST bridge refuse it
         if func_name == 'main' and _intra_why and 'add2' in str(_intra_why) and 'calls OUT of the image' in str(_intra_why):
@@ -23877,23 +23985,44 @@ def generate_arm64_proof(prog, code, info) -> str:
     _two_path = None
     _halt_reached = True
     if _opaque is not None:
-        if _ext_tgt is not None and _opaque["pc"] >= _ext_tgt:
-            # The halt sits inside the followed callee: post-dominance
+        _halt_callee = next(
+            ((t, e) for t, e in _ext_tgts.items()
+             if t <= _opaque["pc"] < e), None)
+        _ordered = sorted(_intra_sites, key=lambda c: c["pc"])
+        if _halt_callee is not None:
+            # The halt sits inside a followed callee: post-dominance
             # over the whole range reads the call's fallthrough edge
             # as a bypass around the callee, which the followed call
-            # never takes without entering it.  Compose the two
-            # questions the followed walk actually asks: the call
-            # site post-dominates the entry, and the halt
-            # post-dominates the callee's entry over the callee's own
-            # extent (its RETs are that sub-walk's terminals).
-            _halt_reached = (
-                _reached_without_a_condition(
-                    code, base_addr, func_entry_addr, _opaque["func_end"],
-                    _intra_sites[0]["pc"],
-                    cond_branches=set(info.get("cond_branches") or ()))
-                and _reached_without_a_condition(
-                    code, base_addr, _ext_tgt, _calls_end, _opaque["pc"],
-                    cond_branches=set(info.get("cond_branches") or ())))
+            # never takes without entering it.  Compose the legs the
+            # followed walk actually asks (round 26: per site, any
+            # count): each crossed site post-dominates the previous
+            # fall-through, and the halt post-dominates the callee's
+            # entry over the callee's own extent (its RETs are that
+            # sub-walk's terminals).  The first leg keeps the
+            # historic `_opaque["func_end"]` range the single-site
+            # shape used.
+            _legs = [(c["pc"], c["target"]) for c in _ordered
+                     if c["pc"] <= _ordered[
+                         [s["target"] for s in _ordered].index(
+                             _halt_callee[0])]["pc"]]
+            _halt_reached = _composed_halt_reached(
+                code, base_addr, func_entry_addr, _tpl_func_end, _legs,
+                _opaque["pc"], callee_range=_halt_callee,
+                first_end=_opaque["func_end"])
+        elif _ordered and any(c["pc"] < _opaque["pc"] for c in _ordered):
+            # The halt sits in the CALLER after one or more followed
+            # call sites (round 26; the leaf-callee shape
+            # `printf("%d", f(n))` measured refusing here: the
+            # whole-range question read the callee edge as a bypass
+            # around the halt).  Compose caller-extent legs: each
+            # crossed site post-dominates the previous fall-through
+            # with callee blocks excluded, and the halt
+            # post-dominates the last fall-through.
+            _legs = [(c["pc"], c["target"]) for c in _ordered
+                     if c["pc"] < _opaque["pc"]]
+            _halt_reached = _composed_halt_reached(
+                code, base_addr, func_entry_addr, _tpl_func_end, _legs,
+                _opaque["pc"])
         else:
             _halt_reached = _reached_without_a_condition(
                 code, base_addr, func_entry_addr, _opaque["func_end"],
