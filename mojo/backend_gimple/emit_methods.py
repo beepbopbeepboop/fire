@@ -1367,11 +1367,15 @@ def _bound_call_kw_dict(gen, kwargs, spreads):
             else:
                 gen._rt_void('mojo_dict_update', [_kw, _sv])
         if kwargs:
+            # Keys through this module's `str` view (`_gmm_as_str`): the raw
+            # tuple-unpacked `kn` erases to int64_t on the self-hosted path
+            # and `_pack_kwargs_dict` embeds each key as a literal, so the
+            # literal would be its pointer decimal.
             _lit = gen._pack_kwargs_dict(
-                {kn: gen.lower_expr(kv) for kn, kv in kwargs})
+                {_gmm_as_str(kn): gen.lower_expr(kv) for kn, kv in kwargs})
             gen._rt_void('mojo_dict_update', [_kw, _lit])
         return _kw
-    return gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in kwargs})
+    return gen._pack_kwargs_dict({_gmm_as_str(kn): gen.lower_expr(kv) for kn, kv in kwargs})
 
 
 def _lower_maybe_bound_call(gen, fname_raw: str,
