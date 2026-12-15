@@ -566,9 +566,77 @@ stdlib compile is owed for this locus, as in rounds 2–4.
 
 1. Origin inference + function-typed-parameter return reading for row 29
    (`keep[T, origin: Origin, //]`; measured next).
-2. Row 31's real site: a concrete instantiation of `_write_float` itself
+
+## 2026-12-15 (round 5, locus 2): origin inference for owned locals + function-typed-parameter return reading landed — concrete `keep(x)` builds and runs; row 29's file still refuses at its generic site and behind `inlined_assembly`
+
+Row 29 measured in two halves, both landed in `formal/monomorph.py`:
+
+**Origin inference.** `keep`'s `origin: Origin` parameter appears in no
+annotation — it sits in the `ref[origin]` conversion (the parser records
+`param_convs[name] == 'ref'` for the prefix form and drops the bracket's
+name; the suffix form `value: ref[origin] T` records no conversion at
+all, measured) — so `_bind_from_annotations` could never bind it and a
+bare `keep(x)` inferred nothing even with `x: Int` concrete. New reader
+`_origin_params_by_fn_param` maps each fn parameter to its origin
+parameter from the argument-list text (a `ref[...]`/`mut[...]`/
+`inout[...]` bracket in conversion position naming an Origin-annotated
+comptime parameter; `Self.o` brackets map nothing), and the binding loop
+binds that origin to `MutOrigin` — `Origin[mut=True]`, mutable local
+storage — when EVERY fn parameter sharing the origin receives an owned
+local/parameter by name (declared annotation present) that is not itself
+the enclosing function's `ref` parameter (`enclosing_ref_params`, read
+from the enclosing's `param_convs` union its own origin mapping over its
+source text, which covers the suffix form the AST drops). Measured:
+owned local `var x: Int` and owned parameter forward both bind
+`("Int", "MutOrigin")`; a literal binds nothing; `ref`-forwarding in
+either spelling binds nothing (an enclosing origin must never take a
+concrete spelling); the suffix-form callee binds the same as the prefix
+form.
+
+**Function-typed-parameter return reading.** `_declared_types_in_scope`
+now contributes a `name()` return-type key from a function-type
+annotation (`func: def() thin -> T_out`, which the parser normalizes to
+`def ... -> T_out`), for parameters and `var`s alike, stripping a
+conversion prefix on the return. Measured: `var x = func()` now types
+`x` as `T_out` (generic) or `Int` (concrete `-> Int`). The generic case
+then correctly infers NOTHING for `keep(x)` — the binding is the
+enclosing template's own parameter, rejected by the existing guard for
+the right reason — while the concrete case binds
+`("Int", "MutOrigin")` end to end.
+
+End-to-end measured (both architectures, identical): imported bare
+`keep(x)` on an owned `Int` local builds and prints 7 (the instantiated
+body publishes in the defining library under the mangled name, the call
+rewrites to it); the nested row-29 shape with a concrete
+`func: def() thin -> Int` builds and prints 7; the generic `T_out` shape
+and the `ref`-forwarding shape still refuse at the imported template.
+Row 29's file re-swept both architectures after the change: unchanged
+CODEGEN at `QuickBench.run`'s `keep` — its site is the generic one
+(`x = func()` under `run[T_out]`, nested `call_func`), and behind it
+stands row 28's construct in the real `keep` body
+(`inlined_assembly[...]`), so the file closes only with a concrete
+instantiation programme for `run` and the MLIR programme, not with this
+inference. The inference the file was waiting on is the part that
+landed; its concrete-caller half is pinned.
+
+Pins (`test_formal_monomorph.py`, both registered):
+`test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs` (both
+architectures, CPython differential; generic neighbour refused) and
+`test_origin_and_function_type_inference_for_a_bare_ref_call` (unit
+shapes above, including the scope-table key itself).
+
+Verification (memslot gb8): `test_formal_monomorph.py` PASS=79 FAIL=3
+(+2 pins over locus 1's 77; the same three pre-existing failures by
+name); row 29 re-sweep both architectures unchanged CODEGEN, no
+other-refusal shape. No compiled-path file was touched.
+
+### Remaining, in order
+
+1. Row 31's real site: a concrete instantiation of `_write_float` itself
    before the bare-`isnan` admission reaches the file.
-3. Row 27: comptime-parameter iteration.
-4. Row 33: by-reference frame receivers, then existential
+2. Row 27: comptime-parameter iteration.
+3. Row 33: by-reference frame receivers, then existential
    monomorphisation.
-5. Rows 23, 24, 25, 28, 30, 32: true limits as before.
+4. Rows 23, 24, 25, 28, 30, 32: true limits as before. Row 29's file
+   additionally waits on a concrete `run` instantiation programme and
+   row 28's `inlined_assembly` lowering (its `keep` body).

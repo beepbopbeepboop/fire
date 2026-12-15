@@ -757,6 +757,155 @@ def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
           "the imported bare call no longer infers its demand")
 
 
+def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
+    """Step-22-c round 5, locus 2, decision level (row 29's `keep` shape).
+    `keep[T: AnyType, origin: Origin, //](ref[origin] value: T)` called bare
+    with a concrete owned local: `T` binds from the declared annotation as
+    always, and `origin` — which appears in no annotation, only in the
+    `ref[origin]` conversion — binds `MutOrigin`, the spelling of mutable
+    local storage, so the instantiation publishes and the call runs on both
+    architectures (CPython differential).  The nested shape is row 29's
+    `var x = func(); keep(x)` with a CONCRETE function-typed parameter
+    (`func: def() thin -> Int`): the return-type read gives `x` its `Int`.
+    The generic twin (`-> T_out`, the enclosing template's own parameter)
+    still refuses, as does forwarding an enclosing `ref[origin]` parameter
+    — both measured in the unit pin below."""
+    lib = ("def keep[T: AnyType, origin: Origin, //]"
+           "(ref[origin] value: T) -> Int:\n    return 7\n")
+    prog = ("from keeplib import keep\n"
+            "\n"
+            "def main():\n"
+            "    var x: Int = 3\n"
+            "    print(keep(x))\n")
+    cpython = ("def keep(v):\n"
+               "    return 7\n"
+               "\n"
+               "def main():\n"
+               "    x = 3\n"
+               "    print(keep(x))\n")
+    nested = ("from keeplib import keep\n"
+              "\n"
+              "def run(func: def() thin -> Int):\n"
+              "    var x = func()\n"
+              "    print(keep(x))\n"
+              "\n"
+              "def give() -> Int:\n"
+              "    return 5\n"
+              "\n"
+              "def main():\n"
+              "    run(give)\n")
+    nested_cpython = ("def keep(v):\n"
+                      "    return 7\n"
+                      "\n"
+                      "def run(func):\n"
+                      "    x = func()\n"
+                      "    print(keep(x))\n"
+                      "\n"
+                      "def give():\n"
+                      "    return 5\n"
+                      "\n"
+                      "def main():\n"
+                      "    run(give)\n")
+    generic = ("from keeplib import keep\n"
+               "\n"
+               "def run[T_out: AnyType](func: def() thin -> T_out):\n"
+               "    var x = func()\n"
+               "    print(keep(x))\n"
+               "\n"
+               "def main():\n"
+               "    print(1)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin", lib, prog,
+                            cpython, libname="keeplib.mojo")
+        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin_nested", lib,
+                            nested, nested_cpython, libname="keeplib.mojo")
+        check(got == "7\n", f"[{arch}] nested printed {got!r}, "
+              f"expected '7\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
+                             generic, cpython, expect_ok=False,
+                             libname="keeplib.mojo")
+        check("does not export it" in text and "keep" in text,
+              f"[{arch}] the generic T_out caller no longer refuses at "
+              f"the imported template: {text.strip()[-400:]}")
+
+
+def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
+    """Step-22-c round 5, locus 2, unit half. The inference reader's two
+    new sources, measured shape by shape:
+
+    * origin: a bare `keep(x)` with `x` an owned local (or an owned
+      parameter) binds `("Int", "MutOrigin")`; a literal binds nothing; an
+      argument that IS the enclosing function's `ref[origin]` parameter —
+      prefix or suffix spelling — binds nothing (forwarding an enclosing
+      origin under a concrete spelling would be a lie the mangled name
+      then publishes).
+    * function-typed parameters: `func: def() thin -> T_out` contributes
+      the `func()` return-type key, so `var x = func()` types `x` as
+      `T_out` — and the generic caller then correctly infers NOTHING for
+      `keep(x)` (the binding is the enclosing template's own parameter),
+      while a concrete `-> Int` binds `("Int", "MutOrigin")`.
+    """
+    import formal.monomorph as MM
+    import fire_compiler as F
+    from fire_compiler import py_tokenize, Parser
+    from formal import model as M
+    keep = ("def keep[T: AnyType, origin: Origin, //]"
+            "(ref[origin] value: T):\n    pass\n")
+
+    def infer(prog):
+        stmts = Parser(py_tokenize(prog)).parse_module()
+        encl = stmts[0]
+        call = [n for n in M.iter_nodes(encl)
+                if isinstance(n, F.CallExpr)][-1]
+        return MM.infer_bare_call(stmts, encl, call, keep, MM.KIND_FN,
+                                  None, prog)
+
+    got = infer("def main():\n"
+                "    var x: Int = 3\n"
+                "    keep(x)\n")
+    check(got == ("Int", "MutOrigin"),
+          f"an owned local bound origin to {got!r}, expected "
+          f"('Int', 'MutOrigin')")
+    got = infer("def wrap(value: Int):\n"
+                "    keep(value)\n")
+    check(got == ("Int", "MutOrigin"),
+          f"an owned parameter bound origin to {got!r}")
+    got = infer("def main():\n"
+                "    keep(3)\n")
+    check(got is None, f"a literal arg bound {got!r}, expected no inference")
+    for fwd in ("def wrap[origin: Origin](value: ref[origin] Int):\n"
+                "    keep(value)\n",
+                "def wrap[origin: Origin](ref[origin] value: Int):\n"
+                "    keep(value)\n"):
+        got = infer(fwd)
+        check(got is None,
+              f"a ref-forward bound {got!r}: an enclosing origin must "
+              f"never be claimed by a concrete spelling")
+    got = infer("def run(func: def() thin -> Int):\n"
+                "    var x = func()\n"
+                "    keep(x)\n")
+    check(got == ("Int", "MutOrigin"),
+          f"a concrete function-typed parameter bound {got!r}")
+    got = infer("def run[T_out: AnyType](func: def() thin -> T_out):\n"
+                "    var x = func()\n"
+                "    keep(x)\n")
+    check(got is None,
+          f"the generic T_out caller bound {got!r}: the function-typed "
+          f"return read must type `x` as T_out and then decline it as "
+          f"the enclosing template's own parameter")
+    # The scope table itself: the return key exists, from the annotation.
+    prog = ("def run[T_out: AnyType](func: def() thin -> T_out):\n"
+            "    var x = func()\n")
+    stmts = Parser(py_tokenize(prog)).parse_module()
+    declared = MM._declared_types_in_scope(stmts, stmts[0])
+    check(declared.get("func()") == "T_out" and declared.get("x") == "T_out",
+          f"the function-typed return read produced {declared!r}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -5178,6 +5327,10 @@ TESTS = [
      test_a_bare_inferred_value_function_instantiation_builds_and_runs),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
+    ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
+     test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs),
+    ("origin and function-type inference for a bare ref call (step-22-c locus 2)",
+     test_origin_and_function_type_inference_for_a_bare_ref_call),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
