@@ -1,4 +1,4 @@
-SPLIT: part1 (a20n353, fix `b4c7e0669`); part2 (a20n349); part3 (a20n351); the runtime-reading part (a20n410 — healthy pair, both probes `identical`, see the a20n410 Status below)
+SPLIT: part1 (a20n353, fix `b4c7e0669`); part2 (a20n349); part3 (a20n351); the runtime-reading part (a20n410, closing commit `b98cd90e6` — healthy pair, both probes `identical`, see the a20n410 Status below)
 SPLIT loci closed: the `return self._parse_funcdef([])` /
 `return self._parse_assert()` stage1 gcc locus and the binder_bound
 delegating-wrapper gcc locus split off here are closed: fix `fcd1628a9`,
@@ -380,8 +380,7 @@ ctype string `'int64_t'`; nothing raises (`w == 0`, a boxed kind other than
 does not reproduce at this HEAD, so no producer/consumer fix is chosen or
 needed from this reading.
 
-Disposition: the runtime-reading part's doc is deleted in the closing
-commit of this round (its test and UNREGISTERED entry stay as the pin, the
+Disposition: the runtime-reading part's doc is deleted in closing commit
+`b98cd90e6` (its test and UNREGISTERED entry stay as the pin, the
 sibling-part precedent); this parent's SPLIT line is repaired in the same
-commit to name this round instead of the deleted stem. The closing commit
-hash is named in a follow-up parent-only commit on this branch.
+commit to name this round instead of the deleted stem.
