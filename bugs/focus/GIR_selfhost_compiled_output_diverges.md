@@ -1529,3 +1529,101 @@ corpus count; (4) only then may this doc be deleted (with `dangling_doc_refs.py
 --ratchet` zero-NEW). Still open unchanged: raise path (b), `sorted`/`min`/`max`
 inputs, subscript-of-slice remaining shapes beyond the landed list twin, and the
 whole-document owner gate (`native-dumpfull`/bootstrap byte-identity).
+
+## Status 2026-12-15 (lane a20n470): registration-ctor locus CLOSED (probes identical); _is_instance wall locus closed; corpus recount 288 identical / 25 DIFFERENT / 1 refused -- doc stays
+
+Base `63123f506` on `work/a20n470-gir-selfhost-compiled-output-d` (a20n460
+`5d2dab269`/`c26b48cdf` and a20n464 `4c96934fb` verified ancestors). Two loci
+landed, each with a pin; the binary clauses above are discharged.
+
+**Locus 1 -- the `_ctor_no_mangle` registration-ctor family (commit
+`ac0b60267`).** Root-caused at reference level before any build, with an
+exact-shape snippet (13-parameter class mirroring `GimpleGen.__init__`; caller
+mirroring `_run_pipeline`'s kwargs), reference-compiled and run: omitted
+`no_mangle` gave `len(_ctor_no_mangle) == 1` (want 0), and a temp-gen shape
+(`emit_struct_defs=False`, sentinel omitted) gave
+`emit_registration_functions == 1` (want 0). Dump inspection of the snippet
+named both mechanisms: (i) the `()` default travels as a tuple-list default
+CELL and reaches `set(no_mangle)` cast bare to `MojoSet *`
+(`_t8 = (MojoSet *)_root_globals._mojo_dflt_Gen___init___no_mangle`), and
+`set(x)` with a set-typed operand lowers to `mojo_set_copy`, which read the
+list as a set (len 1 phantom element) -- so every
+`len(self._ctor_no_mangle) == 0` gate in module_gen was false in the binary
+while ungated dispatch definitions emitted (a20n460/a20n464's measured
+shape exactly); (ii) `emit_registration_functions: bool = None` typed the
+slot `_Bool`, where the caller's padded `mojo_box_none()` coerces to TRUE
+and the body's `is None` folds constant-false
+(`_t7 = (_Bool)0` in the dump). Fixes: `mojo_set_copy`
+(`runtime/fire_runtime.c`) dispatches on the registered kind -- a genuine
+set keeps the verbatim slot copy, any other iterable converts via the
+existing kind-dispatching `mojo_set_from_iterable` (generated C unchanged
+everywhere; only the previously-UB list-as-set read changes); `arch` and
+`emit_registration_functions` in `GimpleGen.__init__` are unannotated now
+(plain-word sentinel slots; the fields they feed keep precise types), with
+the measured mechanism documented at both sites. Pin:
+`test_set_copy_and_none_sentinel.py` (registered `set-copy-none-sentinel`),
+linked and CPython-exact across root/temp/explicit-False/explicit-True/
+explicit-tuple/explicit-set shapes plus a 1000-iteration loop.
+
+**Locus 2 -- the build wall (commit `126e6bd29`).** The first sole gb30
+fleet build from this tree failed at gcc, peak 17.9 GB, with exactly 7
+errors, all `passing argument 3 of
+'myinterpreter_Interpreter__is_instance' makes pointer from integer
+without a cast` at the external `<MojoClass>.interpreter._is_instance(f,
+'<literal>')` sites (`myinterpreter.py:4706` x2, `:4752`, `:4775` x3,
+`:6061`) -- identical to the wall three sibling lanes corroborated at this
+HEAD, and earlier than the ctor probe point. Reproduced minimally with a
+`do_imports=True` two-class snippet (MojoClass before Interpreter, as in
+the real file): the external call coerced the literal through
+`(void *)`/`(int64_t)` temps into the temp-gen registration's placeholder
+`int64_t` for the unannotated `class_name` slot (the getattr-name body
+evidence only resolves once fire_compiler is inlined), while the
+definition and every post-definition `self._is_instance` call spell
+`char *`. Fix: `class_name: str` on `Interpreter._is_instance`
+(`myinterpreter.py:8110`, mechanism documented there) pins every
+registration to `char *`. Pin: `test_is_instance_arg_typing.py`
+(registered `is-instance-arg-typing`): do_imports C-text shape asserting
+the external arg3 IS the `char *` literal temp (verified red with the
+annotation stripped from the snippet: arg3 becomes the `(int64_t)` cast
+temp), plus a source assertion on the annotation itself. The general
+form (an unannotated getattr-name parameter in an imported module
+registering the int64 placeholder) is recorded as residual; the
+annotation is this codebase's established pinning mechanism for exactly
+this inference gap.
+
+**Verification (fresh, this tree):** `test_gimple.py` 528 passed / 0 failed
+-- delta zero vs the master 528/0 baseline, run both before and after the
+`_is_instance` annotation. `compile_stdlib.py`: PASSED 610, `FAILED: 0
+(0 expected, 0 unexpected)` (cold CAS 0/610; U unchanged). Adjacent pins
+green: `test_reflection_dispatch_registration_gate.py` 4/4,
+`test_inline_extern_home_struct_spelling.py` 3/3. No gate/bootstrap/native
+run (owner's call).
+
+**Self-host builds (sole gb30 fleet-form, no `--no-cache`):** build 1
+(pre-annotation-fix tree): exit 1 at gcc compile, peak 17.9 GB, exactly
+the 7 `_is_instance` errors above, first-hand. Build 2 (both fixes):
+**exit 0, `mojo_selfhost` linked, peak 18.1 GB.**
+
+**Probes on build 2 -- all identical:** trivial `print(1)` (binary
+`__mojo_register_*` mentions 8 = reference 8; was 0), `strings/17` (was 31
+diff lines), `strings/19` (57), `strings/20` (51), and the five pin-shapes
+`p_hash_int_slice`/`p_len_encode`/`p_mk_encode_len`/`p_bytes_ops`/
+`p_float_base` (recreated) -- 9/9 `identical`, 0 diff lines.
+**Corpus recount:** `probe corpus pydiff:296` = 314 probes: **288
+identical / 25 DIFFERENT / 1 refused** (corpus 18/18 identical; pydiff
+270 identical, 25 DIFFERENT, `params_41` refused-by-both). The 25
+DIFFERENT are the other-locus families already on this doc's worklist
+(classes_09/11/25/28, containers_23 (binary rc=1, `unknown declaration
+'rest'` on a star-unpack -- unattributed this round), containers_31,
+flow_14/24/30/35, funcs_19/22/24/27/34/37, min_big_int_bitwise,
+min_ptr_print, params_14/20/22/30/32/33, strings_32); none is a
+registration-line diff.
+
+**Disposition: this doc STAYS.** This lane's named locus (the
+`_ctor_no_mangle` registration-ctor family) and its build wall are
+closed with pins and identical probes. Still open unchanged: the 25
+corpus DIFFERENT above (owned by the worklist parts), design-(1)
+remainders (raise path (b), `sorted`/`min`/`max` inputs,
+subscript-of-slice remaining shapes), the general unannotated-param
+registration residual noted at locus 2, and the whole-document owner
+gate (`native-dumpfull`/bootstrap byte-identity). Deletion awaits those.
