@@ -5679,7 +5679,6 @@ UNREGISTERED = {
     'test_gimple_string_char_at_nul.py': _STANDALONE_TEST_REASON,
     'test_gimple_string_escape_utf8.py': _STANDALONE_TEST_REASON,
     'test_gimple_string_nul_literal.py': _STANDALONE_TEST_REASON,
-    'test_gimple_symbol_decl_agreement.py': _STANDALONE_TEST_REASON,
     'test_gir_spread_dict_midcall_listliteral.py': _STANDALONE_TEST_REASON,
     'test_gir_spread_fixed_default_star_extra.py': _STANDALONE_TEST_REASON,
     'test_gpu_offload_validation_nvidia_part1.py': _STANDALONE_TEST_REASON,
