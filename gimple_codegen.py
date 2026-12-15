@@ -1126,7 +1126,13 @@ class GimpleGen:
         # reflection-dispatch block -- dispatch_getattr/virt/repr
         # definitions included -- for any ordinary module that merely
         # lowered a generator (argparse in the stdlib dylib). See
-        # `_emit_reg` in module_gen.
+        # `_emit_reg` in module_gen. The gates must test it as
+        # `len(self._ctor_no_mangle) == 0`, never `not ...`: compiled,
+        # the set field is a `MojoSet *` and `not` reads pointer
+        # nullness (an empty set is still a live allocation), so the
+        # binary suppressed every registration constructor the
+        # reference emits (a20n460, trivial `print(1)` binary probe:
+        # 0 `__mojo_register_*` vs the reference's 8).
         self._ctor_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target

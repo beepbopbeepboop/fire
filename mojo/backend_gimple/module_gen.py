@@ -2962,7 +2962,7 @@ def _emit_reflection_dispatch(self, parts):
     (eaec095e1) left `used but never defined` dispatch/virt symbols and
     an ld fixup error against `_mojo_repr_dict` in the argparse dylib TU.
     """
-    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
+    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
     reflect_structs = _reflect_struct_names(self)
     refl_parts = []
     reflect_emitted = _reflect_emitted_names(self)
@@ -19896,7 +19896,7 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
         # every module registers its own pool at process start.
         # Don't emit str_pool registration for generic instances (which have no_mangle set)
         # The template module already emits it
-        if not self._ctor_no_mangle:
+        if len(self._ctor_no_mangle) == 0:
             parts.append(
                 '/* Register the string-literal pool with the runtime '
                 '(mojo_boxed_is_str); runs at startup, before main. */')
@@ -20277,7 +20277,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # func_parts immediately ahead of the ctor for the same
             # reason the str-pool twin's ride in the early decl block.
             # Don't emit registration function calls for generic instances (which have no_mangle set)
-            _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
+            _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
             if _emit_reg:
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classes") + " (void);")
                 func_parts.append("void " + _ctor_sym(self, "__mojo_register_classattr_reader") + " (void);")
@@ -20286,7 +20286,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool
-                    and not self._ctor_no_mangle):
+                    and len(self._ctor_no_mangle) == 0):
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
             if _emit_reg:
                 func_parts.append("  " + _ctor_sym(self, "__mojo_register_classes") + " ();")
@@ -21377,7 +21377,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool
-            and not self._ctor_no_mangle):
+            and len(self._ctor_no_mangle) == 0):
         parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
@@ -21451,7 +21451,7 @@ def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> 
     define is referenced there.
     """
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
+    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
     if _emit_reg:
             _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
             # The reader the run-time class table asks for an attribute a class BODY declares:
@@ -21515,7 +21515,7 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
     can call it by name before the module own top-level statements
     run -- see `_gmp_emit_toplevel_function`."""
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
+    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
     if _emit_reg:
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
@@ -31746,7 +31746,7 @@ def gen_module_impl(self, stmts: list):
     _gmp_emit_class_registration(self, all_struct_defs, parts)
 
     # Don't emit registration functions for generic instances (which have no_mangle set)
-    _emit_reg = self.emit_registration_functions and not self._ctor_no_mangle
+    _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
     _method_entries: list = []
     if _emit_reg:
         _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)
