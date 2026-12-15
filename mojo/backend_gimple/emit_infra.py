@@ -4397,6 +4397,33 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                     _nl = gen._ensure_local('int64_t', aval) if gimple_ctypes.TypeLattice.is_word(atype) else gen._cast('int64_t', f"{aval}")
                     coerced_args.append(gen._cast('char *', f"{_nl}"))
                     continue
+                if aval in _tagged_args:
+                    # A TAGGED argument: `_box_param_call_args` boxed this
+                    # value by kind for a box-holding (tagged-word) parameter,
+                    # whose definition slot is the `int64_t` word whatever
+                    # this registered `char *` signature still says (the
+                    # override at the top of this loop already forces the
+                    # word for non-pointer slots; `char *` slipped past it
+                    # because it ends in `*`). Spelling the box through
+                    # `mojo_word_cstr_value` answers the DISPLAY text of the
+                    # box -- a None box became the heap string "None" -- so
+                    # the callee's dict-key word for the same value, which
+                    # `mojo_dict_key_word` spells as the None-key sentinel,
+                    # missed the entry the store wrote under the str key
+                    # "None": argparse's `register('action', None,
+                    # _StoreAction)` vs `_registry_get('action', None, ...)`
+                    # (`ValueError: unknown action 0` in `add_argument`).
+                    # The box's bits ARE the word the callee's slot holds:
+                    # pass them through by cast, exactly as the literal-None
+                    # arm above does, and let the runtime classify by kind
+                    # (a str box's payload text, the None sentinel, an int
+                    # box's decimal -- the same answers every read of the
+                    # word gives). The `char *` spelling of the pair is only
+                    # the stale table's; the call's argument bits are what
+                    # the definition reads.
+                    _tw = gen._ensure_local('int64_t', aval) if gimple_ctypes.TypeLattice.is_word(atype) else gen._cast('int64_t', f"{aval}")
+                    coerced_args.append(gen._cast('char *', f"{_tw}"))
+                    continue
                 _provable = (
                     (gimple_ctypes.TypeLattice.is_bool(actual_atype) or gimple_ctypes.TypeLattice.is_double(actual_atype) or gimple_ctypes.TypeLattice.is_c_float(actual_atype))
                     or gen._word_is_int_word(aval)

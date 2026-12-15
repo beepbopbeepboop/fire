@@ -8942,6 +8942,28 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     elif len(args) > 1:
         dflt_ty, dflt_val = gen.lower_expr(args[1])
         dflt_is_none = bool(_is_none_literal(args[1]))
+        if not dflt_is_none and isinstance(args[1], gimple_ctypes.IdentExpr):
+            # A forwarded `= None` PARAMETER (`kwargs.pop('action', default)`
+            # in argparse's `_pop_action_class`, `default=None`): the default
+            # expression is an identifier, not a literal, but the word it
+            # reads is the bind-tagged None word (`_cur_default_none_params`
+            # seeds the read temp tagged), and the plain int arm below handed
+            # it to `mojo_dict_pop_int` through `_to_int64` -- `mojo_box_int`
+            # DE-boxes it to the bare 0, indistinguishable from int 0 and
+            # from a stored None slot's raw word, so the caller answered int
+            # 0 where CPython answers None (`unknown action 0`). Declaring
+            # the default may-be-None routes this pop through the tagged arm
+            # below (slot read by kind, default boxed by kind), one
+            # implementation with the literal-`None` default. Only a
+            # parameter DECLARED `= None` counts (`param_default_is_none`):
+            # `_cur_default_none_params` also holds call-site-literal-tagged
+            # parameters, whose rejected other-kind arguments keep today's
+            # plain-arm behaviour.
+            _dn = _as_str(args[1].name)
+            if _dn in (getattr(gen, '_cur_default_none_params', None) or ()) \
+                    and ginf.param_default_is_none(
+                        getattr(gen, '_current_func_node', None), _dn):
+                dflt_is_none = True
     else:
         dflt_ty, dflt_val = None, None
     # Whether a default was SUPPLIED, as a bool. `dflt_val` is None for an absent
