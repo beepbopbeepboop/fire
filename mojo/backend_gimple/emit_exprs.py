@@ -4871,20 +4871,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         gen._asdict_dispatch_needed.add(1)
         return 'MojoDict *', gen._call_expr(
             'MojoDict *', '_mojo_dispatch_asdict', [(ot, ov)])
-    # A nested class of this struct (`self._Section` where
-    # `class _Section` is declared in the class body): the class VALUE
-    # is its type tag, exactly what a bare class name lowers to. Without
-    # this arm the read fell through to the phantom presence-checked
-    # FIELD the self-reads mint created for the name and raised
-    # AttributeError on the never-set slot (the mint now skips nested
-    # names; the hoisted struct is registered like any module struct).
-    if (getattr(gen, '_nested_struct_parent', None) or {}).get(node.member) == struct_name:
-        gen._struct_allocs_needed.add(_as_str(node.member))
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}',
-                     f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
-                     f'  /* nested class {struct_name}.{node.member} as value */')
-        return 'int64_t', t
     # Span/StringSlice's `mut` bracket-parameter isn't a real field of the
     # erased fat-pointer struct (see struct_field_types['Span'] and
     # _param_ctype's _span_mut_params bookkeeping) — resolve it from the
@@ -9083,40 +9069,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
-    # A struct FIELD with a recorded `None` store (`self._cached_formatter
-    # = None` in `ArgumentParser.__init__`): its None is the shared BOX
-    # (a non-refs field's None store boxes it), whatever its other stores
-    # classify as ('unknown' there: None + a call-result instance), and
-    # the read temp carries no mark for that — `field_value_class` says
-    # 'unknown', so neither the mixed nor the refs arm marked it, and
-    # `_lbt_identity`'s asymmetric compare (`field == box_word(none)`,
-    # i.e. `== 0`) answered "not None" for the box. Ask the store
-    # classes directly. Refs fields are excluded: their None is the bare
-    # 0 by rule 1, which the word compare already answers.
-    if isinstance(_other_node, gimple_ctypes.MemberExpr):
-        _recv_name_sb = (_as_str(_other_node.obj.name)
-                         if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
-        _sn_sb = ''
-        if _recv_name_sb == 'self':
-            _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
-        elif _recv_name_sb:
-            _vt_sb = (getattr(gen, 'var_types', {}) or {}).get(_recv_name_sb)
-            if _vt_sb:
-                _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
-        if _sn_sb:
-            _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb)
-            if _sst_sb is not None:
-                try:
-                    _classes_sb = ginf._field_store_classes(
-                        gen, _sst_sb, _as_str(_other_node.member), 0)
-                except Exception:
-                    _classes_sb = []
-                for _cls_sb in _classes_sb:
-                    if _cls_sb == 'none':
-                        if ginf.field_value_class(
-                                gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
-                            _maybe_none = True
-                        break
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
