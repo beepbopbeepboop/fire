@@ -2538,6 +2538,18 @@ synthetic nodes).  Measured: bound + return generate both archs
 unchanged; layer 28 pins + bound full file Lean-checked 0
 sorries.
 
+Locus (7) `f"{t}"` measured only (a20n494 r27, scope not
+expanded per the lane brief): re-measured this round on both
+archs at the emitter (`--no-prove`): `printf("%s", f"{t}")`,
+`f"n={n}"` (Int field) and `f"{s}"` (plain string) all refuse
+with the identical word ("an f-string literal on line N is
+refused on this path: its value is its INTERPOLATED text, and
+this path has no buffer to compose one in"); a field-less
+`f"hi"` folds and runs (`hi`, rc 0); `print(f"{t}")` refuses at
+print's `%d`-of-Template door instead.  The boundary is the
+general f-string programme's, not a Template door; layer 25's
+pins stand.  No f-string code changed.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
