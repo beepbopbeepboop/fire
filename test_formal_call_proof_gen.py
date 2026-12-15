@@ -1341,6 +1341,12 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("theorem main_call_or_return", text)
             self.assertIn("none => True", text)
+            # Round 25 (Slice G): the weakened stop is NAMED in the
+            # artifact (the recorded unique pre-BL trap stop), and
+            # no reachability-of-trap theorem is claimed.
+            self.assertIn("trap-stop terminal", text)
+            self.assertIn("bounded stop at 0x", text)
+            self.assertNotIn("reaches_trap_at", text)
 
         # ── 12. Template-parameter arrival: entry-state generic readbacks ──
         # `Template` is a visible declared kind now, so the emitters

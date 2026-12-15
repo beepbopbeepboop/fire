@@ -14793,11 +14793,31 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                             return b["start"]
                     return None
 
+                # The trap-stop terminal proper's candidate (round
+                # 25, Slice G): the ONE bounded stop reachable before
+                # any BL on the selected arm — the stop the
+                # disjunction's terminals merely WEAKEN against
+                # (`none => True`).  Recorded here (not on the
+                # disjunction, whose fall/taken shape is two-valued
+                # by construction); the walk emits its reachability
+                # theorem beside the terminals only when that walk
+                # closes sorry-free, else the weakening stands alone.
+                _trap_pc = None
+                if _trap_any:
+                    _pre = _cfg_pre_bl_reachable_indices(
+                        _blocks, func_entry, _trap, _dead)
+                    _cands = sorted(
+                        {_blocks[i]["start"] for i in _pre
+                         if _blocks[i]["start"] in _trap})
+                    if len(_cands) == 1:
+                        _trap_pc = _cands[0]
                 if all(
                         _block_of(c["pc"]) not in _wo for c in calls[1:]):
                         c0 = calls[0]
                         return {
                             "pc": pa,
+                            "taken": ta,
+                            "trap_pc": _trap_pc,
                             "thm": f"{func_name}_call_or_return",
                             "terminals": [
                                 {"exit": c0["pc"], "taken": ta, "kind": "call",
@@ -15853,6 +15873,34 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             if _tp_one is None:
                 return None
             _tp_texts.append(_tp_one)
+        # Trap-stop terminal proper (round 25, Slice G): the attempt
+        # to walk a reachability theorem whose halt IS the bounded
+        # stop measured as a dead end, and the boundary is now
+        # precise — the fall path past the trap guard reaches the
+        # arm's printf BL first, and a halt_only walk whose exit is
+        # the trap stop falls into the recursion arm there
+        # ("unsupported: recursion argument bound", measured), while
+        # the guard premise itself (the overflow/divide condition)
+        # is a codegen-invented cbz with no source-condition fact
+        # for a forced walk to take.  A trap terminal therefore
+        # needs the guard-premise forced walk (the
+        # FORMAL_integer_overflow step-2 programme), not wiring:
+        # until it lands, the disjunction's trap weakening
+        # (`none => True`) is the honest statement, and this NOTE
+        # names the stop it weakens against so a reader can find
+        # the boundary in the artifact.
+        _trap_pc = two_path.get("trap_pc")
+        if _trap_pc is not None:
+            _tp_texts.append(
+                f"/- NOTE (trap-stop terminal): the bounded stop at "
+                f"{_trap_pc:#x} on the call arm is WEAKENED against "
+                f"above (`none => True` disjuncts), not stated as "
+                f"reached: a reachability walk halting there falls "
+                f"into the recursion arm at the arm's printf call "
+                f"past the guard, and the guard's own premise is a "
+                f"codegen cbz no forced walk can take yet (the "
+                f"trap-block terminal programme).  No theorem in "
+                f"this file claims the stop is reached. -/")
         _tp_texts.append(_two_path_disjunction_text(
             name, _forced_src, two_path["terminals"], stride,
             _default_fuel_text(blocks, _tree), base, func_entry, entry_arity,

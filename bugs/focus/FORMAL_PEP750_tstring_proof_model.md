@@ -1937,6 +1937,24 @@ plan-unit pins restate the boundary (single accepts, multi-site
 refuses OUT-not-RECURSION, unlinked-BL synthetic rebuilt
 two-callee) — PASS (gb8, peak 4.1 GB).
 
+Slice G landed as FULL STRUCTURE with the boundary measured
+(trap-stop terminal): `_two_path_call_terminals` now records the
+ONE pre-BL bounded stop reachable on the call arm (`trap_pc`),
+and the generated file carries a NOTE naming that stop beside
+the weakened disjuncts.  The reachability walk itself was
+attempted guarded and measured as a dead end, precisely: a
+halt_only walk whose exit is the trap stop falls into the
+recursion arm at the arm's printf BL past the guard
+("unsupported: recursion argument bound"), and the guard's own
+premise is a codegen-invented cbz with no source-condition fact
+for a forced walk to take.  The terminal proper therefore needs
+the guard-premise forced walk (the FORMAL_integer_overflow
+step-2 programme named at the walk's trap arm) — recorded there
+and here, not faked.  The straight-line div shape keeps its
+CFG-decomposition refusal for the same reason.  Tests: layer
+11's div pin gains the NOTE assertions (named stop, no
+`reaches_trap_at` theorem claimed) — PASS (gb8).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
