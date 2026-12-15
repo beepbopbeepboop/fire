@@ -55,28 +55,61 @@ item 2 now pins the fixed end-state instead:
 Named for the per-bug pin family (test_suite.py's _DECLARED_BY_RULE), so
 it runs by `python3 test_regress_land_fix_rescue_codegen_prelude_sort.py`
 without a suite registration.
+
+Second round (2026-12-14): the branch
+`work/fix-rescue-codegen-prelude-sort-is-not-resolved-2` (same tip
+692ba36a4 plus one code commit 13a66801e, saved as
+refs/archive/work/fix-rescue-codegen-prelude-sort-is-not-resolved-2) was
+sorted by its own LAND doc, with decision DROP:
+
+* its doc commit 692ba36a4 had ALREADY landed on master (2e17ceaa3), and
+  the doc it carries was then FIXED (90c9a1bc7 + 820f02255 + 7b096d2b7,
+  2026-12-12) and deleted with the fix; re-landing it would resurrect a
+  deleted doc and turn item 2's pin red.
+* its code commit 13a66801e (the Scalar[X] fill proof plus struct-method
+  where-clause drop) is superseded by master's own parallel implementation
+  of the same next step, landed two days earlier and stronger: master's
+  `_list_ctor_fill_type` proves the bracketed `Scalar[X](...)` shape, and
+  `_drop_disproved_struct_methods` removes disproved methods from the
+  compiled object text as well as from registration — a registration-only
+  drop still leaves the object DEFINING the disproved method's
+  `_conforms_to` reference at link time. The branch's own test
+  (test_list_ctor_fill_proves_scalar_type) was re-measured on master in
+  link mode and PASSES (stdout '5\\n3'); master's pins
+  (test_prelude_sort_scalar_fill_reorders,
+  test_prelude_sort_scalar_float_reorders) cover the same ground plus the
+  reorder chain.
+* so nothing on the branch is worth landing. The tip stays saved at
+  refs/archive/, so the DROP loses nothing.
+
+Item 1 therefore extends to the second LAND doc stem: BOTH stay deleted.
 """
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Split so this file does not itself cite the deleted doc by its full
-# filename (the dangling-doc ratchet walks bare stems too); the parts are
-# the LAND doc's name without its extension.
-_LAND_STEM = 'LAND-fix-rescue-codegen-prelude-sort-is-not-resolved'
+# Split so this file does not itself cite the deleted docs by their full
+# filenames (the dangling-doc ratchet walks the bugs/-prefixed spelling,
+# and hyphenated stems count there); the parts are the LAND docs' names
+# without their extension. Both stems: the first branch's doc (LAND
+# decision, 2e17ceaa3) and the second branch's (DROP decision, above).
+_LAND_STEMS = (
+    'LAND-fix-rescue-codegen-prelude-sort-is-not-resolved',
+    'LAND-fix-rescue-codegen-prelude-sort-is-not-resolved-2',
+)
 _BUG_DOC = os.path.join(
     HERE, 'bugs', 'CODEGEN_prelude_sort_is_not_resolved' + '.md')
 
 
 def test_land_doc_is_deleted():
-    doc = os.path.join(HERE, 'bugs', _LAND_STEM + '.md')
-    assert not os.path.exists(doc), (
-        'the LAND doc exists — the LAND decision for '
-        'work/fix-rescue-codegen-prelude-sort-is-not-resolved is undone. '
-        'Its branch (692ba36a4) landed its one doc on master in the '
-        'landing commit; a resurrected LAND doc means the decision is '
-        'pending again')
+    for _stem in _LAND_STEMS:
+        doc = os.path.join(HERE, 'bugs', _stem + '.md')
+        assert not os.path.exists(doc), (
+            'the LAND doc exists — the decision for '
+            f'work/{_stem} is undone. Its branch landed or was dropped '
+            'in a recorded commit; a resurrected LAND doc means the '
+            'decision is pending again')
 
 
 def test_original_bug_doc_is_present_with_its_blockers():
