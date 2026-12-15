@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part9-part2-part1, GIR_selfhost_worklist-part9-part2-part2
+SPLIT: GIR_selfhost_worklist-part9-part2-part2
 
 # GIR self-host worklist part 9 part 2: `digits(n, acc)` in funcs/32 keeps its `MojoList *` type in the self-hosted binary
 
@@ -365,3 +365,26 @@ answers a scalar name. New pin `test_fw_walker_scalar_entries.py`.
    parent doc/test stay until part 3's binary probe passes too. If a
    segfault survives the guards, bisect funcs/32 by construct (PARKED
    list) at the new locus -- do not reopen chain steps 1-4.
+
+## Status (2026-12-14, a20n409 ladder-part closure): divmod ladder identical on from-tree binary
+
+- The part 9 part 2 part 1 ladder doc (divmod shapes plus unknown-declaration
+  rejection on the self-hosted binary; walker-scalar guard `133ac4b3b`) is
+  deleted in closing commit `17c44e500` (a20n409 lane). Evidence on this tree (base
+  `3fe1221cb`; fleet green `3169f082c` an ancestor): reference ladder PASS;
+  neighbours part1+part2 10/10 PASS; `tools/pydiff.py` on funcs/32 prints
+  `1 programs: OK 1`. Sole from-tree build (`tools/memslot.py --gb 30
+  --minutes 240 -- tools/selfhost_probe.py build <abs dir>`, no nested
+  memcap, no sibling/CAS binary): exit 0, peak 18.0 GB.
+  `SELFHOST_OUT=<dir> python3 -m unittest
+  test_gir_selfhost_worklist_part9_part2_ladder` both halves PASS (exit 0);
+  `chain <dir> digits:acc flatten:acc flatten:items sum_to:acc` shows every
+  pair identical on all four steps (exit 0); `probe` on funcs/32 reports
+  `identical (0 diff lines)`; `MEMLIMIT_GB=8 python3 tools/suite.py stdlib`
+  exits 0 (`stdlib-syntax` PASS, peak 4.5 GB; `stdlib-dylib` DISABLED by its
+  own doc switch). No compiled-path code changed this round.
+- The SPLIT line above is repaired (the ladder part removed: the divmod /
+  unknown-declaration ladder crash class is the closed defect), and the
+  part 2 doc's Depends citation is rewritten to name that defect in the
+  same commit. This parent doc and the part 2 doc stay open until part 2's
+  own Done-when is run by its lane; the ladder pin test stays.
