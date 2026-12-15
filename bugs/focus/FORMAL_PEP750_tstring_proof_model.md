@@ -2836,6 +2836,99 @@ f-string programme; and the ELF container's own doc.  The
 doc stays open for this remainder; its Done-when remains
 met.
 
+### 2026-12-15 (twenty-ninth round, a20n501 census): ancestry of r28 stack re-verified; remainders (1)–(3) re-measured verbatim, both archs
+
+Census on branch `work/a20n501-formal-pep750-tstring-proof-mo`
+at HEAD `473b032e3` (focus-lane resume; no code changed yet this
+round):
+
+- **Ancestry**: r28 census `1b858f079`, locus4 `95520403b`,
+  locus1 `0643ad831`, loci3+4b `5345092c4`, wrap-up `c33bd2a7f`
+  and land merge `473b032e3` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted;
+  "generator's own word" = tail after that phrase, verbatim):
+  - **(1) Heap-vs-frame freshness / `TemplatePinned` discharge**:
+    param supply (literal argument to a `Template` parameter
+    read as `t.strings[0]`) and helper-return via-name
+    (`t = mk(n)`, then `t.strings[0]`) GENERATE on both archs
+    with `_instantiates_*` + `_discharges_*` + `_carries_*` +
+    `_pins_*`, and every `_pins_*` still takes the pointwise
+    agreement as a fresh hypothesis verbatim, e.g. `theorem
+    main_pins_f_t_0 (n : UInt64) (w : UInt64) (mem : Nat → UInt8)
+    (memEntry : Nat → UInt8) (hT : TemplateAt mem w.toNat
+    (main_template_0 n)) (hAgree : ∀ x, TemplatePinnedAddr mem
+    w.toNat (main_template_0 n) x → memEntry x = mem x)` — NO
+    freshness statement names the pinned heap bytes against a
+    frame interval, and no theorem discharges the agreement
+    from a walked argument-setup segment's stores (grep over
+    `lib/`: `TemplatePinnedAddr` exists only as the pointwise
+    reading of agreement; no constructor contract states a
+    range for the returned heap object).
+  - **(2) Same-callee-twice + conditional halt in callee**:
+    same callee twice, non-leaf `f` (`printf` then `n + 1`,
+    called as `f(n) + f(n)`) and leaf control `a`
+    (`return n + 1`, `a(n) + a(n)`) — arm64 refuses both
+    verbatim: "universal theorem: a call into the same image
+    cannot be followed by this walk, and there are 2 calls
+    into the same image (0x100000778 -> 0x1000007ec,
+    0x10000078c -> 0x1000007ec) and two of them target the
+    same callee: its blocks would be entered from two call
+    sites, so one return address does not serve them and the
+    block certificates cannot be told apart."  Halt behind a
+    conditional inside the followed callee (`f` prints only
+    under `if n > 0:`, `main` returns `f(n)`) — arm64 refuses
+    verbatim: "universal theorem: the call at 0x100000828 ->
+    0x10007258c is the halt address, and it is behind a
+    CONDITIONAL, so whether the run reaches it is a fact
+    about the test input rather than about the CFG."  x86_64
+    generates all of (2).
+  - **(3) Standalone trap theorem**: straight-line
+    `printf("%d", 10 // n)` GENERATES on arm64 with the r28
+    spent weakening (`main_reaches_call_at_*`, `none =>
+    True`) and NO `reaches_trap_at` theorem anywhere in the
+    file; div-in-one-arm likewise generates with the
+    `trap-stop terminal` NOTE and weakened disjunction, no
+    standalone trap-reachability theorem.  x86_64 generates
+    both.
+  - **`f"{t}"` boundary** (measure-only this lane): both
+    archs refuse at the emitter with the general f-string
+    word, identically for the Int control `f"n={n}"`
+    ("an f-string literal on line N is refused on this path:
+    its value is its INTERPOLATED text, and this path has no
+    buffer to compose one in").  ELF remains its own doc,
+    untouched.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close): (1) heap-vs-frame freshness statement at
+the `lib/Extern.lean` layer (pinned heap bytes outside a frame
+interval) + the per-store/list discharge path composing
+`templatePinned_mem_write_u64_outside` over a walked segment,
+with `_freshens_*` companions citing it from each `_pins_*`
+shape; the freshness premise itself (constructor-returned
+heap range vs frame range) is the one named hypothesis the
+walk must eventually supply, ledgered at a Scaffold leaf if
+stated as a theorem there.  (2) return-address-keyed
+`emit_block` visits (path keys and per-visit hypothesis names
+keyed by `ret_to`, so a second entry to the same callee does
+not shadow/conflate the first's certificates), then the plan's
+duplicate-target check falls for the shapes the keyed walk
+closes; conditional halts inside followed callees measured
+and either landed as a callee-internal disjunction terminal
+or recorded bounded with its verbatim refusal.  (3) a
+standalone `reaches_trap_at` theorem (halt-or-trap proper:
+the trap stop stated reachable under its guard premise,
+beside the weakened `reaches_call_at`).  `f"{t}"` measured
+only.  Baselines to delta against (own fresh counts this
+round, to be re-run on the finished tree): readback layers
+1–30, `TestCallProofs` + `TestX86TemplateTie` 23,
+`tstring` set in `test_formal_run.py` (parent re-verifies
+the merged run).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
