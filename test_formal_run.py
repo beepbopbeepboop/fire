@@ -2387,6 +2387,10 @@ CASES = [
      # trait-bound parameter, and the method set is the bound's,
      # instantiated per concrete type. `refuse_without:` pins the 'int'
      # guess absent, so the default-kind claim cannot quietly come back.
+     # Step-22-c round 10: `show` is CALLED here (`show(5)`) — the
+     # original uncalled shape now builds, because the executable drops
+     # a function-template original no call binds (dead-drop), so the
+     # trait wording is pinned through the live template instead.
      ("trait_bound_generic_receiver_method_refusal_names_the_trait",
       "def show[T: Writable](value: T) -> Int:\n"
       "    var s = String()\n"
@@ -2394,7 +2398,7 @@ CASES = [
       "    return 0\n"
       "\n"
       "def main(n: Int) -> Int:\n"
-      "    return 0\n",
+      "    return show(5)\n",
       "refuse_without:its receiver is the trait-bound generic parameter "
       "`T`, bounded by `Writable`:would be a guess about what it means on",
       None),
