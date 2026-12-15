@@ -748,3 +748,61 @@ a funcs/28 verdict against this doc.
    closed and deleted by their lanes, delete this doc in that
    commit and run `python3 tools/dangling_doc_refs.py --ratchet`
    to zero-NEW.
+
+### Addendum (2026-12-15, a20n473): sole gb30 build red at C-compile (myinterpreter sibling); no binary, probe not run
+
+Sole build, fleet form (`tools/memslot.py --gb 30 --minutes 240
+--label a20n473-p2-build -- python3 tools/selfhost_probe.py build
+<abs>/build/selfhost-a20n473`, no nested memcap, no sibling/CAS
+binary as proof, no `--no-cache`): admitted after 1 ahead in line
+(log head: 80.0 of 96.0 GB in use), **exit 1 at C-compile, peak
+17.6 GB, no `mojo_selfhost` produced** (out dir empty; log
+`build/selfhost-a20n473-build.log`, 608721 lines, in this
+worktree). The only real gcc `error:` lines in the log (7,
+excluding source-text quotations) are verbatim of one family:
+
+    myinterpreter.py:4706:58: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4752:65: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:4775:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+    myinterpreter.py:6061:61: error: passing argument 3 of 'myinterpreter_Interpreter__is_instance' makes pointer from integer without a cast [-Wint-conversion]
+
+(4706 and 4775 each appear at two columns.) The source call sites
+are `self.interpreter._is_instance(f, 'VarDecl')`-shaped reads in
+`myinterpreter.py`. The root `fire.ci` TU shows warnings only, and
+no link-stage output appears: link and probe were never reached,
+so the expected a20n470 registration-ctor wall was neither
+confirmed nor cleared this round (its branch is still 0 commits
+ahead of HEAD, above). No cas.py bug is proven or claimed (the
+build reached the real gcc compile of the sibling TU; no
+`--no-cache` used). Attribution was not bisected this round; a
+sibling lane (a20n463) had already recorded a HEAD-era gb30
+C-compile red of a different family (415 conflicting-types
+errors, identical on its parent), so base build health was
+already known-red — this int-conversion family is recorded
+verbatim for its owning lane, not claimed as the same defect.
+
+Umbrella Done-when test with `SELFHOST_OUT` at the empty out dir:
+reference `PASS`, then the designed no-binary FAIL (child exit 1,
+peak 0.0 GB). funcs/28 under a binary built from THIS tree
+therefore remains UNMEASURED this round (the a20n402/a20n429/
+a20n443 `identical` verdicts stand for their bases only). This
+doc is NOT deleted: no binary verdict on this tree, and
+part2/part4/part4-part3 remain present and sibling-owned (census
+above). No production code was touched, so no stdlib/test_gimple
+delta is owed or claimed.
+
+Exact closing sequence once the myinterpreter-sibling C-compile
+red lands (re-check ancestry against the then-base first):
+
+1. Sole gb30 fleet-form build as above; binary must appear as
+   `<abs-dir>/mojo_selfhost`. Same int-conversion family ⇒ fix
+   not landed — stop there.
+2. If it links but the probe is `DIFFERENT` on the
+   registration-ctor family, that is the a20n470 locus — record
+   verbatim; do not re-attribute to funcs/28.
+3. `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+4. When part2/part4 (incl. part4-part3) docs are also closed and
+   deleted by their lanes, delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
