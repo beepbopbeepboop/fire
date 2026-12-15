@@ -27411,6 +27411,22 @@ void mojo_method_sig_register(void *fn, int64_t n_params, const char **names,
     }
 }
 
+int mojo_bound_method_is_vararg(MojoBoundMethod *bm)
+{
+    /* 1 when the bound callee registered a variadic signature (a `*args`
+     * pack slot and/or a `**kwargs` slot): a dyn bound call through
+     * `mojo_bound_method_call_N` must then route through
+     * `mojo_bound_method_call_kw`, which packs surplus positionals,
+     * instead of the arity-direct call that binds the first positional
+     * raw into the MojoList* pack slot (a20n446 locus K: the argparse
+     * factory pin's `add_argument("inp")` read the string bytes as the
+     * pack list). No row / non-variadic row: the direct call stands. */
+    if (!bm || !bm->fn || !_method_sig_tab) return 0;
+    _MethodSig *s = _method_sig_slot(bm->fn, _method_sig_cap, _method_sig_tab);
+    if (s->fn != bm->fn) return 0;
+    return s->vararg_at >= 0 || s->kwslot_at >= 0;
+}
+
 int64_t mojo_bound_method_call_kw(MojoBoundMethod *bm, void *kw, int64_t n_pos, int64_t *pos)
 {
     void *fn = bm->fn;
