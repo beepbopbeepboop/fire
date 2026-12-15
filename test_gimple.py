@@ -19104,6 +19104,8 @@ main()
                   'registry_none_key_roundtrips_through_typed_calls')
     _run_isolated(test_range_bound_boxed_word_unboxed,
                   'range_bound_boxed_word_unboxed')
+    _run_isolated(test_erased_receiver_word_field_none_compare_asks_box_kind,
+                  'erased_receiver_word_field_none_compare_asks_box_kind')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -20688,6 +20690,101 @@ def test_range_bound_boxed_word_unboxed():
             return
         c_file = os.path.join(td, 'range.c')
         exe = os.path.join(td, 'range.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_erased_receiver_word_field_none_compare_asks_box_kind():
+    """`action.nargs is None` through an erased (int64_t) parameter asks
+    the box kind, not the word compare.
+
+    argparse's `HelpFormatter._format_args` reads `action.nargs` where
+    `action` is an unannotated parameter: the read goes through
+    `_mojo_dispatch_getattr`, which returns the field's raw word — the
+    shared None BOX for `_Action`'s word field `nargs` (stored from the
+    `nargs=None` parameter). The plain word compare
+    (`field == mojo_box_word(none)`, i.e. `== 0`) answered "not None"
+    for the box, fell through every elif, and walked
+    `range(action.nargs)` to the box address (the factory pin's
+    client looped until memcap killed it). When every struct in the TU
+    declaring the member declares it a word field and some word-field
+    struct demonstrably stores None there (literal store, or a store of
+    a `= None`-defaulted parameter), the None question now reads
+    `mojo_word_is_none`. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "erased_receiver_word_field_none_compare_asks_box_kind"
+    src = (
+        'class Act(object):\n'
+        '    def __init__(self, nargs=None):\n'
+        '        self.nargs = nargs\n'
+        '\n'
+        'class Store(Act):\n'
+        '    def __init__(self):\n'
+        '        super(Store, self).__init__()\n'
+        '\n'
+        'class Fmt(object):\n'
+        '    def fmt(self, action, default_metavar):\n'
+        '        if action.nargs is None:\n'
+        '            result = "none-branch"\n'
+        '        elif action.nargs == "?":\n'
+        '            result = "opt-branch"\n'
+        '        else:\n'
+        '            formats = ["%s" for _ in range(action.nargs)]\n'
+        '            result = "else:%d" % len(formats)\n'
+        '        return result\n'
+        '\n'
+        'def main():\n'
+        '    xs = []\n'
+        '    xs.append(Store())\n'
+        '    a = xs[0]\n'
+        '    print(repr(a.nargs))\n'
+        '    print(a.nargs is None)\n'
+        '    f = Fmt()\n'
+        '    print(f.fmt(a, "X"))\n'
+        '    print(f.fmt(Store(), "X"))\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'nargs.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'nargs.c')
+        exe = os.path.join(td, 'nargs.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(

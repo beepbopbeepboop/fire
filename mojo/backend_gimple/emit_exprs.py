@@ -9097,6 +9097,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _recv_name_sb = (_as_str(_other_node.obj.name)
                          if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
         _sn_sb = ''
+        _sst_sb = None
         if _recv_name_sb == 'self':
             _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
         elif _recv_name_sb:
@@ -9117,6 +9118,83 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                                 gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
                             _maybe_none = True
                         break
+        # The receiver's struct is ERASED (`action` an int64_t parameter of
+        # `HelpFormatter._format_args`), or the receiver-known arm above
+        # could not decide because the None reaches the field through a
+        # `= None`-defaulted parameter (its store class is 'unknown', the
+        # None observations being ignored there): the read went through
+        # `_mojo_dispatch_getattr`, which returns the field's RAW word — the
+        # shared None BOX for a word field — while the test below fell to
+        # the plain word compare (`field == mojo_box_word(none)`, i.e.
+        # `== 0`), answering "not None" for the box and taking the
+        # `range(action.nargs)` else-branch into an address-walk loop
+        # (a20n427). By NAME the evidence is sound only when every struct
+        # in this TU declaring the member declares it a WORD field (a
+        # pointer field's None is the bare NULL the word compare answers
+        # right; a name shared across conventions — Token.value `char *`
+        # vs ReturnStmt.value word — stays with the word compare) AND
+        # some word-field struct demonstrably stores `None` there: a
+        # literal `self.f = None` store (class 'none'), or a store of a
+        # parameter declared `= None` (`_Action.__init__`'s
+        # `self.nargs = nargs`, whose param class is 'unknown' precisely
+        # because the None observations are ignored there). A word field
+        # can only hold None as the shared box, so the kind read is the
+        # right test for every such read.
+        if not _maybe_none:
+            _member_sb = _as_str(_other_node.member)
+            _ftab_sb: dict = getattr(gen, 'struct_field_types', None) or {}
+            _word_decl_sb = 0
+            _other_decl_sb = False
+            for _sn2_sb in list(_ftab_sb):
+                _flds_sb = _ftab_sb[_sn2_sb] or {}
+                if _member_sb not in _flds_sb:
+                    continue
+                _ct_sb = _as_str(_flds_sb[_member_sb])
+                if gimple_ctypes.TypeLattice.is_int_word(_ct_sb):
+                    _word_decl_sb = _word_decl_sb + 1
+                else:
+                    _other_decl_sb = True
+            if _word_decl_sb > 0 and not _other_decl_sb:
+                _pv_all_sb: dict = getattr(gen, '_pv_structs', None) or {}
+                for _sn3_sb in list(_pv_all_sb):
+                    _sst3_sb = _pv_all_sb[_sn3_sb]
+                    if _sst3_sb is None:
+                        continue
+                    _flds3_sb = _ftab_sb.get(_sn3_sb) or {}
+                    if _member_sb not in _flds3_sb:
+                        continue
+                    if not gimple_ctypes.TypeLattice.is_int_word(
+                            _as_str(_flds3_sb[_member_sb])):
+                        continue
+                    try:
+                        _classes3_sb = ginf._field_store_classes(
+                            gen, _sst3_sb, _member_sb, 0)
+                    except Exception:
+                        _classes3_sb = []
+                    for _cls3_sb in _classes3_sb:
+                        if _cls3_sb == 'none':
+                            _maybe_none = True
+                            break
+                    if _maybe_none:
+                        break
+                    for _m3_sb in getattr(_sst3_sb, 'methods', []) or []:
+                        _found3_sb: list = []
+                        try:
+                            ginf._self_field_stores(
+                                getattr(_m3_sb, 'body', []), _found3_sb)
+                        except Exception:
+                            continue
+                        for _f3_sb in _found3_sb:
+                            if _as_str(_f3_sb[0]) != _member_sb:
+                                continue
+                            _v3_sb = _f3_sb[1]
+                            if isinstance(_v3_sb, gimple_ctypes.IdentExpr) \
+                                    and ginf_mid.param_default_is_none(
+                                        _m3_sb, _as_str(_v3_sb.name)):
+                                _maybe_none = True
+                                break
+                        if _maybe_none:
+                            break
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
