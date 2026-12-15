@@ -4481,6 +4481,20 @@ def check_library_free_calls(importer_path: str, stmts: list,
             if not isinstance(callee, F.IdentExpr) \
                     or callee.name not in exempt:
                 continue
+            # A name the exempt module only RE-EXPORTS is published by the
+            # submodule it re-exports from. This gate exists to refuse calls
+            # into LIBRARY-FREE modules; a re-exported name's defining module
+            # is a real module with a library on the link line, so the normal
+            # build binds it and this gate must not refuse it here.
+            # An ALIASED re-export (`from pkg import helper as h`) binds the
+            # local name `h` but the call is `helper`; the re-export has to be
+            # followed on the DEFINING name, not the alias, or the gate would
+            # refuse a correct call.
+            _dname0 = defining_of.get(callee.name, callee.name)
+            if _reexport_defining_module(
+                    exempt[callee.name], _dname0,
+                    _from_path=importer_path):
+                continue
             sym = M.GlobalSymbol(callee.name, None, "imported",
                                  exempt[callee.name],
                                  getattr(callee, "line", 0) or 0)
