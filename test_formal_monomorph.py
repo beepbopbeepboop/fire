@@ -1057,17 +1057,22 @@ def test_a_concrete_outer_instantiation_demands_an_inner_bare_call(tmpdir):
               f"at the imported outer template: {text.strip()[-400:]}")
 
 
-def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
-    """Step-22-c round 5, locus 4 measured wall (row 27's `tile`). The
-    minimal shape — `comptime for s in sizes` over a `sizes: List[Int]`
-    comptime parameter, called bracketed in the SAME module — refuses at
-    the bracket itself (the explicit-parameter-list sentence): no
-    binding for a comptime List parameter exists on this path to
-    substitute into the body, so the `comptime for` never reaches a
-    lowering question. `tile.mojo` stacks more behind it (an existential
-    `Some[Static1DTileUnitFunc]` workgroup function called bracketed);
-    binding comptime List parameters + unrolling `comptime for` over
-    them is the programme. Pinned on both architectures."""
+def test_a_comptime_for_over_a_list_parameter_builds_and_runs(tmpdir):
+    """Step-22-c round 6, locus 4 (row 27's `tile`; round 5 held this as
+    the refusal). A comptime `List[Int]` parameter binds its list DISPLAY
+    as one bracket argument: `bracket_items` no longer expands a `ListExpr`
+    index into its elements (that read three arguments for a
+    one-parameter declaration, so no demand ever matched), the demand
+    publishes the instantiated body with the display substituted
+    (`comptime for s in [1, 2, 3]`), and the loop-temp allocation walk in
+    both backends reserves `_fi`/`_fb` homes for a `ComptimeForStmt` whose
+    iterable does not fold (its runtime-loop fallback used temps the walk
+    never collected). Same-module and IMPORTED spellings build and print
+    16 both architectures (CPython differential); a display with a
+    scope-bound element (`[x, 2]`, `x` a local) still refuses at the
+    bracket — there is no closed spelling to substitute. `tile.mojo`
+    itself still stacks the existential workgroup function behind this
+    shape, which is locus 4's remainder, not this pin's."""
     prog = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
             "    var acc: Int = 0\n"
             "    comptime for s in sizes:\n"
@@ -1078,13 +1083,42 @@ def test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket(tmpdir):
             "    print(f[[1, 2, 3]](10))\n")
     cpython = ("def main():\n"
                "    print(16)\n")
+    dyn = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = 0\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + v\n"
+           "\n"
+           "def main():\n"
+           "    var x: Int = 1\n"
+           "    print(f[[x, 2]](10))\n")
+    imp_prog = ("from listlib import g\n"
+                "\n"
+                "def main():\n"
+                "    print(g[[4, 5]](10))\n")
+    imp_lib = ("def g[sizes: List[Int]](v: Int) -> Int:\n"
+               "    var acc: Int = 0\n"
+               "    comptime for s in sizes:\n"
+               "        acc += s\n"
+               "    return acc + v\n")
+    imp_cpython = ("def main():\n"
+                   "    print(19)\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
-                             prog, cpython, expect_ok=False)
+        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list", None,
+                            prog, cpython)
+        check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_comptime_for_list_imp",
+                            imp_lib, imp_prog, imp_cpython,
+                            libname="listlib.mojo")
+        check(got == "19\n", f"[{arch}] printed {got!r}, expected '19\\n'")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_comptime_for_list_dyn", None,
+                             dyn, cpython, expect_ok=False)
         check("explicit-parameter list" in text,
-              f"[{arch}] the comptime-for-over-List shape refused "
-              f"differently than measured: {text.strip()[-400:]}")
+              f"[{arch}] the dynamic-element neighbour no longer refuses "
+              f"at the bracket: {text.strip()[-400:]}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
@@ -5516,8 +5550,8 @@ TESTS = [
      test_origin_and_function_type_inference_for_a_bare_ref_call),
     ("a concrete outer instantiation demands an inner bare call (step-22-c locus 3)",
      test_a_concrete_outer_instantiation_demands_an_inner_bare_call),
-    ("comptime for over a List parameter refuses at the bracket (step-22-c locus 4)",
-     test_a_comptime_for_over_a_list_parameter_is_refused_at_the_bracket),
+    ("comptime for over a List parameter builds and runs (step-22-c locus 4)",
+     test_a_comptime_for_over_a_list_parameter_builds_and_runs),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

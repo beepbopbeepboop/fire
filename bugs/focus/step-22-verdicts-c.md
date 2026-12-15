@@ -835,3 +835,56 @@ verification. No compiled-path file touched.
 2. Locus 4 (row 27): comptime `List[Int]` parameter binding.
 3. Locus 5 (row 33): by-reference frame receivers, then existential
    monomorphisation.
+
+## 2026-12-15 (round 6, locus 4): comptime List-parameter binding landed — `bracket_items` reads a list display as one argument; loop-temp homes for comptime-for fallback
+
+Round 5's closing sequence, first two steps. Measured root cause was a
+reader, not a missing binding: `formal/monomorph.py::bracket_items`
+expanded a `ListExpr` subscript index into its elements, so
+`f[[1, 2, 3]]` (one list-display argument for a `sizes: List[Int]`
+parameter) was read as THREE arguments (`'1', '2', '3'`) and matched no
+declaration — `all_bracketed_calls` measured `{'f': [('1','2','3')]}`,
+`own_demands` `{}`. A comma list is a `TupleExpr`; a `ListExpr` index
+can only be the bracket holding a single display. Now only `TupleExpr`
+expands. `type_arg_text` already reads the display whole
+(`_display_text`), `instantiate` already substitutes it
+(`comptime for s in [1, 2, 3]`), and `supplied_bracket_args` (the third
+`bracket_items` consumer) now passes one list argument instead of
+three scalars.
+
+Second wall, measured by traceback: the instantiated/generic bodies'
+`comptime for` over a non-folding iterable falls back to the runtime
+loop, whose `_fb{d}` temps the register-allocation walk never reserved
+(the walk knew `ForStmt`, not the `ComptimeForStmt` the emitter
+converts) — `f: '_fb0' has no home`. Both backends' walks now treat
+`ComptimeForStmt` as `ForStmt` for temp reservation (arm64
+`walk_for_temps`, x86 `walk`; `else_body` via `getattr`, which the node
+does not carry). Folded loops simply leave the temps unused.
+
+Measured: same-module `f[[1, 2, 3]](10)` prints 16 and imported
+`g[[4, 5]](10)` prints 19, both architectures (direct probes). Pin
+flipped: `test_a_comptime_for_over_a_list_parameter_builds_and_runs`
+(was the round-5 refusal hold) — both spellings build-and-run (CPython
+differential), dynamic-element neighbour (`[x, 2]`, `x` a bound local)
+still refuses at the bracket (no closed spelling). Neighbours PASS:
+literal-display, value-bracket, bare-literal ×2, bracketed-annotation,
+variadic-bracket (subset 7/7).
+
+Row 27's file re-swept (arm64): still CODEGEN, first refusal UNCHANGED
+(`tile: 'tile_size_list' has no home`, classified family, no regression)
+— `tile.mojo` stacks three `tile` overloads (variadic runtime
+`*tile_size_list` in the second), an existential
+`Some[Static1DTileUnitFunc]` workgroup function called bracketed
+(`workgroup_function[tile_size](…)`), and generic bodies with no
+concrete caller in the file. The List-param binding the row named now
+exists and is pinned; the file's remaining walls are the overload/
+variadic name-home and the existential-function lowering.
+
+### Remaining, in order
+
+1. Locus 3 remainder (executable-path instantiated demands; concrete
+   `W` for `_write_float` + existential writer at `simd.mojo` sites).
+2. Row 27 remainder: tile overloads/variadic name-home, then
+   existential workgroup-function lowering.
+3. Locus 5 (row 33): by-reference frame receivers, then existential
+   monomorphisation.
