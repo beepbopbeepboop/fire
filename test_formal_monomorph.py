@@ -2493,6 +2493,69 @@ def test_a_joint_bracket_and_variadic_instantiation_composes(tmpdir):
               f"[{arch}] o3-real wg printed {got!r}")
 
 
+def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
+    """Step-22-c round 9, row 27 overload 3 (locus W2-d): a display
+    element naming the reading scope's own template parameter states
+    no demand from generic source.
+
+    Measured before this locus (round-8 census, re-measured round 9):
+    `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `[w, 2]` as a
+    closed spelling — `w` is a bracket parameter, invisible to
+    `_names_bound_in`, so the demand reader read it as a type name
+    nothing binds — published a clone with free `w` in the defining
+    library, and refused there (`'w' has no home`).  The display-scope
+    guard (`_display_element_text`) now spells such an element as
+    nothing: `value_demands_for` from the generic source is `{}`.
+    The program then refuses in the CONSUMER at the
+    explicit-parameter-list sentence on both architectures — never a
+    free-`w` clone in the defining library, never a tuple index.
+    Making it BUILD is a further slice, recorded in the doc: the
+    concrete `[[9, 2], 1]` demand would have to arrive from the
+    locally-specialized `wrap[9]` body the backends emit, which no
+    demand walk reads (an all-literal own FN bracket is the local
+    machinery's by design, so `wrap` is in no `own_demands` set whose
+    instantiated texts could be walked).  A bare bracket argument
+    naming an enclosing parameter keeps today's reading
+    (display-only guard), pinned by the neighbours in the full file."""
+    import formal.monomorph as MM
+    lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + cleanup\n")
+    prog = ("from tlib import tile3\n"
+            "\n"
+            "def wrap[w: Int](v: Int) -> Int:\n"
+            "    return tile3[[w, 2], 1](v)\n"
+            "\n"
+            "def main():\n"
+            "    print(wrap[9](10))\n")
+    check(MM.value_demands_for(prog, lib, ["tile3"]) == {},
+          f"the generic source stated a dynamic display demand: "
+          f"{MM.value_demands_for(prog, lib, ['tile3'])!r}")
+    check(MM.all_bracketed_calls(prog).get("tile3", ())
+          in ((), None) or "[w, 2]" not in str(
+              MM.all_bracketed_calls(prog)),
+          f"the bracket walk still read the dynamic display: "
+          f"{MM.all_bracketed_calls(prog)!r}")
+    concrete = ("def wrap_9(v: Int) -> Int:\n"
+                "    return tile3[[9, 2], 1](v)\n")
+    check(MM.all_bracketed_calls(concrete)
+          == {"tile3": [("[9, 2]", "1")]},
+          f"the concrete body did not read closed: "
+          f"{MM.all_bracketed_calls(concrete)!r}")
+    py = "def main():\n    print(22)\n"
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_dyn_disp_imp", lib, prog,
+                             py, expect_ok=False, libname="tlib.mojo")
+        check("explicit-parameter list" in text
+              and "'w' has no home" not in text
+              and "index is a tuple" not in text,
+              f"[{arch}] the dynamic display refused with the wrong "
+              f"sentence: {text.strip()[:400]}")
+
+
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
     """Step-22 verdicts-c round 4: the `sqrt`/`count_leading_zeros` special
     case in `instantiate`'s bare-value refusal is DROPPED, and this pins the
@@ -6969,6 +7032,8 @@ TESTS = [
      test_a_variadic_clone_renders_comptime_statements),
     ("joint bracket and variadic instantiation composes (step-22-c o3)",
      test_a_joint_bracket_and_variadic_instantiation_composes),
+    ("dynamic display element states no generic demand (step-22-c o3)",
+     test_a_dynamic_display_element_states_no_generic_source_demand),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

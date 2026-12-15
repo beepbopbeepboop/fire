@@ -429,6 +429,11 @@ def joint_variadic_demands(consumer_src: str, module_src: str, templates,
     out: dict = {}
     for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
         values = _names_bound_in(enclosing) if in_fn else module_level
+        # The display-scope guard (round 9, W2-d), as in the bracket
+        # derive: a display element naming this scope's own template
+        # parameter states no closed demand from generic source.
+        display_scope = _enclosing_template_params(
+            stmts, enclosing, consumer_src) if in_fn else set()
         for node in scope_nodes:
             if not isinstance(node, F.CallExpr):
                 continue
@@ -438,7 +443,8 @@ def joint_variadic_demands(consumer_src: str, module_src: str, templates,
             base = defining.get(base, base)
             if base not in arities:
                 continue
-            bracket_args = tuple(_bracket_all_args(node.func, values))
+            bracket_args = tuple(_bracket_all_args(
+                node.func, values, display_scope))
             if not bracket_args:
                 continue
             if base not in trailing_by_name:
@@ -1347,7 +1353,7 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
 # ── which instantiations a consumer asks for ───────────────────────────
 
 
-def type_arg_text(expr, values=()) -> str:
+def type_arg_text(expr, values=(), display_scope=()) -> str:
     """The ABI spelling of a bracket ARGUMENT, or "" when there is not one.
 
     "" is the answer for everything that is not a spelling, and it is a refusal
@@ -1451,21 +1457,21 @@ def type_arg_text(expr, values=()) -> str:
     if isinstance(expr, F.IdentExpr):
         return "" if expr.name in (values or ()) else (expr.name or "")
     if isinstance(expr, F.MemberExpr):
-        obj = type_arg_text(expr.obj, values)
+        obj = type_arg_text(expr.obj, values, display_scope)
         return f"{obj}.{expr.member}" if obj and expr.member else ""
     if isinstance(expr, F.SubscriptExpr):
-        obj = type_arg_text(expr.obj, values)
-        inner = type_arg_text(expr.index, values)
+        obj = type_arg_text(expr.obj, values, display_scope)
+        inner = type_arg_text(expr.index, values, display_scope)
         if not obj or not inner:
             return ""
         import monomorphize                         # lazy — module docstring
         return f"{obj}_{monomorphize.safe_suffix(inner)}"
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
-        return _display_text(expr, values)
+        return _display_text(expr, values, display_scope)
     return ""
 
 
-def _display_element_text(expr, values) -> str:
+def _display_element_text(expr, values, display_scope=()) -> str:
     """One ELEMENT of a literal display: a literal, or a type spelling.
 
     Deliberately not `type_arg_text`, which refuses a bare literal because a
@@ -1479,10 +1485,28 @@ def _display_element_text(expr, values) -> str:
     instantiated body. `f(1)`, `a + b` and `x.y()` have no closed form here and
     would be a second question (what is the value of this expression) asked by
     a function whose whole job is to name one.
+
+    **Scope guard (step-22-c round 9, locus W2-d):** an element naming
+    one of the READING scope's own template parameters
+    (`display_scope` — the enclosing function's bracket parameters,
+    type or value) spells NOTHING here.  Such a name is not a closed
+    spelling: `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `w` as
+    if it were a type name nothing binds, published a clone with free
+    `w` in the defining library, and refused there (`'w' has no
+    home`) — measured.  The guard is DISPLAY-only on purpose: a bare
+    bracket argument naming an enclosing type parameter
+    (`Pair[T]()`) keeps today's reading, whose concrete demand
+    arrives from the instantiated body.  For a display element the
+    same arrival works: the concrete `wrap[9]` body's `[[9, 2], 1]`
+    is read by the instantiated-body walks with no enclosing scope,
+    and demands the closed display there.
     """
+    if isinstance(expr, F.IdentExpr) \
+            and expr.name in (display_scope or ()):
+        return ""
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
-        return _display_text(expr, values)
-    spelled = type_arg_text(expr, values)
+        return _display_text(expr, values, display_scope)
+    spelled = type_arg_text(expr, values, display_scope)
     if spelled:
         return spelled
     if isinstance(expr, F.IntLiteral):
@@ -1496,12 +1520,12 @@ def _display_element_text(expr, values) -> str:
     if isinstance(expr, F.NoneLiteral):
         return "None"
     if isinstance(expr, F.UnaryOp) and expr.op in ("-", "+"):
-        inner = _display_element_text(expr.operand, values)
+        inner = _display_element_text(expr.operand, values, display_scope)
         return f"{expr.op}{inner}" if inner else ""
     return ""
 
 
-def _display_text(expr, values) -> str:
+def _display_text(expr, values, display_scope=()) -> str:
     """A list or tuple display as one bracket-argument spelling, or "".
 
     `""` when ANY element has no spelling, and all-or-nothing on purpose: a
@@ -1514,7 +1538,8 @@ def _display_text(expr, values) -> str:
     tuple the source wrote — and the same character is what keeps it a
     different symbol from the list `[1]` and from the bare `1`.
     """
-    items = [_display_element_text(e, values) for e in (expr.elements or ())]
+    items = [_display_element_text(e, values, display_scope)
+             for e in (expr.elements or ())]
     if not items or not all(items):
         return ""
     body = ", ".join(items)
@@ -1622,16 +1647,23 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
             values = _names_bound_in(enclosing) \
                 if in_fn else module_level
+            # The display-scope guard (round 9, W2-d): a display element
+            # naming this scope's own template parameter is not a
+            # closed spelling — see `_display_element_text`.
+            display_scope = _enclosing_template_params(
+                stmts, enclosing, consumer_src) if in_fn else set()
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
                 base = _callee_base(node)
                 if base is not None:
                     base = defining.get(base, base)
-                    loose = _bracket_all_args(node.func, values)
+                    loose = _bracket_all_args(node.func, values,
+                                              display_scope)
                     if loose:
                         permissive.setdefault(base, set()).add(tuple(loose))
-                    args = _bracket_type_args(node.func, values)
+                    args = _bracket_type_args(node.func, values,
+                                              display_scope)
                     if args:
                         typed.setdefault(base, set()).add(tuple(args))
                 elif isinstance(node.func, F.IdentExpr):
@@ -3194,7 +3226,7 @@ def local_defining_names(stmts) -> dict:
             if isinstance(defining, str) and "." not in defining}
 
 
-def _bracket_type_args(sub, values=()) -> list:
+def _bracket_type_args(sub, values=(), display_scope=()) -> list:
     """The bracket's items as concrete type-argument spellings, or [].
 
     A COMMA LIST is several arguments and not one: `Pair[Int, Bool]` is `Pair`
@@ -3220,7 +3252,7 @@ def _bracket_type_args(sub, values=()) -> list:
     literals at all.
     """
     items = bracket_items(sub)
-    spelled = [type_arg_text(i, values) for i in items]
+    spelled = [type_arg_text(i, values, display_scope) for i in items]
     if not spelled or any(s == "" for s in spelled):
         return []
     return spelled
@@ -3254,7 +3286,7 @@ def _value_literal_arg_text(expr) -> str:
     return ""
 
 
-def _bracket_all_args(sub, values=()) -> list:
+def _bracket_all_args(sub, values=(), display_scope=()) -> list:
     """Like `_bracket_type_args`, but a bare literal is a spelling too.
 
     The permissive twin `all_bracketed_calls`'s walk reads.  Each item is a
@@ -3274,7 +3306,8 @@ def _bracket_all_args(sub, values=()) -> list:
     """
     out = []
     for item in bracket_items(sub):
-        text = type_arg_text(item, values) or _display_element_text(item, values)
+        text = type_arg_text(item, values, display_scope) \
+            or _display_element_text(item, values, display_scope)
         if not text:
             return []
         out.append(text)
