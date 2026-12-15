@@ -130,6 +130,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_bound_method_call_kw_8': ['int64_t', 'MojoBoundMethod *', 'void *', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_bound_method_fn': ['void *', 'MojoBoundMethod *'],
     'mojo_bound_method_free': ['void', 'MojoBoundMethod *'],
+    'mojo_bound_method_has_sig': ['int', 'MojoBoundMethod *'],
     'mojo_bound_method_is_vararg': ['int', 'MojoBoundMethod *'],
     'mojo_bound_method_new': ['MojoBoundMethod *', 'void *', 'void *'],
     'mojo_bound_method_self': ['void *', 'MojoBoundMethod *'],

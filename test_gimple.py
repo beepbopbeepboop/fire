@@ -19122,6 +19122,12 @@ main()
                   'generator_yield_free_function_struct_result_tags_obj')
     _run_isolated(test_generator_for_over_list_returning_method_call_indexes,
                   'generator_for_over_list_returning_method_call_indexes')
+    _run_isolated(test_generator_lambda_word_param_and_classattr_default_padded,
+                  'generator_lambda_word_param_and_classattr_default_padded')
+    _run_isolated(test_generator_untyped_param_method_result_typed_by_unique_owner,
+                  'generator_untyped_param_method_result_typed_by_unique_owner')
+    _run_isolated(test_generator_augassign_set_intersection_on_list_local,
+                  'generator_augassign_set_intersection_on_list_local')
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
@@ -21545,6 +21551,290 @@ def test_generator_for_over_list_returning_method_call_indexes():
     if 'for (auto' in cpp_src:
         print(f"FAIL  {name}: generated .cpp still range-fors the "
               f"MojoList* call result")
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_generator_lambda_word_param_and_classattr_default_padded():
+    """A variadic lambda passed to a word-typed constructor parameter
+    inside a generator body heap-wraps behind `mojo_vararg_fn_new`, and
+    an omitted class-attribute default (`JoinMode.SIMPLE`) pads with
+    the coroutine body's own class-attribute read.
+
+    summarize_stats' `iter_pre_succ_pairs_tables` yields
+    `Section(..., [Table(cols, lambda *_: pred_rows)])` with the
+    `join_mode` default omitted: the padder cast the lambda's
+    `std::function<int64_t(MojoList *)>` value to the int64_t
+    `calc_rows` slot (g++: invalid cast) and padded the default with
+    a C-unit temp (`_t2`) no .cpp scope declares. Syntax-only compile
+    pin (gcc .c, g++ .cpp) plus the two shape asserts; pre-fix the
+    .cpp does not compile. The build-and-run twin is
+    `test_lambda_starargs_table_arg_and_enum_default_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    global _PASS, _FAIL
+    name = "generator_lambda_word_param_and_classattr_default_padded"
+    src = (
+        'class JoinMode:\n'
+        '    SIMPLE = 0\n'
+        '    CHANGE = 1\n'
+        '\n'
+        'class Table:\n'
+        '    def __init__(self, columns, calc_rows, join_mode=JoinMode.SIMPLE):\n'
+        '        self.columns = columns; self.calc_rows = calc_rows; self.join_mode = join_mode\n'
+        '\n'
+        'class Section:\n'
+        '    def __init__(self, title: str, tables: list):\n'
+        '        self.title = title; self.tables = tables\n'
+        '\n'
+        'def outer():\n'
+        '    def iter_sections(base: int):\n'
+        '        for i in range(2):\n'
+        '            rows = [(i, i + 1)]\n'
+        '            yield Section("s", [\n'
+        '                Table(\n'
+        '                    ("Name", "Count:"),\n'
+        '                    lambda *_: rows,\n'
+        '                ),\n'
+        '            ])\n'
+        '\n'
+        '    for s in iter_sections(0):\n'
+        '        r = s.tables[0].calc_rows(0)\n'
+        '        print(s.title, len(r), r[0][0], r[0][1], s.tables[0].join_mode)\n'
+        '\n'
+        'outer()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    _bad = []
+    if 'mojo_vararg_fn_new' not in cpp_src:
+        _bad.append("no mojo_vararg_fn_new heap wrap for the lambda")
+    if '(int64_t)(((std::function' in cpp_src:
+        _bad.append("lambda std::function still cast to int64_t")
+    if re.search(r'\b_t[24]\b', cpp_src):
+        _bad.append("undeclared default temp (_t2/_t4) referenced")
+    if _bad:
+        print(f"FAIL  {name}: " + '; '.join(_bad))
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_generator_untyped_param_method_result_typed_by_unique_owner():
+    """A local bound from a method call on an UNTYPED (erased-word)
+    parameter is declared with the method's registered return type.
+
+    summarize_stats' `iter_specialization_tables` binds
+    `opcode_head_stats = head_stats.get_opcode_stats("opcode")` where
+    `head_stats: Stats | None` reaches the generator body as an
+    int64_t word (the `= None` else arm joins it). `_cpp_expr`
+    resolves the call by the method's unique owner and emits the
+    direct `Stats_get_opcode_stats(...)` returning `OpcodeStats *`,
+    but the assignment typer saw only an int64_t receiver and
+    declared the local `int64_t` — g++: "invalid conversion from
+    'OpcodeStats*' to 'int64_t'". `_cpp_expr_static_ctype` now
+    answers the same unique-owner lookup (same gate as the emission
+    arm) with the registry's return type. Syntax-only compile pin
+    (gcc .c, g++ .cpp) plus the declaration shape assert; pre-fix the
+    .cpp does not compile."""
+    global _PASS, _FAIL
+    name = "generator_untyped_param_method_result_typed_by_unique_owner"
+    src = (
+        'class OpcodeStats:\n'
+        '    def total(self):\n'
+        '        return 0\n'
+        '\n'
+        'class Stats:\n'
+        '    def get_opcode_stats(self, name):\n'
+        '        return OpcodeStats()\n'
+        '\n'
+        'def outer():\n'
+        '    def gen(base_stats: Stats, head_stats: Stats | None = None):\n'
+        '        if head_stats is not None:\n'
+        '            hs = head_stats.get_opcode_stats("opcode")\n'
+        '            yield hs.total()\n'
+        '        else:\n'
+        '            hs = None\n'
+        '            yield 0\n'
+        '\n'
+        '    for v in gen(Stats()):\n'
+        '        print(v)\n'
+        '\n'
+        'outer()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    if 'OpcodeStats * hs' not in cpp_src:
+        print(f"FAIL  {name}: local not declared OpcodeStats *; "
+              f"cpp lines: {[l.strip()[:120] for l in cpp_src.splitlines() if ' hs' in l or 'hs =' in l]}")
+        _FAIL += 1
+        return
+    with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
+        f.write(c_src)
+        c_path = f.name
+    with tempfile.NamedTemporaryFile(suffix='.cpp', mode='w', delete=False) as f:
+        f.write(cpp_src)
+        cpp_path = f.name
+    try:
+        from build_config import find_gxx
+        r_c = subprocess.run(
+            [GCC, '-fgimple', '-fsyntax-only', f'-I{_RUNTIME_INC}', c_path],
+            capture_output=True, text=True)
+        r_cpp = subprocess.run(
+            [find_gxx(), '-std=c++20', '-fsyntax-only',
+             f'-I{_RUNTIME_INC}', cpp_path],
+            capture_output=True, text=True)
+        if r_c.returncode == 0 and r_cpp.returncode == 0:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}")
+            if r_c.returncode != 0:
+                print("      --- gcc (.c) stderr ---")
+                for line in r_c.stderr.splitlines():
+                    print(f"      {line}")
+            if r_cpp.returncode != 0:
+                print("      --- g++ (.cpp) stderr ---")
+                for line in r_cpp.stderr.splitlines():
+                    print(f"      {line}")
+            _FAIL += 1
+    finally:
+        os.unlink(c_path)
+        os.unlink(cpp_path)
+
+
+def test_generator_augassign_set_intersection_on_list_local():
+    """`names &= other` on a container local in a generator body
+    lowers to the runtime set intersection over
+    `mojo_set_from_iterable` conversions, converted back to the
+    target's declared list type.
+
+    summarize_stats' `iter_specialization_tables` intersects two
+    dict KeysViews (materialized as `MojoList *` locals):
+    `_GD_BIN_OPS` has no `&=` entry, so the generic augassign arm
+    emitted `names = names &= 0;` — g++: invalid operands of types
+    'MojoList*' and 'int' to binary 'operator&'. Syntax-only compile
+    pin (gcc .c, g++ .cpp) plus shape asserts; pre-fix the .cpp does
+    not compile. The build-and-run twin is
+    `test_augassign_intersection_on_word_receiver_runs` in
+    test_regress_codegen_generator_closure_factory.py."""
+    global _PASS, _FAIL
+    name = "generator_augassign_set_intersection_on_list_local"
+    src = (
+        'class Table:\n'
+        '    def __init__(self, title: str, mode: int):\n'
+        '        self.title = title; self.mode = mode\n'
+        '\n'
+        'class Op:\n'
+        '    def __init__(self, data: dict):\n'
+        '        self._data = data\n'
+        '\n'
+        '    def get_names(self):\n'
+        '        return self._data.keys()\n'
+        '\n'
+        'def outer():\n'
+        '    def iter_tables(base_op: Op, head_op):\n'
+        '        names = base_op.get_names()\n'
+        '        if head_op is not None:\n'
+        '            other = head_op.get_names()\n'
+        '            names &= other\n'
+        '        for name in sorted(names):\n'
+        '            yield Table(name, 1)\n'
+        '\n'
+        '    a = Op({"x": 1, "y": 2, "z": 3})\n'
+        '    b = Op({"y": 1, "z": 2, "w": 3})\n'
+        '    for t in iter_tables(a, b):\n'
+        '        print(t.title)\n'
+        '    for t in iter_tables(a, None):\n'
+        '        print(t.title)\n'
+        '\n'
+        'outer()\n')
+    try:
+        with _force_cpp_coro():
+            c_src, cpp_src = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile_to_gimple_with_cpp raised {e!r}")
+        _FAIL += 1
+        return
+    _bad = []
+    if 'mojo_set_intersection' not in cpp_src:
+        _bad.append("no mojo_set_intersection call")
+    if 'mojo_set_from_iterable' not in cpp_src:
+        _bad.append("no mojo_set_from_iterable operand conversion")
+    if 'names &= other' in cpp_src:
+        _bad.append("raw compound &= still emitted")
+    if _bad:
+        print(f"FAIL  {name}: " + '; '.join(_bad))
         _FAIL += 1
         return
     with tempfile.NamedTemporaryFile(suffix='.c', mode='w', delete=False) as f:
