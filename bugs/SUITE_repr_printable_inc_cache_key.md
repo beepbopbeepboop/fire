@@ -28,6 +28,14 @@ The landing itself is not exposed: it changes `fire_runtime.c`, so every job nam
 walks all of `runtime/`). The gap is narrow -- only a future `.inc`-only edit -- but that
 is exactly the edit the generator invites.
 
+## Done when
+
+`test_suite.py::test_runtime_jobs_hash_textual_includes` passes (run by the
+`suite-self-test` job, `python3 test_suite.py`): every registered spec that
+keys `runtime/fire_runtime.c` in `extra` or artifact `inputs` names the full
+local `#include "..."` closure, `runtime/fire_repr_printable.inc` included.
+Delete this doc in the same commit as the fix.
+
 ## Next step
 
 Registry owner, per the `fire_re_engine.inc` precedent: either add
