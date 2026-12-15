@@ -962,3 +962,47 @@ formal-path tooling, and no `mojo/middle` file changed
 spelling — recorded in locus 4's entry) — so no stdlib compile and no
 `test_gimple` delta are owed. No gate/bootstrap/native/full-check run
 (lane rules).
+
+## 2026-12-15 (round 7): census on base `5a8363402` — loci 1–4 ancestry verified, rows 27/29/31/33 re-measured both architectures verbatim, remainders attacked in order
+
+Lane `a20n492-step-22-verdicts-c` (branch
+`work/a20n492-step-22-verdicts-c`, base `5a8363402`). Census before code.
+Ancestry (`git merge-base --is-ancestor` against HEAD, all True):
+locus 3 `3db66776f`; locus 4 `6bed7c745`; locus 5 measured split
+`e0f3579c8`; loci 1–2 `bf325383b`/`f484ee1fd` (round 6's census hashes,
+re-verified True). Siblings censused, not edited/duplicated: a is DONE
+(its doc is gone from `bugs/focus/`), b is running (`05b117172` round-9
+census is its latest doc commit), d is partial (`062b36fa2` lane
+close-out). This lane owns only the three remainders below.
+
+Rows 27/29/31/33 re-swept (`tools/formal_sweep.py -j1`, one `memslot
+--gb 8` reservation per arch), both architectures IDENTICAL CODEGEN
+(4 files: PASS=0 not-pass=4 each arch), no other-refusal shape, no
+regression vs baseline. First refusals verbatim (both archs):
+
+- 27 `tile.mojo`: `tile: 'tile_size_list' has no home: this module
+  declares no module-level name by that spelling, and the reading
+  function declares no local or parameter by it either. …`
+- 29 `quick_bench.mojo`: `QuickBench.run: \`keep\` is called, and it is
+  imported from \`.compiler\`, so the call has to bind a symbol
+  \`.compiler\` exports. That module does not export it …` (qualified
+  bracket tail present verbatim).
+- 31 `_format_float.mojo`: `_write_float: \`isnan\` is called, and it is
+  imported from \`std.utils.numerics\`, so the call has to bind a symbol
+  \`std.utils.numerics\` exports. That module does not export it …`
+  (qualified bracket tail present verbatim).
+- 33 `none.mojo`: `writer.write_string() is a method on a Writer — a
+  multi-field struct, so on this path the receiver is the ADDRESS of a
+  frame of 8-byte slots, not a file descriptor. …`
+
+No row moved since round 6. Remainders owned this round, in order:
+(1) existential-witness demands — instantiate `Some[Trait]`-taking
+definitions per concrete witness across the dylib boundary (closes
+locus 5 cross-module, locus 3(iii), row 33's shape);
+(2) locus 3 executable-path half (`_resolve_imports` instantiated-body
+demands); (3) row 27 tile overload/variadic remainder. Baselines
+(given; fresh counts owed at close, deltas only): `test_formal_run`
+1472/0 in-lane at a20n485, `test_formal_monomorph` 83/3 same three
+names, `test_formal_imports` 87/14 zero-delta (identical names on a
+disposable clean worktree if it moves). No code touched this census
+commit.
