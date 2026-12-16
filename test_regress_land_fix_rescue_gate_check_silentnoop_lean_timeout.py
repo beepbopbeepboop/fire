@@ -16,6 +16,18 @@ Re-assessed 2026-12-14, when the integrator re-filed the LAND doc
 ahead of the same merge-base, ~10363 behind master). The decision is
 DROP again, now covering all four commits; see the 4th bullet below.
 
+Re-assessed a second time 2026-12-16, when the integrator re-filed the
+LAND doc for the -2 branch (work/fix-rescue-gate-check-silentnoop-
+lean-timeout-2, tip e60dc2bae — the SAME three commits the Dec-10 DROP
+covered; the 4th commit 9e74e78b8 the sibling branch gained on Dec-14
+is not on it). Re-verified against master (3b864ca4f): `git cherry
+master <branch>` is still +, -, -, with the same readings as above —
+10800/30000 bounds at HEAD, the EOF append at HEAD, footprint_kb and
+DEFAULT_TIME_LIMIT_MIN at HEAD — and the branch's dangling-refs
+baseline hunk is a stale Nov-2 snapshot (a 54-line file against
+master's 187-line evolved baseline) that landing would regress.
+Decision: DROP again; the new pin is fact 7 below.
+
    * add99e5a9, "Fix silentnoop Lean timeout bounds docstring" (align the
      formal/lean.py docstring's LIBRARY bounds with the code, and delete
      the original GATE doc for the silentnoop job). `git cherry master
@@ -82,6 +94,11 @@ was wrong in a way worth re-deciding:
    still in test_silent_noop_iter.py and pass there, so there is no
    open bug for that doc to track. (If a multi-kind parameter refusal
    recurs, re-file it then, with a fresh repro on master.)
+7. the -2 branch's LAND doc (work/fix-rescue-gate-check-silentnoop-
+   lean-timeout-2's, filed 2026-12-16) stays deleted too — the -2
+   branch carries the same three commits the Dec-10 DROP covered and
+   was re-filed 2026-12-16, so it was dropped for the same reasons;
+   its existence means "the decision is pending".
 
 Named for the per-bug pin family (test_regress_land_*), so it runs by
 `python3 test_regress_land_fix_rescue_gate_check_silentnoop_lean_timeout.py`
@@ -112,6 +129,18 @@ def test_land_doc_is_deleted():
         'All four branch commits are on master, patch-equivalent, '
         'superseded, or (9e74e78b8) not reproducing on master (see the '
         'docstring), and belong to the drop commit, not the tree')
+
+
+def test_land_doc_2_is_deleted():
+    doc = os.path.join(HERE, 'bugs', 'LAND-fix-rescue-gate-check-'
+                       'silentnoop-lean-timeout-2' + '.md')  # deliberate: pins that this doc stays deleted
+    assert not os.path.exists(doc), (
+        'the -2 LAND doc exists — the DROP decision for '
+        'work/fix-rescue-gate-check-silentnoop-lean-timeout-2 (tip '
+        'e60dc2bae, the same three commits the Dec-10 DROP covered) is '
+        'undone; all three are on master, patch-equivalent or '
+        'superseded (see the docstring), and belong to the drop commit, '
+        'not the tree')
 
 
 def test_original_gate_doc_is_not_resurrected():
@@ -208,6 +237,7 @@ def test_memcap_wall_clock_limit_is_on_master():
 
 if __name__ == '__main__':
     tests = (test_land_doc_is_deleted,
+             test_land_doc_2_is_deleted,
              test_original_gate_doc_is_not_resurrected,
              test_lean_library_bounds_docstring_matches_code,
              test_parser_bracket_default_sub_stream_terminates_with_eof,
