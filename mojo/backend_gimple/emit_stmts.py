@@ -1406,20 +1406,14 @@ def _join_dict_store(gen, key: str, value_node, vtype: str):
         return 'mixedbox'
     if _kind is None:
         return None
-    # A previous `int64_t` is the STORAGE default, not evidence of an integer
-    # value: an empty-literal default or an untyped first store records it, and
-    # joining it with a real struct pointer turned the dict into 'mixed', so
-    # `players["ann"].win()` could not resolve to the class method and went
-    # through the runtime's dynamic call — which cannot fill the method's
-    # defaulted arguments (classes/15). A struct pointer kind is strictly more
-    # informative than the default, so it replaces it.
-    if (gimple_ctypes.TypeLattice.is_int_word(_prev_vt) and _kind
-            and gimple_ctypes.TypeLattice.ends_in_star(_kind)
-            and not gimple_ctypes.TypeLattice.is_cstr(_kind)):
-        _prev_vt = None
-    _joined_vt = gimple_exprtypes.dict_kind_join(_prev_vt, _kind)
-    if gimple_ctypes.TypeLattice.is_bool(_joined_vt):
-        _joined_vt = 'int64_t'
+    # The join itself — including the `int64_t`-beside-a-struct-pointer rule
+    # (a recorded `int64_t` is the STORAGE default, not evidence, so a struct
+    # pointer replaces it; otherwise `players["ann"].win()` lost its class
+    # method, classes/15) — lives in `exprtypes.dict_store_kind_join`, because
+    # Phase 1.7's global store-hit join must reach the identical answer for a
+    # module-level dict. What stays here is the per-function ordering this
+    # path and only this path has: the `None`-seen bookkeeping.
+    _joined_vt = gimple_exprtypes.dict_store_kind_join(_prev_vt, _kind)
     if _seen_key in gen._dict_none_seen and _joined_vt not in (None, 'none'):
         # A boxed `None` is one of the kinds this dict holds: only that
         # fact makes the None convention the box (see
