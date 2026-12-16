@@ -1595,3 +1595,140 @@ gb30 fleet-form build, ladder, probe trivial + s1/s2/s3 +
 umbrella funcs/39,42 + call_args/10, Done-when both
 halves; deletion + citer repair + ratchet zero-NEW only
 on all-`identical`.
+
+## Status (2026-12-15, lane a20n679 census on HEAD `d1129a403` == master): SPLIT sub-children closed/ancestors, only this doc remains; n542 successor `1d3fba2a5` still NOT landed (tip exactly it, 0 beyond, 1 unique), no successor landed; emit_loops x13 CLEARED (unchanged); remaining walls stand verbatim on master; reference half + pre-decision re-check in addendum below
+
+Census (`git merge-base --is-ancestor <h> HEAD/master`, HEAD
+`d1129a403` == master tip at census; ancestry checked FIRST,
+read-only git only, sibling tree/processes untouched):
+
+- SPLIT: this doc `:1` — none open below it: part1 closed
+  `51a2237de`, part2-part2 closed probe-identical `5415aa2cf`;
+  both YES ancestors of HEAD and master. Child docs
+  `...-part2-part1.md`, `...-part2-part2-part1.md`,
+  `...-part2-part2-part2.md` ABSENT; only this doc remains
+  under `part2-part2*`. Pin tests
+  `test_gir_selfhost_worklist_part2_part2_part1.py` /
+  `..._part2.py` present. Parent SPLIT
+  `bugs/focus/GIR_selfhost_worklist-part2.md:1` still lists
+  part2-part2 + part4 open (part1/part3 closed). This doc's
+  own binary half (all three shapes on a from-tree binary at
+  this HEAD) remains owed; no shape claimed `identical` here.
+- n542 successor: `1d3fba2a5` (erased-None decline tests:
+  BinOp fold q1/t5, refuse pass x104, tsolve q4; parent
+  `dc2381982`; `comptime.py`/`coro.py`/`tsolve/solve.py`
+  +46/-8) is **NOT** an ancestor of master or HEAD. Sibling
+  branch `work/a20n542-gir-selfhost-compiled-output-d` tip is
+  exactly `1d3fba2a5`: `1d3fba2a5..n542` = 0 (no NEW commits
+  beyond it, no successor landed), `master..n542` = 1 unique,
+  `n542..master` = 414. Per spawn brief the sibling's
+  subscript `_aapi` truthiness fix is in-tree uncommitted
+  awaiting its build7 — not git-visible here and not touched.
+  Parent lands the successor only when that build7 round
+  completes (then test_gimple + compile_stdlib + recount +
+  doc Status in that lane).
+- emit_loops x13 CLEARED, unchanged: `dc2381982` YES ancestor
+  via land `abf8ed030`. `b44d5772e..master` touches
+  `emit_loops.py` in 3 commits: `dc2381982`, `b78cb6562`
+  (proven-int is-None fold, via merge `3a4250f47` —
+  discriminated: its emit_loops/emit_exprs/emit_infra/
+  emit_resolve diff is 297 lines, 0 hits for `_slit`/`_eci`/
+  `_aapi`/`_async_value_api`/`DBG53`), and the merge itself.
+- Remaining walls stand verbatim on HEAD/master (old forms;
+  the `1d3fba2a5` replacements are sibling-only):
+  `comptime.py:2237` `v = bindings.get(node.name)` (`_eci`);
+  `coro.py:1736,1744` `if callee is not None:`;
+  `solve.py:352,356` `if rep is not None:`;
+  `module_gen.py:8594-8595` `_aapi = _async_value_api(...)` /
+  `if _aapi is not None:` — untouched by `1d3fba2a5` (its
+  stat is only the three files above). Print-separator/
+  `_slit` rc0 family (funcs/41/43 per a20n672-678) and
+  subscriptable/unpack remainders: `dc2381982..master`
+  diff over `emit_calls`/`emit_exprs`/`module_gen`/
+  `emit_infra` = 643 lines, 0 hits for `_slit`/`_aapi`/
+  `_async_value_api`/`DBG53`; `dc2381982..master` over
+  `comptime.py`/`coro.py`/`mojo/tsolve/` = 0 lines;
+  compiled-output doc 0 commits `dc2381982..master`.
+  Cleared ancestors re-verified: `_mojo_dup` `f08fd5e7d` YES,
+  `_fwg_children` `1bc63a1c6` YES.
+- Citers live, untouched: parent SPLIT `:1`, sibling
+  `...-part2-part4.md:15` (cited again `:949` ff.),
+  `bugs/hard/README.md:39`, stage2 doc `:720,748` ff.
+  Ratchet pre-edit rc=0 (539 `bugs/`-prefixed/130 files,
+  90 bare/46 files, zero-NEW).
+
+Exact closing sequence unchanged in form, updated in
+condition: re-check ancestry of `1d3fba2a5`/successor +
+subscript/print-sep loci against the then-master first;
+only if successor LANDED **and** subscript/print-sep loci
+cleared — sole gb30 fleet-form build (`tools/memslot.py
+--gb 30 --minutes 240 -- tools/selfhost_probe.py build
+<ABS>`), ladder, probe trivial + s1/s2/s3 + umbrella
+funcs/39,42 + call_args/10 identical, Done-when both
+halves; deletion only when SPLIT children all deleted
+(this doc is the last below its parent line) + citer
+repair + ratchet zero-NEW in the same commit.
+
+## Status (2026-12-15, lane a20n679 addendum on HEAD `02b6a4941`, re-checked vs master `d1129a403`): reference half fresh PASS (gb8: main 3 shapes peak 0.2 GB + both child pins), walls re-checked pre-decision and stand; NO gb30 burned (explicit justification); doc stays (partial)
+
+Fresh reference runs (memslot `--gb 8 --minutes 60` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on
+  3 shapes`, then the designed `FAIL: SELFHOST_OUT is
+  unset` (child exit 1, peak 0.2 GB) — reference PASS,
+  binary half unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr),
+  exit 0, peak 0.1 GB.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0,
+  peak 0.0 GB.
+
+Pre-decision re-check (immediately before the build
+decision; master unchanged at `d1129a403`, HEAD =
+`02b6a4941` census commit on top): `1d3fba2a5` still NOT
+an ancestor of master (`git merge-base --is-ancestor`
+NO); n542 tip still exactly `1d3fba2a5` (0 beyond, 1
+unique vs master); `comptime.py:2237` still
+`v = bindings.get(node.name)`, `coro.py:1736,1744` still
+`if callee is not None:`, `solve.py:352,356` still
+`if rep is not None:`, `module_gen.py:8594-8595` still
+`_aapi = _async_value_api(...)` / `if _aapi is not None:`
+on HEAD/master; `dc2381982..master` diff over
+`comptime.py`/`coro.py`/`mojo/tsolve/` = 0 lines.
+Walls stand exactly as censused above.
+
+NO gb30 build burned, explicitly justified: the spawn
+condition for the sole gb30 build — successor LANDED on
+master **and** subscript/print-separator loci cleared —
+is false on both counts (successor not landed, no NEW
+commits beyond `1d3fba2a5`; `_aapi` site and print-sep/
+`_slit` loci unchanged, `1d3fba2a5` touches neither).
+Emit_loops clearance means such a build would now link
+rc0, but on the a20n619/a20n620 master-tree verdicts that
+binary is still RED for every remaining family
+(BinOp-left-drop rc0 corpus 10/18 + q4 rc139,
+coro refuse-multi-slot rc1 funcs/26, print-sep/`_slit`
+rc0 funcs/41/43 DIFFERENT, subscriptable/unpack incl.
+the `module_gen` site). A sole gb30 build from this tree
+would only re-measure that RED and could not produce
+the required umbrella probes (funcs/39,42 +
+call_args/10 `identical`) or the Done-when both-halves
+pass, so it was not queued. No `--no-cache` used; no
+production code changed (no stdlib-compile/`test_gimple`
+delta owed). Read-only git only on the sibling tree;
+no sibling processes touched.
+
+Disposition: **doc STAYS (partial); citers untouched**
+(parent SPLIT `:1`, sibling part4 `:15`/`:949` ff.,
+`bugs/hard/README.md:39`, stage2 doc `:720,748` ff. —
+re-verified at census). Closing sequence unchanged from
+the census Status above: re-check ancestry of the n542
+successor fixes (landed + subscript/print-sep cleared)
+against the then-master first, then sole gb30 fleet-form
+build, ladder, probe trivial + s1/s2/s3 + umbrella
+funcs/39,42 + call_args/10, Done-when both halves;
+deletion + citer repair + ratchet zero-NEW only on
+all-`identical`.
