@@ -6524,6 +6524,30 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     has_next_fn = gen._struct_method_csym(iter_base, '__has_next__', '')
     next_fn     = gen._struct_method_csym(iter_base, '__next__', '')
     elem_type   = gen.func_return_types.get(next_fn, 'int64_t')
+    # A BY-VALUE synthesized tuple element (zip's spliced `__next__` answers
+    # `MojoTuple_...` struct, whose `_0`..`_N-1` fields are the tuple slots;
+    # measured 2026-12-16 on `x = zip([1, 2], ['a', 'b']); for i, v in x:`).
+    # The wrapper's record carries per-inner `args`, not `multi_args`, and no
+    # list-backed tuple exists to unpack: each iteration's struct temp is the
+    # source of the slots. A multi target unpacks the struct's registered
+    # fields directly; a single target materializes the struct into the
+    # marked pair list the direct `zip(...)` loop binds (so print/subscript
+    # match CPython instead of formatting the struct as a word).
+    _byval_fields = ginf._tuple_struct_field_items(gen, elem_type)
+    _byval_multi = False
+    _byval_single = False
+    if _byval_fields is not None:
+        if for_target_is_tuple(var):
+            if len(_byval_fields) == len(_tnames):
+                _byval_multi = True
+                _slot_ctypes = [_ft for _, _ft in _byval_fields]
+        else:
+            _byval_single = True
+            _single_var = var
+            _one = _single_loop_target_name(var)
+            if _one is not None:
+                _single_var = _one
+            var = _single_var
     # A loop variable this function ALREADY bound in a sibling loop with a
     # DIFFERENT element type (measured 2026-10-21 part 4: test_chain's
     # nested tests — `for elem in chain(cl, l1, l2):` over Int inners and,
@@ -6539,10 +6563,21 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     # variable; the first loop's already-emitted code keeps its own.
     _force = (var == shadow_name) or (
         var in gen.var_types and _elem_name(gen.var_types.get(var)) != elem_type)
-    if _slot_ctypes is not None:
+    if _byval_multi:
+        for _tn, _tf in zip(_tnames, _slot_ctypes):
+            gen._declare_var(_tn, _tf, force=(_tn == shadow_name) or (
+                _tn in gen.var_types and _elem_name(gen.var_types.get(_tn)) != _tf))
+    elif _slot_ctypes is not None:
         for _tn, _tc in zip(_tnames, _slot_ctypes):
             gen._declare_var(_tn, _tc, force=(_tn == shadow_name) or (
                 _tn in gen.var_types and _elem_name(gen.var_types.get(_tn)) != _tc))
+    elif _byval_single:
+        _force_pair = (var == shadow_name) or (
+            var in gen.var_types
+            and _elem_name(gen.var_types.get(var)) != 'MojoList *')
+        gen._declare_var(var, 'MojoList *', force=_force_pair)
+        _register_bare_tuple_target(
+            gen, _as_str(var), [_ft for _, _ft in _byval_fields])
     else:
         gen._declare_var(var, elem_type, force=_force)
     if (base == '_SIterEnumPair' and _slot_ctypes is None
@@ -6638,8 +6673,22 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     gen._loop_depth += 1
     gen._emit_label(bb_body, f'count(guessed_local({10 ** gen._loop_depth}))')
     if next_fn in gen.func_return_types:
-        nxt = gen._rt_call(elem_type, f"{next_fn}", [f"{iter_var}"])
-        if _slot_ctypes is not None:
+        if _byval_multi or _byval_single:
+            # Call `__next__` into the by-value tuple struct temp and read
+            # its registered `_<i>` fields (the tuple slots).
+            _tup = gen._rt_call(elem_type, f"{next_fn}", [f"{iter_var}"])
+            if _byval_multi:
+                for _i in range(len(_tnames)):
+                    _fld, _ft = _byval_fields[_i]
+                    gen._safe_coerce_emit(
+                        _ft, _ft, f"{_tup}.{_fld}",
+                        f"{gen._cname(_tnames[_i])}")
+            else:
+                _pair = ginf._tuple_struct_to_pair(gen, _tup, elem_type)
+                gen._copy(f"{gen._cname(var)}", _pair)
+        else:
+            nxt = gen._rt_call(elem_type, f"{next_fn}", [f"{iter_var}"])
+        if not (_byval_multi or _byval_single) and _slot_ctypes is not None:
             # per-slot read from the list-backed tuple return (slot i =
             # argument i's element, the factory record's slot order). The
             # `nxt` above is typed by the REGISTERED return type, which for
@@ -6737,7 +6786,7 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
                     continue
                 _sv = gen._rt_call(_tc, f"{_acc}", [f"{_listptr}", f"{_i}"])
                 gen._copy(f"{gen._cname(_tn)}", f"{_sv}")
-        else:
+        elif not (_byval_multi or _byval_single):
             gen._copy(f"{gen._cname(var)}", nxt)
     else:
         gimple_ctypes._debug_note('iterator loop body has no __next__', iter_base)
