@@ -1340,3 +1340,194 @@ then-live citers (at this writing `bugs/hard/README.md:42`,
 re-check then), and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
 Disposition: **doc STAYS; citers untouched.**
+
+## Status (2026-12-15, lane a20n680 census-interim: SPLIT census vs HEAD `3488401e3`; n542 ancestry FIRST — `1d3fba2a5` NOT ancestor of master, tip exactly it, 0 beyond/1 unique, remaining walls stand)
+
+Branch `work/a20n680-gir-selfhost-worklist-part2-pa`, HEAD
+`3488401e3` == master == `FETCH_HEAD` (`git fetch mainrepo
+master` at this check). No production code changed. This
+census commit lands first, before the fresh reference half;
+the final Status below supersedes the build decision.
+
+**SPLIT descendant census vs HEAD (fresh, this worktree):**
+
+- SPLIT line 1 names only
+  `GIR_selfhost_worklist-part2-part4-part3` as the open child.
+- `GIR_selfhost_worklist-part2-part4-part1.md` **ABSENT** —
+  closed by a20n439, deletion `ccde47e27`, ancestor of HEAD
+  TRUE.
+- `GIR_selfhost_worklist-part2-part4-part2.md` **ABSENT** —
+  closed by a20n438, deletion `51467edc4`, ancestor TRUE.
+- `GIR_selfhost_worklist-part2-part4-part3.md` **PRESENT**
+  in `bugs/focus/` (its own SPLIT line reports its children
+  closed; read-only here, not edited by this lane).
+- This umbrella `GIR_selfhost_worklist-part2-part4.md`
+  **PRESENT**. Umbrella deletion is therefore blocked on
+  part4-part3 regardless of this lane's reference results.
+- Parent `GIR_selfhost_worklist-part2.md` SPLIT lists
+  part2-part2 + part2-part4; part2-part2's own sub-children
+  are closed (`51a2237de`/`5415aa2cf` ancestors, pin tests
+  `test_gir_selfhost_worklist_part2_part1.py` /
+  `_part2_part2.py` present).
+- Citers re-verified: `bugs/hard/README.md:41` (part4-part3
+  row) and `:42` (this umbrella's row);
+  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  this doc. No `tools/suite.py` registration names this doc
+  or its test (grep count 0 this round).
+- Ratchet before this edit: `python3
+  tools/dangling_doc_refs.py --ratchet` rc=0 (539
+  `bugs/`-prefixed across 130 files, 90 bare across 46
+  files, all at or below baseline); re-run after.
+
+**n542 ancestry FIRST (read-only git only; sibling tree and
+processes never touched, waited on, killed, or built from;
+the sibling working tree was not inspected this round):**
+
+- emit_loops x13 CLEARED, as briefed: fix `dc2381982`
+  ("pin `_gen_for_list` return -> int") ancestor of HEAD
+  TRUE, landed via `abf8ed030` (ancestor TRUE). Master's
+  later `emit_loops.py` touches in `b44d5772e..HEAD` are
+  exactly `dc2381982`, `b78cb6562` (proven-int fold, via
+  merge `3a4250f47`) and that merge; the `dc2381982..HEAD`
+  `emit_loops.py` diff is 149 lines with 0 hits for
+  `_gen_for_list`, `_slit`, `_eci`, `DBG53` or
+  `_async_value_api` — discriminated, not a remaining fix.
+- Successor lane a20n542
+  (`work/a20n542-gir-selfhost-compiled-output-d`): branch tip
+  is still exactly
+  `1d3fba2a5515b2b2dbedc1e9065c4fd6d09f0146` — ZERO commits
+  beyond it, 1 unique commit vs HEAD/master (417 behind),
+  NOT an ancestor of HEAD/master/FETCH_HEAD. No NEW
+  follow-on commits exist beyond `1d3fba2a5`. Its parent is
+  `dc2381982`; its stat is only `comptime.py`/`coro.py`/
+  `tsolve/solve.py` +46/-8 (erased-None BinOp fold q1/t5,
+  refuse pass, tsolve q4 — verified identical on its
+  build6 per its commit message), and it does not touch
+  `module_gen.py`. Per the brief the subscript `_aapi`
+  truthiness fix is in the sibling tree awaiting build7,
+  then test_gimple+compile_stdlib+recount+doc Status before
+  the parent lands it; none of that is claimed here.
+- Remaining loci still read the old form on HEAD/master
+  (all verified `git show master:...` this round):
+  `_eci` presence at `comptime.py:2237` still
+  `v = bindings.get(node.name)` (BinOp-left-drop family);
+  coro refuse-multi-slot still `if callee is not None:` at
+  `coro.py:1736,1744`; tsolve `mul_of` still
+  `if rep is not None:` at `solve.py:352,356`;
+  `module_gen.py:8594-8595` still `_aapi =
+  _async_value_api(self, c_name)` / `if _aapi is not None:`,
+  untouched by `1d3fba2a5`. Diffs `dc2381982..master` over
+  `comptime.py`/`coro.py`/`tsolve/solve.py` are 0 lines;
+  the compiled-output doc has 0 commits in that range;
+  added lines in `emit_calls.py`/`emit_exprs.py`/
+  `module_gen.py` have 0 hits for `_slit`/`DBG53`/`_eci`/
+  `_aapi`/`_async_value_api` (print-separator/`_slit`
+  funcs/41/43 family unchanged by ancestry; `DBG53` 0 hits
+  in committed `*.py` on master).
+- Previously cleared walls stay cleared by ancestry:
+  `_mojo_dup` fix `f08fd5e7d` and `_fwg_children` fix
+  `1bc63a1c6` are both ancestors of HEAD.
+
+Disposition at census: **doc STAYS.** The reference half and
+the pre-build re-check follow in the final Status; no gb30
+decision is taken on this interim alone.
+
+## Status (2026-12-15, lane a20n680 final: census `4484352be` + reference/compiler halves and structural pins PASS fresh gb8; remaining n542 binary walls re-checked pre-decision vs master `d53004eaf` and stand — doc stays, NO gb30 burned)
+
+Branch `work/a20n680-gir-selfhost-worklist-part2-pa`, census
+commit `4484352be` on base `3488401e3`. No production code
+changed. Verdict: **partial** (fresh reference evidence;
+Done-when self-hosted half still has no binary verdict, and
+part4-part3 is still PRESENT, so umbrella deletion is
+blocked twice over).
+
+**Fresh gb8 measurements on this tree (`SELFHOST_OUT` unset):**
+
+- Named test under `tools/memslot.py --gb 8 --minutes 60
+  --label a20n680-ref-half`: `PASS: reference, 6 shapes match
+  CPython`, `PASS: compiler, 49 shapes match CPython`; exit 1
+  only at the by-design unset self-hosted half; peak 1.1 GB,
+  ceiling 8.0 GB. The compiler-half PASS also re-proves the
+  compiled engine loads and runs spread shapes at this base
+  (no `_mojo_dup`-class load abort).
+- Structural pins, each gb8 memslot, all PASS exit 0:
+  `test_dict_spread_missing_required.py` 15/15 (peak 0.4 GB);
+  `test_dict_spread_unexpected_key.py` 6/6 (peak 0.4 GB);
+  `test_dict_spread_method_call.py` 12/12 (peak 0.4 GB);
+  `test_gir_selfhost_worklist_part8_part1.py` 3/3 OK
+  (peak 0.2 GB);
+  `test_interp_double_star_spread_binding.py` 8/8
+  (peak 0.0 GB).
+- Ratchet before this edit: rc=0, no file gained a citation
+  (539 `bugs/`-prefixed across 130 files, 90 bare across 46
+  files, all at or below baseline); re-run after.
+
+**Pre-build re-check (immediately before the build decision,
+`git fetch mainrepo master` FETCH_HEAD `d53004eaf` — master
+moved `3488401e3..d53004eaf` mid-round on a bool-return-word
+land; read-only git only on the sibling, tree/processes never
+touched or inspected):** n542 tip still exactly `1d3fba2a5`,
+0 commits beyond it, 1 unique vs FETCH_HEAD, NOT an ancestor
+of FETCH_HEAD; `dc2381982` ancestor TRUE (emit_loops x13
+CLEARED via `abf8ed030`, `b78cb6562` proven-int fold
+discriminated); `dc2381982..FETCH_HEAD` diffs over
+`comptime.py`/`coro.py`/`tsolve/solve.py` are 0 lines, and
+added-line hits for `_slit`/`DBG53`/`_eci`/`_aapi`/
+`_async_value_api` in `emit_calls.py`/`emit_exprs.py`/
+`module_gen.py` are 0 (325 added lines); FETCH_HEAD loci
+still read `bindings.get` (`comptime.py:2237`), `if callee
+is not None:` (`coro.py:1736,1744`), `if rep is not None:`
+(`solve.py:352,356`) and `if _aapi is not None:`
+(`module_gen.py:8594-8595`, untouched by `1d3fba2a5`);
+`DBG53` 0 hits in committed `*.py` on FETCH_HEAD.
+
+Per the brief, **no gb30 build was burned** — explicit skip
+justification, re-checked immediately before this decision:
+the spawn's landed+cleared condition is false on both
+counts (`1d3fba2a5` and any successor are NOT on master;
+the subscript `_aapi` truthiness fix is still only in the
+sibling tree awaiting its build7 per the brief, and the
+print-separator/`_slit` family shows 0 ancestry hits). A
+build from this tree would only re-measure a20n620's RED
+on the rc0-linked emit_loops-cleared binary (coro
+refuse-multi-slot rc1 on funcs/26, print-separator/`_slit`
+rc0 DIFFERENT on funcs/41/43) plus a20n619's corpus RED
+(BinOp-left-drop rc0 diffs, q4 tsolve rc139,
+subscriptable/unpack remainders incl. the `_async_value_api`
+site). It cannot yield the six shapes `identical` rc=0,
+and part4-part3's presence blocks umbrella deletion
+regardless. No `--no-cache` used (no cas.py bug proven
+this round). No shape is claimed `identical` on a binary
+from this base; no bound-by-name vs declined reading and
+no `_kwp[0]` value are claimed (static reading still: all
+six bind by name in `_try_lower_call_with_dict_spreads`).
+
+Exact closing sequence (re-check ancestry of every n542 fix
+against the then-master FIRST, before queueing any build;
+successor lane a20n542 owns the compiled-output remainders
+and lands its three erased-None loci plus the `_aapi`
+subscript fix after its build7 round):
+(1) a20n542 lands on master AND records a master-tree binary
+verdict for: BinOp `_eci` presence fix, DBG53/coro
+refuse-multi-slot fix, print-separator/`_slit` fix, q4
+tsolve fix, and subscriptable/unpack remainders (incl.
+`_async_value_api` truthiness at `module_gen.py:8594-8595`)
+— the emit_loops x13 half of prior rounds is done
+(`dc2381982` via `abf8ed030`); (2) sole gb30 fleet-form
+build (`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-dir>`), binary at
+`<abs-dir>/mojo_selfhost`; (3) six-shape probes + `funcs/28`
+with `tools/selfhost_probe.py probe -v` (record bound-by-name
+vs declined per shape and `_kwp[0]` on any decline);
+(4) part4-part3 closes FIRST on its own Done-when
+(`SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4_part3.py` exit 0, its
+doc deleted by its lane); (5) `SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference
+6/6, compiler 49/49, self-hosted six shapes `identical`
+rc=0). Only then DELETE this doc in the same commit, fix the
+then-live citers (at this writing `bugs/hard/README.md:42`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` —
+re-check then), and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+Disposition: **doc STAYS; citers untouched.**
