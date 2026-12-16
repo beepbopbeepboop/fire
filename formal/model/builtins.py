@@ -640,34 +640,6 @@ def debug_assert_callee(func) -> bool:
     return False
 
 
-def unsafe_dangling_is_call(call) -> bool:
-    """Whether `call` is `Pointer[…].unsafe_dangling()` (step-22-d row 40).
-
-    `Pointer.unsafe_dangling()` is a `@staticmethod` whose contract is a
-    dangling but well-aligned pointer word, never to be dereferenced and
-    never usable as a sentinel (`std/memory/pointer.mojo:1222`) -- the
-    value is underspecified by design, which is why this path can
-    materialize it: the fresh-word convention's 0 is well-aligned and
-    has no pointee, exactly the two facts the contract asserts.  A
-    dereference of it faults at address 0, loudly, where a fabricated
-    address would fault nowhere in particular.  Narrow on purpose: the
-    callee must be a member call named `unsafe_dangling` rooted at the
-    TYPE name `Pointer` (bare or under one subscript), with no
-    arguments -- a receiver that is a value named Pointer-shaped is a
-    different question this predicate does not answer.  Asked by both
-    backends at the top of `_emit_call`, beside `debug_assert`, so the
-    architectures cannot disagree about the construct."""
-    func = getattr(call, "func", None)
-    if not isinstance(func, F.MemberExpr) or func.member != "unsafe_dangling":
-        return False
-    if getattr(call, "args", None) or getattr(call, "kwargs", None):
-        return False
-    root = func.obj
-    if isinstance(root, F.SubscriptExpr):
-        root = root.obj
-    return isinstance(root, F.IdentExpr) and root.name == "Pointer"
-
-
 def debug_assert_is_call(call) -> bool:
     """Whether `call` is a call to `debug_assert`, in EITHER spelling.
 
@@ -2460,7 +2432,7 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1250 entry
+# a list that rots, and the shape answers the same question for all 1251 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2642,7 +2614,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1250 entry points for that reason looks
+    scalar — and a rule that refuses all 1251 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
