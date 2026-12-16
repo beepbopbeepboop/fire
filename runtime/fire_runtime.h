@@ -3523,6 +3523,11 @@ int64_t mojo_write(MojoFileHandle fh, char *data, int64_t len);
 MojoFileHandle mojo_open(char *filename, char *mode);
 void mojo_close(MojoFileHandle fh);
 #endif
+/* `mojo_flush` is NOT one of the stdlib-defined pair above -- nothing in
+ * the Mojo stdlib defines it -- so it sits outside the guard with
+ * `mojo_read`: a stdlib-mode translation unit that lowers a handle's
+ * `.flush()` must still see the prototype. */
+void mojo_flush(MojoFileHandle fh);
 int64_t mojo_read(MojoFileHandle fh, char *buffer, int64_t len);
 char *mojo_file_read_all(char *filename);
 

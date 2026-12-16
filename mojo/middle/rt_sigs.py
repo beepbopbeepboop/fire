@@ -521,6 +521,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_float_from_bits': ['float', 'int64_t'],
     'mojo_float_to_bits': ['int64_t', 'float'],
     'mojo_floordiv_word': ['int64_t', 'int64_t', 'int64_t'],
+    'mojo_flush': ['void', 'void *'],
     'mojo_fmt_float': ['char *', 'double', 'char *'],
     'mojo_fmt_int': ['char *', 'int64_t', 'char *'],
     'mojo_fmt_str': ['char *', 'char *', 'char *'],

@@ -3389,6 +3389,13 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
         # bare int 0 that prints `0`.
         gimple_ctypes._debug_note('stubbed operation', f'{ot}.close() — stubbed')
         return _mutator_none_value(gen)
+    if method == 'flush':
+        # `mojo_flush` is declared unguarded in fire_runtime.h (unlike the
+        # stdlib-defined mojo_close above), so the real flush is callable
+        # here; `_rt_void` casts the int64_t handle word to the parameter's
+        # `void *`. The VALUE is Python's `None`, like close's.
+        gen._rt_void('mojo_flush', [f"{ov}"])
+        return _mutator_none_value(gen)
     return None
 
 
@@ -11510,6 +11517,9 @@ def _lower_file_method(gen, ov: str, method: str, args: list) -> tuple:
             return 'int64_t', gen._rt_call('int64_t', 'mojo_write', [ov, data_val, '-1'])
     if method == 'close':
         gen._rt_void('mojo_close', [ov])
+        return _mutator_none_value(gen)
+    if method == 'flush':
+        gen._rt_void('mojo_flush', [ov])
         return _mutator_none_value(gen)
     return 'int', gen._new_val('int', '0')
 

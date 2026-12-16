@@ -812,7 +812,22 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1131),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1132),   # --fix writes the live figure
+    # 1131 -> 1132 (2026-12-15, landing the file-flush fix): ONE name, read
+    # off the call on the live header: `mojo_flush` (`void`, one
+    # `MojoFileHandle` parameter) -- the runtime half of `f.flush()` on an
+    # open() handle, which had no lowering arm in either file-handle path
+    # and raised AttributeError from the unknown-receiver stub compiled.
+    # Word-shaped by the live rule (a `void *` parameter is one word), so
+    # word 616 -> 617, box stays 635, total 1251 -> 1252; it is defined in
+    # the core runtime unit in both `#if USE_PYTHON` arms, so the §6
+    # exported row moves with the word row (520 -> 521) and, taking a
+    # `void *` parameter, the handle count with it (76 -> 77), reachable
+    # unchanged at 444 and the unexported gap unchanged at 96. Declared
+    # OUTSIDE the `__MOJO_STDLIB_MODE__` guard its neighbours use, because
+    # nothing in the Mojo stdlib defines `mojo_flush` (the guard exists
+    # for the stdlib-defined open/close pair), so a stdlib-mode unit that
+    # lowers `.flush()` must still see the prototype.
     # 1080 -> 1101 (2026-12-13, the `gate-formal-doc-truth` census repair):
     # TWENTY-ONE net declarations, read off the header by diffing the scan
     # at the 1080 rung (33c2ea2ff) against HEAD -- 21 added, none removed,

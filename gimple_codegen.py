@@ -4761,6 +4761,7 @@ class GimpleGen:
         'mojo_print':            ('void',      ['char *']),
         'mojo_open_file':        ('int64_t',   ['char *']),  # Added: returns handle, takes path
         'mojo_close':            ('void',      ['void *']),
+        'mojo_flush':            ('void',      ['void *']),
         'mojo_write':            ('int64_t',   ['void *', 'char *', 'int64_t']),
         'mojo_read':             ('int64_t',   ['void *', 'char *', 'int64_t']),
         'int64_t_basename':      ('char *',    ['char *']),  # os.path.basename(path)
