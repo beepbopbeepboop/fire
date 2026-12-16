@@ -3324,7 +3324,24 @@ class TestGeneratorSource(unittest.TestCase):
         keying + the plain-fact emission and deliberately makes NO
         Lean claim at the default ceiling for this shape (its
         suite job is `tiny`; a lean check here would peak over it).
-        The raised-ceiling verdict is recorded in the bug doc."""
+        The raised-ceiling verdict is recorded in the bug doc.
+
+        Round 32 factoring (a20n622, gb16 measured): a forced walk
+        now emits certificates only for its forced/halt reach
+        (`_cert_reach_i` in `_gen_universal_e2e_cfg` -- the call
+        terminal's certs drop from every reachable block to the 9
+        blocks before its halt), and a two-path file drops
+        unreferenced per-instruction step lemmas
+        (`_drop_unreferenced_step_lemmas`: 220 of 310 sr/step_ok
+        decls cited by nothing).  File 893 KB -> 561 KB; at the
+        default `-M 6144` the CALL terminal now checks and only
+        `main_returns_on_other_arm` + `main_call_or_return`
+        (cumulative retained environment) still report `(kernel)
+        excessive memory`; `-M 8192` clean (1 walk-terminal
+        sorry).  The pins below lock the factoring in (no step_ok
+        decls survive; sr and path0 certs are the visited subsets);
+        factoring the returns theorem's nested continuation
+        itself remains the recorded programme."""
         src = ('def f(n: Int) -> Int:\n'
                '    if n > 0:\n'
                '        printf("%d", n)\n'
@@ -3359,6 +3376,16 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertLess(
                 _nested.index("have hprior_3_n"),
                 _nested.index("have hprior_9_r"))
+            # Round 32 factoring pins: no step_ok decl survives (none
+            # is cited by any walk on this shape), the sr family is
+            # the visited subset (90 of 159 emitted), and the call
+            # terminal's certificates cover only the blocks before
+            # its halt (9 distinct blocks, was every reachable one).
+            self.assertNotIn("theorem main_step_ok_", text)
+            self.assertLess(text.count("theorem main_sr_"), 120)
+            _p0_blocks = set(re.findall(
+                r"theorem main_path0_b(\d+)_hs0", text))
+            self.assertLessEqual(len(_p0_blocks), 12)
 
     def test_range_loop_in_a_followed_callee_refuses_by_name(self):
         """Round 30, locus 2 boundary: a `for`-range loop in a callee

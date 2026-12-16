@@ -3644,6 +3644,36 @@ shapes both archs, no segment-identity premise in the signature,
 param full file Lean-checked 0 sorries) PASS; library rebuilt
 clean after one implicit-`hi` fix (gb16, peak 2.3 GB).
 
+Locus (2) dup-cond proof-size factoring landed (a20n622 r32):
+two cuts, both measured on the twice-entered conditional callee
+(gb16).  (i) Forced-walk cert cut: a forced walk emits block
+certificates only for its forced/halt reach (`_cert_reach_i` in
+`_gen_universal_e2e_cfg` — the `_cfg_reachable_indices` BFS with
+the halt block and the unselected forced edge as cuts, a superset
+of what `emit_block` visits; active only for forced,
+non-recursive, loop-candidate-free walks, so loop-contract certs
+are never cut).  The call terminal's certs drop from every
+reachable block to the 9 before its halt.  (ii) Unreferenced
+step-lemma drop: `_drop_unreferenced_step_lemmas` removes
+`{func}_sr_<i>`/`{func}_step_ok_<i>` decls nothing reaches
+(textual reachability from every non-step declaration; comments
+count as references, the safe direction), applied to two-path
+files only — 220 of 310 step decls on this shape.  File
+893 KB → 561 KB (1694 → 1017 decls); at the default `-M 6144`
+the call terminal now checks and only
+`main_returns_on_other_arm` + `main_call_or_return` still report
+`(kernel) excessive memory consumption` (cumulative retained
+environment; re-measured fresh this round at `-M 6144`, clean at
+`-M 8192` with the cuts, 1 walk-terminal sorry).  NOT claimed:
+the returns theorem at the default ceiling — factoring its
+nested continuation (the twice-entered callee segment emitted
+twice inline) into a shared per-entry lemma is the remaining
+programme, now isolated to that one theorem plus the
+cumulative retained env before it.  Tests: dup-cond pins gain
+the factoring assertions (no step_ok survives, sr subset, path0
+cert blocks ≤ 12); conditional-halt + crossed-trap neighbours
+PASS (full files Lean-checked, gb16).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
