@@ -3778,6 +3778,311 @@ def _template_walks_text(inst_name, caller_params, sig_callee_params,
         f"  exact {disch_name} {' '.join(apply_args)}")
 
 
+def _walked_segment_offsets(mode, caller_name, callee_name, tc):
+    """The concrete walked argument-setup segment for one supply
+    site (round 33, locus 1): the stack-relative store offsets in
+    the CALLER fn's emitted code strictly between the produce
+    `BL`/`call` and the end `BL`/`call`, in PC order, or None when
+    the window cannot be named.
+
+    The window's ends are read off the generator's own CFG
+    (`_cfg_blocks`, arm64) or decoder (`formal.x86_64_decode`,
+    x86_64) over the caller fn's label range (threaded through
+    `tc["sect"]` by both `generate_*_proof` entry points; absent
+    sect — a hand-built tc — yields None and the `_walks_*`
+    companion stands alone).  `mode="param"`: the produce end is
+    the LAST `BL` to the `mojo_template_new` extern stub before
+    the (unique) `BL` to the callee, which is the end.  A literal
+    supply's chain BL to `mojo_template_new` may itself be past
+    an interpolation chain; only the last one is the segment
+    start, since the segment is what the walk crosses between
+    the chain's return and the callee entry.  `mode="return"`:
+    the produce end is the (unique) call to the helper callee in
+    the caller (a second call to the same callee makes the site
+    ambiguous and yields None), and the end is the LAST call in
+    the caller range after it — the gated read's own call in the
+    measured shapes (`printf` after the argument setup), with
+    any intervening call's PCs inside the window by PC order,
+    not by execution path (not claimed otherwise).  A store
+    counts when it is stack-relative with a non-negative offset
+    (arm64 `STR` unsigned-immediate / `STUR` at Rn=SP; x86_64
+    `mov %reg, disp(%rsp)` with no index register): the shape
+    `templateNewBody_templateAt_walked`'s `hStores` states
+    (`p.1 = V.sp sChain + k`).  Pre-index/negative-offset forms
+    are not in this segment (named here, not silently dropped
+    from the claim).  Returns `(offsets, produce_pc, end_pc)` —
+    an empty offset list is a real answer (no such store in the
+    window), not a failure.  Everything here is formal-only
+    reads of already-emitted code; no code is re-emitted."""
+    sect = (tc or {}).get("sect") if isinstance(tc, dict) else None
+    if not sect:
+        return None
+    rng = (sect.get("ranges") or {}).get(caller_name)
+    if not rng:
+        return None
+    lo, hi = rng
+    base = sect.get("base")
+    labels = sect.get("labels") or {}
+    extern = sect.get("extern") or {}
+    arch = sect.get("arch")
+    if arch == "arm64":
+        words = sect.get("words") or {}
+        try:
+            blocks = _cfg_blocks(words, lo, hi)
+        except Exception:
+            return None
+        bls = []
+        for b in blocks:
+            if b["kind"] == "bl" and b["instrs"] and len(b["targets"]) > 1:
+                bls.append((b["instrs"][-1], b["targets"][1]))
+        if mode == "param":
+            callee_pc = labels.get(callee_name)
+            ends = [pc for pc, t in bls if t == callee_pc]
+            if len(ends) != 1:
+                return None
+            end = ends[0]
+            # The produce site is read from the codegen's own
+            # extern-call record (`info["extern_calls"]` addrs are
+            # BL SITE pcs, threaded as `extern_sites`): in the
+            # bytes this generator walks, an extern BL's immediate
+            # is a pre-relocation placeholder, so its decoded
+            # target names no stub — the site list is the only
+            # record of which BL calls `mojo_template_new`.
+            sites = (sect.get("extern_sites") or {}).get(
+                "mojo_template_new") or []
+            prods = [pc for pc in sites if lo <= pc < hi and pc < end]
+            if not prods:
+                return None
+            prod = max(prods)
+        else:
+            callee_pc = labels.get(callee_name)
+            prods = [pc for pc, t in bls if t == callee_pc]
+            if len(prods) != 1:
+                return None
+            prod = prods[0]
+            ends = [pc for pc, t in bls if pc > prod]
+            if not ends:
+                return None
+            end = max(ends)
+        offs = []
+        pc = prod + 4
+        while pc < end:
+            w = words.get(pc)
+            if w is not None:
+                if (w & 0xFFC00000 == 0xF9000000
+                        and ((w >> 5) & 31) == 31):
+                    offs.append(((w >> 10) & 0xFFF) * 8)
+                elif (w & 0xFFE00C00 == 0xF8000000
+                        and ((w >> 5) & 31) == 31):
+                    imm9 = (w >> 12) & 0x1FF
+                    if imm9 & 0x100:
+                        imm9 -= 0x200
+                    if imm9 >= 0:
+                        offs.append(imm9)
+            pc += 4
+        return (offs, prod, end)
+    if arch == "x86_64":
+        code = sect.get("code")
+        if code is None or base is None:
+            return None
+        try:
+            from formal.x86_64_decode import decode_all
+            insns = decode_all(code, lo - base, hi - base)
+        except Exception:
+            return None
+        calls = []
+        for ins in insns:
+            if ins.form == "call_rel32":
+                calls.append((base + ins.offset,
+                              base + ins.offset + ins.length + ins.imm))
+        if mode == "param":
+            callee_pc = labels.get(callee_name)
+            ends = [pc for pc, t in calls if t == callee_pc]
+            if len(ends) != 1:
+                return None
+            end = ends[0]
+            # As on arm64: the produce site is the codegen's
+            # recorded extern-call SITE pc (an extern `call`'s
+            # rel32 is a pre-link placeholder in these bytes, so
+            # its decoded target names no stub).
+            sites = (sect.get("extern_sites") or {}).get(
+                "mojo_template_new") or []
+            prods = [pc for pc in sites if lo <= pc < hi and pc < end]
+            if not prods:
+                return None
+            prod = max(prods)
+        else:
+            callee_pc = labels.get(callee_name)
+            prods = [pc for pc, t in calls if t == callee_pc]
+            if len(prods) != 1:
+                return None
+            prod = prods[0]
+            ends = [pc for pc, t in calls if pc > prod]
+            if not ends:
+                return None
+            end = max(ends)
+        offs = []
+        for ins in insns:
+            pc = base + ins.offset
+            if not (prod < pc < end):
+                continue
+            if ins.form != "mov_rm64_r64" or ins.mem_base != 4:
+                continue
+            if ins.mem_disp < 0:
+                continue
+            if ins.has_sib:
+                # rsp-relative addressing carries a SIB byte; only
+                # the no-index form (index field 4, REX.X clear)
+                # has the plain `sp + disp` address this segment
+                # states.  An indexed form's address depends on
+                # the index register and is not named here.
+                p = 1 if ins.rex else 0
+                sib_at = ins.offset + p + 2
+                if sib_at >= len(code):
+                    continue
+                sib = code[sib_at]
+                index = (sib >> 3) & 7
+                rex_x = (ins.rex >> 1) & 1 if ins.rex else 0
+                if index != 4 or rex_x:
+                    continue
+            offs.append(ins.mem_disp)
+        return (offs, prod, end)
+    return None
+
+
+def _template_segments_text(inst_name, caller_params, sig_callee_params,
+                            read, tmpl_app, callee_arg_mode, subject,
+                            segment):
+    """One `<caller>_segments_*` companion to a `_walks_*` theorem
+    (round 33, locus 1): the walks companion INSTANTIATED at the
+    concrete walked segment `_walked_segment_offsets` scanned out
+    of the caller fn's emitted code — `ws` is the literal list of
+    `(V.sp sChain + offset, segVal)` pairs at the scanned offsets
+    (the stored VALUES stay binders: the walk's step facts supply
+    them at an instantiation, and `hStores` does not depend on
+    them), `frameSize` is the concrete numeral one past the last
+    scanned store, and `hStores` is PROVED inside by finite
+    cases over the literal list — no `ws`/`frameSize`/`hStores`
+    binder remains in this signature.  An empty scan (no
+    stack-relative store in the window) instantiates at `[]` with
+    `frameSize` 0 and a vacuous `hStores`.  NOT claimed,
+    precisely: that the scanned window is the execution path
+    between the chain's return and the callee entry (it is the
+    PC interval between the two named calls in the caller range,
+    in PC order — see `_walked_segment_offsets`), nor any store
+    form outside its scan (pre-index, negative-offset, indexed).
+    The conclusion is the `_walks_*` conclusion at this `ws`,
+    proved by applying that theorem — no `sorry`."""
+    offsets, prod_pc, end_pc = segment
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_segments_", 1)
+    walks_name = inst_name.replace("_instantiates_", "_walks_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    sigma = _fresh_binder("σ", taken)
+    v = _fresh_binder("V", taken + [sigma])
+    s_chain = _fresh_binder("sChain", taken + [sigma, v])
+    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
+    strs_addr = _fresh_binder("strsAddr",
+                              taken + [sigma, v, s_chain, s_ret])
+    interps_addr = _fresh_binder("interpsAddr",
+                                 taken + [sigma, v, s_chain, s_ret,
+                                          strs_addr])
+    strs = _fresh_binder("strs",
+                         taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                  interps_addr])
+    interps = _fresh_binder("interps",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs])
+    h_chain = _fresh_binder("hChain",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps])
+    h_term = _fresh_binder("hTerm",
+                           taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                    interps_addr, strs, interps, h_chain])
+    vals = []
+    for _j in range(len(offsets)):
+        _val = _fresh_binder(f"seg{_j}",
+                             taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                      interps_addr, strs, interps, h_chain,
+                                      h_term] + vals)
+        vals.append(_val)
+    h_seg = _fresh_binder("hSeg",
+                          taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                   interps_addr, strs, interps, h_chain,
+                                   h_term] + vals)
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    parts += [f"({x} : UInt64)" for x in vals]
+    sig = (" " + " ".join(parts)) if parts else ""
+    ret_word = f"({v}.ret {s_ret})"
+    frame_size = max([o + 8 for o in offsets], default=0)
+    if offsets:
+        ws_term = ("[" + ", ".join(
+            f"({v}.sp {s_chain} + {o}, {val})"
+            for o, val in zip(offsets, vals)) + "]")
+    else:
+        ws_term = "[]"
+    fold_mem = f"(mem_write_u64_list ({v}.mem {s_ret}) {ws_term})"
+    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
+                                         kind, i, mem=fold_mem)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [sigma, v, s_chain, s_ret, strs_addr, interps_addr,
+                   strs, interps, h_chain, h_term, ws_term,
+                   str(frame_size), h_seg]
+    if offsets:
+        _cases = ("rcases hp with " +
+                  "|".join(["rfl"] * len(offsets)))
+        _proof_lines = (
+            f"  have {h_seg} : ∀ p ∈ {ws_term}, ∃ k, p.1 = "
+            f"{v}.sp {s_chain} + k ∧ k + 8 ≤ {frame_size} := by\n"
+            f"    intro p hp\n"
+            f"    simp only [List.mem_cons, List.not_mem_nil, or_false] "
+            f"at hp\n"
+            f"    {_cases}\n" +
+            "".join(f"    · exact ⟨{o}, rfl, by omega⟩\n"
+                    for o in offsets))
+    else:
+        _proof_lines = (
+            f"  have {h_seg} : ∀ p ∈ ([] : List (Nat × UInt64)), ∃ k, "
+            f"p.1 = {v}.sp {s_chain} + k ∧ k + 8 ≤ {frame_size} := by\n"
+            f"    intro p hp\n"
+            f"    simp at hp\n")
+    return (
+        f"/-- Scanned-segment supply for {subject}: the `_walks_*` "
+        f"companion instantiated at the concrete walked segment "
+        f"scanned from the caller fn's emitted code between the "
+        f"produce call at {prod_pc:#x} and the end call at "
+        f"{end_pc:#x} — `ws` is the literal list of the scanned "
+        f"stack-relative stores at offsets {offsets} (stored "
+        f"values are the `seg` binders), `frameSize` is the "
+        f"concrete {frame_size}, and the per-store shape is "
+        f"PROVED inside by finite cases over that list — no "
+        f"`ws`/`frameSize`/`hStores` premise remains, proved by "
+        f"applying `{walks_name}`, no `sorry`.  The scan window "
+        f"is the PC interval between the two named calls (see "
+        f"`_walked_segment_offsets`); store forms outside it "
+        f"(pre-index, negative-offset, indexed) are not claimed. "
+        f"-/\n"
+        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
+        f"({s_chain} {s_ret} : {sigma})\n"
+        f"    ({strs_addr} {interps_addr} : Nat)\n"
+        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
+        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps})\n"
+        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
+        f"{interps}) :\n"
+        f"    {concl} := by\n"
+        f"{_proof_lines}"
+        f"  exact {walks_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -3910,6 +4215,13 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_walks_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                _seg = _walked_segment_offsets(
+                    "param", fn.name, callee.name, tc)
+                if _seg is not None:
+                    out.append(_template_segments_text(
+                        name, params, [], read,
+                        term_app(fn.name, k, params), "param", _subj,
+                        _seg))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -4010,6 +4322,12 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_walks_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            _seg = _walked_segment_offsets(
+                "return", fn.name, callee_name, tc)
+            if _seg is not None:
+                out.append(_template_segments_text(
+                    name, params, sig_callee_params, read, tmpl_app,
+                    "return", _subj_r, _seg))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -4057,6 +4375,12 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_walks_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
+            _seg = _walked_segment_offsets(
+                "return", fn.name, callee_name, tc)
+            if _seg is not None:
+                out.append(_template_segments_text(
+                    name, params, sig_callee_params, read, tmpl_app,
+                    "return", _subj_c, _seg))
     # (d) Call-arrived element supply (round 26, locus 6): the same
     # shape computation over the ELEMENT's call node, specialised
     # from the generic list readback.
@@ -4106,6 +4430,12 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_walks_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
+            _seg = _walked_segment_offsets(
+                "return", fn.name, callee_name, tc)
+            if _seg is not None:
+                out.append(_template_segments_text(
+                    name, params, sig_callee_params, read, tmpl_app,
+                    "return", _subj_l, _seg))
     return out
 
 
@@ -25810,6 +26140,39 @@ def generate_arm64_proof(prog, code, info) -> str:
     # is.
     tc = {"typed": is_typed, "vtypes": vtypes, "call_types": call_types,
           "str_addrs": dict(info.get("str_addrs") or {})}
+    # The walked-segment scan's inputs (round 33, locus 1): the
+    # emitted code's words, the label table, the extern stub
+    # addresses and each programme function's label range (its
+    # entry to the next function's entry or its walked extent,
+    # whichever is smaller) — `_walked_segment_offsets` reads the
+    # caller fn's window out of these.  A tc built anywhere else
+    # carries no sect and the scan yields None (the `_walks_*`
+    # companion stands alone, as before).
+    _sect_words = {base_addr + i: int.from_bytes(code[i:i + 4], "little")
+                   for i in range(0, len(code) - len(code) % 4, 4)}
+    _sect_labels = dict(info.get("labels") or {})
+    _sect_entries = {g.name: _sect_labels[g.name]
+                     for g in (getattr(prog, "functions", None) or [])
+                     if getattr(g, "name", None) in _sect_labels}
+    _sect_ranges = {}
+    for _nm, _e in _sect_entries.items():
+        _cands = [v for v in _sect_entries.values() if v > _e]
+        _wr = _walk_range(_sect_words, _e)
+        if _wr:
+            _cands.append(_wr)
+        if _cands:
+            _sect_ranges[_nm] = (_e, min(_cands))
+    _sect_sites = {}
+    for e in (info.get("extern_calls") or []):
+        if isinstance(e, dict) and "sym" in e and "addr" in e:
+            _sect_sites.setdefault(e["sym"], []).append(e["addr"])
+    tc["sect"] = {
+        "arch": "arm64", "base": base_addr, "labels": _sect_labels,
+        "extern": {e["sym"]: e["addr"]
+                   for e in (info.get("extern_calls") or [])
+                   if isinstance(e, dict) and "sym" in e and "addr" in e},
+        "extern_sites": _sect_sites,
+        "words": _sect_words, "ranges": _sect_ranges}
     # Attach structs
     try:
         sb = None

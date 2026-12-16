@@ -3818,6 +3818,46 @@ finished tree): readback layers 1–30 PASS, `TestCallProofs` +
 `TestX86TemplateTie` 23 delta-zero, neighbours 5 passed,
 t-string set PASS=179 FAIL=0, ratchet rc0.
 
+Locus (1) walked-segment extraction landed (a20n670 r33):
+every `_walks_*` companion gains a `_segments_*` companion
+(instantiated at a concrete segment scanned from the caller
+fn's emitted code by `_walked_segment_offsets`, formal-only
+reads of already-emitted bytes, threaded through `tc["sect"]`
+by both `generate_*_proof` entry points — a hand-built tc
+carries no sect and the scan yields None, so the `_walks_*`
+companion stands alone there).  The window is named calls in
+the caller range: for a param supply the produce end is the
+LAST `mojo_template_new` extern-call SITE before the callee
+BL/`call` (sites read from the codegen's extern-site record,
+since an extern BL's immediate is a pre-relocation placeholder
+in the bytes the walk reads — measured: decoded targets name
+no stub), the end is the callee call; for a return supply the
+produce end is the unique helper call in the caller and the
+end is the last call in the caller range after it.  The
+segment is the stack-relative stores strictly between them in
+PC order (arm64 `STR` unsigned/`STUR` at Rn=SP; x86_64
+`mov %reg, disp(%rsp)` no-index, non-negative disp only).
+`ws` in the `_segments_*` signature is that literal scanned
+list (stored values are `seg` binders), `frameSize` the
+concrete numeral, and `hStores` PROVED inside by finite cases
+over the literal list — no `ws`/`frameSize`/`hStores` binder
+remains; the proof applies `_walks_*` (no `sorry`).  Measured
+scans: param arm64 `[]` (no stack-relative store in its
+window; the empty case's `hSeg` pins the list type, vacuous by
+`simp`), param x86_64 and all three return shapes (ret/direct/
+list) a store at offset 0 on arm64, up to three at offset 0 on
+x86_64.  NOT claimed, precisely: the window is a PC interval
+between the two named calls, not an execution path (any
+intervening call's PCs are inside it by PC order), and store
+forms outside the scan (pre-index, negative-offset, indexed)
+are not in the segment — named in `_walked_segment_offsets`,
+not silently dropped.  Tests: segments pin (all four shapes
+both archs present, no segment binder in the signature, exact
+scanned folds for param/ret arm64, param full file
+Lean-checked 0 sorries) PASS with the walks + chains pins
+(gb16, peak 4.0 GB; param segment file also Lean-checked
+directly, 0 sorries uncached).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
