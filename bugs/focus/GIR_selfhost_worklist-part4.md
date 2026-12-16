@@ -4695,3 +4695,170 @@ zero-NEW. Disposition: doc STAYS, citers untouched; no
 `tools/suite.py` registration names this doc (grep count
 0 this round). This doc must not be deleted on
 reference-path results alone.
+
+## Status (2026-12-15, a20n673: emit_loops x13 CLEARED on master (`dc2381982` via `abf8ed030`); n542 tip MOVED to `1d3fba2a5` but NOT on master, 0 successors, remaining walls stand on master — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n673-gir-selfhost-worklist-part4`, branch
+`work/a20n673-gir-selfhost-worklist-part4`, HEAD `c6cba2175`
+(== master at round start and at the pre-decision re-check;
+`c6cba2175` is the a20n672 land). Verdict: **partial**
+(ancestry + fresh reference evidence; binary clause not
+taken because the remaining binary walls stand on master
+in successor lane a20n542's scope).
+
+Ancestry FIRST (read-only git only; sibling tree/processes
+never touched, waited on, killed, or built from; checked
+at round start and again immediately before the build
+decision): `1d3fba2a5` (n542's three erased-None loci:
+BinOp fold, refuse pass, tsolve `mul_of`) is **NOT** an
+ancestor of master (`git merge-base --is-ancestor` NO).
+`work/a20n542-gir-selfhost-compiled-output-d` resolves to
+`1d3fba2a5515b2b2dbedc1e9065c4fd6d09f0146` exactly — the
+tip MOVED from `dc2381982` (a20n668) to `1d3fba2a5` (parent
+`dc2381982`), with **0 commits beyond `1d3fba2a5`** on that
+branch, 1 unique commit vs master (`master..1d3fba2a5`
+count 1), and no successor anywhere: `git rev-list --all
+--children` lists `1d3fba2a5` with no children, and no
+other ref contains it. Against its merge-base `dc2381982`
+the commit is exactly `comptime.py`/`coro.py`/
+`tsolve/solve.py` +46/-8. Per the brief it is committed on
+the sibling branch but not landed on master (parent lands
+it when n542's build7 round completes: the subscript
+`_aapi` truthiness fix in-tree awaiting build7, then
+test_gimple + compile_stdlib + recount + doc Status) —
+an unlanded sibling commit, verified identical only on
+its own build6, is not a master-tree verdict.
+
+Walls on master (HEAD `c6cba2175` == master at both
+checks; `git diff dc2381982..master` on
+`mojo/middle/comptime.py`, `mojo/middle/coro.py` and
+`mojo/tsolve/` is 0 lines):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall:
+  CLEARED, as briefed. Fix `dc2381982` ("pin `_gen_for_list`
+  return -> int") IS an ancestor of HEAD and of master
+  (via parent interim `abf8ed030`). Master's later
+  `emit_loops.py` touch is the unrelated proven-int fold
+  `b78cb6562` (via merge `3a4250f47`): `b44d5772e..master
+  -- mojo/backend_gimple/emit_loops.py` is count 3
+  (`dc2381982`, `b78cb6562`, `3a4250f47`), and
+  `git diff dc2381982..master --
+  mojo/backend_gimple/emit_loops.py` is 149 lines with
+  0 hits for `_gen_for_list`, `_slit`, `_eci`, `DBG53` or
+  `_async_value_api` — discriminated, not a
+  remaining-family fix. Do not duplicate the fix here.
+- `_eci` bindings.get wall STANDS on master:
+  `mojo/middle/comptime.py:2237` still reads
+  `v = bindings.get(node.name)` (no presence test). The
+  `1d3fba2a5` tip replaces it with a presence test, but
+  that commit is not on master (above). a20n619's
+  master-tree probes remain the recorded verdict: corpus
+  10/18 identical, `m1/m2/m4/m5/q1/t5/tc` rc0 DIFFERENT
+  (BinOp LEFT-operand-drop class) plus `q4 rc=139`.
+- coro `callee is not None` wall STANDS on master:
+  `mojo/middle/coro.py:1736` and `:1744` still read
+  `if callee is not None:` (`1d3fba2a5` changes both to
+  truthiness, unlanded). a20n620's recorded probes stand:
+  funcs/26 plus the generator shapes rc1 (refuse
+  misfire).
+- tsolve `rep is not None` wall STANDS on master:
+  `mojo/tsolve/solve.py:352` and `:356` still read
+  `if rep is not None:` (`1d3fba2a5` changes both to
+  truthiness, unlanded).
+- print-separator/`_slit` rc0 family STANDS (funcs/41/43
+  DIFFERENT in a20n620): `git diff dc2381982..master`
+  over `emit_calls.py`, `emit_exprs.py` and
+  `module_gen.py` carries 0 hits for `_slit`,
+  `_async_value_api`, `_aapi`, `coro_refuse` or `DBG53`,
+  and no such fix is in the committed `1d3fba2a5` tip
+  (its diff touches only the three files above).
+- subscriptable/unpack wall STANDS on master, including
+  `mojo/backend_gimple/module_gen.py:8594-8595`
+  (`_aapi = _async_value_api(self, c_name)` /
+  `if _aapi is not None:`), unchanged on HEAD, on master
+  and in the committed `1d3fba2a5` tip this round; its
+  truthiness fix is per the brief still in-tree awaiting
+  n542 build7, not committed on any ref.
+- `_mojo_dup` CLEARED and `_fwg_children` landed, as
+  briefed in prior rounds (ancestors of master).
+
+Per the brief, no gb30 build was burned: this is the
+explicit skip justification — ancestry and the loci were
+re-checked immediately before the build decision
+(`c6cba2175` == master, `1d3fba2a5` NOT an ancestor, tip
+exactly `1d3fba2a5` with 0 successors, old forms at every
+locus above on master, subscript/print-sep loci absent
+even from the committed successor tip), so a sole gb30
+build from this tree would only re-measure a20n620's RED
+(rc0-linked probes DIFFERENT/rc1 on funcs/26, 41, 43 and
+corpus 10/18 RED in a20n619) and could not produce the
+required `identical` verdicts for strings/17, 19, 20.
+No `--no-cache` used anywhere this round (no cas.py bug
+is proven). No `identical` claim is made here for
+strings/17, 19, 20 on a master-tree binary at this base.
+
+Census refreshed at `c6cba2175`: still ZERO unpaired
+`_RuntimeKinded(` writers — four constructor sites by
+grep over `mojo/backend_gimple/*.py`: the helper body
+`emit_infra.py:10319` (`mark_runtime_kinded_container`
+def `:10307`, `class _RuntimeKinded` `:10298`) and the
+three paired triples in
+`emit_exprs.py::_lower_tuple_literal` (`:14820`, `:14831`,
+`:14848`, each immediately followed by
+`_word_mark_slot_kinds(t)` + `_word_mark_runtime_kinded(t)`
+on the same `t`, read in tree this round), plus 17
+`mark_runtime_kinded_container(gen, ...)` calls elsewhere.
+Anchors at this HEAD: `_list_repr_fn` `emit_infra.py:10115`,
+`_STRUCT_KIND_BYTE` `:10261` (has `'none': 'n'`, still no
+`bool`), `_LITERAL_SLOT_KIND_LONG` `emit_exprs.py:14307`
+(still no `b`/`n`), `_list_literal_slot_kind` `:13985`,
+`is_none_literal_expr` `mojo/middle/exprtypes.py:1013`.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n673-*`, at `c6cba2175`):
+`tools/pydiff.py` over strings/17, 19, 20 `3 programs:
+OK 3` against CPython (peak 0.8 GB, exit 0);
+`test_gimple_list_repr_precedence.py` PASS (peak 0.0 GB);
+`test_rowless_list_repr.py` PASS (peak 0.2 GB);
+`test_ptr_registry.py --group kinds_table` 4/4 PASS
+(peak 0.6 GB); and `test_gir_selfhost_worklist_part4.py`
+with `SELFHOST_OUT` unset FAILS (exit 1, peak 0.0 GB) by
+design. Ratchet before this edit:
+`python3 tools/dangling_doc_refs.py --ratchet` rc=0
+(539 `bugs/`-prefixed across 130 files, 90 bare across
+46 files, all at or below baseline); re-run after. No
+production code touched; no stdlib/test_gimple delta owed.
+
+Exact closing sequence once the remaining binary walls
+clear on master (re-check ancestry against the
+then-master FIRST, before queueing any build; successor
+lane a20n542 owns the compiled-output remainders):
+(1) the parent lands `1d3fba2a5` and its build7 successor
+(subscript `_aapi` truthiness fix, then test_gimple +
+compile_stdlib + recount + doc Status per the brief) on
+master, the print-separator/`_slit` and
+subscriptable/unpack remainders are cleared there, and
+the corpus successor verdict is recorded on a master
+tree — the emit_loops half of step (1) in prior rounds
+is done (`dc2381982`); (2) one sole gb30 fleet-form build
+from that tree, absolute out dir, no nested memcap /
+sibling / CAS binary, no `--no-cache`:
+`python3 tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-out>`; (3) probes
+strings/17, 19, 20 all `identical` (required, not merely
+build-green) with `mojo_repr_list_kinds (` counts 1/2/4,
+plus `SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4.py` PASS; (4) only then
+delete this doc in the same commit, drop its
+`bugs/hard/README.md:18` row and its token in the parent
+`GIR_selfhost_worklist.md:1` SPLIT line (both verified
+live this round, part4 present), rewrite inbound
+citations (incl.
+`CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`
+34 hits verified live this round) to name the bug and
+the closing commit, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to
+zero-NEW. Disposition: doc STAYS, citers untouched; no
+`tools/suite.py` registration names this doc (grep count
+0 this round). This doc must not be deleted on
+reference-path results alone.
