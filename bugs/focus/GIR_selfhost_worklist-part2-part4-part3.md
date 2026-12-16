@@ -1302,3 +1302,83 @@ against the then-master first):
    zero-NEW. If any shape diverges, fix at the first
    divergence (`emit_calls.py` `_decline_spread_dict_pair`
    / `_kwp` capture-read) and re-run steps 2-3.
+
+## Status (2026-12-15, lane a20n688 census vs HEAD ebaf598c3: n542 stack LANDED via 7489e4820; n683 11-error fix NOT on master (tip census-only), zip-only loci touches discriminated, wall stands — doc stays)
+
+Branch `work/a20n688-gir-selfhost-worklist-part2-pa`, base
+`ebaf598c3` (= fetched master `FETCH_HEAD` at census;
+`HEAD..FETCH` and `FETCH..HEAD` both 0 after
+`git fetch mainrepo master`). No production code changed.
+Census committed first, before the fresh reference-half run,
+per brief. Read-only git only on the sibling tree/branch
+(branch ref only; sibling tree/processes not inspected or
+touched).
+
+- **SPLIT children vs HEAD:** this doc
+  (part2-part4-part3) PRESENT, line 1 SPLIT: none open.
+  part3-part1 and part3-part2 child docs ABSENT. Closings
+  are ancestors of HEAD: `f78847ec6` (part3-part1,
+  probe-identical) and `a1de23823` (a20n413 part3-part2,
+  28 shapes probe identical, doc deleted). Live citers:
+  parent `GIR_selfhost_worklist-part2-part4.md` line 1
+  SPLIT (still names part3 open) and
+  `bugs/hard/README.md:41` row; `tools/suite.py` grep 0
+  (no `disabled=` switch names this doc). Ratchet
+  pre-check (gb8): rc0, zero-NEW (539 `bugs/`-prefixed /
+  73 bare, all at/below baseline).
+- **n542 erased-None stack: LANDED.** `7489e4820`
+  (parent merge) is an ancestor of HEAD/FETCH, as are
+  `dc2381982` (emit_loops `_gen_for_list` pin),
+  `1d3fba2a5` (three erased-None loci: BinOp fold,
+  refuse pass, tsolve), and `6a561f16a` (`_funcptr_target`
+  async-api guard) — all `git merge-base --is-ancestor`
+  TRUE vs HEAD and FETCH (supersedes a20n681's
+  then-unlanded census above).
+- **n683 ancestry checked FIRST — fix NOT landed:**
+  branch `work/a20n683-gir-selfhost-compiled-output-d`
+  tip is exactly `c34dd3259` ("a20n683 GIR census:
+  n542 stack ancestors via 7489e4820 (124/314 baseline),
+  re-measure plan; ratchet rc0 pre/post zero-NEW"),
+  1 unique vs FETCH/HEAD, 17 behind FETCH, ancestor of
+  NEITHER. Its sole commit diff is census-only
+  (`GIR_selfhost_compiled_output_diverges.md`, +38, no
+  production file). Commits since `7489e4820` touching
+  `mojo/middle/coro.py` / `gimple_codegen.py` /
+  `myinterpreter.py` / `mojo/middle/loops_shared.py`:
+  exactly the zip merge `d841ae488` + `712d0b7d6`
+  ("Fix zip target binds"), touching only
+  `gimple_codegen.py` (+4) and `loops_shared.py`
+  (+19/-1); `coro.py`/`myinterpreter.py` have ZERO
+  commits in range. Discriminated unrelated by loci
+  grep: the 59-line `7489e4820..FETCH` diff over the
+  four files has 0 hits for `ParamFlow_use_ok`,
+  `Interpreter_invoke`, `_bind_bracket_comptime`, or
+  `invoke`. No successor fix commit exists on master.
+- **Wall verbatim (n685 measured, peak 17.0 GB, exit 1,
+  no `mojo_selfhost` produced; 11 gcc errors):**
+  `mojo_middle_coro__ParamFlow_use_ok` conflicting types
+  x2 — `loops_shared.py:801:7` and `coro.py:1971:16`,
+  both `have '_Bool(_ParamFlow *, FunctionDef *, char *,
+  MojoSet *)'` with note `gimple_codegen.py:315:14:
+  previous declaration ... with type '_Bool(_ParamFlow
+  *, int64_t, char *, MojoSet *)'`; plus
+  pointer-from-integer without a cast x9 in
+  `myinterpreter.py:4443` (x2), `:8788` (x2), `:12073`
+  (x2), `:12081` (x2) for `Interpreter_invoke` args 3/4
+  (`expected 'MojoList *'/'MojoDict *' but argument is
+  of type 'int64_t'`, notes `fire.py:7987`), and
+  `:12201` for `_bind_bracket_comptime` arg 3 (note
+  `fire.py:8019`). Source forms stand unchanged at
+  HEAD/FETCH: `coro.py:1970 def use_ok(self, fd:
+  N.FunctionDef, pname: str, visiting: set) -> bool:`;
+  `myinterpreter.py:12083 def invoke(self, func,
+  *args, **kwargs):` with call sites 4443/8788/12073/
+  12081 and `_bind_bracket_comptime` call 12201
+  (def 12303).
+
+Disposition at census: doc STAYS; the HEAD build wall
+stands. Fresh reference-half measurements and the final
+build decision follow in the next Status entry (sole
+gb30 burned only if an immediate pre-decision re-check
+shows n683's fix landed on master; otherwise no build,
+per brief).
