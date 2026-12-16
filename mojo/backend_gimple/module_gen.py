@@ -16389,6 +16389,36 @@ def _gmh_phase17_value_type(self, _value):
             return 'int64_t'
 
 
+def _phase17_global_dict_read_name(gen, _value):
+    """The name of the GLOBAL dict `_value` reads a value slot from, or None
+    when `_value` is any other shape.
+
+    The single shape test behind "this bind's C type follows a global dict's
+    value kind", asked in the two states that answer has: the dict's value
+    type is not recorded yet (`_phase17_dict_read_pending`, the empty-literal
+    case) or it IS recorded but a subscript store can still change it
+    (`_phase17_dict_read_follows_join`, the literal-plus-store case, the
+    `toplevel_str_then_int_arith` cases in `test_dict_mixed_join.py`). Sharing
+    the test is what keeps the two states from drifting into two different
+    ideas of which reads are dict reads.
+
+    `var_types` is excluded because a live LOCAL of the same name shadows the
+    global — its subscript must not inherit the global's value type — and the
+    dict test uses `_global_var_types`, the table Phase 1.7 has filled by the
+    time either caller asks.
+    """
+    if not (isinstance(_value, SubscriptExpr)
+            and isinstance(_value.obj, IdentExpr)):
+        return None
+    _dn = _as_str(_value.obj.name)
+    if _dn in (getattr(gen, 'var_types', None) or {}):
+        return None
+    _gtype = (getattr(gen, '_global_var_types', None) or {}).get(_dn)
+    if not gimple_ctypes.TypeLattice.is_dict(_gtype):
+        return None
+    return _dn
+
+
 def _phase17_dict_read_pending(gen, _value, _deferred_names: set) -> bool:
     """Does `_value`'s C type depend on a dict VALUE type Phase 1.7 has not
     learned yet?
@@ -16401,19 +16431,42 @@ def _phase17_dict_read_pending(gen, _value, _deferred_names: set) -> bool:
     was truncated on store and printed `1` / compared false. Such a bind is
     deferred until the dict table is filled. A bind to another deferred name
     (`yA = xA`) waits too, so resolving in source order propagates the type.
+
+    The dict's value type being recorded is NOT the end of the question: a
+    literal's own record (`d = {'a': 's'}`) is still only one of the kinds the
+    dict holds once a subscript store joins another. Those binds are not
+    deferred here — they are re-resolved after the same store-hit join, which
+    is the second state `_phase17_global_dict_read_name` is shared for. See
+    `_phase17_dict_read_follows_join`.
     """
     if isinstance(_value, IdentExpr):
         return _as_str(_value.name) in _deferred_names
-    if not (isinstance(_value, SubscriptExpr)
-            and isinstance(_value.obj, IdentExpr)):
-        return False
-    _dn = _as_str(_value.obj.name)
-    if _dn in (getattr(gen, 'var_types', None) or {}):
-        return False
-    _gtype = (getattr(gen, '_global_var_types', None) or {}).get(_dn)
-    if not gimple_ctypes.TypeLattice.is_dict(_gtype):
+    _dn = _phase17_global_dict_read_name(gen, _value)
+    if _dn is None:
         return False
     return _dn not in (getattr(gen, '_global_dict_val_types', None) or {})
+
+
+def _phase17_dict_read_follows_join(gen, _value, _names: set) -> bool:
+    """Is `_value`'s C type derived from a global dict's value kind, so that the
+    store-hit join can still change it after this scan typed the bind?
+
+    Two shapes, both of which the emission path answers differently once the
+    join lands:
+
+    * `<global dict>[k]` — `_global_dict_val_types` already holds the LITERAL's
+      kind for `d = {'a': 's'}`, so the read is typed `char *` here, while a
+      later `d['b'] = 2` joins the dict to 'mixed' and every read of it is the
+      BOXED word. The bind's field then disagrees with its own accessor: the
+      subscript already emitted `mojo_dict_subscript_boxed`, the store casts
+      the mixed word to `char *`, and the next `x + 1` lowers to
+      `mojo_str_cat` (measured `1` where CPython prints `3`).
+    * an alias of such a bind (`y = x`), which must follow its target — the
+      same transitive rule the deferred list above applies to its own names.
+    """
+    if isinstance(_value, IdentExpr):
+        return _as_str(_value.name) in _names
+    return _phase17_global_dict_read_name(gen, _value) is not None
 
 
 def _gmh_phase17_set_gtype(self, _gname: str, _ctype: str, _own: bool = True):
@@ -29700,6 +29753,12 @@ def gen_module_impl(self, stmts: list):
     # `_phase17_dict_read_pending`); resolved right after that join.
     _phase17_deferred_globals: list = []
     _phase17_deferred_names: set = set()
+    # Binds typed from a global dict's ALREADY-RECORDED value kind (`x = d['b']`
+    # over `d = {'a': 's'}`, or an alias of one), which the same store-hit join
+    # can still change to 'mixed' — those are re-resolved after it rather than
+    # deferred. See `_phase17_dict_read_follows_join`.
+    _phase17_dict_read_binds: list = []
+    _phase17_dict_read_names: set = set()
 
 
 
@@ -29725,6 +29784,14 @@ def gen_module_impl(self, stmts: list):
             _phase17_deferred_globals.append((_as_str(_gname), _value, _own))
             _phase17_deferred_names.add(_as_str(_gname))
             return
+        # ...and the bind whose dict value type IS already recorded but can
+        # still be JOINED to 'mixed' by a subscript store collected below: it
+        # is typed here as the literal's kind (a `char *` when the literal's
+        # one value is a string) and re-resolved after that join, so the
+        # global's field agrees with the boxed accessor its own read emits.
+        if _phase17_dict_read_follows_join(self, _value, _phase17_dict_read_names):
+            _phase17_dict_read_binds.append((_as_str(_gname), _value, _own))
+            _phase17_dict_read_names.add(_as_str(_gname))
         _gmh_phase17_set_gtype(self, _gname, _gmh_phase17_value_type(self, _value), _own)
         if isinstance(_value, (ListExpr, TupleExpr)) and _value.elements:
             _elt = self._quick_type(_value.elements[0])
@@ -30212,13 +30279,35 @@ def gen_module_impl(self, stmts: list):
     for _gname, _gvals in _phase17_store_hits.items():
         if not gimple_ctypes.TypeLattice.is_dict(self._global_var_types.get(_gname)):
             continue
-        if _gname in self._global_dict_val_types:
-            continue
-        _dvt = None
+        # The LITERAL's own record is ONE of the kinds the dict holds, not the
+        # final answer: `d = {'a': 's'}` then `d['b'] = 2` holds a string and
+        # an int, and the store-side join every reader consults is 'mixed'.
+        # Seeding the join with the record (instead of skipping a dict that
+        # has one) is what makes the pre-scan agree with the store path's own
+        # `_join_dict_store`, which starts from this same record when a
+        # function body begins. Without it the dict stayed `char *`, and a
+        # global bound to one of its reads was declared `char *` while its
+        # read emitted the boxed accessor: `x + 1` became string cat
+        # (`test_dict_mixed_join.py`'s `toplevel_str_then_int_arith`).
+        _dvt = self._global_dict_val_types.get(_gname)
         for _sv in _gvals:                  # each entry is a value KIND, or None when unknown
-            _dvt = gimple_exprtypes.dict_kind_join(_dvt, _sv)
+            _dvt = gimple_exprtypes.dict_store_kind_join(_dvt, _sv)
         if _dvt not in (None, 'none'):
-            self._global_dict_val_types[_gname] = 'int64_t' if gimple_ctypes.TypeLattice.is_bool(_dvt) else _dvt
+            self._global_dict_val_types[_gname] = _dvt
+
+    # Binds typed from a global dict's recorded kind BEFORE that join landed
+    # (`x = d['b']`, and aliases of it) took the literal's kind and are now
+    # stale; re-resolve them against the joined answer. Re-resolving is
+    # idempotent when nothing changed (a uniformly int- or str-valued dict),
+    # and it runs in SOURCE order so an alias (`y = x`) sees its target's
+    # final type, exactly as the deferred list below does. Indexed iteration
+    # over the snapshot, like that loop: a `for _a, _b in` unpack over boxed
+    # tuples does not survive the self-hosted build.
+    _phase17_recheck_reads = _phase17_dict_read_binds[:]
+    _phase17_dict_read_binds.clear()
+    for _ri in range(len(_phase17_recheck_reads)):
+        _rb = _phase17_recheck_reads[_ri]
+        _phase17_infer_global_type(_rb[0], _rb[1], _rb[2])
 
     # Now that every dict global's value type is known, settle the global
     # binds that were waiting on one (`xA = d["x"]`); source order lets an

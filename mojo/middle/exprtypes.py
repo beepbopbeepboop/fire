@@ -2692,6 +2692,45 @@ def _kind_text_eq(x: str, y: str) -> bool:
     return False
 
 
+def dict_store_kind_join(prev, kind):
+    """The dict VALUE kind after one store of `kind` into a dict whose recorded
+    kind is `prev`; `prev` unchanged when the store says nothing (`kind` None).
+
+    THE definition of the store-side join, beside `dict_kind_join` which it
+    builds on, because BOTH writers of a dict's value kind have to reach the
+    same answer for the same store:
+
+    * the emission-time store (`emit_stmts._join_dict_store`), which owns the
+      per-function `None` bookkeeping and derives 'mixedbox' from it;
+    * Phase 1.7's global pre-scan (`module_gen`'s `_phase17_store_hits` loop),
+      which has no per-store ordering but must not answer LESS than the store
+      path does — a module-level `d = {'a': 's'}` followed by `d['b'] = 2` is
+      'mixed' there too, not the literal's `char *`, or a global bind read from
+      that dict is declared `char *` and its arithmetic becomes string
+      concatenation (the `toplevel_str_then_int_arith` cases in
+      `test_dict_mixed_join.py`).
+
+    The `int64_t`-beside-a-struct-pointer rule is the emission path's, moved
+    here rather than copied: a recorded `int64_t` is the STORAGE default (an
+    empty-literal default or an untyped first store), not evidence of an
+    integer value, so joining it with a real struct pointer would turn the
+    dict 'mixed' and `players["ann"].win()` could no longer resolve to the
+    class method. A struct pointer strictly says more than the default, so it
+    REPLACES it. Deliberately narrow: only a non-`char *` pointer kind, so a
+    genuine `{'a': 1}` beside `d['b'] = 's'` still joins to 'mixed' (and must:
+    the read is boxed for both slots).
+    """
+    if kind is None:
+        return prev
+    if (TypeLattice.is_int_word(prev) and TypeLattice.ends_in_star(kind)
+            and not TypeLattice.is_cstr(kind)):
+        prev = None
+    joined = dict_kind_join(prev, kind)
+    if TypeLattice.is_bool(joined):
+        joined = 'int64_t'
+    return joined
+
+
 def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     """The first-sample rule a literal used before the join (kept for literals with no known value kind)."""
     """The dict VALUE ctype a `{k: v, ...}` LITERAL stores under, by the
