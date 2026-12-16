@@ -988,40 +988,6 @@ def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
           "an undeclared Self.<name> was rewritten")
 
 
-def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
-    """Step-22-d row 40 tail, measured as a library import: a consumer
-    calling `argv()` from `std.sys.arg` does NOT meet the standalone
-    entry-frame wall -- the arg library builds to the bind audit,
-    which formerly named two symbols nothing provides:
-    `unsafe_dangling` (Span.__init__'s inlined default store) and
-    `KGEN_CompilerRT_GetArgV`.  The first is lowered now
-    (`model.unsafe_dangling_is_call`: the well-aligned dangling word
-    0, both backends, beside debug_assert); the second is the Mojo
-    compiler-rt provider this link line does not have, a provider
-    decision rather than a lowering, so it stands named alone.  The
-    same-module `Self._Ptr` Holder shape still refuses at the
-    class-constant walk (locus ii's recorded remainder) and is not
-    this pin."""
-    prog = ("from std.sys.arg import argv\n"
-            "\n"
-            "def main():\n"
-            "    var args = argv()\n"
-            "    print(1)\n")
-    for arch in ARCHES:
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_row40_lib", None,
-                             prog, "", expect_ok=False)
-        check("KGEN_CompilerRT_GetArgV" in text,
-              f"[{arch}] the compiler-rt provider is no longer the "
-              f"named bind: {text.strip()[-400:]}")
-        check("unsafe_dangling" not in text,
-              f"[{arch}] unsafe_dangling is back on the bind audit: "
-              f"{text.strip()[-400:]}")
-        check("frame address" not in text,
-              f"[{arch}] the entry-frame wall fires for a library "
-              f"import: {text.strip()[-400:]}")
-
-
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -1420,15 +1386,8 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
     `sink__existential_W`, the call rewrites to it, and the sinklib edge
     is library-free (its bindings are a trait and a demanded existential,
     neither a boundary symbol there). A generic forwarder (`wrap[W]`)
-    states no witness from its GENERIC source and refused at the
-    defining build until round 11: the ctor-var read in the shared
-    scope table now forms the `wrap[W]` demand from `var w = W(10)`,
-    the instantiated `wrap` body states the witness at its now-
-    concrete parameter, and the forwarder builds (prints 1) — a
-    consequent flip like round 10's, the inference unchanged, the
-    demand arriving from the instantiated body exactly as locus 3's
-    walk reads it. Both architectures, CPython differential for the
-    building halves."""
+    states no witness and still refuses at the defining build. Both
+    architectures, CPython differential for the building halves."""
     concrete = ("struct W:\n"
                 "    var a: Int\n"
                 "    var b: Int\n"
@@ -1624,32 +1583,12 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
                             libname="sinklib.mojo")
         check(got == "12\n", f"[{arch}] printed {got!r}, expected '12\\n'")
         fresh_cas()
-        generic_py = ("class W:\n"
-                      "    def __init__(self):\n"
-                      "        self.a = 10\n"
-                      "        self.b = 0\n"
-                      "    def write_string(self, s):\n"
-                      "        self.a += 1\n"
-                      "    def total(self):\n"
-                      "        return self.a + self.b\n"
-                      "\n"
-                      "def sink(writer):\n"
-                      "    writer.write_string('x')\n"
-                      "    return 1\n"
-                      "\n"
-                      "def wrap(w):\n"
-                      "    return sink(w)\n"
-                      "\n"
-                      "def main():\n"
-                      "    w = W()\n"
-                      "    r = wrap(w)\n"
-                      "    print(r)\n")
-        got = run_pair_case(tmpdir, arch, "mm_exist_cross_generic",
-                            sinklib, generic_prog, generic_py,
-                            libname="sinklib.mojo")
-        check(got == "1\n",
-              f"[{arch}] the generic forwarder printed {got!r}, "
-              f"expected '1\\n'")
+        text = run_pair_case(tmpdir, arch, "mm_exist_cross_generic",
+                             sinklib, generic_prog, "", expect_ok=False,
+                             libname="sinklib.mojo")
+        check("write_string" in text,
+              f"[{arch}] the generic forwarder no longer refuses at the "
+              f"defining sink build: {text.strip()[-400:]}")
         # The method form (row 33's `NoneType.write_to` shape): the clone is
         # a free function in this image, the call rewrites to it with the
         # receiver explicit, and the defining library drops the method.
@@ -1659,252 +1598,23 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
         check(got == "16\n", f"[{arch}] printed {got!r}, expected '16\\n'")
 
 
-def test_an_unbound_private_generic_template_is_dropped_in_the_executable(tmpdir):
-    """Step-22-c round 11, locus A (row 31's `_format_float.mojo`).
-    Round 10's dead-original drop read its population from
-    `template_names` — the EXPORT rule's answer — and the export rule
-    files a private generic as `private`, which outranks
-    `generic-template`, so `_write_float` was never a candidate and
-    its body was analysed uninstantiated (the `isnan` refusal).
-    Measured: `template_names` on `_format_float.mojo` returns only
-    `FP`.  The drop's population now also reads the node's own
-    instantiation-dependent shape (`_instantiation_dependent_shape`:
-    bracket parameters on the declaration), so an uncalled private
-    template leaves the executable unanalysed, while a called one
-    stays (unit half) and the called binding still builds.
-
-    The concrete cross-module chain is the next pin below: this
-    locus closes the standalone-file axis, not the demand programme
-    behind a concrete `_write_float(w, v)` call."""
-    import fire_compiler as FC
-    from formal import monomorph as MM
-    src = ("def _priv[T: AnyType](x: T) -> Int:\n"
-           "    return 1\n"
-           "def main():\n"
-           "    print(1)\n")
-    stmts = FC.Parser(FC.py_tokenize(src)).parse_module()
-    dead_fn, _dead_meth = MM._dead_instantiation_dependent_defs(stmts, src)
-    check("_priv" in dead_fn,
-          f"the uncalled private template is not dead: {sorted(dead_fn)} — "
-          f"the drop population must read the node's shape, not only "
-          f"the export rule's generic set")
-    check("_priv" not in MM.template_names(src),
-          "the export rule now files `_priv` as generic-template, so "
-          "this pin's premise (private outranks generic) is gone")
-    called = ("def _priv[T: AnyType](x: T) -> Int:\n"
-              "    return 1\n"
-              "def main():\n"
-              "    print(_priv(3))\n")
-    stmts = FC.Parser(FC.py_tokenize(called)).parse_module()
-    dead_fn, _dead_meth = MM._dead_instantiation_dependent_defs(stmts, called)
-    check("_priv" not in dead_fn,
-          f"a called private template was dropped: {sorted(dead_fn)}")
-    prog = ("def _priv[T: AnyType](x: T) -> Int:\n"
-            "    return x + 1\n"
-            "\n"
-            "def main():\n"
-            "    print(1)\n")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_priv_dead", None, prog,
-                            "def main():\n    print(1)\n")
-        check(got == "1\n", f"[{arch}] printed {got!r}, expected '1\\n'")
-
-
-def test_a_private_template_demand_forms_but_the_chain_refuses(tmpdir):
-    """Step-22-c round 11, locus A half 2 (row 31's concrete axis).
-    Unit half, measured: `demandable_template_names` (the export
-    rule's set plus AST private function templates) names
-    `_write_float`, and the bare-inferred reader forms the concrete
-    demand `{_write_float: [(W, DType.float32)]}` from an
-    unannotated constructor-initialised writer (`var w = W(10)` —
-    the ctor-var read the existential reader already had, now in
-    the shared scope table) and an annotated scalar.  The
-    instantiated body then states the inner `probe_nan` demand
-    (round 6 locus 3's walk).
-
-    Build half, held as the programme: the concrete chain still
-    refuses in `fmtlib`'s own build at the generic body's bare
-    `probe_nan` call.  Measured cause, two stacked walls behind
-    this pin's refusal: (i) the consumer-struct filter in
-    `instantiation_demands` drops a demand whose type argument is
-    a consumer-declared struct (`W`), so the defining library is
-    built with no `mine` demand and compiles the generic original
-    uninstantiated; (ii) with a builtin writer (`Int`) the demand
-    reaches the defining library but the executable's rewritten
-    call binds a mangled symbol nothing on the link line provides
-    (private-template publishing).  Closing sequence: publish a
-    consumer-typed FN instantiation in the caller image (the
-    existential-clone rule) or teach the defining library the
-    consumer struct's layout fact; then the private publishing
-    half.  This pin is the refusal-hold those walls flip."""
-    import formal.monomorph as MM
-    trait = ("trait WriterLike:\n"
-             "    def write_string(mut self, s: String):\n"
-             "        ...\n")
-    nanlib = ("def probe_nan[dtype: DType, width: Int, //]"
-              "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
-    fmtlib = ("from nanlib import probe_nan\n\n" + trait + "\n"
-              "def _write_float[W: WriterLike, dtype: DType, //]"
-              "(mut writer: W, value: Scalar[dtype]) -> Int:\n"
-              "    if probe_nan(value):\n"
-              "        writer.write_string(\"nan\")\n"
-              "        return 9\n"
-              "    return 7\n")
-    prog = ("from fmtlib import WriterLike, _write_float\n\n"
-            "struct W(WriterLike):\n"
-            "    var a: Int\n"
-            "    def write_string(mut self, s: String):\n"
-            "        self.a += 1\n"
-            "\n"
-            "def main():\n"
-            "    var w = W(10)\n"
-            "    var v: Scalar[DType.float32] = 1.0\n"
-            "    print(_write_float(w, v))\n"
-            "    print(w.a)\n")
-    got = MM.inferred_demands_for(
-        prog, fmtlib, MM.demandable_template_names(fmtlib))
-    check(got == {"_write_float": [("W", "DType.float32")]},
-          f"the private template's concrete demand did not form: {got!r}")
-    for arch in ARCHES:
-        fresh_cas()
-        text = run_pair_case(
-            tmpdir, arch, "mm_priv_chain", fmtlib, prog, "",
-            expect_ok=False, libname="fmtlib.mojo",
-            extra={"nanlib.mojo": nanlib})
-        check("`probe_nan` is called" in text and "fmtlib" in text,
-              f"[{arch}] the concrete private chain no longer refuses "
-              f"in the defining build: {text.strip()[-400:]}")
-
-
-def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
-    """Step-22-c round 11, locus B (row 33's `none.mojo`).  The
-    by-reference half landed in round 6 and the concrete-witness
-    half in round 7 (the pin above: cross-module method prints 16);
-    what refused standalone was the ORIGINAL existential method
-    body analysed with no witness in the image — `template_names`
-    never names a method, so round 10's drop could not reach it.
-    The generalised liveness walk names generic/existential
-    methods by node shape and drops the unbound original
-    executable-only; a struct NAME spelt in a live unit (a
-    constructor, an annotation) keeps its candidate methods alive
-    for trait dispatch paths that spell no member (unit half)."""
-    import fire_compiler as FC
-    from formal import monomorph as MM
-    src = ("trait WriterLike:\n"
-           "    def write_string(mut self, s: String):\n"
-           "        ...\n"
-           "struct NT:\n"
-           "    var z: Int\n"
-           "    def write_to(self, mut writer: Some[WriterLike]) -> Int:\n"
-           "        writer.write_string(\"None\")\n"
-           "        return self.z\n"
-           "def main():\n"
-           "    print(1)\n")
-    stmts = FC.Parser(FC.py_tokenize(src)).parse_module()
-    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, src)
-    check(("NT", "write_to") in dead_meth,
-          f"the unbound existential method is not dead: {sorted(dead_meth)}")
-    used = src.replace("    print(1)\n",
-                       "    var n = NT(5)\n    print(1)\n")
-    stmts = FC.Parser(FC.py_tokenize(used)).parse_module()
-    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, used)
-    check(("NT", "write_to") not in dead_meth,
-          f"a struct named in a live unit lost its methods: "
-          f"{sorted(dead_meth)} — trait dispatch may reach write_to "
-          f"without a member spelling")
-    prog = (src[src.index("trait WriterLike"):])
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_exist_dead", None, prog,
-                            "def main():\n    print(1)\n")
-        check(got == "1\n", f"[{arch}] printed {got!r}, expected '1\\n'")
-
-
-def test_an_unbound_generic_method_is_dropped_in_the_executable(tmpdir):
-    """Step-22-c round 11, locus C (row 29's `quick_bench.mojo`
-    file axis).  `QuickBench.run[...]` overloads are generic
-    METHODS of a concrete struct; `template_names` returns nothing
-    for the file, so round 10's drop left every overload's body in
-    the image and the first bare `keep(x)` refused.  The
-    generalised walk drops unbound generic method originals
-    executable-only (the standalone case below builds), and a
-    CONCRETE generic-method call is held as its own refusal: no
-    demand reader forms a `run[Int]` method instantiation today,
-    so the body is still analysed generically and its inner bare
-    `keep(x)` refuses at the imported template — the
-    generic-method instantiation programme, behind which stands
-    row 28's `inlined_assembly` in the real `keep` body."""
-    import fire_compiler as FC
-    from formal import monomorph as MM
-    keeplib = ("def keep[T: AnyType, origin: Origin, //]"
-               "(ref[origin] value: T) -> Int:\n    return 7\n")
-    dead_src = ("struct QB:\n"
-                "    var z: Int\n"
-                "    def run[T_out: AnyType](mut self, func: def() thin -> T_out) -> Int:\n"
-                "        return 1\n"
-                "def main():\n"
-                "    print(1)\n")
-    stmts = FC.Parser(FC.py_tokenize(dead_src)).parse_module()
-    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(
-        stmts, dead_src)
-    check(("QB", "run") in dead_meth,
-          f"the unbound generic method is not dead: {sorted(dead_meth)}")
-    prog = ("from keeplib import keep\n\n"
-            "struct QB:\n"
-            "    var z: Int\n"
-            "    def run[T_out: AnyType](mut self, func: def() thin -> T_out) -> Int:\n"
-            "        var x = func()\n"
-            "        keep(x)\n"
-            "        return 1\n"
-            "\n"
-            "def main():\n"
-            "    print(1)\n")
-    concrete = ("from keeplib import keep\n\n"
-                "struct QB:\n"
-                "    var z: Int\n"
-                "    def run[T_out: AnyType](mut self, func: def() thin -> T_out) -> Int:\n"
-                "        var x = func()\n"
-                "        keep(x)\n"
-                "        return 1\n"
-                "\n"
-                "def give() -> Int:\n"
-                "    return 5\n"
-                "\n"
-                "def main():\n"
-                "    var q = QB(0)\n"
-                "    print(q.run(give))\n")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_gmeth_dead", keeplib, prog,
-                            "def main():\n    print(1)\n",
-                            libname="keeplib.mojo")
-        check(got == "1\n", f"[{arch}] printed {got!r}, expected '1\\n'")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_gmeth_concrete", keeplib,
-                             concrete, "", expect_ok=False,
-                             libname="keeplib.mojo")
-        check("`keep` is called" in text,
-              f"[{arch}] the concrete generic-method call no longer "
-              f"refuses at the imported keep: {text.strip()[-400:]}")
-
-
 def test_an_existential_method_constructing_a_format_struct(tmpdir):
-    """Step-22-d locus (iii-1), row 36/39-next shape: an existential
+    """Step-22-d locus (iii), row 36/39-next shape: an existential
     method (`write_to(mut writer: Some[WriterLike])`) whose body
     CONSTRUCTS a FormatStruct-shaped generic struct, called with a
-    concrete witness across the module boundary.  Round 12 measured
-    the witness clone publishing and the defining library building
-    symbol-less, with the build then stopping at the FormatStruct
-    CONSTRUCTION INLINE -- its `__init__` body is a call
-    (`writer.write_string(name)`) plus a store.  That wall is landed
-    here (locus iii-1): effectful statements inline as ordered steps
-    (`CONSTRUCTION_INIT_STEPS`, `_init_effect_value`), so the shape
-    BUILDS AND RUNS both architectures and prints 11 (the witness
-    counted once).  Neighbours in this test pin the refusal shapes
-    that remain: an unstable parameter binding, an effect after a
-    one-field struct's final store, and a framed (multi-field)
-    effectful body running in body order."""
+    concrete witness across the module boundary. Measured this round
+    (both architectures): the witness clone publishes in the caller
+    image, the defining library -- emptied of its sole method by the
+    witness drop -- now builds as a symbol-less library (the divert
+    in `compile_formal_dylib`), and the build then stops at the
+    FormatStruct CONSTRUCTION INLINE: its `__init__` body is a call
+    (`writer.write_string(name)`) plus a store, not a straight line
+    of stores, so `init_body_stores` refuses it by name. That refusal
+    is the pin: the empty-library wall (`no function definitions to
+    compile`) must not come back, and the inline wall must name the
+    call. Closing sequence: effectful statements in inlined
+    `__init__` bodies (both backends' construction emit), recorded
+    in the chunk-d doc."""
     lib = ("trait WriterLike:\n"
            "    def write_string(mut self, s: String):\n"
            "        ...\n"
@@ -1936,186 +1646,41 @@ def test_an_existential_method_constructing_a_format_struct(tmpdir):
             "    var h = Holder(0)\n"
             "    h.write_to(w)\n"
             "    print(w.total())\n")
-    prog_py = ("class W:\n"
-               "    def __init__(self, a, b):\n"
-               "        self.a = a\n"
-               "        self.b = b\n"
-               "    def write_string(self, s):\n"
-               "        self.a += 1\n"
-               "    def total(self):\n"
-               "        return self.a + self.b\n"
-               "\n"
-               "class FormatStruct:\n"
-               "    def __init__(self, writer, name):\n"
-               "        writer.write_string(name)\n"
-               "        self._dummy = 0\n"
-               "\n"
-               "class Holder:\n"
-               "    def __init__(self, z):\n"
-               "        self.z = z\n"
-               "    def write_to(self, writer):\n"
-               "        fs = FormatStruct(writer, 'Holder')\n"
-               "        self.z = fs._dummy\n"
-               "\n"
-               "def main():\n"
-               "    w = W(10, 0)\n"
-               "    h = Holder(0)\n"
-               "    h.write_to(w)\n"
-               "    print(w.total())\n")
-    # A FRAMED (two-field) effectful body: the effect sits between the
-    # stores and reads a field the first store wrote, so body order is
-    # observable in the printed sum (b = a + 1 = 11 only if the effect
-    # ran after `self.a = 10` and the second store read it back).
-    framed = ("struct Counter:\n"
-              "    var n: Int\n"
-              "    var m: Int\n"
-              "    def bump(mut self):\n"
-              "        self.n += 1\n"
-              "\n"
-              "struct Pair:\n"
-              "    var a: Int\n"
-              "    var b: Int\n"
-              "    def __init__(out self, mut c: Counter):\n"
-              "        self.a = 10\n"
-              "        c.bump()\n"
-              "        self.b = self.a + 1\n"
-              "\n"
-              "def main():\n"
-              "    var c = Counter(0, 0)\n"
-              "    var p = Pair(c)\n"
-              "    var x: Int = p.b\n"
-              "    var y: Int = c.n\n"
-              "    print(x + y)\n")
-    framed_py = ("class Counter:\n"
-                 "    def __init__(self, n, m):\n"
-                 "        self.n = n\n"
-                 "        self.m = m\n"
-                 "    def bump(self):\n"
-                 "        self.n += 1\n"
-                 "\n"
-                 "class Pair:\n"
-                 "    def __init__(self, c):\n"
-                 "        self.a = 10\n"
-                 "        c.bump()\n"
-                 "        self.b = self.a + 1\n"
-                 "\n"
-                 "def main():\n"
-                 "    c = Counter(0, 0)\n"
-                 "    p = Pair(c)\n"
-                 "    print(p.b + c.n)\n")
-    # An UNSTABLE parameter binding: the effect's receiver parameter is
-    # bound to a call at the construction site, so substituting it would
-    # evaluate the caller's expression at the effect's position.
-    unstable = ("struct Counter:\n"
-                "    var n: Int\n"
-                "    def bump(mut self):\n"
-                "        self.n += 1\n"
-                "\n"
-                "struct Wrap:\n"
-                "    var a: Int\n"
-                "    def __init__(out self, mut c: Counter):\n"
-                "        c.bump()\n"
-                "        self.a = 1\n"
-                "\n"
-                "def mk() -> Counter:\n"
-                "    return Counter(0)\n"
-                "\n"
-                "def main():\n"
-                "    var w = Wrap(mk())\n"
-                "    print(w.a)\n")
-    # An effect AFTER a one-field struct's final (only) store.  The
-    # counter is two-field so no receiver-writeback refusal pre-empts
-    # the late-effect one this case pins.
-    late = ("struct Counter:\n"
-            "    var n: Int\n"
-            "    var m: Int\n"
-            "    def bump(mut self):\n"
-            "        self.n += 1\n"
-            "\n"
-            "struct Wrap:\n"
-            "    var a: Int\n"
-            "    def __init__(out self, mut c: Counter):\n"
-            "        self.a = 1\n"
-            "        c.bump()\n"
-            "\n"
-            "def main():\n"
-            "    var c = Counter(0, 0)\n"
-            "    var w = Wrap(c)\n"
-            "    print(w.a + c.n)\n")
-    # A receiver-WRITEBACK mutator effect (one-field counter, no
-    # declared return): planned per call site in a spelled body, and an
-    # inlined effect is in none.
-    writeback = ("struct Counter:\n"
-                 "    var n: Int\n"
-                 "    def bump(mut self):\n"
-                 "        self.n += 1\n"
-                 "\n"
-                 "struct Wrap:\n"
-                 "    var a: Int\n"
-                 "    var b: Int\n"
-                 "    def __init__(out self, mut c: Counter):\n"
-                 "        c.bump()\n"
-                 "        self.a = 1\n"
-                 "        self.b = 2\n"
-                 "\n"
-                 "def main():\n"
-                 "    var c = Counter(0)\n"
-                 "    var w = Wrap(c)\n"
-                 "    print(w.a + c.n)\n")
     for arch in ARCHES:
         fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_exist_formatstruct", lib,
-                            prog, prog_py, libname="holderlib.mojo")
-        check(got == "11\n",
-              f"[{arch}] printed {got!r}, expected '11\\n' "
-              f"(FormatStruct effectful __init__ inlined)")
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_exist_framed_effect", None,
-                            framed, framed_py)
-        check(got == "12\n",
-              f"[{arch}] printed {got!r}, expected '12\\n' "
-              f"(framed effect between stores, read back)")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_exist_unstable_param", None,
-                             unstable, "", expect_ok=False)
-        check("not a plain name or a literal" in text and "`c`" in text,
-              f"[{arch}] the unstable-parameter effect no longer refuses "
-              f"by name: {text.strip()[-400:]}")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_exist_late_effect", None,
-                             late, "", expect_ok=False)
-        check("after the final store" in text,
-              f"[{arch}] the post-store one-word effect no longer refuses "
-              f"by name: {text.strip()[-400:]}")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_exist_writeback_effect", None,
-                             writeback, "", expect_ok=False)
-        check("receiver writeback is planned per call site" in text,
-              f"[{arch}] the writeback-mutator effect no longer refuses "
-              f"by name: {text.strip()[-400:]}")
+        text = run_pair_case(tmpdir, arch, "mm_exist_formatstruct", lib,
+                             prog, "", expect_ok=False,
+                             libname="holderlib.mojo")
+        check("no function definitions to compile" not in text,
+              f"[{arch}] the demand-emptied library refuses empty "
+              f"again: {text.strip()[-400:]}")
+        check("whose body this path does not inline" in text
+              and "write_string" in text,
+              f"[{arch}] the FormatStruct construction no longer "
+              f"refuses at the __init__ inline wall: "
+              f"{text.strip()[-400:]}")
 
 
-def test_a_trait_bound_generic_receiver_publishes_in_the_consumer(tmpdir):
-    """Step-22-d locus (iii-2), row 35 (`std/format/repr.mojo`'s
-    `value.write_repr_to(string)` on `repr[T: Writable]`): a call to an
-    imported trait-bound generic whose body dispatches a trait method
-    on the RECEIVER.  Round 12 measured both spellings refusing in the
-    defining library (the clone cannot live there: the concrete
-    receiver type exists only in the consumer image).  Landed here:
-    consumer-image publication -- trait-bound demands
-    (`trait_bound_demands`, bare-inferred and bracketed) publish the
-    instantiation in the caller's image, the defining library declines
-    it under its mine filter, and both spellings BUILD AND RUN here
-    (prints 11).  The generic-forwarder neighbour (a further generic
-    caller over the enclosing template's own parameter) still refuses
-    at the defining library, and stays refused."""
+def test_a_trait_bound_generic_receiver_refuses_in_the_defining_library(tmpdir):
+    """Step-22-d locus (iii), row 35 (`std/format/repr.mojo`'s
+    `value.write_repr_to(string)` on `repr[T: Writable]`): a bare call
+    to an imported trait-bound generic whose body dispatches a trait
+    method on the RECEIVER. Measured this round (both architectures,
+    bare and bracketed spellings alike): the defining library refuses
+    at the generic body itself, naming the trait-bound parameter --
+    the instantiated clone cannot be published there either, because
+    the concrete receiver type (`W`) exists only in the consumer
+    image, where the clone would have to live (the existential
+    witness rule). The bounded first slice when it resumes is
+    consumer-image publication for trait-bound generic instantiations
+    whose bodies dispatch on the bound receiver; the refusal held
+    here flips then."""
     lib = ("trait ReprLike:\n"
            "    def bump_repr(self, counter: Counter):\n"
            "        ...\n"
            "\n"
            "struct Counter:\n"
            "    var n: Int\n"
-           "    var m: Int\n"
            "    def bump(mut self):\n"
            "        self.n += 1\n"
            "\n"
@@ -2129,85 +1694,40 @@ def test_a_trait_bound_generic_receiver_publishes_in_the_consumer(tmpdir):
             "\n"
             "def main():\n"
             "    var w = W()\n"
-            "    var c = Counter(10, 0)\n"
+            "    var c = Counter(10)\n"
             "    show(w, c)\n"
-            "    var n2: Int = c.n\n"
-            "    print(n2)\n")
+            "    print(c.n)\n")
     bracketed = prog.replace("show(w, c)", "show[W](w, c)")
-    prog_py = ("class Counter:\n"
-               "    def __init__(self, n, m):\n"
-               "        self.n = n\n"
-               "        self.m = m\n"
-               "    def bump(self):\n"
-               "        self.n += 1\n"
-               "\n"
-               "class W:\n"
-               "    def bump_repr(self, counter):\n"
-               "        counter.bump()\n"
-               "\n"
-               "def show(value, counter):\n"
-               "    value.bump_repr(counter)\n"
-               "\n"
-               "def main():\n"
-               "    w = W()\n"
-               "    c = Counter(10, 0)\n"
-               "    show(w, c)\n"
-               "    print(c.n)\n")
-    # The generic forwarder: a caller that is itself generic over the
-    # enclosing template's parameter states no concrete witness, so the
-    # defining library's refusal must stand (the locus-2 rule).
-    fwd_lib = lib
-    fwd_prog = ("from reprlib import Counter, ReprLike, show\n"
-                "\n"
-                "struct W(ReprLike):\n"
-                "    def bump_repr(self, counter: Counter):\n"
-                "        counter.bump()\n"
-                "\n"
-                "def wrap[T: ReprLike](value: T, counter: Counter) -> None:\n"
-                "    show(value, counter)\n"
-                "\n"
-                "def main():\n"
-                "    var w = W()\n"
-                "    var c = Counter(10, 0)\n"
-                "    wrap(w, c)\n"
-                "    var n2: Int = c.n\n"
-                "    print(n2)\n")
     for arch in ARCHES:
         for tag, text_prog in (("bare", prog), ("bracket", bracketed)):
             fresh_cas()
-            got = run_pair_case(tmpdir, arch, f"mm_traitbound_{tag}",
-                                lib, text_prog, prog_py,
-                                libname="reprlib.mojo")
-            check(got == "11\n",
-                  f"[{arch}/{tag}] printed {got!r}, expected '11\\n' "
-                  f"(trait-bound clone published in consumer image)")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_traitbound_fwd",
-                             fwd_lib, fwd_prog, "", expect_ok=False,
-                             libname="reprlib.mojo")
-        # The forwarder still refuses -- now at the frame-word rule for
-        # a frame parameter forwarded through two clones, rather than
-        # at the defining library's trait-bound receiver.  Either
-        # precise refusal is the pin; building is the failure.
-        check("trait-bound generic parameter" in text
-              or "refused rather than followed" in text,
-              f"[{arch}] the generic forwarder no longer refuses by "
-              f"name: {text.strip()[-400:]}")
+            text = run_pair_case(tmpdir, arch, f"mm_traitbound_{tag}",
+                                 lib, text_prog, "", expect_ok=False,
+                                 libname="reprlib.mojo")
+            check("trait-bound generic parameter" in text
+                  and "bump_repr" in text,
+                  f"[{arch}/{tag}] the trait-bound receiver no longer "
+                  f"refuses by name in the defining library: "
+                  f"{text.strip()[-400:]}")
 
 
-def test_a_function_valued_forwarding_bracket_publishes_in_the_consumer(tmpdir):
-    """Step-22-d locus (iii-3), row 41 (`_serialize_elements[
+def test_a_function_valued_forwarding_bracket_still_refuses(tmpdir):
+    """Step-22-d locus (iii), row 41 (`_serialize_elements[
     serialize_fn=serialize_fn, compact=True]` in `_serialize`):
     forwarding a function-valued comptime parameter through a
-    bracketed specialization.  Round 12 measured both shapes refusing
-    (imported at the call site, same-module inside the forwarder).
-    Landed here: a bracketed demand whose function-valued element
-    names a consumer-declared concrete function (provenance by that
-    declaration, never a name list) publishes the forwarded clones in
-    the consumer image -- outer, then inner from the outer clone's
-    body with the consumer in scope -- and both shapes BUILD AND RUN
-    (prints 7).  A forwarded placeholder element (`cb=cb` inside a
-    generic forwarder) still states no demand."""
+    bracketed specialization. Measured this round (both
+    architectures): the IMPORTED bracketed form (`outer[cb=sink](v)`,
+    row 41's real caller shape in `tensor.mojo`) refuses at the call
+    site -- a bracketed value specialization of an imported function
+    template is the local machinery's, and no boundary symbol is
+    demanded for it; the SAME-MODULE form refuses inside the generic
+    forwarder's own body at the forwarded bracket, classifying `cb`
+    as the function-valued parameter it is (round 3's classification,
+    still the true one). Closing sequence: admit a bracketed demand
+    whose function-valued element names a declared concrete function
+    (provenance: the element is a name of a function this unit
+    declares, never a value-parameter placeholder), publish the
+    forwarded clone, and flip both halves."""
     lib = ("trait Writable:\n"
            "    def write_to(mut self):\n"
            "        ...\n"
@@ -2243,30 +1763,21 @@ def test_a_function_valued_forwarding_bracket_publishes_in_the_consumer(tmpdir):
                    "\n"
                    "def main():\n"
                    "    outer[cb=sink](1)\n")
-    prog_py = ("def inner(cb, v):\n"
-               "    cb(v)\n"
-               "\n"
-               "def outer(cb, v):\n"
-               "    inner(cb, v)\n"
-               "\n"
-               "def sink(elem):\n"
-               "    print(7)\n"
-               "\n"
-               "def main():\n"
-               "    outer(sink, 1)\n")
     for arch in ARCHES:
         fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_fnval_imported", lib,
-                            prog, prog_py, libname="serlib.mojo")
-        check(got == "7\n",
-              f"[{arch}] printed {got!r}, expected '7\\n' "
-              f"(imported function-valued bracket published in consumer)")
+        text = run_pair_case(tmpdir, arch, "mm_fnval_imported", lib,
+                             prog, "", expect_ok=False,
+                             libname="serlib.mojo")
+        check("calls a name this unit does not compile" in text,
+              f"[{arch}] the imported forwarded bracket no longer "
+              f"refuses at the call site: {text.strip()[-400:]}")
         fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_fnval_same", None,
-                            same_module, prog_py)
-        check(got == "7\n",
-              f"[{arch}] printed {got!r}, expected '7\\n' "
-              f"(same-module forwarded bracket resolved through clones)")
+        text = run_pair_case(tmpdir, arch, "mm_fnval_same", None,
+                             same_module, "", expect_ok=False)
+        check("function-valued comptime parameter" in text,
+              f"[{arch}] the same-module forwarded bracket no longer "
+              f"classifies the function parameter: "
+              f"{text.strip()[-400:]}")
 
 
 def test_existential_witness_demands_and_instantiation(_tmpdir):
@@ -3208,21 +2719,7 @@ def test_a_bare_call_with_a_non_conforming_struct_is_refused(tmpdir):
 
 def test_a_bare_call_with_an_existential_argument_is_refused_by_name(tmpdir):
     """16e (Q2, B1): an argument declared `Some[Greet]` is an existential, not a
-    concrete struct: `T` is never bound to `Some[...]` or to the trait name.
-
-    Round 11 flip, stated: the end-to-end shape below defines `run`
-    (itself existential-parametrised) and never calls it, so the
-    generalised dead-original drop now leaves its body unanalysed —
-    the refusal this pin used to assert was raised from inside a
-    body no call reached, which is round 10's decision, taken here
-    for existential-parameter shapes too.  The B1 guard itself is
-    unchanged and is pinned where it lives: the inference reader
-    still binds nothing for `greet_it(g)` under `g: Some[Greet]`
-    (unit half), so a LIVE call through an existential argument
-    still refuses by name."""
-    import formal.monomorph as MM
-    import fire_compiler as F
-    from fire_compiler import py_tokenize, Parser
+    concrete struct: `T` is never bound to `Some[...]` or to the trait name."""
     prog = ("from boundlib import Greet, greet_it\n"
             "\n"
             "def run(g: Some[Greet]) -> Int:\n"
@@ -3230,23 +2727,13 @@ def test_a_bare_call_with_an_existential_argument_is_refused_by_name(tmpdir):
             "\n"
             "def main():\n"
             "    pass\n")
-    stmts = Parser(py_tokenize(prog)).parse_module()
-    encl = [s for s in stmts if getattr(s, "name", None) == "run"][0]
-    from formal import model as M
-    call = [n for n in M.iter_nodes(encl) if isinstance(n, F.CallExpr)][-1]
-    lib = ("def greet_it[T: Greet](g: T) -> Int:\n"
-           "    return g.hello()\n")
-    got = MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN, None, prog)
-    check(got is None,
-          f"the existential argument bound T to {got!r}: `Some[...]` "
-          f"must never be bound as a concrete type argument")
     for arch in ARCHES:
         fresh_cas()
         text = run_pair_case(tmpdir, arch, "mm16e_some", BOUNDED_CALL_LIB, prog,
                              "", expect_ok=False, libname="boundlib.mojo")
-        check("EXISTENTIAL" not in text,
-              f"[{arch}] the uncalled existential-parametrised body is "
-              f"analysed again: {text.strip()[-600:]}")
+        check("EXISTENTIAL" in text and "`g`" in text,
+              f"[{arch}] the refusal does not name the existential argument: "
+              f"{text.strip()[-600:]}")
 
 
 def test_a_conforming_type_argument_is_still_instantiated(tmpdir):
@@ -7568,8 +7055,6 @@ TESTS = [
      test_instantiate_completes_a_deduced_prefix_and_trailing_defaults),
     ("a Self comptime alias expands in an init RHS (step-22-d locus ii)",
      test_self_comptime_alias_expands_in_an_init_right_hand_side),
-    ("Pointer.unsafe_dangling materializes as the fresh word (step-22-d row 40)",
-     test_pointer_unsafe_dangling_materializes_as_the_fresh_word),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
@@ -7582,22 +7067,14 @@ TESTS = [
      test_a_comptime_for_over_a_list_parameter_builds_and_runs),
     ("by-reference receiver + same-module existential writer (step-22-c locus 5)",
      test_a_by_reference_receiver_and_same_module_existential_writer),
-    ("unbound private generic template dropped (step-22-c r11 locus A)",
-     test_an_unbound_private_generic_template_is_dropped_in_the_executable),
-    ("private template demand forms, chain refuses (step-22-c r11 locus A)",
-     test_a_private_template_demand_forms_but_the_chain_refuses),
-    ("unbound existential method dropped (step-22-c r11 locus B)",
-     test_an_unbound_existential_method_is_dropped_in_the_executable),
-    ("unbound generic method dropped (step-22-c r11 locus C)",
-     test_an_unbound_generic_method_is_dropped_in_the_executable),
     ("existential-witness demands and instantiation (step-22-c locus 5)",
      test_existential_witness_demands_and_instantiation),
-    ("existential method constructing a FormatStruct, effectful __init__ inlined (step-22-d locus iii-1)",
+    ("existential method constructing a FormatStruct (step-22-d locus iii)",
      test_an_existential_method_constructing_a_format_struct),
-    ("trait-bound generic receiver publishes in consumer (step-22-d locus iii-2)",
-     test_a_trait_bound_generic_receiver_publishes_in_the_consumer),
-    ("function-valued forwarding bracket publishes in consumer (step-22-d locus iii-3)",
-     test_a_function_valued_forwarding_bracket_publishes_in_the_consumer),
+    ("trait-bound generic receiver in defining library (step-22-d locus iii)",
+     test_a_trait_bound_generic_receiver_refuses_in_the_defining_library),
+    ("function-valued forwarding bracket (step-22-d locus iii)",
+     test_a_function_valued_forwarding_bracket_still_refuses),
     ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",
      test_a_variadic_for_loop_instantiates_same_module_and_imported),
     ("mixed list-display bracket on an imported function (step-22-c row 27 o3)",

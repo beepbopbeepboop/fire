@@ -245,53 +245,6 @@ def template_names(src: str) -> list:
                                      lambda: _template_names_of(src)))
 
 
-def _fn_template_defs_of(src: str) -> tuple:
-    """Top-level `def name[...]` names in `src`, read off the AST — the
-    private FUNCTION templates the export rule files as `private`
-    (which outranks `generic-template`, so `template_names` never
-    returns them: measured on `std/builtin/_format_float.mojo`, only
-    `FP` — `_write_float` is `private`).  One parse per source text
-    through the same memo as every other derived answer."""
-    from formal.build import parse_module
-    try:
-        stmts = parse_module(src)
-    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
-        return ()
-    return tuple(sorted({st.name for st in stmts
-                         if isinstance(st, F.FunctionDef)
-                         and getattr(st, "comptime_params", None)}))
-
-
-def demandable_template_names(src: str) -> list:
-    """`template_names(src)` plus the private FUNCTION templates the
-    export rule excludes as `private` — the population an IMPORTER can
-    ask for by name (step-22-c round 11, row 31).
-
-    `template_names` stays the export rule's exact answer and every
-    reader that asks the export question keeps asking it
-    (`collect_exports_src`'s filter, the template-body drops, the
-    existential-def exclusions).  But a demand is not an export: an
-    importer that names `_write_float` — as `std/simd.mojo` does —
-    asks for an instantiation of a declaration this source makes, and
-    the demand readers keyed on `template_names` alone formed no
-    demand for it at any level (measured: the concrete
-    `_write_float` chain refused in the DEFINING module's build at its
-    inner bare `probe_nan` call, because no `(W, dtype)` instantiation
-    was ever demanded of `fmtlib` — bound, body and writer shape all
-    irrelevant, the name itself invisible).  This is that union, for
-    the demand readers only: `instantiation_demands`' closure walk,
-    `own_demands`, the bare-inferred walk's own-template filter, the
-    library-free edge rule and the dylib's own-name filters.  Struct
-    templates are not widened: `template_names`' struct half is the
-    export rule's and struct demands have their own AST readers."""
-    extra = {n for n in _derived_from_source(
-        "fn_template_defs", src, lambda: _fn_template_defs_of(src))
-        if n not in set(template_names(src))}
-    if not extra:
-        return template_names(src)
-    return sorted(set(template_names(src)) | extra)
-
-
 def _template_names_of(src: str) -> tuple:
     """The body of `template_names`, computed once per source text: the export
     rule's generic names plus the variadic functions (`*args`), which are
@@ -674,184 +627,66 @@ def _layout_independent_struct(src: str, name: str) -> bool:
     return not any(re.search(rf"\b{re.escape(p)}\b", code) for p in params)
 
 
-def _instantiation_dependent_shape(fn) -> bool:
-    """True when `fn`'s own node says no single concrete body exists for it
-    in an image: it declares bracket (comptime) parameters, a variadic
-    runtime parameter, or a `Some[…]` existential parameter.
-
-    Read off the NODE, for the population round 10's drop could not see
-    (step-22-c round 11): `template_names` is the EXPORT rule's answer,
-    and the export rule files a private generic (`_write_float[...]`) as
-    `private` — which outranks `generic-template` — and a generic METHOD
-    (`QuickBench.run[...]`) not at all.  Measured on
-    `std/builtin/_format_float.mojo`, `template_names` returns only
-    `FP`; on `quick_bench.mojo`, nothing.  The node's
-    `comptime_params`/`params` spellings are the declaration itself, so
-    they need no export rule to be read.  A witness-cloned existential
-    and an instantiated generic clone carry neither spelling (their
-    parameters were substituted), so clones appended to the image are
-    never candidates — they are concrete roots here, as they must be.
-    """
-    if getattr(fn, "comptime_params", None):
-        return True
-    for pentry in getattr(fn, "params", None) or []:
-        if not (isinstance(pentry, (list, tuple)) and pentry
-                and isinstance(pentry[0], str)):
-            continue
-        pname = pentry[0]
-        if pname.startswith("*") and not pname.startswith("**"):
-            return True
-        ann = pentry[1] if len(pentry) > 1 else None
-        if isinstance(ann, str) and ann.strip().startswith("Some["):
-            return True
-    return False
-
-
-def _dead_instantiation_dependent_defs(stmts: list, src: str):
-    """`(dead_fn_names, dead_method_keys)` — the instantiation-dependent
-    originals in `stmts` that no statement left in the image binds: the
-    dead originals of step-22-c round 10, generalised in round 11 to the
-    populations its population reader could not see (see
-    `_instantiation_dependent_shape`): private FUNCTION templates and
-    generic/existential METHODS of a concrete struct.  The executable
-    half of round 5 locus 3(ii)'s uninstantiated-body decision.
+def _dead_fn_template_names(stmts: list, src: str) -> set:
+    """The FUNCTION-template names declared in `src` that no statement in
+    `stmts` binds — the dead originals of step-22-c round 10 (the
+    executable half of round 5 locus 3(ii)'s uninstantiated-body decision).
 
     `stmts` is the POST-REWRITE statement list of the image being compiled
     (the call sites a demand rewrote now name the mangled clones; the
     clones themselves were appended to the same list), so the question is
-    read off what is LEFT: a definition a remaining statement still spells
-    is bound by something in the image and its original stays; one nobody
+    read off what is LEFT: a name a remaining `IdentExpr` still spells is
+    bound by something in the image and its original stays; a name nobody
     spells is compiled by no call site, and analysing its body is the
     refusal the W1 pin measured — the same-module spelling refused at
     `comptime n = len(sizes)` though its clone (the only definition any
     call reached) folded, and standalone `tile.mojo` refused at
     `'primary_tile_size_list' has no home` in a body no caller in the
-    file reached.  Rows 29/31/33 are the same shape at the populations
-    above: `_write_float`'s bare `isnan`, `QuickBench.run`'s bare `keep`,
-    `NoneType.write_to`'s existential writer — each body refused for want
-    of an instantiation no call in its own file states.
+    file reached.
 
-    Liveness is a reachability fixpoint over UNITS (a top-level function,
-    one struct method, one module statement), not a one-pass scan: a
-    template called only from another template that is itself unbound
+    Liveness is a reachability fixpoint over NAMES, not a one-pass scan:
+    a template called only from another template that is itself unbound
     is dead too (the imported-callee check on the OUTER generic body was
-    locus 3(ii)'s second half), so edges are collected per unit and only
-    definitions reachable from a ROOT unit — a concrete (non-dependent)
-    function or method, or a module-level statement — stay live.
-    Spellings counted: an `IdentExpr` name (a free-function callee, a
-    bracket base, a function passed as a value) and a `MemberExpr`
-    member (a method call, bracketed or not).  Overloads share a name
-    and share its verdict: the name is what a call site binds.
-
-    **A method has one spelling channel a free function does not:**
-    trait dispatch the backends perform without a `MemberExpr` in the
-    user's source (`print(obj)` reaching `write_to`).  So a struct's
-    NAME spelt in a live unit — a constructor call (`IdentExpr`) or an
-    annotation (`type_ann`, a parameter annotation) — keeps every
-    candidate method of that struct alive.  That over-keeps (a struct
-    used only as a field type keeps its generic methods), and
-    over-keeping costs a wasted body, never a stranded dispatch; the
-    alternative, reading the value flow into every print-like sink, is
-    the dispatch programme itself and not a liveness walk.
+    locus 3(ii)'s second half), so edges are collected per top-level
+    definition and only names reachable from a ROOT — a non-template
+    function, a struct's methods, or a module-level statement — stay
+    live.  Any `IdentExpr` spelling counts as a binding (a call callee,
+    a bracket base, a function passed as a value), which over-keeps
+    rather than under-keeps: a shadowed local of the same spelling keeps
+    its template alive, and that costs a wasted body, never a stranded
+    call.  Overloads share a name and share its verdict: the name is
+    what a call site binds.
     """
     import fire_compiler as F                        # lazy — the AST classes
     from formal import model as M                    # lazy — cycle
-    fn_cands: set = set()
+    candidates = set()
     for name in template_names(src):
         try:
             if template_kind(src, name) == KIND_FN:
-                fn_cands.add(name)
+                candidates.add(name)
         except MonomorphError:
             continue
-    meth_cands: set = set()          # (struct, method)
-    structs_with_cands: set = set()
-    units: list = []                 # (key | None, node); None = root unit
+    if not candidates:
+        return set()
+    edges: dict = {}
+    roots: set = set()
     for s in stmts or ():
-        if isinstance(s, F.FunctionDef):
-            if s.name in fn_cands or _instantiation_dependent_shape(s):
-                fn_cands.add(s.name)
-                units.append((("fn", s.name), s))
-            else:
-                units.append((None, s))
-        elif isinstance(s, F.StructDef):
-            for m in (getattr(s, "methods", None) or []):
-                if isinstance(m, F.FunctionDef) \
-                        and _instantiation_dependent_shape(m):
-                    meth_cands.add((s.name, m.name))
-                    structs_with_cands.add(s.name)
-                    units.append((("meth", s.name, m.name), m))
-                else:
-                    units.append((None, m))
+        hits = {n.name for n in M.iter_nodes(s)
+                if isinstance(n, F.IdentExpr) and n.name in candidates}
+        if not hits:
+            continue
+        if isinstance(s, F.FunctionDef) and s.name in candidates:
+            edges.setdefault(s.name, set()).update(hits)
         else:
-            units.append((None, s))
-    if not fn_cands and not meth_cands:
-        return set(), set()
-    meth_names = {m for _sn, m in meth_cands}
-
-    def _struct_named(text) -> set:
-        if not isinstance(text, str) or not structs_with_cands:
-            return set()
-        return {sn for sn in structs_with_cands
-                if re.search(rf"\b{re.escape(sn)}\b", text)}
-
-    hits: list = []                  # per unit: (fn names, meth names, structs)
-    for _key, node in units:
-        fns: set = set()
-        meths: set = set()
-        structs: set = set()
-        for n in M.iter_nodes(node):
-            if isinstance(n, F.IdentExpr):
-                if n.name in fn_cands:
-                    fns.add(n.name)
-                if n.name in structs_with_cands:
-                    structs.add(n.name)
-            elif isinstance(n, F.MemberExpr) \
-                    and getattr(n, "member", None) in meth_names:
-                meths.add(n.member)
-            structs |= _struct_named(getattr(n, "type_ann", None))
-        if isinstance(node, F.FunctionDef):
-            for pentry in (getattr(node, "params", None) or []):
-                if isinstance(pentry, (list, tuple)) and len(pentry) > 1:
-                    structs |= _struct_named(pentry[1])
-            ret = getattr(node, "return_type", None)
-            if isinstance(ret, str):
-                structs |= _struct_named(ret)
-        hits.append((fns, meths, structs))
-    live_fn: set = set()
-    live_meth: set = set()
-
-    def _seed(unit_hits) -> bool:
-        fns, meths, structs = unit_hits
-        before = (len(live_fn), len(live_meth))
-        live_fn.update(fns)
-        for sn, mn in meth_cands:
-            if mn in meths or sn in structs:
-                live_meth.add((sn, mn))
-        return (len(live_fn), len(live_meth)) != before
-
-    for (key, _node), unit_hits in zip(units, hits):
-        if key is None:
-            _seed(unit_hits)
-    changed = True
-    while changed:
-        changed = False
-        for (key, _node), unit_hits in zip(units, hits):
-            if key is None:
-                continue
-            if key[0] == "fn" and key[1] in live_fn \
-                    or key[0] == "meth" and (key[1], key[2]) in live_meth:
-                if _seed(unit_hits):
-                    changed = True
-    return fn_cands - live_fn, meth_cands - live_meth
-
-
-def _dead_fn_template_names(stmts: list, src: str) -> set:
-    """The FUNCTION-template names declared in `src` that no statement in
-    `stmts` binds — round 10's dead originals, now the fn half of
-    `_dead_instantiation_dependent_defs` (round 11: the same liveness
-    walk, whose root/edge rules are stated there).  Kept as the name
-    `without_template_bodies` and its pins already read."""
-    return _dead_instantiation_dependent_defs(stmts, src)[0]
+            roots |= hits
+    live = roots & candidates
+    frontier = list(live)
+    while frontier:
+        for nxt in edges.get(frontier.pop(), ()):
+            if nxt in candidates and nxt not in live:
+                live.add(nxt)
+                frontier.append(nxt)
+    return candidates - live
 
 
 def without_template_bodies(stmts: list, src: str, keep=(),
@@ -905,19 +740,6 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     unconditionally because no backend emits a struct template's body
     under its own name; a function template has no such blanket answer.
 
-    **Round 11 extends the dead population, same seam, same flag:** the
-    liveness walk (`_dead_instantiation_dependent_defs`) also names
-    private function templates the export rule files as `private`
-    rather than `generic-template`, and generic/existential METHODS of
-    a concrete struct — neither of which `template_names` returns.
-    A dead method leaves its struct with the method filtered out (on a
-    shallow COPY of the struct node: the caller's nodes are shared with
-    the memoised parse, per the fresh-list rule above, so filtering in
-    place like the library path's own `_drop_meth` would poison every
-    later reader in the process).  Only the instantiation-dependent
-    overloads are filtered: a concrete overload sharing the dead name
-    stays, since the verdict is name-level but the shape is per-method.
-
     **A struct template whose type parameters are all PHANTOM need not be
     dropped, and an executable keeps it** — via `keep=concrete_struct_templates(
     src)`. Its body mentions none of the parameters, so dropping the `[…]` from
@@ -953,31 +775,15 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     # and its demanded originals already drop by name in
     # `build_module_dylib` (round 8's W1); an undemanded original there
     # is a later importer's question, not this source's silence.
-    if drop_dead_fn_templates:
-        _fn_dead, meth_dead = _dead_instantiation_dependent_defs(stmts, src)
-        fn_drop = _fn_dead - set(keep or ())
-    else:
-        meth_dead = set()
-        fn_drop = set()
-    if not drop and not fn_drop and not meth_dead:
+    fn_drop = (_dead_fn_template_names(stmts, src) - set(keep or ())
+               if drop_dead_fn_templates else set())
+    if not drop and not fn_drop:
         return stmts
-    out = []
-    for s in stmts:
-        if isinstance(s, F.StructDef) and getattr(s, "name", None) in drop:
-            continue
-        if isinstance(s, F.FunctionDef) \
-                and getattr(s, "name", None) in fn_drop:
-            continue
-        if isinstance(s, F.StructDef) and meth_dead:
-            kept_methods = [
-                m for m in (getattr(s, "methods", None) or [])
-                if not ((s.name, getattr(m, "name", None)) in meth_dead
-                        and _instantiation_dependent_shape(m))]
-            if len(kept_methods) != len(getattr(s, "methods", None) or []):
-                s = copy.copy(s)
-                s.methods = kept_methods
-        out.append(s)
-    return out
+    return [s for s in stmts
+            if not ((isinstance(s, F.StructDef)
+                     and getattr(s, "name", None) in drop)
+                    or (isinstance(s, F.FunctionDef)
+                        and getattr(s, "name", None) in fn_drop))]
 
 
 def concrete_struct_templates(src: str) -> set:
@@ -1929,7 +1735,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         typed: dict = {}
         permissive: dict = {}
         bare_inferred: dict = {}
-        tnames = set(demandable_template_names(consumer_src))    # once, not per call node
+        tnames = set(template_names(consumer_src))    # once, not per call node
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
             values = _names_bound_in(enclosing) \
                 if in_fn else module_level
@@ -2123,16 +1929,6 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
 
     # Pass 2: collect VarDecl annotations; a call-initialised local with no
     # explicit annotation resolves through the callee's declared return type.
-    # A constructor-initialised local (`var w = W(…))` resolves to the
-    # STRUCT it constructs when no declared return answers (round 11,
-    # row 31: the concrete `_write_float(w, v)` call inferred nothing for
-    # its writer from an unannotated `var w = W(10)` — the existential
-    # reader's ctor-var rule (`_existential_ctor_vars`), now the shared
-    # table's.  Bare constructor names only: a bracketed `Pair[Int]()`
-    # spells its type arguments and goes through the call rules).
-    _ctor_structs = {getattr(n, "name", None)
-                     for n in M.iter_nodes(stmts or ())
-                     if isinstance(n, F.StructDef)} - {None}
     for n in M.iter_nodes(scope):
         if not isinstance(n, F.VarDecl) or not getattr(n, "name", None):
             continue
@@ -2146,8 +1942,6 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
                 )
                 if callee_name:
                     ann = declared.get(_return_type_key(callee_name))
-                    if ann is None and callee_name in _ctor_structs:
-                        ann = callee_name
             elif isinstance(value, (F.BinaryOp, F.UnaryOp)):
                 ann = _declared_type_of_expr(value, declared)
         if isinstance(ann, str) and ann.strip():
@@ -3061,7 +2855,7 @@ def own_demands(module_src: str) -> dict:
     rewrite of this module's own call sites — which is why it is a function and
     not a line in one of them.
     """
-    names = demandable_template_names(module_src)
+    names = template_names(module_src)
     want = demands(module_src, names, own=())
     for name, args in value_demands_for(module_src, module_src, names).items():
         want.setdefault(name, [])
@@ -3130,7 +2924,7 @@ def _dynamic_display_fn_templates(module_src: str) -> set:
     import elaborate                                # lazy — module docstring
     from formal import model as M                   # lazy — cycle
     names = set()
-    for name in demandable_template_names(module_src):
+    for name in template_names(module_src):
         try:
             if template_kind(module_src, name) == KIND_FN:
                 names.add(name)
@@ -4203,431 +3997,6 @@ def instantiate_existential_all(module_src: str, wanted: dict) -> tuple:
             made.append((name, mangled, tuple(wit),
                          publish_source(mangled, concrete)))
     return made, failed
-
-
-# ── trait-bound dispatch demands (step-22-d locus iii-2) ─────────────────
-#
-# A FUNCTION template whose body dispatches a method on a receiver typed
-# by its own trait-bound type parameter (`repr[T: Writable]`,
-# `value.write_repr_to(...)`, step-22 row 35) cannot be instantiated in
-# the DEFINING library either: the clone's body calls the concrete
-# receiver type's method (`W_bump_repr`), and that type exists only in
-# the consumer's image.  Measured (a20n496 round 12, both spellings):
-# the defining library refuses at the generic body naming the
-# trait-bound parameter.  The remedy is the existential rule one level
-# up: the instantiation is published in the CALLER's image (the only
-# image that can see the concrete type), the call rewritten to the
-# mangled name `instantiate_all` already produces, and the defining
-# library builds WITHOUT that instantiation (its mine-filter below --
-# a template needs no drop entry, its uninstantiated body is never
-# compiled; a demanded instantiation is the only thing that would have
-# put the clone there).
-#
-# Bounded slice, stated plainly: top-level FUNCTION templates only (a
-# struct template's bound-receiver methods are the recorded next shape),
-# dispatch on a DIRECT parameter receiver (`receiver_trait_bound`'s
-# question, round 8), and demands read by the two readers that already
-# exist -- bare-inferred (`inferred_demands_for`) and bracketed
-# (`demands`) -- filtered to those templates and admitted by
-# `instantiate` itself.  A demand whose concrete arg is declared in the
-# defining module is NOT routed here (that clone compiles where it is
-# asked for today, and a same-module consumer keeps it); the filter in
-# `formal/imports.py::build_module_dylib` reads the same definitions.
-
-
-def _trait_bound_defs_of(src: str) -> tuple:
-    """`((name, bound_param_index, bound_text), …)` for the top-level
-    function templates of `src` whose body dispatches a method call on a
-    direct parameter typed by a trait-bound type parameter.
-
-    The dispatch test is `formal.model.receiver_trait_bound` -- round
-    8's reader of exactly this shape -- asked of every method-call
-    receiver in the body, so "dispatches on the bound receiver" has one
-    definition in the tree.  `AnyType`-only bounds dispatch nothing
-    (every type is one), so they name no consumer publication."""
-    from formal import model as M
-    from formal.build import parse_module
-    out = []
-    try:
-        stmts = parse_module(src)
-    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
-        return ()
-    for st in stmts or []:
-        if not isinstance(st, F.FunctionDef):
-            continue
-        cps = list(getattr(st, "comptime_params", None) or ())
-        if not cps:
-            continue
-        bounds = getattr(st, "comptime_param_annotations", None) or {}
-        hit = None
-        for node in M.iter_nodes(getattr(st, "body", None) or []):
-            if not isinstance(node, F.CallExpr):
-                continue
-            func = getattr(node, "func", None)
-            if not isinstance(func, F.MemberExpr):
-                continue
-            got = M.receiver_trait_bound(st, func.obj)
-            if got is None:
-                continue
-            tparam, bound = got
-            if not bound or bound.strip() == "AnyType":
-                continue
-            hit = (cps.index(tparam), bound.strip())
-            break
-        if hit is not None:
-            # The runtime parameter annotated with the bound type
-            # parameter (the dispatch receiver's own position) and the
-            # full comptime-param count: the bare-demand reader below
-            # states a tuple only for a single-type-parameter template,
-            # where the witness IS the whole tuple.
-            tparam = cps[hit[0]]
-            runtime_idx = None
-            param_names = []
-            for i, pentry in enumerate(
-                    getattr(st, "params", None) or []):
-                if isinstance(pentry, (list, tuple)) and pentry:
-                    param_names.append(pentry[0])
-                    if len(pentry) > 1 and isinstance(pentry[1], str) \
-                            and pentry[1].strip() == tparam:
-                        runtime_idx = i
-                else:
-                    param_names.append(None)
-            out.append((st.name, hit[0], hit[1], len(cps), tparam,
-                        tuple(param_names), runtime_idx))
-    return tuple(out)
-
-
-def trait_bound_definitions(src: str) -> dict:
-    """`{name: (bound_param_index, bound_text, comptime_count,
-    type_param, param_names, bound_runtime_index)}` — the public
-    projection of `_trait_bound_defs_of`, memoised on the source text."""
-    return {name: (idx, bound, ncps, tparam, pnames, ridx)
-            for name, idx, bound, ncps, tparam, pnames, ridx
-            in _derived_from_source(
-                "trait_bound_defs", src, lambda: _trait_bound_defs_of(src))}
-
-
-def trait_bound_demands(consumer_src: str, module_src: str) -> tuple:
-    """`({name: [(arg, …)]}, {name: [(arg, …)]})` — the (all, bare-inferred)
-    trait-bound instantiations `consumer_src` asks of `module_src`.
-
-    Both existing readers are asked and filtered to the trait-bound
-    definitions -- bare-inferred (`inferred_demands_for`, the provenance
-    half) and bracketed (`demands`) -- and admission is `instantiate`
-    itself under its own provenance for each: a tuple the instantiator
-    refuses (arity, trait conformance) is no demand, so the defining
-    library keeps today's refusal for it rather than a consumer clone
-    with no body behind it."""
-    defs = trait_bound_definitions(module_src)
-    if not defs:
-        return {}, {}
-    wanted_names = list(defs)
-    try:
-        bare = inferred_demands_for(consumer_src, module_src, wanted_names)
-    except Exception:  # noqa: BLE001 — an unreadable bare inference states none
-        bare = {}
-    try:
-        bracketed = demands(consumer_src, wanted_names)
-    except Exception:  # noqa: BLE001 — an unreadable bracket states none
-        bracketed = {}
-    bare = {n: [tuple(a) for a in aa] for n, aa in (bare or {}).items()
-            if n in defs}
-    # The ctor-var bare arm: `var w = W()` states no declared type a
-    # `_declared_types_in_scope` read can see through a construction
-    # call, so `inferred_demands_for` states nothing for the pin shape
-    # (`show(w, c)` over `var w = W()`) -- measured this round.  The
-    # existential reader already answers exactly this (declared type or
-    # constructor-initialised local, enclosing-template guard, known-
-    # struct backing); asked here for the bound receiver's runtime
-    # position, for single-type-parameter templates only, where the
-    # witness is the whole bracket tuple.
-    single = {n: d for n, d in defs.items() if d[2] == 1 and d[5] is not None}
-    if single:
-        from formal import model as M
-        stmts = _consumer_statements(consumer_src)
-        known = set()
-        for st in stmts or []:
-            if isinstance(st, F.StructDef):
-                known.add(st.name)
-        known |= declared_struct_names(module_src)
-        for unit, enclosing in _existential_units(stmts):
-            declared = _declared_types_in_scope(stmts, enclosing)
-            ctor_vars = _existential_ctor_vars(unit, known)
-            enclosing_tparams = _enclosing_template_params(
-                stmts, enclosing, consumer_src)
-            for node in M.iter_nodes(unit):
-                if not isinstance(node, F.CallExpr):
-                    continue
-                func = getattr(node, "func", None)
-                if not isinstance(func, F.IdentExpr) \
-                        or func.name not in single:
-                    continue
-                _idx, _bound, _ncps, _tp, pnames, ridx = single[func.name]
-                eff = _effective_fn_args(node, list(pnames))
-                if ridx >= len(eff):
-                    continue
-                arg = eff[ridx]
-                ann = None
-                if isinstance(arg, F.IdentExpr):
-                    ann = declared.get(arg.name) or ctor_vars.get(arg.name)
-                elif isinstance(arg, F.UnaryOp) and isinstance(
-                        getattr(arg, "operand", None), F.IdentExpr):
-                    ann = declared.get(arg.operand.name) \
-                        or ctor_vars.get(arg.operand.name)
-                if not isinstance(ann, str) or not ann.strip():
-                    continue
-                wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?",
-                             "", ann.strip())
-                if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
-                    continue
-                if not _inferred_binding_ok({str(ridx): wit},
-                                            enclosing_tparams):
-                    continue
-                if (known and wit not in known
-                        and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
-                        and "." not in wit):
-                    continue
-                got = bare.setdefault(func.name, [])
-                if (wit,) not in got:
-                    got.append((wit,))
-    out: dict = {}
-    for src_table in (bracketed or {}, bare):
-        for n, aa in src_table.items():
-            if n not in defs:
-                continue
-            got = out.setdefault(n, [])
-            for a in aa:
-                if tuple(a) not in got:
-                    got.append(tuple(a))
-    admitted: dict = {}
-    bare_admitted: dict = {}
-    for n, aa in out.items():
-        bare_set = {tuple(a) for a in bare.get(n, ())}
-        for a in aa:
-            try:
-                instantiate(module_src, n, a,
-                            bare_inferred=(a in bare_set))
-            except Exception:  # noqa: BLE001 — admission refusing is no demand
-                continue
-            admitted.setdefault(n, []).append(a)
-            if a in bare_set:
-                bare_admitted.setdefault(n, []).append(a)
-    return admitted, bare_admitted
-
-
-def trait_bound_instantiate_all(module_src: str, wanted: dict,
-                                bare_inferred=()) -> tuple:
-    """`instantiate_all` under the trait-bound demands' provenance --
-    the clone is the template instantiator's own body (signature and
-    body substituted alike), published by `publish_source` exactly as a
-    defining-library instantiation is; only its IMAGE differs, which is
-    the caller's choice of where the clone path is compiled."""
-    return instantiate_all(module_src, wanted, bare_inferred=bare_inferred)
-
-
-# ── function-valued bracket demands (step-22-d locus iii-3) ──────────────
-#
-# A bracketed call whose element for a FUNCTION-valued comptime
-# parameter names a declared concrete function (`outer[cb=sink](v)`,
-# row 41's `_serialize_elements[serialize_fn=…]` shape in `tensor.mojo`)
-# states a boundary demand like any other: `instantiate` substitutes
-# the callable's spelling through the clone (`cb(v)` -> `sink(v)`), and
-# the clone publishes in the CONSUMER's image (the callable lives
-# there -- `sink` is the consumer's own generic, and a clone compiled
-# in the defining library would call a name it does not declare).
-# Admission is provenance by DECLARATION, never by name list: the
-# element is an identifier a function DECLARED in the consumer (or
-# imported into it) bears, read off the consumer's own declarations --
-# a value-parameter placeholder (`cb` forwarded inside a forwarder)
-# states no demand, exactly as the existential reader refuses a
-# generic-parameter witness.
-#
-# Bounded slice: top-level FUNCTION templates; bracket elements read
-# POSITIONALLY (the parser presents `cb=sink` as its element node, the
-# keyword name already dropped -- the same presentation the backends'
-# specialization reader aligns by); the function-valued element is a
-# bare identifier; other elements are type spellings or literals for
-# value parameters, read by `type_arg_text`/literal spelling.  A
-# same-module forwarder's forwarded bracket (`inner[cb=cb, …]` inside
-# `outer[cb]`) states no demand (its element is the enclosing
-# template's own parameter, not a declared function): the demand it
-# needs is stated by the CONCRETE outer clone's body once published,
-# which the fixpoint walks with the original consumer in scope.
-
-
-def _declared_function_names(src: str) -> frozenset:
-    """Every function name `src` itself declares or imports a name for --
-    the carrier set a function-valued bracket element may name."""
-    from formal.build import parse_module
-    out = set()
-    try:
-        stmts = parse_module(src)
-    except Exception:  # noqa: BLE001 — unparsable declares nothing
-        return frozenset()
-    for st in stmts or []:
-        if isinstance(st, F.FunctionDef):
-            out.add(st.name)
-        elif type(st).__name__ == "FromImportStmt":
-            # Entries are `(orig, alias_or_None)`; the name the consumer
-            # text can write is the alias when one is spelled.
-            for _orig, _alias in (getattr(st, "names", None) or ()):
-                local = _alias if isinstance(_alias, str) and _alias \
-                    else _orig
-                if isinstance(local, str) and local:
-                    out.add(local)
-    return frozenset(out)
-
-
-def _function_valued_defs_of(src: str) -> tuple:
-    """`((name, comptime_param_names, fnval_indices), …)` for the
-    top-level function templates of `src` declaring a FUNCTION-valued
-    comptime parameter (annotation spelling `def[…]`)."""
-    from formal.build import parse_module
-    out = []
-    try:
-        stmts = parse_module(src)
-    except Exception:  # noqa: BLE001 — unparsable declares nothing
-        return ()
-    for st in stmts or []:
-        if not isinstance(st, F.FunctionDef):
-            continue
-        cps = list(getattr(st, "comptime_params", None) or ())
-        if not cps:
-            continue
-        anns = getattr(st, "comptime_param_annotations", None) or {}
-        fnval = tuple(i for i, p in enumerate(cps)
-                      if isinstance(anns.get(p), str)
-                      and anns[p].strip().startswith("def"))
-        if fnval:
-            out.append((st.name, tuple(cps), fnval))
-    return tuple(out)
-
-
-def function_valued_definitions(src: str) -> dict:
-    """`{name: (comptime_params, fnval_indices)}` — the public
-    projection of `_function_valued_defs_of`."""
-    return {name: (cps, fnval)
-            for name, cps, fnval in _derived_from_source(
-                "function_valued_defs", src,
-                lambda: _function_valued_defs_of(src))}
-
-
-def _fnval_element_text(expr, is_fnval: bool, fnames):
-    """One bracket element's demand spelling, or None when it states no
-    demand: a function-valued position takes only a bare identifier
-    naming a consumer-declared function; a value position takes a
-    literal spelling; a type position takes `type_arg_text` with the
-    declared functions as its bound-value set (a function name in a
-    type position is a value, not a type -- `type_arg_text`'s rule)."""
-    if is_fnval:
-        if isinstance(expr, F.IdentExpr) and expr.name in fnames:
-            return expr.name
-        return None
-    if isinstance(expr, F.BoolLiteral):
-        return "True" if expr.value else "False"
-    if isinstance(expr, F.IntLiteral):
-        return str(expr.value)
-    if isinstance(expr, F.FloatLiteral):
-        return repr(expr.value)
-    if isinstance(expr, F.StringLiteral):
-        return repr(expr.value)
-    return type_arg_text(expr, values=set(fnames)) or None
-
-
-def _fnval_call_args(node, defn, fnames):
-    """The full bracket-args tuple for one bracketed `node` under a
-    function-valued definition, or None: elements align positionally
-    with the template's comptime parameters (the parser's presentation),
-    every element reads, and at least one FUNCTION-VALUED position is
-    supplied by a declared concrete function."""
-    _cps, fnval = defn
-    func = getattr(node, "func", None)
-    if not isinstance(func, F.SubscriptExpr):
-        return None
-    index = func.index
-    elements = (list(getattr(index, "elements", None) or [])
-                if isinstance(index, F.TupleExpr) else [index])
-    if not elements or len(elements) > len(_cps):
-        return None
-    args = []
-    supplied_fnval = False
-    for i, el in enumerate(elements):
-        text = _fnval_element_text(el, i in fnval, fnames)
-        if text is None:
-            return None
-        if i in fnval:
-            supplied_fnval = True
-        args.append(text)
-    return tuple(args) if supplied_fnval else None
-
-
-def function_valued_demands(consumer_src: str, module_src: str) -> dict:
-    """`{name: [(arg, …)]}` — the function-valued bracket demands
-    `consumer_src` states on `module_src`'s templates.
-
-    Admission is `instantiate` itself under declared-function
-    provenance (`bare_inferred=True` -- the only provenance under which
-    a FUNCTION template's value literal publishes; the reader states a
-    demand only when a function-valued element names a declared
-    concrete function, so the provenance is earned by that declaration,
-    never by the template's name)."""
-    defs = function_valued_definitions(module_src)
-    if not defs:
-        return {}
-    from formal import model as M
-    fnames = _declared_function_names(consumer_src)
-    out: dict = {}
-    for node in M.iter_nodes(_consumer_statements(consumer_src)):
-        if not isinstance(node, F.CallExpr):
-            continue
-        func = getattr(node, "func", None)
-        if not isinstance(func, F.SubscriptExpr):
-            continue
-        base = getattr(func.obj, "name", None)
-        if not isinstance(func.obj, F.IdentExpr) or base not in defs:
-            continue
-        args = _fnval_call_args(node, defs[base], fnames)
-        if args is None:
-            continue
-        try:
-            instantiate(module_src, base, args, bare_inferred=True)
-        except Exception:  # noqa: BLE001 — admission refusing is no demand
-            continue
-        got = out.setdefault(base, [])
-        if args not in got:
-            got.append(args)
-    return out
-
-
-def rewrite_function_valued_uses(stmts, defs: dict, demap: dict,
-                                 fnames) -> int:
-    """Rewrite bracketed function-valued calls to their mangled clones,
-    in place; returns the rewrite count.  The demap key is recomputed
-    at each call site by the same `_fnval_call_args` the demand reader
-    used, so a rewritten call names exactly the clone the demand
-    published, and a forwarded placeholder element (no declared
-    function) is left exactly as it was."""
-    from formal import model as M
-    count = 0
-    for node in M.iter_nodes(stmts):
-        if not isinstance(node, F.CallExpr):
-            continue
-        func = getattr(node, "func", None)
-        if not isinstance(func, F.SubscriptExpr) \
-                or not isinstance(func.obj, F.IdentExpr):
-            continue
-        base = func.obj.name
-        if base not in defs:
-            continue
-        args = _fnval_call_args(node, defs[base], fnames)
-        if args is None:
-            continue
-        mangled = (demap or {}).get((base, args))
-        if mangled is None:
-            continue
-        node.func = F.IdentExpr(name=mangled)
-        count += 1
-    return count
 
 
 def rewrite_existential_uses(stmts, consumer_src: str, defs: dict,

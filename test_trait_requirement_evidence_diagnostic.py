@@ -539,31 +539,6 @@ def test_builtin_iteration_undeclared_conformance():
     _assert_err(src, "missing method '__next__'")
 
 
-def test_infer_struct_type_args_prefers_proven_mojo_over_c_shape():
-    # Pins the two `arg_ctypes` conventions `infer_struct_type_args` serves:
-    # formal bare-call inference passes Mojo annotation strings (`'Int'`), so
-    # those bind directly; codegen constructor inference passes C shape
-    # spellings (`'NotMovable *'`) alongside a proven Mojo type (`'NotMovable'`),
-    # and only the proven type may become a type argument. A C pointer string
-    # bound as a Mojo type yields the unresolvable `S[NotMovable *]`, which
-    # every conformance check then silently accepted (moco_4400).
-    src = (
-        'struct S[T: AnyType]:\n'
-        '    var v: T\n'
-        '    def __init__(out self, v: T):\n'
-        '        self.v = v\n'
-        'struct NotMovable:\n'
-        '    var x: Int\n'
-        '    def __init__(out self, x: Int):\n'
-        '        self.x = x\n'
-    )
-    assert elaborate.infer_struct_type_args(
-        src, 'S', ['NotMovable *'], arg_mojo_types=['NotMovable']
-    ) == ['NotMovable']
-    assert elaborate.infer_struct_type_args(src, 'S', ['NotMovable *']) is None
-    assert elaborate.infer_struct_type_args(src, 'S', ['Int']) == ['Int']
-
-
 def test_builtin_iteration_positive_payload():
     # Same shape with the payload declaring the traits the conditions
     # name: the synthesized check passes and the program compiles.

@@ -1474,15 +1474,7 @@ def _localize_symbols(obj: str, syms: set, workdir: str, name: str) -> str:
     nmedit = shutil.which('nmedit')
     if nmedit:
         # nmedit -s <keep> localizes every global NOT listed; keep = defs - syms.
-        # The defs here must INCLUDE weak definitions: they are not in `syms`
-        # (a weak definition is merged by the linker, never a clash), so they
-        # have to stay weak-external in the copy — with the default
-        # weak-excluding defs they fell off the keep list and nmedit demoted
-        # every weak definition in the copy to file-local, splitting their
-        # state from the copies every other object carries. (The objcopy path
-        # above localizes only the named symbols, weak ones included or not
-        # exactly as named.)
-        keep = _defined_symbols(find_gcc(), edited, include_weak=True) - set(syms)
+        keep = _defined_symbols(find_gcc(), edited) - set(syms)
         keepfile = os.path.join(workdir, name + '.keep')
         with open(keepfile, 'w') as f:
             f.write('\n'.join(sorted(keep)) + '\n')
@@ -1885,8 +1877,7 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None, emit_registration_functions: bool = True,
-                         publish_signatures: bool = False) -> bytes:
+                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1906,8 +1897,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     _emit_registration_functions = emit_registration_functions
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions,
-                                 publish_signatures=publish_signatures)
+                                 emit_registration_functions=_emit_registration_functions)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -2041,13 +2031,11 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
                                  dep_fingerprint=dep_fingerprint,
-                                 emit_registration_functions=_emit_registration_functions,
-                                 publish_signatures=True)
+                                 emit_registration_functions=_emit_registration_functions)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
                                                        objflags, no_mangle, arch,
-                                                       emit_registration_functions=_emit_registration_functions,
-                                                       publish_signatures=True))
+                                                       emit_registration_functions=_emit_registration_functions))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2068,8 +2056,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
                         src, path, name, workdir, gcc, objflags, no_mangle, arch,
-                        emit_registration_functions=_emit_registration_functions,
-                        publish_signatures=True))
+                        emit_registration_functions=_emit_registration_functions))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2080,8 +2067,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
                                             objflags, no_mangle, arch,
-                                            emit_registration_functions=_emit_registration_functions,
-                                            publish_signatures=True))
+                                            emit_registration_functions=_emit_registration_functions))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -2479,14 +2465,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        # Clash inputs only (Phase 2 below is a clash check), so weak
-        # definitions stay OUT (the default): the linker merges those rather
-        # than colliding, and counting them here put weak defs into
-        # `seen_syms`, where a later instance object carrying the same weak
-        # stubs "clashed" with an earlier one and was localized onto the link
-        # line as a copy instead of its own path. Surfacing questions (the
-        # export table) ask with include_weak=True; clash checks never do.
-        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
+        _inst_defs = _defined_symbols_by_object(_inst_objs, include_weak=True) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
         # The CPython companions (`CPYTHON_DYLIB_MODULES`) exist only so the
@@ -2627,15 +2606,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     subprocess.run([_driver, *_uflags, '-c', '-o', o, _src], check=True)
                     return open(o, 'rb').read()
                 _o, _ = cas.get_or_build(_key, '.o', _build_rt_obj)
-                # Deduplicate runtime objects against already-seen symbols.
-                # Strong definitions only (the default): a runtime unit's WEAK
-                # definition (e.g. the runtime's own `input`) is the documented
-                # override surface — a module's strong definition wins over it
-                # at link time, and everyone else still binds to it — so it is
-                # never a clash, and `seen_syms` stays strong-only. Counting
-                # weak defs here localized runtime objects onto the link line
-                # as copies for clashes the linker would have merged.
-                _defs = _defined_symbols(cc, _o)
+                # Deduplicate runtime objects against already-seen symbols
+                _defs = _defined_symbols(cc, _o, include_weak=True)
                 _clash = _defs & seen_syms
                 if _clash:
                     _iedit = _localize_symbols(
@@ -2643,7 +2615,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                         'rtobj_' + os.path.basename(_o))
                     if _iedit:
                         _o = _iedit
-                        _defs = _defined_symbols(cc, _o)
+                        _defs = _defined_symbols(cc, _o, include_weak=True)
                         _clash = _defs & seen_syms
                     if _clash:
                         # Still clashes after localization - skip this object
@@ -2770,14 +2742,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # Final global dedup: check all objects (module + instance + runtime + reflect)
             # for any remaining symbol clashes. This catches cases where an instance object
             # didn't clash during Phase 2 but ends up defining the same symbols as another object.
-            # STRONG definitions only (the default): a weak definition is merged by the
-            # linker rather than colliding (_defined_symbols' own rule), so it is never
-            # a clash here either. Counting weak defs localized every object carrying
-            # the shared weak stubs (the empty-GPU-sidecar counters are in ~every
-            # module/instance/runtime object) — including the caller's generic-instance
-            # object, which left the link line as a `global_*.local.o` copy instead of
-            # its own path, and split each copy's weak state from the merged original.
-            all_defs = _defined_symbols_by_object(objs)
+            all_defs = _defined_symbols_by_object(objs, include_weak=True)
             global_seen = set()
             final_objs = []
             final_localized = 0
@@ -2785,8 +2750,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 defs = all_defs.get(o, set())
                 # Drop objects that define C runtime reserved symbols (_init, _fini)
                 # These belong to crti.o/crtn.o and cause link-time multiple definition errors.
-                # `defs` is strong-only, so a merely WEAK _init/_fini (merged away by
-                # the linker against crt's strong one) does not drop the whole object.
                 if '_init' in defs or '_fini' in defs:
                     final_localized += 1
                     continue
@@ -2795,7 +2758,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     edited = _localize_symbols(o, clash, workdir, 'global_' + os.path.basename(o))
                     if edited:
                         o = edited
-                        defs = _defined_symbols(gcc, o)
+                        defs = _defined_symbols(gcc, o, include_weak=True)
                         clash = defs & global_seen
                         if clash:
                             final_localized += 1
@@ -3214,7 +3177,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1131
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1130
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it
@@ -3320,8 +3283,6 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
     definition that is not there. SYM_TYPE entries are layout descriptors with
     no runtime symbol, so they are always kept (the table stores a NULL for
     them and never forward-declares them — see reflect.emit_table_c)."""
-    import platform
-    is_darwin = platform.system() == 'Darwin'
     kept, misresolved, undefined = [], [], []
     # defined-symbol -> its stem (everything before the overload suffix), so a
     # miss on the exact symbol can be re-checked against the same function's
@@ -3336,11 +3297,7 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
             kept.append(e)
             continue
         sym = reflect.export_csym(e)
-        # On Darwin (Mach-O), nm reports symbols with a leading underscore.
-        # On Linux (ELF), nm reports symbols without a leading underscore.
-        # The `defined` set contains symbols as nm reports them, so we must
-        # match the platform's convention.
-        expect = ('_' + sym) if is_darwin else sym
+        expect = '_' + sym
         if expect in defined:
             kept.append(e)
             continue
@@ -3350,8 +3307,8 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                               if d != expect)
             if siblings:
                 # `sym` is spelled without the arch's leading underscore;
-                # `defined` carries it on Darwin — strip it so both halves of
-                # the line read as the same kind of name.
+                # `defined` carries it — strip it so both halves of the line
+                # read as the same kind of name.
                 spelled = [s[1:] if s.startswith('_') else s for s in siblings]
                 # Pre-joined, not nested inside the f-string: this module
                 # compiles into mojoc, and the self-hosted backend's f-string
@@ -3359,9 +3316,7 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                 joined = ', '.join(spelled)
                 misresolved.append(f"{e['name']} -> {sym} (defined as {joined})")
                 continue
-        # Check for raw name match (for C-prototype entries without overload suffix)
-        raw_expect = ('_' + e['name']) if is_darwin else e['name']
-        if raw_expect in defined:
+        if ('_' + e['name']) in defined:
             misresolved.append(f"{e['name']} -> {sym}")
         else:
             undefined.append(e['name'])

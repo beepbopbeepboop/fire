@@ -315,18 +315,6 @@ else:
                 check('2d: the %s link line carries the caller\'s instance object'
                       % _foreign,
                       len(inst_obj) == 1 and inst_obj[0] in argv)
-                # The regression this pins (CODEGEN_final_global_dedup_weak_clash):
-                # the final dedup counted WEAK definitions as clashes, so the
-                # instance object — which shares only the weak GPU stubs with
-                # the caller/definer objects — joined the link as a localized
-                # copy (`global_<basename>.local.o`) and its own path left the
-                # line. The object itself must be there, not a copy of it.
-                check('2d: no localized copy of the instance object is on the '
-                      'link line',
-                      len(inst_obj) == 1 and not any(
-                          a != inst_obj[0]
-                          and os.path.basename(inst_obj[0]) in a
-                          for a in argv))
                 check('2d: the link argv carries the %s arch flags' % _foreign,
                       all(f in argv for f in B.arch_flags(_foreign)))
 
