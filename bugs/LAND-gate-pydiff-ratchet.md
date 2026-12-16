@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-gate-pydiff-ratchet` (task `bug-gate-pydiff-ratchet`; its tip is also saved as `refs/archive/work/bug-gate-pydiff-ratchet`, so dropping it loses nothing).
 **Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 118 behind it; task started 2026-12-15 08:38:37
-**Original work:** Fix the bug in bugs/gate-pydiff-ratchet.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests
+**Original work:** Fix the gate pydiff-ratchet red (classes/12_linked_list_nodes and params/39_sorted_copy_vs_inplace answered wrong vs CPython) at its ROOT CAUSE; its doc was deleted by the landing that re-enabled the job. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests
 **Original claims:** bug:gate-pydiff-ratchet, gate:pydiff-ratchet
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
