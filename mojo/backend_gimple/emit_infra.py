@@ -10409,6 +10409,84 @@ def _list_repr_call(gen, key: str, lst: str | None = None) -> tuple[str, list]:
     return fn, args
 
 
+def _tuple_struct_field_items(gen, ctype) -> list | None:
+    """The ordered `(field_name, field_ctype)` slots of a synthesized
+    by-value `MojoTuple_*` struct, or None when `ctype` is not one.
+
+    A tuple struct returned BY VALUE from a struct method (zip's spliced
+    `__next__`, measured 2026-12-16) is not a pointer: its value lives in a
+    struct temp whose fields are the tuple slots `_0`..`_N-1` registered in
+    `struct_field_types`. Require the complete contiguous `_<i>` shape so a
+    struct that merely starts with the prefix is never mistaken for a tuple."""
+    if not isinstance(ctype, str) or not ctype.startswith('MojoTuple_'):
+        return None
+    if gimple_ctypes.TypeLattice.ends_in_star(ctype):
+        return None
+    _ftypes = (gen.struct_field_types or {}).get(ctype)
+    if not _ftypes:
+        return None
+    _names = list(_ftypes.keys())
+    if any(not isinstance(_n, str) or not _n.startswith('_')
+           or not _n[1:].isdigit() for _n in _names):
+        return None
+    _items = sorted(_ftypes.items(), key=lambda kv: int(kv[0][1:]))
+    if [int(_n[1:]) for _n, _ in _items] != list(range(len(_items))):
+        return None
+    return _items
+
+
+def _tuple_struct_to_pair(gen, tup: str, ret_type: str) -> str:
+    """Materialize the by-value synthesized tuple struct value `tup` (of
+    type `ret_type`) into the runtime marked pair-list representation
+    (`mojo_zip`'s own idiom: fresh list, each field appended under its own
+    kind, the tuple mark) and return the list temp's C name.
+
+    This is the ONE conversion from a by-value tuple struct to the
+    list-backed pair every generic repr/subscript/iteration path already
+    understands, shared by the `print(zip(...))` materializer, the
+    struct-iter loop and `next(<wrapper>)`."""
+    _pair = gen._new_temp('MojoList *')
+    gen._rt_into(_pair, 'mojo_list_new', [])
+    for _f, _ft in (_tuple_struct_field_items(gen, ret_type) or []):
+        # Append each field under ITS OWN kind: the raw `(int64_t)` word
+        # append truncated a double field to its integer part
+        # (`list(zip([0.5, 1.5]))` printed 0/1) and left a str/bytes field
+        # indistinguishable from an int address. The kinded appenders store
+        # the double's bits / the pointer under a per-slot kinds row -- the
+        # same representation `mojo_zip1_kinds` builds for the variable form
+        # -- so the repr reads each slot by its true kind at any arity. Int
+        # and container-pointer fields keep the raw word append (the pointer
+        # survives it unchanged).
+        _kb = gimple_ctypes.TypeLattice.slot_kind_byte(_ft)
+        if gimple_ctypes.TypeLattice.is_bool(_ft):
+            # A `_Bool` tuple field is the shared 0/1 word; the kinded bool
+            # append records 'b' so the pair renders True/False instead of
+            # 1/0 (the literal-elab half of
+            # CODEGEN_zip_bool_none_element_kind, matching what
+            # mojo_zip1_kinds/mojo_zip2_kinds do for static bools).
+            gen._void_call('mojo_list_append_kinded_bool', [
+                ('MojoList *', _pair),
+                ('int64_t', f'(int64_t){tup}.{_f}')])
+        elif _kb == 'd':
+            gen._void_call('mojo_list_append_double_kinded', [
+                ('MojoList *', _pair),
+                ('double', f'(double){tup}.{_f}'), ('char', "'i'")])
+        elif _kb == 'p':
+            gen._void_call('mojo_list_append_str_kinded', [
+                ('MojoList *', _pair),
+                ('const char *', f'{tup}.{_f}')])
+        elif _kb == 's':
+            gen._void_call('mojo_list_append_kinded_bytes', [
+                ('MojoList *', _pair),
+                ('int64_t', f'(int64_t)(intptr_t){tup}.{_f}')])
+        else:
+            gen._void_call('mojo_list_append_int', [
+                ('MojoList *', _pair),
+                ('int64_t', f'(int64_t){tup}.{_f}')])
+    gen._void_call('mojo_mark_as_tuple', [('MojoList *', _pair)])
+    return _pair
+
+
 def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
     """Consume an in-TU iterator-factory wrapper local (`_Enumerate_... *`
     / `_TakeIterator_... *` / ... — the lifted `enumerate`/`take`/`drop`/
@@ -10466,71 +10544,26 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
     nxsym = gen._struct_method_csym(csn, '__next__', '')
     _ret = gen.func_return_types.get(nxsym, 'int64_t')
     _pair_by_value = False
-    if isinstance(_ret, str) and _ret.startswith('MojoTuple_'):
+    if _tuple_struct_field_items(gen, _ret) is not None:
         # A BY-VALUE tuple element (measured 2026-10-22, gimplerunner
         # `print(zip([0, 1], [2, 3]))`): the part-4 struct-tuple `__next__`
         # — the spliced zip body's `var res: Self.Element` — answers the real
         # pass-by-value `MojoTuple_...` struct, not a word. The word append
         # above cannot take it (gcc: `incompatible types ... from
         # 'MojoTuple_...'`). Each element is materialized as a RUNTIME pair
-        # list in `mojo_zip`'s own idiom — fresh list, the raw element words,
-        # the tuple mark — so the generic repr's pair walker recognizes it
-        # (the same marked-pair representation the old `mojo_zip` lowering
-        # printed through). The pair's element words come from the tuple
-        # struct's registered fields, in declaration order.
+        # list in `mojo_zip`'s own idiom (`_tuple_struct_to_pair`) — fresh
+        # list, each field appended under its kind, the tuple mark — so the
+        # generic repr's pair walker recognizes it (the same marked-pair
+        # representation the old `mojo_zip` lowering printed through).
         tup = gen._rt_call(_ret, f"{nxsym}", [w])
-        _ftypes = gen.struct_field_types.get(_ret) or {}
-        _flds = list(_ftypes.keys())
-        _pair_by_value = False
-        if _flds:
-            _pair_by_value = True
-            _pair = gen._new_temp('MojoList *')
-            gen._rt_into(_pair, 'mojo_list_new', [])
-            for _f in _flds:
-                # Append each field under ITS OWN kind: the raw
-                # `(int64_t)` word append truncated a double field to its
-                # integer part (`list(zip([0.5, 1.5]))` printed 0/1) and
-                # left a str/bytes field indistinguishable from an int
-                # address. The kinded appenders store the double's bits /
-                # the pointer under a per-slot kinds row -- the same
-                # representation `mojo_zip1_kinds` builds for the variable
-                # form -- so the repr reads each slot by its true kind at
-                # any arity. Int and container-pointer fields keep the raw
-                # word append (the pointer survives it unchanged).
-                _ft = _ftypes.get(_f)
-                _kb = gimple_ctypes.TypeLattice.slot_kind_byte(_ft)
-                if gimple_ctypes.TypeLattice.is_bool(_ft):
-                    # A `_Bool` tuple field is the shared 0/1 word; the
-                    # kinded bool append records 'b' so the pair renders
-                    # True/False instead of 1/0 (the literal-elab half of
-                    # CODEGEN_zip_bool_none_element_kind, matching what
-                    # mojo_zip1_kinds/mojo_zip2_kinds do for static bools).
-                    gen._void_call('mojo_list_append_kinded_bool', [
-                        ('MojoList *', _pair),
-                        ('int64_t', f'(int64_t){tup}.{_f}')])
-                elif _kb == 'd':
-                    gen._void_call('mojo_list_append_double_kinded', [
-                        ('MojoList *', _pair),
-                        ('double', f'(double){tup}.{_f}'), ('char', "'i'")])
-                elif _kb == 'p':
-                    gen._void_call('mojo_list_append_str_kinded', [
-                        ('MojoList *', _pair),
-                        ('const char *', f'{tup}.{_f}')])
-                elif _kb == 's':
-                    gen._void_call('mojo_list_append_kinded_bytes', [
-                        ('MojoList *', _pair),
-                        ('int64_t', f'(int64_t)(intptr_t){tup}.{_f}')])
-                else:
-                    gen._void_call('mojo_list_append_int', [
-                        ('MojoList *', _pair),
-                        ('int64_t', f'(int64_t){tup}.{_f}')])
-            gen._void_call('mojo_mark_as_tuple', [('MojoList *', _pair)])
-            gen._void_call('mojo_list_append_int', [
-                ('MojoList *', out), ('int64_t', f'(int64_t)(intptr_t){_pair}')])
-        else:
-            e64 = gen._rt_call('int64_t', f"{nxsym}", [w])
-            gen._void_call('mojo_list_append_int', [
-                ('MojoList *', out), ('int64_t', e64)])
+        _pair_by_value = True
+        _pair = _tuple_struct_to_pair(gen, tup, _ret)
+        gen._void_call('mojo_list_append_int', [
+            ('MojoList *', out), ('int64_t', f'(int64_t)(intptr_t){_pair}')])
+    elif isinstance(_ret, str) and _ret.startswith('MojoTuple_'):
+        e64 = gen._rt_call('int64_t', f"{nxsym}", [w])
+        gen._void_call('mojo_list_append_int', [
+            ('MojoList *', out), ('int64_t', e64)])
     else:
         # Both scalar forms read the same raw word; a `_Bool` `__next__`
         # result must be appended under the bool kind or the materialized

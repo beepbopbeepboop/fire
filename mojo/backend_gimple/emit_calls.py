@@ -10599,6 +10599,18 @@ def _lower_next_struct_iter(gen, node: gimple_ctypes.CallExpr, recv_t: str,
     vct = gen.func_return_types.get(next_fn, 'int64_t')
     if gimple_ctypes.TypeLattice.is_void(vct):
         vct = 'int64_t'
+    # A by-value synthesized tuple return (zip's spliced `__next__` answers
+    # `MojoTuple_...` struct) is materialized into the marked pair list
+    # Python binds, so `print(next(x))` / `next(x)[i]` render the pair the
+    # same way the direct `zip(...)` loop does instead of formatting the
+    # struct as a raw word.
+    _fields = ginf._tuple_struct_field_items(gen, vct)
+    if _fields is not None:
+        _tup = gen._call_expr(vct, next_fn, [(recv_t, recv_v)])
+        _pair = ginf._tuple_struct_to_pair(gen, _tup, vct)
+        _gls._register_bare_tuple_target(
+            gen, _pair, [_ft for _, _ft in _fields])
+        return 'MojoList *', _pair
     return vct, gen._call_expr(vct, next_fn, [(recv_t, recv_v)])
 
 
