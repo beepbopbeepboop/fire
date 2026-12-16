@@ -3939,6 +3939,22 @@ theorem template_new_templateAt_entry_x86 (s s' : X86State)
   templateNewBody_templateAt_entry x86CallView s s' strs_addr interps_addr
     strs interps h.toTemplateNewBody hEntry hFrame hsp
 
+/-- The walked-segment discharge on x86-64 (round 32):
+`templateNewBody_templateAt_walked` (lib/Extern.lean) at `x86CallView`,
+taking the chain hypothesis itself (`TemplateNewReturnsX86`) —
+segment identity supplied by construction; the per-store
+rsp-relative shape is the walk's remaining premise. -/
+theorem template_new_templateAt_walked_x86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
+    {ws : List (Nat × UInt64)} {frameSize : Nat}
+    (hStores : ∀ p ∈ ws, ∃ k, p.1 = s.rsp.toNat + k ∧ k + 8 ≤ frameSize) :
+    TemplateAt (mem_write_u64_list s'.mem ws) s'.rax.toNat
+      (mojo_template_new strs interps) :=
+  templateNewBody_templateAt_walked x86CallView s s' strs_addr
+    interps_addr strs interps h.toTemplateNewBody hStores
+
 /-- The `mojo_interpolation_conversion_str` contract on x86-64:
     `ConversionStrBody` over the System V view (`rdi` carries the record
     pointer, `rax` the result). -/

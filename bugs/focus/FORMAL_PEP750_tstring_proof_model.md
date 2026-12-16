@@ -3547,6 +3547,210 @@ back-edge tail; entry-only today, single entry included);
 container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
 
+### 2026-12-15 (thirty-second round, a20n622 census): ancestry of r31 stack re-verified; remainders (1)–(3) re-measured verbatim, both archs
+
+Census on branch `work/a20n622-formal-pep750-tstring-proof-mo`
+at HEAD `c722ca7fc` (r31 land merge; focus-lane resume; no code
+changed yet this round):
+
+- **Ancestry**: r31 census `5078f4b9a`, locus1 `1e5c1e9ea`,
+  locus2 `1e7798331`, wrap-up `3ff051ff7` and land merge
+  `c722ca7fc` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted; one
+  gb8 run, peak 0.5 GB):
+  - **(1) Concrete segment supply**: param supply (literal
+    argument to a `Template` parameter read as `t.strings[0]`)
+    and helper-return via-name GENERATE on both archs with
+    `_chains_*` (no `hHeap` hypothesis: `hChain :
+    TemplateNewBody …` + `hTerm` discharge freshness), and every
+    `_chains_*` still takes segment identity as fresh hypotheses
+    verbatim, e.g. `theorem main_chains_f_t_0 (n : UInt64)
+    (σ : Type) (V : CallView σ) (sChain sChainRet : σ)
+    (strsAddr interpsAddr : Nat) (strs : List String)
+    (interps : List Interpolation) (hChain : TemplateNewBody V
+    sChain sChainRet strsAddr interpsAddr strs interps) (hTerm :
+    (main_template_0 n) = mojo_template_new strs interps)
+    (memEntry : Nat → UInt8) (lo hi : Nat) (ws : List
+    (Nat × UInt64)) (hsp : V.sp sChain ≤ lo) (hEntry : memEntry =
+    mem_write_u64_list (V.mem sChainRet) ws) (hFrame : ∀ p ∈ ws,
+    lo ≤ p.1 ∧ p.1 + 8 ≤ hi)` — no theorem supplies
+    `hEntry`/`hFrame`/`hsp` from a concrete walked
+    argument-setup segment.
+  - **(2) Dup-cond proof-size + followed range loop**:
+    twice-entered conditional callee (`f` prints under
+    `if n > 0:`, `return f(n) + f(n)`) GENERATES on arm64
+    (893114-byte file, `main_returns_on_other_arm` +
+    `main_call_or_return` present; the r31 `-M 8192`-clean /
+    default-`-M 6144` kernel-ceiling boundary stands verbatim
+    in the doc above and is re-attacked below).  A range loop
+    in a FOLLOWED callee refuses on arm64 verbatim
+    (`ValueError: unsupported cbz taken continuation to
+    0x100000818`, single entry; `…0x100000878`, twice-entered);
+    the entry-function range shape generates on both archs;
+    x86_64 generates the callee shapes.
+  - **(3) `f"{t}"` boundary** (measure-only this lane): both
+    archs refuse at the emitter (`printf("%s", f"{t}")` and the
+    Int control `f"n={n}"` with the identical general f-string
+    word, "an f-string literal on line N is refused on this
+    path: its value is its INTERPOLATED text, and this path has
+    no buffer to compose one in").  ELF remains its own doc,
+    untouched.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close; 0-sorry bar for landed layers): (1)
+supply lemmas at the walk sites discharging segment identity
+(`hEntry`/`hFrame`/`hsp`: a walked argument-setup segment's
+stores named concretely, entry memory as its fold, frame
+interval from the segment's addresses); (2) factor the nested
+continuation of the twice-entered conditional callee into
+shared lemmas so the file Lean-checks at the DEFAULT `-M 6144`
+(generation already Lean-correct at `-M 8192`, r31); (3)
+loop-contract discovery for followed callees (callee-fn range
+pattern + flow-order-generalized back-edge tail; refusal pin
+stands until closable); (4) `f"{t}"` measured only.  Baselines
+to delta against (own fresh counts this round, to be re-run on
+the finished tree): readback layers 1–30, `TestCallProofs` +
+`TestX86TemplateTie` 23, t-string set in `test_formal_run.py`
+179/0 (r31 recorded; own recount on the finished tree).
+
+Locus (1) segment identity supplied by construction landed
+(a20n622 r32): `lib/Extern.lean` gains
+`templateNewBody_templateAt_walked` (arch-neutral over `CallView`:
+a `TemplateNewBody` return hypothesis + `hStores` — every store's
+address is the chain call's stack pointer plus a frame offset
+within `frameSize` — ⇒ `TemplateAt` over the segment folded over
+the returned memory; entry memory and frame interval are DEFINED
+by the conclusion, so `hEntry` is `rfl` and `hsp` is `le_refl`
+inside, freshness from the contract's `heap_range` field) with
+arm64/x86 wrappers `template_new_templateAt_walked`(+`_x86`)
+taking the chain hypothesis itself.  Every `_chains_*` gains a
+`_walks_*` companion (all four supply shapes, both archs): no
+`hEntry`/`hFrame`/`hsp` hypothesis and no `memEntry`/`lo`/`hi`
+binder remains; the conclusion is stated over
+`mem_write_u64_list (V.mem sChainRet) ws` through the library
+theorem into `_discharges_*` — no `sorry`.  NOT claimed,
+precisely: extracting `ws`/`hStores` (and `frameSize`) from a
+concrete walked block-run segment between the chain `BL` and the
+callee entry — the `STR` offsets a walk's `emit_block` path reads
+— those stay binders in the `_walks_*` signature, isolated there
+where `_chains_*` also carried segment identity and the frame
+interval.  Tests: walks test (library source pins, all four
+shapes both archs, no segment-identity premise in the signature,
+param full file Lean-checked 0 sorries) PASS; library rebuilt
+clean after one implicit-`hi` fix (gb16, peak 2.3 GB).
+
+Locus (2) dup-cond proof-size factoring landed (a20n622 r32):
+two cuts, both measured on the twice-entered conditional callee
+(gb16).  (i) Forced-walk cert cut: a forced walk emits block
+certificates only for its forced/halt reach (`_cert_reach_i` in
+`_gen_universal_e2e_cfg` — the `_cfg_reachable_indices` BFS with
+the halt block and the unselected forced edge as cuts, a superset
+of what `emit_block` visits; active only for forced,
+non-recursive, loop-candidate-free walks, so loop-contract certs
+are never cut).  The call terminal's certs drop from every
+reachable block to the 9 before its halt.  (ii) Unreferenced
+step-lemma drop: `_drop_unreferenced_step_lemmas` removes
+`{func}_sr_<i>`/`{func}_step_ok_<i>` decls nothing reaches
+(textual reachability from every non-step declaration; comments
+count as references, the safe direction), applied to two-path
+files only — 220 of 310 step decls on this shape.  File
+893 KB → 561 KB (1694 → 1017 decls); at the default `-M 6144`
+the call terminal now checks and only
+`main_returns_on_other_arm` + `main_call_or_return` still report
+`(kernel) excessive memory consumption` (cumulative retained
+environment; re-measured fresh this round at `-M 6144`, clean at
+`-M 8192` with the cuts, 1 walk-terminal sorry).  NOT claimed:
+the returns theorem at the default ceiling — factoring its
+nested continuation (the twice-entered callee segment emitted
+twice inline) into a shared per-entry lemma is the remaining
+programme, now isolated to that one theorem plus the
+cumulative retained env before it.  Tests: dup-cond pins gain
+the factoring assertions (no step_ok survives, sr subset, path0
+cert blocks ≤ 12); conditional-halt + crossed-trap neighbours
+PASS (full files Lean-checked, gb16).
+
+Locus (3) followed-callee range loops, attempted boundedly and
+NOT landed (a20n622 r32): switching bottom-tested discovery to
+the callee fn (pattern + `var_register_map(callee)`) when the
+entry fn has none makes GENERATION succeed on both arities
+(arm64, 462 KB once / 734 KB twice, gb8), but Lean REJECTS the
+file at the first contract helper: `main_loop_model` unknown
+identifier (the contract cites the ENTRY walk's loop model;
+only `f_loop_model` exists — model naming is the first of three
+generalizations missing).  The other two, measured by reading
+the contract generator: the exit predicate `Pf` states the
+saved-x30 slot equals the ENTRY walk's `exit_pc`, false for a
+callee loop (the slot holds the caller's return address —
+per-visit `ret_to`, different on a second entry), and
+`_emit_range_back_edge_tail`'s latch chain is entry-shaped
+(`s_0` prologue over blocks `0..bi`).  A closable followed-callee
+loop contract therefore needs, in order: model-name
+parameterization (`{callee}_loop_model`/`_loop_go_unfold`/
+`_loop_go_zero` in `_gen_range_loop`'s obligation statements and
+proofs), a per-visit exit predicate over the call site's
+return address (two contracts for a twice-entered callee), and
+a flow-order-generalized back-edge tail.  Experiment reverted
+after measurement (tree clean of it); the refusal pin stands
+verbatim ("unsupported cbz taken continuation", single and
+twice-entered, pinned in the range-callee test, green in the
+neighbourhood run above).
+
+Locus (4) `f"{t}"` measured only (a20n622 r32, scope not
+expanded per the lane brief): re-measured in the census on both
+archs at the emitter — refuses with the identical general
+f-string word (census entry above).  No f-string code changed.
+ELF remains its own doc, untouched.
+
+Round 32 wrap-up (a20n622, loci 1–4 above): census (ancestry of
+the r31 stack + verbatim re-measure (1)–(3) both archs);
+segment identity supplied by construction
+(`templateNewBody_templateAt_walked` + arm/x86 wrappers;
+`_walks_*` companions at all four supply shapes — `hStores`
+extraction from a concrete walked segment remains the walk's
+premise); dup-cond factoring (forced-walk cert cut +
+unreferenced step-lemma drop on two-path files; 893 KB → 561 KB,
+call terminal checks at the default `-M 6144`, returns +
+disjunction kernel-ceiling remains, measured; nested-
+continuation factoring of the returns theorem is the remaining
+programme); followed-callee range loop attempted boundedly
+(callee discovery generates, Lean rejects at the entry loop
+model name; three generalizations named, experiment reverted,
+refusal pin stands); `f"{t}"` boundary re-measured only.
+Final counts on the finished tree (own fresh runs):
+readback layers 1–30 + dead-binding + freshens/supplies/
+chains/walks companions PASS (one gb16 run, peak 4.3 GB);
+`TestCallProofs` + `TestX86TemplateTie` PASS (23 tests, delta
+zero vs the recorded baseline, gb16 peak 1.6 GB);
+conditional-halt + crossed-trap + range-callee neighbours PASS
+(gb16); `test_formal_run.py` t-string set PASS=179 FAIL=0
+(gb8, peak 1.1 GB — delta zero vs the r31 recorded 179);
+`dangling_doc_refs --ratchet` clean (rc 0, zero NEW citations).
+No gate/bootstrap/native/full check (owner's call); touches
+are formal-only (`lib/Extern.lean`, `lib/X86.lean`, the shared
+proof generator), covered by the rows above — no stdlib run
+owed (formal-only, per the standing lane precedent).  No
+Scaffold hole was added (every landed theorem proved; premises
+that remain are named hypotheses in companion signatures).
+
+Still open here, in order: extracting `ws`/`hStores`/
+`frameSize` from a concrete walked argument-setup segment
+(`emit_block`'s path between the chain `BL` and the callee
+entry — the walk's half of segment identity); the returns
+theorem at the DEFAULT `-M 6144` (factoring its nested
+continuation into a shared per-entry lemma; call terminal
+already checks at default, file clean at `-M 8192`);
+followed-callee range-loop contracts (model-name
+parameterization, per-visit exit predicate over `ret_to`,
+flow-order-generalized back-edge tail — entry-only discovery
+today, refusal pin stands); `f"{t}"` with the general f-string
+programme; and the ELF container's own doc.  The doc stays
+open for this remainder; its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

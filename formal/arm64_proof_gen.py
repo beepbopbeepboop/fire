@@ -3658,6 +3658,126 @@ def _template_chains_text(inst_name, caller_params, sig_callee_params,
         f"  exact {disch_name} {' '.join(apply_args)}")
 
 
+def _template_walks_text(inst_name, caller_params, sig_callee_params,
+                          read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_walks_*` companion to a `_chains_*` theorem
+    (round 32, locus 1): the chains companion with its segment-
+    identity hypotheses (`hEntry`/`hFrame`/`hsp` over the `memEntry`/
+    `lo`/`hi` binders) SUPPLIED BY CONSTRUCTION.  The entry memory in
+    the conclusion is not a binder: it is the segment `ws` folded over
+    the chain's returned memory (`mem_write_u64_list (V.mem
+    sChainRet) ws` — what a walked argument-setup segment leaves
+    behind), and the frame interval is `[V.sp sChain, V.sp sChain +
+    frameSize)`, so `hEntry` is `rfl` and `hsp` is `le_refl` inside
+    `templateNewBody_templateAt_walked` (lib/Extern.lean; arm/x86
+    wrappers `template_new_templateAt_walked`(+`_x86`)).  The one
+    remaining premise is the shape a walk emits per store (`hStores`:
+    the store address is the chain call's stack pointer plus a frame
+    offset within `frameSize` — the `STR` offsets read out of a
+    block run).  NOT claimed, precisely: extracting `ws`/`hStores`
+    from a concrete walked block-run segment between the chain `BL`
+    and the callee entry (the walk's remaining half, at
+    `emit_block`'s path in `_gen_universal_e2e_cfg`) — `ws` and
+    `frameSize` stay binders here, where `_chains_*` also carried
+    `memEntry`/`lo`/`hi` beside them."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_walks_", 1)
+    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    sigma = _fresh_binder("σ", taken)
+    v = _fresh_binder("V", taken + [sigma])
+    s_chain = _fresh_binder("sChain", taken + [sigma, v])
+    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
+    strs_addr = _fresh_binder("strsAddr",
+                              taken + [sigma, v, s_chain, s_ret])
+    interps_addr = _fresh_binder("interpsAddr",
+                                 taken + [sigma, v, s_chain, s_ret,
+                                          strs_addr])
+    strs = _fresh_binder("strs",
+                         taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                  interps_addr])
+    interps = _fresh_binder("interps",
+                            taken + [sigma, v, s_chain, s_ret,
+                                     strs_addr, interps_addr, strs])
+    h_chain = _fresh_binder("hChain",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps])
+    h_term = _fresh_binder("hTerm",
+                           taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                    interps_addr, strs, interps, h_chain])
+    ws = _fresh_binder("ws", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term])
+    frame_size = _fresh_binder("frameSize",
+                               taken + [sigma, v, s_chain, s_ret,
+                                        strs_addr, interps_addr, strs,
+                                        interps, h_chain, h_term, ws])
+    h_stores = _fresh_binder("hStores",
+                             taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, ws,
+                                      frame_size])
+    h_tentry = _fresh_binder("hTentry",
+                             taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, ws,
+                                      frame_size, h_stores])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    ret_word = f"({v}.ret {s_ret})"
+    fold_mem = f"(mem_write_u64_list ({v}.mem {s_ret}) {ws})"
+    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
+                                         kind, i, mem=fold_mem)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [ret_word, fold_mem, h_tentry]
+    return (
+        f"/-- Walked-segment supply for {subject}: GIVEN the "
+        f"constructor chain's own return hypothesis at its returned "
+        f"state (`{h_chain}` over `{v}`/`{s_chain}`/`{s_ret}` — "
+        f"instantiate with the chain theorem's `h_T` body at the "
+        f"chain's lists, `{h_term}` by `rfl` for the concrete term), "
+        f"the argument-setup segment `ws` and `{h_stores}` (every "
+        f"store's address is the chain call's stack pointer plus a "
+        f"frame offset within `frameSize` — the shape a walked "
+        f"segment's `STR` offsets take), THEN the readback's "
+        f"conclusion over the segment folded over the returned "
+        f"memory — proved by `templateNewBody_templateAt_walked` "
+        f"(segment identity supplied by construction: the entry "
+        f"memory is the fold, the frame interval starts at the call's "
+        f"stack pointer; no `hEntry`/`hFrame`/`hsp` premise remains) "
+        f"feeding the `_discharges_*` companion, no `sorry`.  "
+        f"Extracting `ws`/`{h_stores}` from a concrete walked "
+        f"block-run segment is the walk's remaining half (see the "
+        f"doc Status). -/\n"
+        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
+        f"({s_chain} {s_ret} : {sigma})\n"
+        f"    ({strs_addr} {interps_addr} : Nat)\n"
+        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
+        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps})\n"
+        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
+        f"{interps})\n"
+        f"    ({ws} : List (Nat × UInt64)) ({frame_size} : Nat)\n"
+        f"    ({h_stores} : ∀ p ∈ {ws}, ∃ k, p.1 = {v}.sp {s_chain} "
+        f"+ k ∧ k + 8 ≤ {frame_size}) :\n"
+        f"    {concl} := by\n"
+        f"  have {h_tentry} : TemplateAt ({fold_mem}) "
+        f"{ret_word}.toNat (mojo_template_new {strs} {interps}) :=\n"
+        f"    templateNewBody_templateAt_walked {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps} {h_chain} "
+        f"{h_stores}\n"
+        f"  rw [← {h_term}] at {h_tentry}\n"
+        f"  exact {disch_name} {' '.join(apply_args)}")
+
+
 def _call_nodes_in(fn):
     """Every `Call` node in `fn`'s body, in encounter order."""
     out = []
@@ -3787,6 +3907,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_chains_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_walks_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3884,6 +4007,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_chains_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_walks_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3926,6 +4052,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
             out.append(_template_chains_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_walks_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3972,6 +4101,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
             out.append(_template_chains_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_walks_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out
@@ -17864,6 +17996,72 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         return "\n\n".join(_tp_texts)
 
     # --- per-block straight-line runs certificates ---
+    # FORCED-WALK CERT CUT (round 32, locus 2): a forced walk (a
+    # two-path terminal) visits only the blocks on its selected arm
+    # up to its halt, but the cert loop below emits certificates for
+    # every reachable block -- in BOTH terminal copies.  On the
+    # twice-entered conditional callee that duplication is what
+    # crosses the kernel memory ceiling at the default `-M 6144`
+    # (measured: 893 KB file, both terminal theorems rejected;
+    # clean at `-M 8192`).  `_cert_reach_i` is that walk's reach set
+    # (`_cfg_reachable_indices`' BFS with the halt block and the
+    # unselected forced edge as cuts): a superset of what
+    # `emit_block` can visit on this walk, so certs outside it are
+    # defs nothing consumes and get the placeholder below.  Active
+    # only for a forced, non-recursive walk with NO loop candidate
+    # in reach (a loop contract's certs are named by the contract
+    # generator, not by visitation -- those walks keep every cert).
+    _cert_reach_i = None
+    if forced_branch is not None and not recursive:
+        _by_start_c = {b["start"]: i for i, b in enumerate(blocks)}
+        _order_c = sorted(range(len(blocks)),
+                          key=lambda i: blocks[i]["start"])
+        _fall_c = {_order_c[k]: _order_c[k + 1]
+                   for k in range(len(_order_c) - 1)}
+        _has_loop_cand = False
+        for _bi_c, _b_c in enumerate(blocks):
+            if _reach_i is not None and _bi_c not in _reach_i:
+                continue
+            if (_b_c["kind"] == "cbz" and len(_b_c["instrs"]) > 1
+                    and len(_b_c["targets"]) > 1
+                    and _b_c["targets"][1] == _b_c["start"]):
+                _has_loop_cand = True
+                break
+            if _b_c["kind"] == "b" and _b_c["targets"]:
+                _tgt_c = _by_start_c.get(_b_c["targets"][0])
+                if (_tgt_c is not None
+                        and blocks[_tgt_c]["kind"] == "cbz"):
+                    _has_loop_cand = True
+                    break
+        if not _has_loop_cand and func_entry in _by_start_c:
+            _halt_bi_c = next(
+                (i for i, b in enumerate(blocks) if exit_at is not None
+                 and exit_at in b["instrs"]), None)
+            _fpc_c = forced_branch["pc"]
+            _ftaken_c = bool(forced_branch["taken"])
+            _reach_c, _stack_c = set(), [_by_start_c[func_entry]]
+            while _stack_c:
+                _i0_c = _stack_c.pop()
+                if _i0_c in _reach_c:
+                    continue
+                _reach_c.add(_i0_c)
+                _b0_c = blocks[_i0_c]
+                if _b0_c["start"] in _trap or _i0_c == _halt_bi_c:
+                    continue
+                _succ_c = [_by_start_c[t] for t in _b0_c["targets"]
+                           if t in _by_start_c
+                           and (_b0_c["start"], t) not in _dead_edges]
+                if (_b0_c["kind"] == "cbz" and _b0_c["instrs"]
+                        and _b0_c["instrs"][-1] == _fpc_c
+                        and len(_b0_c["targets"]) > 1):
+                    _want_c = _b0_c["targets"][1] if _ftaken_c \
+                        else _b0_c["targets"][0]
+                    _succ_c = [_by_start_c[_want_c]] \
+                        if _want_c in _by_start_c else []
+                if _b0_c["kind"] == "seq" and _i0_c in _fall_c:
+                    _succ_c.append(_fall_c[_i0_c])
+                _stack_c.extend(j for j in _succ_c if j not in _reach_c)
+            _cert_reach_i = _reach_c
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
     # Blocks whose generic branch fact (`_gen_block_cond_fact`) was emitted.
     # The emission site below is the ONE place that decides that (its cut
@@ -17874,6 +18072,17 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     _cond_fact_blocks = set()
     _rli_top = _range_loop_head_info(fn, blocks) if fn is not None else None
     for bi, block in enumerate(blocks):
+        if _cert_reach_i is not None and bi not in _cert_reach_i:
+            # Outside this forced walk's reach (round 32 cert cut
+            # above): `emit_block` never visits it on this walk, so
+            # its certificate -- and any halt certificate -- would
+            # be a def nothing consumes, retained in both terminal
+            # copies.  Placeholder, as for the unreachable blocks
+            # below; visited blocks are a subset of `_cert_reach_i`
+            # by construction (the walk stops at the halt block and
+            # takes only the forced edge at the selecting branch).
+            run_info[bi] = (None, None, "st", 0, [], False, 0, [])
+            continue
         if (block["start"] in _branch_trap_targets
                 and fuel is None and frame is None):
             # A DIRECT branch (the stack-floor guard is the common one) lands
@@ -25356,6 +25565,65 @@ def _admitted_lean(admitted) -> str:
         A.lean_declarations(contracts) + "\n"
 
 
+def _drop_unreferenced_step_lemmas(text: str, func_name: str) -> str:
+    """Drop unreferenced per-instruction step lemmas from a proof text
+    (round 32, locus 2): the `{func}_sr_<i>` / `{func}_step_ok_<i>`
+    family is emitted for every instruction in the executable
+    region, but a two-path file's walks cite only the instructions
+    on their forced arms (measured on the twice-entered conditional
+    callee: 220 of 310 step decls, 148 KB of text, cited by
+    nothing).  Retained declarations are charged against Lean's
+    `-M` ceiling for every later declaration in the file, so an
+    unreferenced step lemma is pure ceiling pressure.
+
+    Reachability is textual and conservative: roots are every
+    declaration outside the step family (the preamble included),
+    edges are name occurrences in a declaration's text (comments
+    included -- a name mentioned in a NOTE is kept, the safe
+    direction).  Only step-family declarations are ever dropped,
+    and only when no surviving declaration reaches them.  Applied
+    by `generate_arm64_proof` to two-path files only; every other
+    shape's text is byte-identical to before."""
+    chunks = re.split(r"(?m)(?=^(?:theorem|def|lemma) )", text)
+    if len(chunks) < 2:
+        return text
+    name_re = re.compile(r"(?:theorem|def|lemma) ([A-Za-z0-9_'.]+)")
+    step_re = re.compile(
+        re.escape(func_name) + r"(?:_sr_|_step_ok_)\d+$")
+    names = []
+    for c in chunks:
+        m = name_re.match(c)
+        names.append(m.group(1) if m else None)
+    cand = {n for n in names if n and step_re.fullmatch(n)}
+    if not cand:
+        return text
+    tok_re = re.compile(r"[A-Za-z0-9_']+")
+    refs = {}
+    for c, n in zip(chunks, names):
+        if n is None:
+            continue
+        refs[n] = (set(tok_re.findall(c)) & cand) - {n}
+    # The preamble chunk (name None) is a root like any other
+    # non-step declaration; seed the walk from every root chunk's
+    # references, then follow edges through kept step decls.
+    keep = set()
+    work = []
+    for c, n in zip(chunks, names):
+        if n is None or not step_re.fullmatch(n):
+            work.extend(refs.get(n, ()) if n else
+                        (set(tok_re.findall(c)) & cand))
+    while work:
+        x = work.pop()
+        if x in keep:
+            continue
+        keep.add(x)
+        work.extend(refs.get(x, ()))
+    if cand <= keep:
+        return text
+    return "".join(c for c, n in zip(chunks, names)
+                   if n is None or not step_re.fullmatch(n) or n in keep)
+
+
 def generate_arm64_proof(prog, code, info) -> str:
     """Generate a Lean 4 proof file for an ARM64-compiled program."""
     check_step_conds()
@@ -26751,7 +27019,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                        or "_carries_" in go_defs
                        or "TemplatePinned" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
-    return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
+    proof_text = f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}
 {_extern_imp}set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
@@ -26788,6 +27056,9 @@ set_option linter.unusedVariables false
 
     {universal_section}{refines_text}
     """
+    if _two_path is not None:
+        proof_text = _drop_unreferenced_step_lemmas(proof_text, func_name)
+    return proof_text
 
 
 

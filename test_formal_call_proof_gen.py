@@ -3174,6 +3174,88 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+    def test_a_tstring_walks_companion_supplies_segment_identity(self):
+        """Round 32, locus 1: every `_chains_*` gains a `_walks_*`
+        companion whose segment identity (`hEntry`/`hFrame`/`hsp`
+        over `memEntry`/`lo`/`hi` binders) is SUPPLIED BY
+        CONSTRUCTION: the entry memory is the segment `ws` folded
+        over the chain's returned memory, the frame interval is
+        `[V.sp sChain, V.sp sChain + frameSize)`, discharged inside
+        by `templateNewBody_templateAt_walked` (lib/Extern.lean,
+        with arm64/x86 wrappers `template_new_templateAt_walked`
+        (+`_x86`)) — no `hEntry`/`hFrame`/`hsp` hypothesis remains.
+        The one remaining premise is the walked shape itself
+        (`hStores`: each store address is the chain call's stack
+        pointer plus a frame offset within `frameSize`)."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("theorem templateNewBody_templateAt_walked",
+                       "theorem template_new_templateAt_walked "):
+            self.assertIn(_lemma, _extern_src)
+        _x86_src = open(os.path.join(HERE, "lib", "X86.lean")).read()
+        self.assertIn("theorem template_new_templateAt_walked_x86",
+                      _x86_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_walks_f_t_0"),
+                ("ret", _src_ret, "theorem main_walks_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_walks_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_walks_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_walks_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    _sig = _seg.split(":= by")[0]
+                    self.assertIn("TemplateNewBody V sChain sChainRet",
+                                  _sig)
+                    self.assertIn(
+                        "templateNewBody_templateAt_walked", _seg)
+                    self.assertIn("mem_write_u64_list", _sig)
+                    self.assertIn("hStores", _sig)
+                    self.assertIn("frameSize", _sig)
+                    # Segment identity is supplied, not hypothesised:
+                    # no hEntry/hFrame/hsp premise and no
+                    # memEntry/lo/hi binder in the signature.
+                    for _gone in ("hEntry", "hFrame", "hsp",
+                                  "memEntry", "(lo hi", "hHeap",
+                                  "TemplateHeapRange"):
+                        self.assertNotIn(_gone, _sig, _tag)
+                    _disch = _thm.replace("_walks_", "_discharges_")
+                    self.assertIn(f"exact {_disch}", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_walks_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the walks text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
         """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
         10 // n)`) carries, beside the weakened `main_call_or_return`
@@ -3242,7 +3324,24 @@ class TestGeneratorSource(unittest.TestCase):
         keying + the plain-fact emission and deliberately makes NO
         Lean claim at the default ceiling for this shape (its
         suite job is `tiny`; a lean check here would peak over it).
-        The raised-ceiling verdict is recorded in the bug doc."""
+        The raised-ceiling verdict is recorded in the bug doc.
+
+        Round 32 factoring (a20n622, gb16 measured): a forced walk
+        now emits certificates only for its forced/halt reach
+        (`_cert_reach_i` in `_gen_universal_e2e_cfg` -- the call
+        terminal's certs drop from every reachable block to the 9
+        blocks before its halt), and a two-path file drops
+        unreferenced per-instruction step lemmas
+        (`_drop_unreferenced_step_lemmas`: 220 of 310 sr/step_ok
+        decls cited by nothing).  File 893 KB -> 561 KB; at the
+        default `-M 6144` the CALL terminal now checks and only
+        `main_returns_on_other_arm` + `main_call_or_return`
+        (cumulative retained environment) still report `(kernel)
+        excessive memory`; `-M 8192` clean (1 walk-terminal
+        sorry).  The pins below lock the factoring in (no step_ok
+        decls survive; sr and path0 certs are the visited subsets);
+        factoring the returns theorem's nested continuation
+        itself remains the recorded programme."""
         src = ('def f(n: Int) -> Int:\n'
                '    if n > 0:\n'
                '        printf("%d", n)\n'
@@ -3277,6 +3376,16 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertLess(
                 _nested.index("have hprior_3_n"),
                 _nested.index("have hprior_9_r"))
+            # Round 32 factoring pins: no step_ok decl survives (none
+            # is cited by any walk on this shape), the sr family is
+            # the visited subset (90 of 159 emitted), and the call
+            # terminal's certificates cover only the blocks before
+            # its halt (9 distinct blocks, was every reachable one).
+            self.assertNotIn("theorem main_step_ok_", text)
+            self.assertLess(text.count("theorem main_sr_"), 120)
+            _p0_blocks = set(re.findall(
+                r"theorem main_path0_b(\d+)_hs0", text))
+            self.assertLessEqual(len(_p0_blocks), 12)
 
     def test_range_loop_in_a_followed_callee_refuses_by_name(self):
         """Round 30, locus 2 boundary: a `for`-range loop in a callee
