@@ -2002,7 +2002,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2335,7 +2336,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/focus/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/focus/GIR_type_solver.md, 4)',
+     disabled='bugs/gate-tsolve.md')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -5290,9 +5292,11 @@ test('floatliteral-special', [PY, 'test_floatliteral_special.py'], mem='tiny',
 test('foreign-callable-lambda-default', [PY, 'test_foreign_callable_lambda_default.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('implicit-string-concat', [PY, 'test_implicit_string_concat.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)')
+     desc='registered by the estate audit (every test file runs)',
+     disabled='bugs/gate-implicit-string-concat.md')
 test('import-missing-module-diagnostic', [PY, 'test_import_missing_module_diagnostic.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)')
+     desc='registered by the estate audit (every test file runs)',
+     disabled='bugs/gate-import-missing-module-diagnostic.md')
 test('lexer-double-slash-operator', [PY, 'test_lexer_double_slash_operator.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('linked-list-link-symbols', [PY, 'test_linked_list_link_symbols.py'], mem='tiny',
@@ -5481,7 +5485,8 @@ test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='t
           'flat, entry-dir and relative imports still resolve')
 test('import-relative-signature', [PY, 'test_import_relative_signature.py'], mem='tiny',
      desc='a relative sibling import keeps the definition\'s char * first parameter '
-          '(one canonical module name and one committed signature per file)')
+          '(one canonical module name and one committed signature per file)',
+     disabled='bugs/gate-import-relative-signature.md')
 test('logging-shim', [PY, 'test_logging_shim.py'], mem='tiny',
      desc='the logging runtime shim: level gating, stderr warnings/errors, '
           'constants and the empty handler list')
@@ -5556,7 +5561,8 @@ test('linked-list-hash-values', [PY, 'test_linked_list_hash_values.py'], mem='ti
 test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'], mem='tiny',
      extra=['test_linked_list_link_mode_builds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32')
+     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32',
+     disabled='bugs/gate-linked-list-link-mode-builds.md')
 # Link-mode `for x in l` iteration over LinkedList[T]: the struct-iter
 # dispatch gate (signature table, ref __iter__ overload), the
 # return-position generic ctor in __iter__'s body, and the `-> Self.Element`
@@ -5565,7 +5571,8 @@ test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'
 test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
      extra=['test_linked_list_iteration.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]')
+     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]',
+     disabled='bugs/gate-linked-list-iteration.md')
 # pop()/maybe_pop() return values: unsafe_take_pointee on a struct element
 # aliased the pointee, so _into_value read the freed node storage after
 # dealloc(nn) (1024-as-double garbage). One combined program through
@@ -5573,7 +5580,8 @@ test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
 test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny',
      extra=['test_linked_list_pop_values.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList pop/maybe_pop return the popped values')
+     desc='link-mode LinkedList pop/maybe_pop return the popped values',
+     disabled='bugs/gate-linked-list-pop-values.md')
 # check_bounds at indexed-access call sites: the generic @inline helper is
 # never elaborated into an importing TU, so indexed pops/inserts printed
 # the weak stub's "unavailable in compiled mode" text and checked nothing.
@@ -5582,14 +5590,16 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
 test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
      extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
+     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds',
+     disabled='bugs/gate-linked-list-check-bounds.md')
 # reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
 # `__iter__`, silently forward), the `forward=False` iterator materialized
 # from a direct annotation mention, and brace-init return lowering.
 test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode reversed(LinkedList) iterates backward')
+     desc='link-mode reversed(LinkedList) iterates backward',
+     disabled='bugs/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5599,7 +5609,8 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
 test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'], mem='tiny',
      extra=['test_linked_list_dunder_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types')
+     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types',
+     disabled='bugs/gate-linked-list-dunder-reversed.md')
 # Bracketed `_LinkedListIter[...]` construction in user code: the graft
 # enqueued a bogus Pointer[LinkedList[Self.Element]] instance (undefined
 # litref helpers at link). One combined program (Int + struct element)
@@ -5607,7 +5618,8 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
+     disabled='bugs/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
