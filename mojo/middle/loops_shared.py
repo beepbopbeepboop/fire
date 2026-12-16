@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import ExceptHandler, MatchCase, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _pair_key
+from fire_compiler import ExceptHandler, MatchCase, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _pair_key, _as_dict, _as_list
 import regex_compile
 import mlir
 from mojo.middle.types import *  # noqa: F401,F403
@@ -242,6 +242,21 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
     # untyped `.get()` miss in the compiled compiler is the truthy None box,
     # so the default never applied and every slot got the box as its type.
     pair_elem = gen._nested_elem_types[it_val] if it_val in gen._nested_elem_types else 'int64_t'
+    # A `zip(a, b)` / `enumerate(x)` RESULT records a pair-spec LIST
+    # `[first, second]` in `_nested_elem_types`, not the joined ctype the
+    # fallback below assumes -- handing that list to `list_suffix` crashed
+    # `for i, (a, b) in enumerate(zip(...)):` (and the comprehension twin)
+    # with `'list' object has no attribute 'strip'`. Read it through the
+    # same `_as_dict` untyped view `_nested_pair_spec` (backend emit_infra)
+    # uses: the table is declared `dict[str, str]` yet holds a list here,
+    # so a typed read boxes/truncates it on the self-hosted path. Slot i's
+    # type is then spec[i], falling back to int64_t past the spec's end.
+    _pair_spec = []
+    _pair_tbl: dict = _as_dict(gen._nested_elem_types)
+    if it_val in _pair_tbl:
+        _pv = _pair_tbl[it_val]
+        if isinstance(_pv, list):
+            _pair_spec = _as_list(_pv)
     elems = []
     # `_as_str` on every appended slot type: the source metadata dicts
     # (_tuple_slot_types / _nested_elem_types / _dict_items_val_elems)
@@ -256,6 +271,8 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
                          else _as_str(value_elem or 'int64_t'))
         elif slot_types is not None and i < len(slot_types):
             elems.append(_as_str(slot_types[i]))
+        elif _pair_spec:
+            elems.append(_as_str(_pair_spec[i]) if i < len(_pair_spec) else 'int64_t')
         else:
             elems.append(_as_str(pair_elem))
     return elems

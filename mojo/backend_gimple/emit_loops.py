@@ -35,7 +35,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_names, target_slots
+from fire_compiler import for_target_is_tuple, for_target_names, target_slots, for_target_single_name
 import mojo.middle.iter_factory as iter_factory
 import mojo.middle.coro as coro_mod
 import mojo.middle.types as gimple_ctypes
@@ -2382,7 +2382,132 @@ def _carry_nested_elem_type(gen, target, it_val, elem) -> None:
         _elem_put(gen, target, _inner)
 
 
-def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str) -> None:
+def _zip_target_slots(gen, inner: str) -> list:
+    """The slot spellings of a zip loop target's inside, trailing-comma
+    empties dropped (`'(a,)'` -> `['a']`, `'(a, b,)'` -> `['a', 'b']`).
+
+    `gen._split_top_level_comma('(a,)')`'s inner text is `'a,'`, whose split
+    keeps the empty slot the comma implies; handing that empty string on as
+    a target name declared/emitted a variable literally named `''` (hard C
+    syntax errors) and made the arity count 2 for a 1-tuple. Dropping empty
+    slots here is that one reader, shared by the nested-tuple recursion in
+    `_zip_bind_slot`/`_declare_zip_slot` below and by both zip loop
+    lowerings."""
+    _slots = []
+    for _s in gen._split_top_level_comma(inner):
+        _s = _as_str(_s).strip()
+        if _s:
+            _slots.append(_s)
+    return _slots
+
+
+def _zip_carry_seq_types(gen, src: str, dst: str) -> None:
+    """Copy a zip sequence's recorded element facts from its lowered name
+    `src` onto the materialized pointer `dst` when they differ.
+
+    `_materialize_as_list` may hand back a fresh cast temp for a word-typed
+    operand (`pairs` a module global: `(MojoList *)_t25`), and every table
+    lookup below (`_elem_of`, `_nested_elem_types`, `_tuple_slot_types`
+    via `_tuple_unpack_slot_elems`) is keyed by NAME -- on the temp they
+    all miss, the sequence read as a plain int64_t list, and a nested
+    string slot bound through an int64_t declare (the statement form
+    survived only via `_actual_types` recovery at print; a comprehension
+    appending the slot stored the char* as an int). The generic
+    comprehension arm preserves the same tables across its own cast
+    (emit_exprs `_lower_comprehension`); zip's two lowerings now do the
+    same, `_tuple_slot_types` included."""
+    _src = _as_str(src); _dst = _as_str(dst)
+    if _src == _dst:
+        return
+    if _src in gen._elem_types:
+        _elem_put(gen, _dst, gen._elem_types[_src])
+    if _src in gen._nested_elem_types:
+        gen._nested_elem_types[_dst] = gen._nested_elem_types[_src]
+    if _src in gen._tuple_slot_types:
+        gen._tuple_slot_types[_dst] = gen._tuple_slot_types[_src]
+
+
+def _zip_slot_proven_int(gen, list_ptr: str, raw_elem) -> bool:
+    """True when one zip sequence's elements are PROVEN plain integers: an
+    `int64_t` element type RECORDED for the sequence (not the `int64_t`
+    fallback `_elem_of` answers for an unrecorded one) and no runtime kinds
+    row / unrecorded element (`loop_elem_needs_kinded_read`), under which a
+    slot may hold the shared None box instead.
+
+    This is the evidence `_lbt_boxed_none_compare`'s proven-integer fold
+    needs (`_word_is_int_word`): without the mark, `a is None` on the
+    integer 0 compared the word with the bare-0 None word and answered
+    True. A param sequence
+    (`for a, b in zip(xs, ys)` inside a function, elements unrecorded) and
+    a mixed literal (`[0, None]`, kinds row) both correctly answer False
+    here -- their slots are read through their own accessors and keep
+    today's compare."""
+    if not raw_elem or _elem_name(raw_elem) != 'int64_t':
+        return False
+    return not loop_elem_needs_kinded_read(gen, list_ptr, list_ptr)
+
+
+def _zip_register_bare_tuple(gen, vn: str, seq_elems: list) -> None:
+    """Record the element facts of the tuple a BARE zip target binds
+    (`for p in zip(xs, ys)` / `[p for p in zip(xs)]`): `_elem_types[vn]` is
+    the joined slot type (the homogeneous one when every slot agrees, else
+    the int64_t word the mixed row's slots share) and `_tuple_slot_types`
+    the per-slot list, exactly the pair a tuple LITERAL records on its
+    temp (emit_exprs `_lower_tuple_literal`). The comprehension append
+    propagates both onto its result, which is what routes the result's
+    repr to the tuple-aware helpers; a subscript on the bare name reads
+    its slot accessor from `_tuple_slot_types`."""
+    _joined = _as_str(seq_elems[0]) if seq_elems else 'int64_t'
+    for _e in seq_elems:
+        if _as_str(_e) != _joined:
+            _joined = 'int64_t'
+    if seq_elems and _joined:
+        _elem_put(gen, vn, _joined)
+    _sts = []
+    for _e in seq_elems:
+        _sts.append(_as_str(_e) if _e else 'int64_t')
+    gen._tuple_slot_types[vn] = _sts
+
+
+def _zip_synthesize_tuple(gen, vn: str, seq_ptrs: list, seq_elems: list,
+                          seq_kinded: list, idx_t: str) -> None:
+    """Bind a BARE zip target `vn` to the tuple this iteration yields:
+    a fresh `MojoList *` pair holding slot `idx_t` of every sequence,
+    marked as a tuple exactly as the runtime's `mojo_zip`/`mojo_zip1_kinds`
+    mark theirs (runtime/fire_runtime.c).
+
+    Slots ride under their recorded kind (`mojo_list_append_kinded` with
+    `slot_kind_byte(elem)`, the `mojo_zip2_kinds` spelling) so the pair's
+    own kinds row renders a str/double/container slot rightly; a sequence
+    carrying its own runtime kinds row reads BOXED and appends by word
+    (`mojo_list_append_word`, the `mojo_zip` spelling), every slot under
+    the kind it actually holds. Before this helper a bare target fell
+    through to the generic path, which bound the raw pair pointer of the
+    kind-less 2-input runtime zip (garbage decimals for 1-arg zip) or
+    declined the loop entirely."""
+    cvn = gen._cname(vn)
+    pair = gen._new_temp('MojoList *')
+    gen._rt_into(pair, 'mojo_list_new', [])
+    for _i in range(len(seq_ptrs)):
+        _ptr = _as_str(seq_ptrs[_i])
+        _elem = seq_elems[_i] if _i < len(seq_elems) else 'int64_t'
+        if _i < len(seq_kinded) and seq_kinded[_i]:
+            _w = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_ptr, idx_t])
+            gen._emit_call('void', '', 'mojo_list_append_word',
+                           [('MojoList *', pair), ('int64_t', _w)])
+        else:
+            _w = gen._rt_call('int64_t', 'mojo_list_get_int', [_ptr, idx_t])
+            _k = gimple_ctypes.TypeLattice.slot_kind_byte(_elem if _elem else 'int64_t')
+            gen._emit_call('void', '', 'mojo_list_append_kinded',
+                           [('MojoList *', pair), ('int64_t', _w),
+                            ('char', "'" + _k + "'"), ('char', "'" + _k + "'")])
+    gen._rt_void('mojo_mark_as_tuple', [f"{pair}"])
+    gen._copy(f"{cvn}", f"{pair}")
+
+
+def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str,
+                   kinded_row: bool = False, boxed_slots: bool = False,
+                   boxed_context: bool = False) -> None:
     """Bind one `zip()` loop target `vn` to `list_ptr[idx_t]`, reading with
     the accessor matching THAT sequence's own element type and coercing to
     the target's declared C type.
@@ -2402,8 +2527,41 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str) -> None:
     if vn.startswith('(') and vn.endswith(')'):
         raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [list_ptr, idx_t])
         nested_ptr = gen._coerce_to_type('int64_t', 'MojoList *', raw)
-        nested_elem = gen._nested_elem_types.get(list_ptr, 'int64_t')
-        for j, nn in enumerate(gen._split_top_level_comma(vn[1:-1].strip())):
+        # Per-slot nested types from the ONE shared rule
+        # (`_tuple_unpack_slot_elems`): `_nested_elem_types` alone is not
+        # carried onto a variable holding the list (`pairs = [(...), ...]`),
+        # so the single joined type defaulted to int64_t there and a
+        # comprehension appending the nested slot stored its char* as an
+        # int (the statement form survived only through `_actual_types`
+        # recovery at print). The slot-types table IS carried by the
+        # assignment carry, and the shared rule falls back to the nested
+        # element type when it is absent.
+        _nested_names = _zip_target_slots(gen, vn[1:-1].strip())
+        _nested_elems = _tuple_unpack_slot_elems(gen, list_ptr, len(_nested_names))
+        # A comprehension appending a nested slot needs the slot's KIND
+        # preserved, and a list of tuples records none of it compile-time:
+        # probed literal AND variable forms alike carry neither
+        # `_tuple_slot_types[list_ptr]` nor `_nested_elem_types[list_ptr]`
+        # (the inner tuples carry their own runtime kinds rows, which no
+        # table here keys by the outer name), so `_nested_elems` is the
+        # int64_t fallback even for `('p', 'q')` slots. `_compr_list_loop`
+        # answers exactly this absence with its `_compr_boxed_slots` arm --
+        # read the slot BOXED and mark the target boxed, so the append
+        # stores it by word (`mojo_list_append_word` classifies the str
+        # pointer under 'p' at runtime) instead of `append_int` printing
+        # the pointer as a decimal. The statement loop passes
+        # `boxed_slots=False` and keeps its typed reads (its prints recover
+        # a str slot through `_actual_types` / the cstr-or-int helper).
+        # `boxed_context`, not `boxed_slots`, gates this: a TOP-level
+        # comprehension slot with a recorded int64_t element must keep its
+        # plain read so the proven-integer mark can fold `a is None`
+        # (shape 1) -- only a slot reached THROUGH a nested tuple target,
+        # whose apparent int64_t is the no-evidence fallback, is boxed.
+        _nested_boxed = bool(boxed_context) and (
+            gen._word_has_slot_kinds(list_ptr)
+            or (_as_str(list_ptr) not in gen._tuple_slot_types
+                and _as_str(list_ptr) not in gen._nested_elem_types))
+        for j, nn in enumerate(_nested_names):
             # `j` is a Python int, and `idx_t` reaches `_rt_call` as a C
             # EXPRESSION. `_as_str` is deliberately identity (see its
             # docstring), so `_rt_args`' `', '.join(...)` would raise
@@ -2412,7 +2570,8 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str) -> None:
             # zero-iteration `mojo_unsupported_iter` fallback, silently
             # dropping the whole loop. The pre-`_rt_call` spelling was an
             # f-string, which stringified `j` and hid this.
-            _zip_bind_slot(gen, nn, nested_ptr, nested_elem, str(j))
+            _zip_bind_slot(gen, nn, nested_ptr, _nested_elems[j] if j < len(_nested_elems) else 'int64_t', str(j),
+                           boxed_slots=_nested_boxed, boxed_context=boxed_context)
         return
     if starred_slot_index([vn]) >= 0:
         # The starred slot: read this sequence's element with the same
@@ -2431,6 +2590,23 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str) -> None:
         return
     cvn = gen._cname(vn)
     vt = _elem_name(gen.var_types.get(vn, elem))
+    if kinded_row:
+        # This sequence carries its OWN per-slot kinds row (a mixed literal
+        # such as `[0, None]`): its promoted element type lies about some
+        # slots, so the slot is read as the KINDED word `mojo_list_get_boxed`
+        # answers (the bare int for an 'i' slot, the shared box for a None
+        # slot) and the target is marked boxed + may-be-None, exactly as
+        # `_gen_for_list`'s boxed tuple arm / `_compr_list_loop`'s kinds arm
+        # bind theirs. Without it the plain int accessor read the None slot
+        # as the word 0 and `a is None` answered True for the integer 0
+        # beside it. The target is declared `int64_t` by the callers'
+        # declaration passes for exactly this arm.
+        _raw = gen._rt_call('int64_t', 'mojo_list_get_boxed', [list_ptr, idx_t])
+        gen._word_mark_boxed(cvn)
+        gen._word_mark_maybe_none(cvn)
+        gen._word_mark_boxed_container(cvn)
+        gen._copy(f"{cvn}", _raw)
+        return
     suf = gimple_ctypes.TypeLattice.list_suffix(elem)
     if gimple_ctypes.TypeLattice.is_double(suf):
         raw = gen._rt_call('double', 'mojo_list_get_double', [list_ptr, idx_t])
@@ -2449,6 +2625,20 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str) -> None:
             # Recover the real string type for later reads (print(),
             # f-strings, call args) — see _gen_for_list's identical note.
             gen._actual_types[vn] = 'char *'
+        return
+    if boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
+        # The nested-tuple apparent int64_t above is a fallback, not
+        # evidence: read the slot BOXED (`mojo_list_get_boxed` answers an
+        # 'i' slot with its identical bare word and a str/container slot
+        # with its box/pointer) and mark the target boxed, exactly as
+        # `_compr_list_loop`'s `_emit_slot_assign` boxed arm binds its
+        # slots. Only a slot reached through a nested tuple target gets
+        # `boxed_slots` (see `boxed_context` above); a recorded str/double
+        # element kept its typed read in the arms above regardless.
+        _raw_b = gen._rt_call('int64_t', 'mojo_list_get_boxed', [list_ptr, idx_t])
+        gen._word_mark_boxed(cvn)
+        gen._word_mark_boxed_container(cvn)
+        gen._copy(f"{cvn}", _raw_b)
         return
     raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [list_ptr, idx_t])
     if gimple_ctypes.TypeLattice.is_word(vt):
@@ -2484,14 +2674,26 @@ def _gen_for_zip(gen, node):
     every struct-method call it lowered (`#define _MOJO_STUB_Counter_inc` /
     `int64_t Counter_inc (...);` in place of the real symbol).
 
-    Any shape this handler can't prove supported (keyword arguments, fewer
-    than two sequences, a non-tuple loop target, a target/sequence arity
+    Any shape this handler can't prove supported (keyword arguments, no
+    sequences, a non-identifier bare loop target, a target/sequence arity
     mismatch) raises; the caller (`_gen_stmt_ForStmt`) rolls back partial
     output transactionally and falls through to the pre-existing generic
     path unchanged. A nested tuple slot (one sequence a list of tuples) IS
     supported — see `_zip_bind_slot` — and so is a non-statically-typed
     sequence argument (dict/set/opaque boxed value), via
-    `_materialize_as_list`."""
+    `_materialize_as_list`.
+
+    A BARE target (`for p in zip(xs)` / `for p in zip(xs, ys)`) binds the
+    whole yielded tuple, synthesized per iteration by
+    `_zip_synthesize_tuple`; a 1-tuple target (`for (a,) in zip(xs)`) binds
+    its one slot directly. Both shapes used to decline here (fewer than
+    two sequences / a non-tuple target), and the generic fallback then
+    bound the raw pair pointer of the kind-less runtime zip — garbage
+    pointer decimals for the 1-arg form. A slot whose sequence proves
+    plain-int elements (`_zip_slot_proven_int`) carries the
+    proven-integer mark across the body so `a is None` folds instead of
+    comparing integer 0 with the bare-0 None word, scoped exactly like
+    `_mark_loop_idx_int`'s enumerate-index mark."""
     it = node.iterable
     # `len(...) > 0`, NOT a bare `if it.kwargs:` — an EMPTY kwargs list is a
     # non-null MojoList* and therefore TRUTHY under the self-hosted backend's
@@ -2503,8 +2705,8 @@ def _gen_for_zip(gen, node):
     if len(it.kwargs or []) > 0:
         raise ValueError("zip() takes no keyword arguments")
     args = list(it.args)
-    if len(args) < 2:
-        raise ValueError("only the multi-sequence zip() shape is lowered here")
+    if len(args) < 1:
+        raise ValueError("zip() with no sequences is not lowered here")
     # `_as_str(node.target)`, NOT `isinstance(target, str) and target.startswith(...)`:
     # a tuple loop target (`for op, operand in ...`) is a `char *`-typed
     # ForStmt field on the self-hosted path, and `isinstance(<char *>, str)`
@@ -2514,13 +2716,30 @@ def _gen_for_zip(gen, node):
     # fire_compiler.py's own `for op, operand in zip(node.ops,
     # node.operands[1:]):`, silently dropping the rest of `emit`).
     target = _as_str(node.target)
-    if not for_target_is_tuple(target):
-        raise ValueError("zip() lowering needs a tuple loop target")
-    tgt_names = [t.strip() for t in gen._split_top_level_comma(target[1:-1])]
-    if len(tgt_names) != len(args):
-        raise ValueError("zip() target arity does not match its sequence count")
+    # A bare target binds the whole yielded tuple (synthesized below); a
+    # tuple target unpacks its slots. `_gen_stmt_ForStmt` has already peeled
+    # a parenthesised single name (`for (a) in ...` -> `a`), so a bare
+    # target here is the plain spelling -- anything that is not a plain
+    # identifier (a subscript/attribute target) keeps the generic path,
+    # which knows how to assign through it.
+    bare_target = None
+    tgt_names = []
+    if for_target_is_tuple(target):
+        _tinner = target.strip()
+        if ((_tinner.startswith('(') and _tinner.endswith(')'))
+                or (_tinner.startswith('[') and _tinner.endswith(']'))):
+            _tinner = _tinner[1:-1]
+        tgt_names = _zip_target_slots(gen, _tinner)
+        if len(tgt_names) != len(args):
+            raise ValueError("zip() target arity does not match its sequence count")
+    else:
+        bare_target = _as_str(for_target_single_name(target)).strip()
+        if not bare_target or not bare_target.isidentifier() or bare_target.startswith('*'):
+            raise ValueError("zip() lowering needs a tuple or plain-name loop target")
     seq_ptrs = []
     seq_elems = []
+    seq_kinded = []
+    seq_proven = []
     for _ai in range(len(args)):
         st, sv = gen.lower_expr(args[_ai])
         ggc._refuse_namedtuple_tuple_use(gen, st, 'zipping')
@@ -2535,9 +2754,12 @@ def _gen_for_zip(gen, node):
         # use it here too instead of rejecting anything not already a
         # bare MojoList*.
         ptr = gen._materialize_as_list(st, sv)
+        _zip_carry_seq_types(gen, sv, ptr)
         seq_ptrs.append(ptr)
         _e = gen._elem_of(ptr)
         seq_elems.append(_e if _e else 'int64_t')
+        seq_kinded.append(gen._word_has_slot_kinds(ptr))
+        seq_proven.append(_zip_slot_proven_int(gen, ptr, _e))
 
     # A fresh sequence operand (`zip(s.split(","), ...)`) is consumed by this
     # loop alone, so the loop statement owns it: claimed exactly as the plain
@@ -2561,11 +2783,13 @@ def _gen_for_zip(gen, node):
     # list of tuples). Declare the nested names with that sequence's OWN
     # nested element type (same `_nested_elem_types` lookup `_gen_for_list`
     # uses for its `pair_elem`), recursing for arbitrarily deep nesting.
-    def _declare_zip_slot(vn: str, seq_ptr: str, elem: str) -> None:
+    def _declare_zip_slot(vn: str, seq_ptr: str, elem: str, kinded_row: bool = False) -> None:
         if vn.startswith('(') and vn.endswith(')'):
-            nested_elem = gen._nested_elem_types.get(seq_ptr, 'int64_t')
-            for nn in gen._split_top_level_comma(vn[1:-1].strip()):
-                _declare_zip_slot(nn, seq_ptr, nested_elem)
+            _nn_names = _zip_target_slots(gen, vn[1:-1].strip())
+            _nn_elems = _tuple_unpack_slot_elems(gen, seq_ptr, len(_nn_names))
+            for _nni in range(len(_nn_names)):
+                _declare_zip_slot(_nn_names[_nni], seq_ptr,
+                                  _nn_elems[_nni] if _nni < len(_nn_elems) else 'int64_t')
             return
         if starred_slot_index([vn]) >= 0:
             # `for a, *b in zip(xs, ys)` binds `b` to a ONE-ELEMENT LIST
@@ -2577,11 +2801,22 @@ def _gen_for_zip(gen, node):
                      and not gimple_ctypes.TypeLattice.is_list(gimple_ctypes._var_of(gen, star_name)))
             gen._declare_var(star_name, 'MojoList *', force=force)
             return
-        force = gimple_ctypes._declared_as_other(gen, vn, elem)
-        gen._declare_var(vn, elem, force=force)
+        # A kinds-row sequence binds its slot as the boxed word (see
+        # `_zip_bind_slot`'s kinded arm), which is an `int64_t` whatever the
+        # promoted element type says -- declare that word, as
+        # `_gen_for_list` redeclares its kinded target.
+        _decl_elem = 'int64_t' if kinded_row else elem
+        force = gimple_ctypes._declared_as_other(gen, vn, _decl_elem)
+        gen._declare_var(vn, _decl_elem, force=force)
 
-    for _di in range(len(tgt_names)):
-        _declare_zip_slot(tgt_names[_di], seq_ptrs[_di], seq_elems[_di])
+    if bare_target is not None:
+        # The bare target holds the synthesized tuple itself.
+        _bare_force = gimple_ctypes._declared_as_other(gen, bare_target, 'MojoList *')
+        gen._declare_var(bare_target, 'MojoList *', force=_bare_force)
+        _zip_register_bare_tuple(gen, bare_target, seq_elems)
+    else:
+        for _di in range(len(tgt_names)):
+            _declare_zip_slot(tgt_names[_di], seq_ptrs[_di], seq_elems[_di], seq_kinded[_di])
 
     # Trip count is min(len(seq_i)) — real zip stops at the SHORTEST
     # sequence (that is the whole semantic difference from zip_longest,
@@ -2602,9 +2837,29 @@ def _gen_for_zip(gen, node):
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx_t, f"{n_t}", bb_cond, bb_body, bb_post, bb_after, True)
-    for _bi in range(len(tgt_names)):
-        _zip_bind_slot(gen, tgt_names[_bi], seq_ptrs[_bi], seq_elems[_bi], idx_t)
+    if bare_target is not None:
+        _zip_synthesize_tuple(gen, bare_target, seq_ptrs, seq_elems, seq_kinded, idx_t)
+    else:
+        for _bi in range(len(tgt_names)):
+            _zip_bind_slot(gen, tgt_names[_bi], seq_ptrs[_bi], seq_elems[_bi], idx_t,
+                           seq_kinded[_bi])
+    # A proven-int slot is a plain integer by construction at the top of
+    # every iteration (its sequence's recorded element type, no kinds row):
+    # carry the proven-integer mark across the body so `a is None` folds
+    # (shape 1), scoped exactly like `_mark_loop_idx_int`'s marks -- the
+    # helper itself refuses a slot the body rebinds through a path the
+    # assignment carry cannot see, and a kinded/box/dyn slot outright.
+    _zip_marked = []
+    if bare_target is None:
+        for _mi2 in range(len(tgt_names)):
+            _vn2 = tgt_names[_mi2]
+            if (seq_proven[_mi2] and not _vn2.startswith('(')
+                    and starred_slot_index([_vn2]) < 0):
+                if _mark_loop_idx_int(gen, _vn2, gen._cname(_vn2), node.body):
+                    _zip_marked.append(gen._cname(_vn2))
     gen._gen_loop_body(node.body)
+    for _uc in _zip_marked:
+        gen._word_unmark_int_word(_uc)
     gen._loop_tail(idx_t, bb_cond, bb_post, bb_after, True)
 
 
@@ -2648,6 +2903,141 @@ def _mark_loop_idx_int(gen, idx_var, cidx_var, body) -> bool:
             return False
     gen._word_mark_int_word(cidx_var)
     return gen._word_is_int_word(cidx_var)
+
+
+def _compr_zip_loop(gen, node, gen0, res: str, res_type: str, seq_ptrs: list):
+    """`[... for (a, b) in zip(seq_a, seq_b)]` / `[p for p in zip(seq)]` —
+    the comprehension twin of `_gen_for_zip`, driven by `_lower_comprehension`'s
+    zip arm (which lowers and materializes each sequence argument itself,
+    exactly as its enumerate arm lowers the one underlying iterable).
+
+    Walking the sequences by index and binding each slot from its OWN list
+    (`_zip_bind_slot`, the statement loop's per-slot reader) replaces the
+    two shapes the generic dispatch produced before this arm existed:
+    over LITERAL lists the iterable lowered through the generic-struct
+    elaboration to an opaque `_ZipIterator<...>*` word the comprehension
+    dispatch had no arm for, so the result was the TODO-marked empty list
+    (shape 3, both element shapes); over VARIABLE lists it walked the
+    runtime `mojo_zip` pairs through `_compr_list_loop`'s tuple arm, whose
+    boxed pair-slot read marked the targets BOX (no recorded pair slots),
+    dropping the bare element on append's int arm and answering
+    `a is None` True for the integer 0 (shapes 1 and 3). Read slot-wise
+    from a proven-int sequence the target is a plain int64_t and carries
+    the proven-integer mark across the append (`_zip_slot_proven_int` +
+    `_mark_loop_idx_int`), scoped to the append exactly like
+    `_compr_enumerate_loop`'s index mark.
+
+    Every binding is the comprehension's own (`_compr_bind_target` +
+    `_restore_binding`, as in `_compr_list_loop`/`_compr_enumerate_loop`):
+    neither target name may take over the enclosing function's variable
+    for the rest of the function. A remainder clause (a second `for`)
+    arrives parked in `gen._compr_pending_inner` by the caller and is
+    consumed by `_gen_compr_append` inside this loop, as in every other
+    `_compr_*_loop`."""
+    target_str = _as_str(gen0.target).strip()
+    bare_target = None
+    tgt_names = []
+    if for_target_is_tuple(target_str):
+        _tinner = target_str
+        if ((_tinner.startswith('(') and _tinner.endswith(')'))
+                or (_tinner.startswith('[') and _tinner.endswith(']'))):
+            _tinner = _tinner[1:-1]
+        tgt_names = _zip_target_slots(gen, _tinner)
+    else:
+        bare_target = _as_str(for_target_single_name(target_str)).strip()
+
+    seq_ptrs = [_as_str(_p) for _p in seq_ptrs]
+    seq_elems = []
+    seq_kinded = []
+    seq_proven = []
+    for _sp in seq_ptrs:
+        _raw_e = gen._elem_of(_sp)
+        seq_elems.append(_raw_e if _raw_e else 'int64_t')
+        seq_kinded.append(gen._word_has_slot_kinds(_sp))
+        seq_proven.append(_zip_slot_proven_int(gen, _sp, _raw_e))
+
+    saved_slots = []
+
+    def _bind_zip_leaf(vn: str, ctype: str) -> None:
+        saved_slots.append((vn, ginf._compr_bind_target(gen, vn, ctype)))
+
+    def _declare_compr_zip_slot(vn: str, seq_ptr: str, elem: str, kinded_row: bool) -> None:
+        if vn.startswith('(') and vn.endswith(')'):
+            _nn_names = _zip_target_slots(gen, vn[1:-1].strip())
+            _nn_elems = _tuple_unpack_slot_elems(gen, seq_ptr, len(_nn_names))
+            for _nni in range(len(_nn_names)):
+                _declare_compr_zip_slot(_nn_names[_nni], seq_ptr,
+                                        _nn_elems[_nni] if _nni < len(_nn_elems) else 'int64_t',
+                                        False)
+            return
+        if starred_slot_index([vn]) >= 0:
+            star_name = starred_slot_name(vn)
+            _bind_zip_leaf(star_name, 'MojoList *')
+            if elem and not gimple_ctypes.TypeLattice.is_word(elem):
+                _elem_put(gen, star_name, elem)
+            return
+        _bind_zip_leaf(vn, 'int64_t' if kinded_row else (elem if elem else 'int64_t'))
+
+    # The bare name's `_tuple_slot_types` entry is this loop's own fact
+    # (recorded by `_zip_register_bare_tuple` for the append's propagation);
+    # snapshot it so the enclosing binding of the same name keeps its own.
+    _bare_had_tst = bare_target in gen._tuple_slot_types if bare_target else False
+    _bare_old_tst = gen._tuple_slot_types.get(bare_target) if bare_target else None
+    if bare_target is not None:
+        _bind_zip_leaf(bare_target, 'MojoList *')
+        _zip_register_bare_tuple(gen, bare_target, seq_elems)
+    else:
+        for _di in range(len(tgt_names)):
+            _declare_compr_zip_slot(tgt_names[_di], seq_ptrs[_di], seq_elems[_di],
+                                    seq_kinded[_di])
+
+    len_ts = []
+    for _li in range(len(seq_ptrs)):
+        _lt = gen._rt_call('int64_t', 'mojo_list_len', [seq_ptrs[_li]])
+        len_ts.append(_lt)
+    n_t = len_ts[0]
+    for _mi in range(1, len(len_ts)):
+        _shorter = gen._cmp(f"{len_ts[_mi]}", '<', f"{n_t}")
+        n_t = gen._new_val('int64_t', f"{_shorter} ? {len_ts[_mi]} : {n_t}")
+
+    idx64 = gen._new_val('int64_t', '(int64_t)0')
+    bb_cond = gen._new_bb(); bb_body = gen._new_bb()
+    bb_post = gen._new_bb(); bb_after = gen._new_bb()
+    gen._loop_head(idx64, n_t, bb_cond, bb_body, bb_post, bb_after, False)
+    if bare_target is not None:
+        _zip_synthesize_tuple(gen, bare_target, seq_ptrs, seq_elems, seq_kinded, idx64)
+    else:
+        for _bi in range(len(tgt_names)):
+            _zip_bind_slot(gen, tgt_names[_bi], seq_ptrs[_bi], seq_elems[_bi], idx64,
+                           seq_kinded[_bi], boxed_context=True)
+    # The proven-integer marks, scoped to the append: the helper refuses a
+    # slot the appended expressions rebind through a nested
+    # for/comprehension target (or a lambda/with/del/match).
+    _append_nodes = []
+    for _cnd in (gen0.conditions or []):
+        _append_nodes.append(_cnd)
+    _append_nodes.append(node.element)
+    if node.kind == 'dict' and getattr(node, 'value', None) is not None:
+        _append_nodes.append(node.value)
+    _zip_marked = []
+    if bare_target is None:
+        for _mi2 in range(len(tgt_names)):
+            _vn2 = tgt_names[_mi2]
+            if (seq_proven[_mi2] and not _vn2.startswith('(')
+                    and starred_slot_index([_vn2]) < 0):
+                if _mark_loop_idx_int(gen, _vn2, gen._cname(_vn2), _append_nodes):
+                    _zip_marked.append(gen._cname(_vn2))
+    gen._gen_compr_append(node, gen0, res, res_type, bb_post)
+    for _uc in _zip_marked:
+        gen._word_unmark_int_word(_uc)
+    gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
+    for _sn, _st in reversed(saved_slots):
+        ginf._restore_binding(gen, _sn, _st)
+    if bare_target is not None:
+        if _bare_had_tst:
+            gen._tuple_slot_types[bare_target] = _bare_old_tst
+        elif bare_target in gen._tuple_slot_types:
+            del gen._tuple_slot_types[bare_target]
 
 
 def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None:
@@ -2910,11 +3300,18 @@ def _gen_for_enumerate(gen, node):
         inner = raw_val[1:-1].strip()
         tuple_vars = gen._split_top_level_comma(inner)
         tuple_ptr = gen._coerce_to_type('int64_t', 'MojoList *', val_var)
-        pair_elem = gen._nested_elem_types.get(list_ptr, 'int64_t')
-        suf_inner = gimple_ctypes.TypeLattice.list_suffix(pair_elem)
+        # Per-slot inner types from the ONE shared rule: a `zip(...)` /
+        # `enumerate(...)` result records a pair-spec LIST in
+        # `_nested_elem_types`, and the single joined `pair_elem` this used
+        # to read crashed `list_suffix` on it (`'list' object has no
+        # attribute 'strip'`) -- and could not spell mixed inner slots
+        # (`enumerate(zip(strs, ints))`) even where it did not crash.
+        _slot_elems = _tuple_unpack_slot_elems(gen, list_ptr, len(tuple_vars))
         for vi, vname in enumerate(tuple_vars):
             if vname == '_':
                 continue
+            pair_elem = _slot_elems[vi] if vi < len(_slot_elems) else 'int64_t'
+            suf_inner = gimple_ctypes.TypeLattice.list_suffix(pair_elem)
             force = gimple_ctypes._declared_as_other(gen, vname, pair_elem)
             gen._declare_var(vname, pair_elem, force=force)
             # AFTER the declaration, never before: `force` mints a fresh

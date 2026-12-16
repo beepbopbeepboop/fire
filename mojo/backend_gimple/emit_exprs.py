@@ -39,7 +39,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set, _ann_absent
+from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_set, _ann_absent
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
@@ -15064,6 +15064,70 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             _inner_it_val = gen._materialize_as_list(_inner_it_type, _inner_it_val)
         gen._compr_enumerate_loop(node, gen0, res, res_type, _inner_it_val, _start_val)
         return res_type, res
+
+    # `[elt for ... in zip(seq_a, seq_b, ...)]` — the enumerate arm's twin,
+    # and for the same reason it cannot fall through to the generic
+    # dispatch below: that dispatch lowers the `zip(...)` call as a VALUE
+    # first. Over literal lists the value lowering elaborates to an opaque
+    # `_ZipIterator<...>*` struct word, for which no arm below exists, so
+    # the comprehension emitted its TODO marker and appended NOTHING
+    # (both element shapes); over variable lists it walked the runtime
+    # pairs through `_compr_list_loop`'s tuple arm, whose boxed pair-slot
+    # read dropped the bare element on append and answered `a is None`
+    # True for 0. The dedicated loop (emit_loops `_compr_zip_loop`, the
+    # `_gen_for_zip` statement twin) lowers each sequence itself and binds
+    # every slot from its own list. Shapes it cannot prove supported -- a
+    # keyword argument, a target/sequence arity mismatch, a non-identifier
+    # bare target, a locally bound `zip` -- keep the generic path exactly
+    # as before, decided BEFORE any sequence is lowered.
+    is_zip = (isinstance(gen0.iterable, gimple_ctypes.CallExpr) and
+              isinstance(gen0.iterable.func, gimple_ctypes.IdentExpr) and
+              gen0.iterable.func.name == 'zip' and
+              len(gen0.iterable.args) > 0 and
+              len(gen0.iterable.kwargs or []) == 0 and
+              not gen._locally_binds_name('zip'))
+    if is_zip:
+        _ztarget = _as_str(gen0.target).strip()
+        _zok = False
+        if for_target_is_tuple(_ztarget):
+            _zinner = _ztarget
+            if ((_ztarget.startswith('(') and _ztarget.endswith(')'))
+                    or (_ztarget.startswith('[') and _ztarget.endswith(']'))):
+                _zinner = _ztarget[1:-1]
+            _zok = len(target_slots(_zinner)) == len(gen0.iterable.args)
+        else:
+            _zname = _as_str(for_target_single_name(_ztarget)).strip()
+            _zok = bool(_zname) and _zname.isidentifier() and not _zname.startswith('*')
+        if _zok:
+            _zseq_ptrs = []
+            for _za in gen0.iterable.args:
+                _zres = gen.lower_expr(_za)
+                _zt = _as_str(_zres[0]); _zv = _as_str(_zres[1])
+                ggc._refuse_namedtuple_tuple_use(gen, _zt, 'zipping')
+                _zt = gen._get_actual_type(_zt, _zv)
+                _zptr = _as_str(gen._materialize_as_list(_zt, _zv))
+                # `_materialize_as_list` may return a fresh cast temp; the
+                # sequence's element facts are keyed by the lowered name,
+                # so carry them onto the temp (the ONE helper the statement
+                # zip loop uses too) -- otherwise a list-of-tuples sequence
+                # reads as plain int64_t and its nested string slots
+                # bind/append as ints.
+                gen._zip_carry_seq_types(_zv, _zptr)
+                _zseq_ptrs.append(_zptr)
+            # Park the remaining clauses exactly as the generic path below
+            # does, so a chained comprehension (`[x for a, b in zip(...)
+            # for y in ...]`) nests through `_gen_compr_append` instead of
+            # dropping its second clause (the enumerate arm above predates
+            # the parking and still drops it; zip does not copy that gap).
+            if len(node.generators) > 1:
+                gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                    kind=node.kind, element=node.element, value=node.value,
+                    generators=list(node.generators[1:]))
+            else:
+                gen._compr_pending_inner = None
+            gen._compr_zip_loop(node, gen0, res, res_type, _zseq_ptrs)
+            gen._compr_pending_inner = None
+            return res_type, res
 
     is_range = (isinstance(gen0.iterable, gimple_ctypes.CallExpr) and
                 isinstance(gen0.iterable.func, gimple_ctypes.IdentExpr) and

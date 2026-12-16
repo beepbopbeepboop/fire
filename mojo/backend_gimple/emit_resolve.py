@@ -76,7 +76,7 @@ from mojo.middle.resolve_shared import (
 )
 # The enumerate-loop element-read rule, shared with the `for` statement and
 # `_gen_for_enumerate` (see its docstring in loops_shared).
-from mojo.middle.loops_shared import loop_elem_needs_kinded_read
+from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_slot_elems
 # gimple_gen_coro is reached via `gimple_codegen.gimple_gen_coro` below,
 # not a separate import of its own here -- see gimple_codegen.py's own
 # module-level `import gimple_gen_coro` and its comment on why a
@@ -6960,12 +6960,17 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
         # Unpack the nested tuple slot bound above into its own names, with
         # the accessor matching the inner tuple's recorded slot type.
         _pair_ptr = gen._cast('MojoList *', f"{val_c}")
-        _pair_elem = gen._nested_elem_types.get(it_val, 'int64_t')
-        _pair_suf = gimple_ctypes.TypeLattice.list_suffix(_pair_elem)
+        # Per-slot inner types from the ONE shared rule, as in
+        # `_gen_for_enumerate`: a `zip(...)` result records a pair-spec
+        # LIST in `_nested_elem_types`, and the single joined type read
+        # here crashed `list_suffix` on it.
+        _slot_elems = _tuple_unpack_slot_elems(gen, it_val, len(val_names))
         for _vi in range(len(val_names)):
             _vn = val_names[_vi]
             if _vn == '_':
                 continue
+            _pair_elem = _slot_elems[_vi] if _vi < len(_slot_elems) else 'int64_t'
+            _pair_suf = gimple_ctypes.TypeLattice.list_suffix(_pair_elem)
             gi.append((_vn, ginf._compr_bind_target(gen, _vn, _pair_elem)))
             _vc = gen._cname(_vn)
             _vt = _elem_name(gen.var_types.get(_vn, _pair_elem))
