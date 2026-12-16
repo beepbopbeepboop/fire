@@ -22161,6 +22161,11 @@ def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) 
                 if _msym in self._prototype_only_syms:
                     continue   # refused body, prototype only in this TU (see the fallback above)
                 parts.append(f'    mojo_class_setattr({_sdtag}LL, "{_c_escape(_mname_s)}", (int64_t)(intptr_t){_msym});')
+                _msym_ret = self.func_return_types.get(_msym)
+                if _msym_ret is None:
+                    _msym_ret = self.func_return_types.get(f'{_sdcname}_{_mname_s}')
+                if _msym_ret and gimple_ctypes.TypeLattice.is_bool(_msym_ret):
+                    parts.append(f"    mojo_fnptr_retkind_set ((void *){_msym}, 'b');")
         # Exception tag -> class name, so `type(e).__name__` on a handler-bound
         # exception can name a user-defined class (`class MyError(Exception)`)
         # through the same runtime lookup that holds the builtin names.

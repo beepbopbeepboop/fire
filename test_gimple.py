@@ -19127,6 +19127,8 @@ main()
                   'local_copy_of_dispatch_read_keeps_none_evidence')
     _run_isolated(test_refs_field_bare_zero_is_none_keeps_word_compare,
                   'refs_field_bare_zero_is_none_keeps_word_compare')
+    _run_isolated(test_bool_return_word_call_renders_true_false,
+                  'bool_return_word_call_renders_true_false')
     _run_isolated(test_generator_yield_free_function_struct_result_tags_obj,
                   'generator_yield_free_function_struct_result_tags_obj')
     _run_isolated(test_generator_for_over_list_returning_method_call_indexes,
@@ -21564,6 +21566,73 @@ def test_refs_field_bare_zero_is_none_keeps_word_compare():
     elif run.stdout != py.stdout:
         problems.append(f'compiled stdout {run.stdout!r} != CPython '
                         f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_bool_return_word_call_renders_true_false():
+    """A `_Bool`-returning method called through an erased (word) receiver
+    renders True/False, not the integer 1/0 (and agrees with the typed
+    receiver and CPython).
+
+    `n` is the erased word field `List.head`; `Node.tail()` returns a
+    comparison (`_Bool`). The word-call path (`_lmc_dyn_object_call` /
+    `_lmc_dyn_word_container_split`) returned the raw int64_t word without
+    the registered `_Bool` return, so `print(n.tail())` printed `1` while the
+    typed `m.tail()` printed `True` (and dict/list/f-string repr consumers
+    saw the same int). The registered return type is now carried across the
+    erased-word call, both into the lowered expression and into the shared
+    bool predicate. Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "bool_return_word_call_renders_true_false"
+    src = (
+        'class Node:\n'
+        '    def __init__(self, value, next_node=None):\n'
+        '        self.value = value\n'
+        '        self.next = next_node\n'
+        '\n'
+        '    def tail(self):\n'
+        '        return self.next is None\n'
+        '\n'
+        '\n'
+        'class List:\n'
+        '    def __init__(self):\n'
+        '        self.head = None\n'
+        '\n'
+        '    def push_front(self, value):\n'
+        '        self.head = Node(value, self.head)\n'
+        '\n'
+        '\n'
+        'def main():\n'
+        '    l = List()\n'
+        '    l.push_front(1)\n'
+        '    n = l.head          # an erased word (head is a word field)\n'
+        '    print(n.tail())\n'
+        '    m = Node(2)         # a typed Node* receiver\n'
+        '    print(m.tail())\n'
+        "    print({'typed': m.tail(), 'word': n.tail()})\n"
+        '    print([m.tail(), n.tail()])\n'
+        "    print(f'{m.tail()} {n.tail()}')\n"
+        '    x = n.tail()\n'
+        '    print(x)\n'
+        '\n'
+        '\n'
+        'main()\n')
+    want = cpython_stdout(src)
+    if want is None:
+        print(f"FAIL  {name}: CPython does not run the fixture")
+        _FAIL += 1
+        return
+    got, c_src, err = program_stdout(src)
+    problems = []
+    if got is None:
+        problems.append(err or 'the program did not build and run')
+    elif got != want:
+        problems.append(f'compiled stdout {got!r} != CPython {want!r}')
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         _FAIL += 1
