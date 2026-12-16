@@ -3094,8 +3094,10 @@ _OVERLOAD_SUFFIX_RE = re.compile(r'_[0-9a-f]{6}$')
 
 def classify_export_entries(entries: list, defined: set) -> tuple:
     """Split export entries into (kept, misresolved, undefined) against
-    `defined`, the arch-prefixed C symbols the object set really defines (as
-    `_defined_symbols` returns them).
+    `defined`, the C symbols the object set really defines (as
+    `_defined_symbols` returns them: `nm` on Darwin prefixes a C name with
+    one underscore and on an ELF host reports it bare, so the expected
+    spelling follows the host's own `nm` convention).
 
     This is the ONE three-way check behind the export table's `nm` cross-check.
     It used to be copy-pasted three times (build()'s all_exports,
@@ -3125,6 +3127,8 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
     definition that is not there. SYM_TYPE entries are layout descriptors with
     no runtime symbol, so they are always kept (the table stores a NULL for
     them and never forward-declares them — see reflect.emit_table_c)."""
+    import platform
+    is_darwin = platform.system() == 'Darwin'
     kept, misresolved, undefined = [], [], []
     # defined-symbol -> its stem (everything before the overload suffix), so a
     # miss on the exact symbol can be re-checked against the same function's
@@ -3139,7 +3143,11 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
             kept.append(e)
             continue
         sym = reflect.export_csym(e)
-        expect = '_' + sym
+        # On Darwin (Mach-O), nm reports symbols with a leading underscore.
+        # On Linux (ELF), nm reports symbols without a leading underscore.
+        # The `defined` set contains symbols as nm reports them, so we must
+        # match the platform's convention.
+        expect = ('_' + sym) if is_darwin else sym
         if expect in defined:
             kept.append(e)
             continue
@@ -3149,8 +3157,8 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                               if d != expect)
             if siblings:
                 # `sym` is spelled without the arch's leading underscore;
-                # `defined` carries it — strip it so both halves of the line
-                # read as the same kind of name.
+                # `defined` carries it on Darwin — strip it so both halves of
+                # the line read as the same kind of name.
                 spelled = [s[1:] if s.startswith('_') else s for s in siblings]
                 # Pre-joined, not nested inside the f-string: this module
                 # compiles into mojoc, and the self-hosted backend's f-string
@@ -3158,7 +3166,9 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                 joined = ', '.join(spelled)
                 misresolved.append(f"{e['name']} -> {sym} (defined as {joined})")
                 continue
-        if ('_' + e['name']) in defined:
+        # Check for raw name match (for C-prototype entries without overload suffix)
+        raw_expect = ('_' + e['name']) if is_darwin else e['name']
+        if raw_expect in defined:
             misresolved.append(f"{e['name']} -> {sym}")
         else:
             undefined.append(e['name'])

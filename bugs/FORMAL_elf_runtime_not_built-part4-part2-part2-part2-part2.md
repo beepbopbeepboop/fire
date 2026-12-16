@@ -1039,3 +1039,45 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     doc per the cascade above; a further loader error now additionally has
     a W^X segment table excluded, so paste `readelf -l -d -r --dyn-syms`
     plus the stderr into this Status.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  root-cause fix in the Linux runtime library's export classification landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `build_stdlib_dylib.py::classify_export_entries` hardcoded
+    the Darwin/Mach-O `nm` spelling (`expect = '_' + sym`). On a Linux (ELF)
+    host `nm` reports a C symbol bare (`mojo_strlen`), so every one of the
+    runtime header's prototypes that `runtime_export_entries` classified on
+    Linux landed in `undefined` and NONE was kept: `runtime_dylib`'s
+    `_compile_reflect_table` then emitted an empty `__mojo_reflect` table
+    (0 entries instead of the runtime surface) on the very host the Done-when
+    command runs on. This is Stage A of the test's first
+    `compile_formal(fmt="elf")` (the runtime library build) and made the
+    Linux runtime's reflection surface diverge from Darwin's in the one
+    direction that silently drops every entry.
+  * Fix: `classify_export_entries` determines the host `nm` prefix from
+    `platform.system()` (`'_' + sym` on Darwin, bare `sym` elsewhere) for
+    both the exact-symbol match and the raw-name misresolved check; Darwin's
+    behavior is unchanged. Matches master's later `c344d0686` classification
+    fix for the same function.
+  * Pin, in `test_formal_elf_dylink_command.py` (the Stage A runtime-build
+    command/policy test, with its existing `platform.system` host seam):
+    `test_runtime_export_classification_matches_the_host_nm_prefix` takes the
+    real `mojo_strlen` entry from `reflect.collect_runtime_exports_h` and
+    asserts simulated Linux with `{'mojo_strlen'}` keeps it (and an absent
+    name stays undefined as a control) while simulated Darwin with
+    `{'_mojo_strlen'}` still keeps it. Pre-fix measured under
+    `tools/memslot.py --gb 8`: `test_formal_elf_dylink_command.py` `42/44`
+    with exactly the two Linux kept/classification checks red
+    (`kept=[] ... undefined=['mojo_strlen']`); post-fix `44/44`, exit 0.
+  * Neighbour re-run post-fix under `tools/memslot.py --gb 8`:
+    `test_formal_elf_needed_roundtrip.py` `348/348` exit 0;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step is
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above.
