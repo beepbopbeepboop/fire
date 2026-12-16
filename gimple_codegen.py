@@ -6398,7 +6398,12 @@ class GimpleGen:
     def _gen_for_zip_longest(self, node):
         return glo._gen_for_zip_longest(self, node)
     def _gen_for_list(self, var: str, it_val: str, body: list, shadow_name: str | None=None,
-                       share_var_with_sibling_arm: bool=False, proven_real: bool=False):
+                       share_var_with_sibling_arm: bool=False, proven_real: bool=False) -> int:
+        # `-> int` pins the whole-program registration to the int64_t the
+        # emit_loops definition returns (`return len_t`); unannotated, the
+        # module-alias call in this body registered `char *` here while the
+        # definition stayed int64_t -- the emit_loops x13 gcc wall at the
+        # gen._gen_for_list call sites (see emit_loops._gen_for_list).
         return glo._gen_for_list(self, var, it_val, body, shadow_name, share_var_with_sibling_arm,
                                  proven_real)
     def _gen_for_str(self, var: str, it_val: str, body: list, shadow_name: str | None=None):
