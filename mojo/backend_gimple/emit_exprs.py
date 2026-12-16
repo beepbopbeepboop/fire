@@ -1903,6 +1903,46 @@ def _lie_builtin_value_map_fastpath(gen, name: str) -> tuple[str, str]:
         return 'void *', t
 
 
+def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]:
+    """`name` a struct-field-known or imported class used as a value: an imported class answers its tag word, other class refs the zero placeholder.
+
+    One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
+    # An IMPORTED class (`from datetime import date`) is a real
+    # runtime class value — its tag word, exactly as the
+    # `_struct_bases` arm in `_lower_IdentExpr` answers for a class this TU
+    # published bases for. The placeholder below answered 0 for
+    # every struct-field-known name, so `date.today()` dispatched
+    # on the null word and raised AttributeError (a20n467);
+    # external-TU classes publish field types without bases, so
+    # they reached this arm instead of the tag arm in the caller. The
+    # placeholder stays for the builtin TYPE names (DType &c.),
+    # which are not runtime classes a call site dispatches on.
+    # The alias-membership disjunct (a20n467 follow-up): a Lib
+    # class whose home module this compile never inlines
+    # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
+    # in `_struct_import_aliases` by `_note_struct_import_alias`'s
+    # home-hop fallback but rightly never published into
+    # `struct_field_types` (publication is in-unit-only), so the
+    # field-types disjunct alone still missed it and every read
+    # lowered to the undeclared-name placeholder 0. The tag word
+    # is a pure function of the class name, so the cross-TU
+    # dispatch answers against the home TU regardless.
+    if name in gen._struct_import_aliases:
+        t = gen._new_temp('int64_t')
+        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
+        return 'int64_t', t
+    # int64_t, not int: this placeholder commonly flows into a (void *)
+    # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
+    # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
+    # mismatch on LP64, whereas int64_t matches pointer width exactly.
+    t = gen._new_temp('int64_t')
+    # GIMPLE requires an int64_t lvalue's initializer to itself be an
+    # int64_t-typed constant — a bare `0` is `int` and GCC rejects the
+    # mismatch as a "non-trivial conversion in 'integer_cst'".
+    build.assign(gen, f'{t}', f'(int64_t)0', f'  /* class ref {name} as value */')
+    return 'int64_t', t
+
+
 def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `node: IdentExpr` (not the bare-boxed-int64 default): once self-hosted,
     # an unannotated `node` compiled to `int64_t`, so `node.name` went
@@ -2039,40 +2079,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES
             or name in gen._struct_import_aliases)
             and name not in gen.var_types and name not in gen._global_var_types):
-        # An IMPORTED class (`from datetime import date`) is a real
-        # runtime class value — its tag word, exactly as the
-        # `_struct_bases` arm above answers for a class this TU
-        # published bases for. The placeholder below answered 0 for
-        # every struct-field-known name, so `date.today()` dispatched
-        # on the null word and raised AttributeError (a20n467);
-        # external-TU classes publish field types without bases, so
-        # they reached this arm instead of the tag arm above. The
-        # placeholder stays for the builtin TYPE names (DType &c.),
-        # which are not runtime classes a call site dispatches on.
-        # The alias-membership disjunct (a20n467 follow-up): a Lib
-        # class whose home module this compile never inlines
-        # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
-        # in `_struct_import_aliases` by `_note_struct_import_alias`'s
-        # home-hop fallback but rightly never published into
-        # `struct_field_types` (publication is in-unit-only), so the
-        # field-types disjunct alone still missed it and every read
-        # lowered to the undeclared-name placeholder 0. The tag word
-        # is a pure function of the class name, so the cross-TU
-        # dispatch answers against the home TU regardless.
-        if name in gen._struct_import_aliases:
-            t = gen._new_temp('int64_t')
-            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
-            return 'int64_t', t
-        # int64_t, not int: this placeholder commonly flows into a (void *)
-        # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
-        # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
-        # mismatch on LP64, whereas int64_t matches pointer width exactly.
-        t = gen._new_temp('int64_t')
-        # GIMPLE requires an int64_t lvalue's initializer to itself be an
-        # int64_t-typed constant — a bare `0` is `int` and GCC rejects the
-        # mismatch as a "non-trivial conversion in 'integer_cst'".
-        build.assign(gen, f'{t}', f'(int64_t)0', f'  /* class ref {name} as value */')
-        return 'int64_t', t
+        return _lie_class_as_value(gen, _class_as_value, name)
     # Python builtin used as a value (e.g. passed to scope.define) — map to C function pointer.
     # Python shadowing: a module-level binding of the same name (or a from-import of
     # it) shadows the builtin in this namespace, so the bare read must load the
@@ -11659,37 +11666,26 @@ def _lower_percent(gen, node: gimple_ctypes.BinaryOp):
     emitting raw GIMPLE `%` against a MojoDict* operand is exactly the
     "invalid operands to binary % (have 'int64_t' and 'MojoDict *')" hard
     error class seen in real argparse.py/build-installer.py closures.
-    These lower to the runtime primitives `mojo_str_format_dict` /
-    `mojo_bytes_format_dict` (runtime/fire_runtime.c), which parse
-    %(key)[flags][width][.prec]conv specs and look up each key AT
-    RUNTIME -- honest Python semantics for a dynamic template, including
-    real catchable KeyError on a miss. A BYTES template takes the bytes
-    primitive: dispatching it to the str one returned a `char *` where
-    every consumer expects a `MojoBytes *`, and the two representations
-    reinterpreted as each other printed pointer garbage for every
-    dict-keyed bytes template (CODEGEN_bytes_percent_dict_template_
-    garbage). Detection is deliberately AST/type-based BEFORE anything
-    is emitted, so every non-dict shape still returns None and falls
-    through to the generic modulo path with zero double-lowering of
-    operands."""
-    # The three dict-RHS shapes, grouped so the template's own type can
-    # pick the spelling: a DictExpr literal, a `dict(...)` call, and a
-    # dict-typed RHS under any other expression shape (typically an
-    # IdentExpr/MemberExpr holding a mapping built earlier, build-
-    # installer.py's `readme % textvars`). Checked BEFORE the literal-LHS
-    # branches so `"%(k)s" % mapping_var` doesn't get mis-mapped
-    # positionally by _lower_percent_format (and `b"%(k)s" % {...}` by
-    # _lower_bytes_percent_format).
-    _is_dict_rhs = (
-        isinstance(node.right, gimple_ctypes.DictExpr)
-        or (isinstance(node.right, gimple_ctypes.CallExpr)
+    These lower to the new runtime primitive `mojo_str_format_dict`
+    (runtime/fire_runtime.c), which parses %(key)[flags][width][.prec]conv
+    specs and looks up each key AT RUNTIME -- honest Python semantics for
+    a dynamic template, including real catchable KeyError on a miss.
+    Detection is deliberately AST/type-based BEFORE anything is emitted,
+    so every non-dict shape still returns None and falls through to the
+    generic modulo path with zero double-lowering of operands."""
+    if isinstance(node.right, gimple_ctypes.DictExpr):
+        return _lower_percent_dict(gen, node)
+    if (isinstance(node.right, gimple_ctypes.CallExpr)
             and isinstance(node.right.func, gimple_ctypes.IdentExpr)
             and node.right.func.name == 'dict'
-            and not gen._locally_binds_name('dict'))
-        or gimple_ctypes.TypeLattice.is_dict(gen._quick_type(node.right)))
-    if _is_dict_rhs:
-        if gimple_ctypes.TypeLattice.is_bytes(gen._quick_type(node.left)):
-            return _lower_percent_bytes_dict(gen, node)
+            and not gen._locally_binds_name('dict')):
+        return _lower_percent_dict(gen, node)
+    # A dict-typed RHS under any other expression shape (typically an
+    # IdentExpr/MemberExpr holding a mapping built earlier, build-installer
+    # .py's `readme % textvars`) — same lowering. Checked BEFORE the
+    # literal-LHS branch so `"%(k)s" % mapping_var` doesn't get mis-mapped
+    # positionally by _lower_percent_format.
+    if gimple_ctypes.TypeLattice.is_dict(gen._quick_type(node.right)):
         return _lower_percent_dict(gen, node)
     # `b'...' % args` -> MojoBytes. Detected BEFORE the str literal branch:
     # a bytes literal LHS is also a StringLiteral (is_bytes=True), but its
@@ -11872,34 +11868,6 @@ def _lower_percent_dict(gen, node: gimple_ctypes.BinaryOp):
     # so a caller in a TU with no reflection block is not made worse by this.
     t = gen._rt_call('char *', 'mojo_str_format_dict', [f"{lvs}", f"{rvs}", '_mojo_repr_dict'])
     return 'char *', t
-
-
-def _lower_percent_bytes_dict(gen, node: gimple_ctypes.BinaryOp):
-    """Lower `<bytes template> % <dict>` to the runtime bytes dict formatter.
-
-    The bytes twin of `_lower_percent_dict` above, and the dispatch that
-    matters is the RESULT TYPE: `mojo_bytes_format_dict` returns a fresh
-    `MojoBytes *` (length-aware template, bytes key domain, raw-byte
-    `%c`), where the str primitive `_lower_percent_dict` calls returns
-    `char *` -- every bytes consumer reinterpreted that pointer as a
-    MojoBytes header and printed garbage for every dict-keyed bytes
-    template. Both operands are lowered normally (side effects preserved)
-    and coerced to the callee's parameter types exactly as there: a no-op
-    for a genuinely-typed operand, and the cast through its own temp for
-    a mistyped one. The three generated repr walkers travel in for the
-    `%r`/`%a` of a container value (and an unkeyed `%r` of the mapping
-    itself), the same bargain `_mojo_repr_dict` makes in the str
-    spelling; naming them here is also what keeps the reachability-gated
-    repr cluster in this TU (module_gen's REPR_CLUSTER gate counts
-    emitted text)."""
-    lt, lv = gen.lower_expr(node.left)
-    rt, rv = gen.lower_expr(node.right)
-    lvs = lv if gimple_ctypes.TypeLattice.is_bytes(lt) else gen._cast('MojoBytes *', lv)
-    rvs = rv if gimple_ctypes.TypeLattice.is_dict(rt) else gen._cast('MojoDict *', rv)
-    t = gen._rt_call('MojoBytes *', 'mojo_bytes_format_dict',
-                     [f"{lvs}", f"{rvs}", '_mojo_repr_dict', '_mojo_repr_list',
-                      '_mojo_repr_set'])
-    return 'MojoBytes *', t
 
 
 class _PercentPart:
