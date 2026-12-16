@@ -20,17 +20,24 @@ a `GLOB_DAT` slot resolves a FUNCTION symbol exactly as it resolves `printf`,
 so the per-symbol work an ELF dylib shares with this executable is the whole of
 the extern machinery and not a second analysis of it.
 
-Layout. The FIRST PT_LOAD starts at file offset 0 and at `vaddr - text_file_offset`
-(a page boundary), so it maps the ELF header and the program headers as well as
-the body, and the code at file offset `text_file_offset` lands at `vaddr`. Both
-numbers are page multiples, which is the congruence a loadable segment must
-have (Linux's `elf_map` derives its mmap offset from the pair and refuses a
-non-page-multiple), and `AT_PHDR` — `load_bias + e_phoff` — points inside it:
+Layout. The FIRST (RX) PT_LOAD starts at file offset 0 and at
+`vaddr - text_file_offset` (a page boundary), so it maps the ELF header, the
+program headers, the code and the read-only dynamic tables, and the code at
+file offset `text_file_offset` lands at `vaddr`. Both numbers are page
+multiples, which is the congruence a loadable segment must have (Linux's
+`elf_map` derives its mmap offset from the pair and refuses a
+non-page-multiple), and `AT_PHDR` — `load_bias + e_phoff` — points inside it.
+A dynamic image's writable tables (`.dynamic`, `.got`, `.init_array`,
+`.rela.dyn`) live in a separate RW PT_LOAD so no mapping is ever both
+writable and executable (W^X: a private RWX file mapping is refused by a
+`default_noexec`/SELinux policy before the entry point runs):
 
-    ET_EXEC   .text | [.interp] | .dynstr | .dynsym | .dynamic | .got |
-              .rela.dyn | [.globals]
-    ET_DYN    .text | .dynstr | .dynsym | .hash | .dynamic | .got |
-              .rela.dyn | [.globals]
+    ET_EXEC   RX: .text | [.interp] | .dynstr | .dynsym
+              RW: .dynamic | .got | .rela.dyn        (dynamic images)
+              RW: [.globals]                          (separate mapping)
+    ET_DYN    RX: .text | .dynstr | .dynsym | .hash
+              RW: .dynamic | .got | .rela.dyn
+              RW: [.globals]
 
 The `[.interp]` is present exactly when the executable is dynamic: it is the
 `PT_INTERP` string naming the loader, and without it the kernel reads the
@@ -39,14 +46,14 @@ every GOT slot still zero — `DT_NEEDED`, `DT_RUNPATH` and the relocations
 are instructions to a loader that never runs. A shared object never carries
 one: the loader maps it as a dependency, it does not execute it.
 
-`.rela.dyn` sits BEFORE `.globals`, and `.globals` is last. The first PT_LOAD
-covers the whole body, so the loader can read the relocations through it: with
-the relocations after the globals, the first PT_LOAD (sized as "everything but
-the globals") covered the globals' bytes and left the relocation table outside
-every segment, and the file's tail held non-zero bytes
-(`test_formal_x86_64_dylib.py`'s tail check, measured 2026-11-11). The globals'
-own PT_LOAD maps a page-aligned file offset at the page-aligned `GLOBALS_VM`,
-with zero padding between `.rela.dyn` and the blob.
+`.rela.dyn` sits BEFORE `.globals`, and `.globals` is last. The RX, RW and
+globals PT_LOADs tile the file body without a gap, so the loader can read the
+relocations through the RW segment: with the relocations after the globals,
+the first PT_LOAD (sized as "everything but the globals") covered the globals'
+bytes and left the relocation table outside every segment, and the file's tail
+held non-zero bytes (`test_formal_x86_64_dylib.py`'s tail check, measured
+2026-11-11). The globals' own PT_LOAD maps a page-aligned file offset at the
+page-aligned `GLOBALS_VM`, with zero padding between `.rela.dyn` and the blob.
 
 A dynamic image carries a PT_DYNAMIC program header. The shared object adds
 `.hash` (a 2-bucket `DT_HASH` chain), the exported
@@ -140,8 +147,9 @@ GLOBALS_PF = PF_R | PF_W
 
 # sizeofcmds equivalent. The program-header COUNT is not a constant here:
 # `_layout` derives it from the same facts that decide which headers
-# `_assemble` writes (the code PT_LOAD always; a globals PT_LOAD, a
-# PT_INTERP and a PT_DYNAMIC each when their feature is present), because
+# `_assemble` writes (the RX code PT_LOAD always; an RW data PT_LOAD for a
+# dynamic image, a globals PT_LOAD, a PT_INTERP, a PT_DYNAMIC and a
+# PT_GNU_STACK when their feature is present), because
 # `text_file_offset` — where the code starts in the file — is computed from
 # the count, and a count that disagrees with the headers actually written
 # puts the code at a different file offset than the segment declares.
@@ -431,27 +439,34 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     interp = (DEFAULT_INTERP.encode() + b"\0"
               if dynamic and not dylib else b"")
     # Program headers, counted from the same facts `_assemble` writes them
-    # from: the code PT_LOAD always; a `.globals` PT_LOAD (the code segment
-    # is PF_X and a slot is WRITTEN, and a program header's flags are
-    # per-segment, so the two cannot be one mapping); PT_INTERP when there
-    # is an interp string; PT_DYNAMIC when there is a `.dynamic`; and
-    # PT_GNU_STACK always (the zero-sized marker declaring a non-executable
-    # stack; omitting it makes Linux map the stack executable).
-    phnum = 1
+    # from: the read-execute code PT_LOAD always; a read-write data PT_LOAD
+    # when the image is dynamic (its `.dynamic`, `.got`, `.init_array` and
+    # `.rela.dyn` are written by the loader and must NOT share a mapping with
+    # the code — a writable+executable private file mapping is refused by a
+    # W^X/SELinux `default_noexec` policy at exec time); a `.globals` PT_LOAD
+    # (also WRITTEN, and its own mapping for the same per-segment-flags
+    # reason); PT_INTERP when there is an interp string; PT_DYNAMIC when
+    # there is a `.dynamic`; and PT_GNU_STACK always (the zero-sized marker
+    # declaring a non-executable stack; omitting it makes Linux map the stack
+    # executable).
+    phnum = 1  # RX: headers, code, interp, read-only dynamic tables
+    if dynamic:
+        phnum += 1  # RW: .dynamic, .got, .init_array, .rela.dyn
     if globals_size:
         phnum += 1
     if interp:
         phnum += 1
     if dynamic:
-        phnum += 1
+        phnum += 1  # PT_DYNAMIC
     phnum += 1  # PT_GNU_STACK
-    # The body starts after the headers, ON A PAGE BOUNDARY. The first PT_LOAD
-    # covers the ELF and program headers as well as the body (see `_assemble`),
-    # and a PT_LOAD's `p_vaddr` and `p_offset` have to be congruent modulo the
-    # page size: with p_offset 0 that means the header size is rounded up to a
-    # page. The code therefore starts at `text_file_offset` in the FILE and at
-    # `vaddr` in memory, and every address the codegen computed off `vaddr`
-    # (`compute_got_addrs` included) is unchanged.
+    # The body starts after the headers, ON A PAGE BOUNDARY. The RX PT_LOAD
+    # covers the ELF and program headers as well as the read-only body (see
+    # `_assemble`), and a PT_LOAD's `p_vaddr` and `p_offset` have to be
+    # congruent modulo the page size: with p_offset 0 that means the header
+    # size is rounded up to a page. The code therefore starts at
+    # `text_file_offset` in the FILE and at `vaddr` in memory, and every
+    # address the codegen computed off `vaddr` (`compute_got_addrs` included)
+    # is unchanged.
     text_file_offset = _page_align(_EHDR_SIZE + _PHDR_SIZE * phnum)
 
     exports = list(exports or [])
@@ -540,6 +555,16 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     off = _align(off, _HASH_WORD)
     hash_off = off
     off += hash_size
+    # The read-only half ends here (code, interp, .dynstr/.dynsym/.hash).
+    # A dynamic image's writable tables start on the next page, so the RX
+    # segment can end at a page boundary and the RW segment begins there
+    # with a congruent p_offset/p_vaddr pair: no page is mapped both
+    # executable and writable. A static image has no writable body section
+    # (globals, when present, is its own page-aligned PT_LOAD), so its RX
+    # segment simply runs to the globals (or body) end.
+    if dynamic:
+        off = _page_align(off)
+    data_off = off
     off = _align(off, _PTRSZ)
     dynamic_off = off
     off += dynamic_size
@@ -547,10 +572,10 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     got_off = off
     off += got_size
     # `.init_array` is the loader's list of functions to call while it brings
-    # this object up, and it is placed BEFORE the globals because that is the
-    # only place in this layout that is inside the code segment's own PT_LOAD
-    # without being claimed twice: a loader reads the array, it does not write
-    # it, and this image's second PT_LOAD starts at the globals.
+    # this object up, and it is placed BEFORE the globals because the RW data
+    # PT_LOAD ends at the globals segment: a loader writes the array through
+    # its R_X86_64_RELATIVE relocations, and the globals start their own
+    # page-aligned mapping at GLOBALS_VM.
     #
     # A LINK-TIME address, like the `st_value` of an export: the emitters hand
     # over addresses already expressed in this image's space
@@ -587,6 +612,7 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
         "dynstr_off": dynstr_off, "dynstr_size": dynstr_size,
         "dynsym_off": dynsym_off, "dynsym_size": dynsym_size,
         "hash_off": hash_off, "hash_size": hash_size,
+        "data_off": data_off,
         "dynamic_off": dynamic_off, "dynamic_size": dynamic_size,
         "got_off": got_off, "got_size": got_size,
         "init_array_off": init_array_off,
@@ -893,7 +919,14 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
         0, 0, 0,            # e_shentsize, e_shnum, e_shstrndx
     ))
 
-    # PT_LOAD covering the ELF header, the program headers and the whole body.
+    # PT_LOADs: the image is split along W^X lines into page-congruent
+    # segments. The RX segment maps the ELF header, the program headers, the
+    # code and the read-only dynamic tables (.interp/.dynstr/.dynsym/.hash).
+    # It is NEVER writable: a private file mapping with both PROT_WRITE and
+    # PROT_EXEC is refused at exec time by a W^X/SELinux policy
+    # (`default_noexec` requires PROCESS__EXECMEM for exactly that mapping,
+    # `security/selinux/hooks.c::file_map_prot_check`), before the entry
+    # point runs, and GNU ld never emits a RWE LOAD either.
     #
     # Its `p_offset` is 0 and its `p_vaddr` is `vaddr - text_file_offset`, so
     # the code at FILE offset `text_file_offset` lands at exactly `vaddr` in
@@ -903,29 +936,41 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
     # `load_bias + e_phoff`, so the kernel's own report of where the program
     # headers are is an address inside this segment as well.
     #
-    # Its p_filesz runs to the END of the body rather than stopping before
-    # `.rela.dyn`, which is what it used to do: the loader reads its
-    # relocations THROUGH this mapping, so an image whose `DT_RELA` names bytes
-    # no segment covers cannot be loaded at all. Measured here as the image's
-    # own reader refusing to translate the `DT_RELA` address — `no PT_LOAD
-    # segment maps the virtual address 0x4001e3` — which is the failure in the
-    # only language a reader can use. Every byte of the image is now claimed by
-    # exactly one segment, which is the same property
-    # `test_formal_x86_64_dylib.py` asserts of the Mach-O library.
-    p_flags = PF_R | PF_X
-    if dynamic:
-        p_flags |= PF_W        # the loader writes the .got slots
-    # The first PT_LOAD covers the headers and the entire body (code + all
-    # read-only data + rela). The second PT_LOAD (if globals present) maps just
-    # the globals for write access. They overlap in FILE bytes beyond the
-    # globals' offset; that's fine — the loader maps both, and the globals
-    # region is writable in the second mapping while read-only in the first.
-    code_and_dyn_size = text_file_offset + lay["body_size"]
+    # Every byte of the file from the end of the ELF header to the end of the
+    # body is claimed by exactly one of the PT_LOADs below (RX, RW, globals);
+    # a gap there is a region the loader cannot read, and `.rela.dyn` used to
+    # sit in just such a gap.
     first_vaddr = vaddr - text_file_offset
+    if dynamic:
+        rx_body_end = lay["data_off"]
+    elif lay["globals_size"]:
+        rx_body_end = lay["globals_off"]
+    else:
+        rx_body_end = lay["body_size"]
+    rx_filesz = text_file_offset + rx_body_end
     buf.extend(struct.pack("<IIQQQQQQ",
-        PT_LOAD, p_flags, 0, first_vaddr, first_vaddr,
-        code_and_dyn_size, code_and_dyn_size, code_align,
+        PT_LOAD, PF_R | PF_X, 0, first_vaddr, first_vaddr,
+        rx_filesz, rx_filesz, code_align,
     ))
+
+    if dynamic:
+        # The dynamic tables are written by the loader (.dynamic pointers are
+        # adjusted in place for ET_DYN, .got slots by GLOB_DAT,
+        # .init_array slots by R_X86_64_RELATIVE), so they need their own
+        # writable, NON-executable segment. Its file offset and virtual
+        # address are both page multiples, and its filesz runs to the start
+        # of the globals segment (or the end of the body when there are no
+        # globals), so the segments tile the file without a gap. The old
+        # single RWE segment is what made every dynamic image request a
+        # writable+executable private mapping.
+        data_off = lay["data_off"]
+        rw_size = lay["globals_off"] - data_off
+        buf.extend(struct.pack("<IIQQQQQQ",
+            PT_LOAD, PF_R | PF_W,
+            text_file_offset + data_off,
+            vaddr + data_off, vaddr + data_off,
+            rw_size, rw_size, code_align,
+        ))
 
     if gblob:
         # The slot table's own mapping: writable, at the FIXED address the
@@ -1034,7 +1079,7 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
                          f"layout reserved {lay['rela_size']}, so DT_RELA and "
                          f"DT_RELASZ would name the wrong bytes")
     _pad_to(lay["rela_off"], ".rela.dyn")
-    buf.extend(rela_data)                  # .rela.dyn, inside the first PT_LOAD
+    buf.extend(rela_data)                  # .rela.dyn, inside the RW PT_LOAD
     # Zero padding between `.rela.dyn` and the globals, so the globals segment
     # starts at the page-aligned offset `_layout` reserved for it (its
     # p_vaddr is the page-aligned GLOBALS_VM; a PT_LOAD's two numbers must be

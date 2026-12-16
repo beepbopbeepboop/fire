@@ -981,3 +981,61 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     doc per the cascade above; a further loader error now additionally has
     the stack-executability header excluded, so paste `readelf -l -d -r
     --dyn-syms` plus the stderr into this Status.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par-2`;
+  root-cause fix in the produced FILE's W^X segment layout landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `formal/elf.py::_assemble` put the writable dynamic tables
+    (`.dynamic`, `.got`, `.init_array`, `.rela.dyn`) in the SAME PT_LOAD as
+    the code and gave every dynamic image (ET_EXEC and ET_DYN, with or
+    without globals) a single RWE PT_LOAD (`p_flags = PF_R|PF_X|PF_W` at
+    `0x3ff000`; `readelf -l` / `llvm-readelf -l` shows `flags rwx`). A
+    private file mapping requesting both PROT_WRITE and PROT_EXEC is
+    refused at exec time by a W^X / SELinux `default_noexec` policy:
+    `security/selinux/hooks.c::file_map_prot_check` requires
+    `PROCESS__EXECMEM` for exactly `(prot & PROT_EXEC) && (!shared &&
+    (prot & PROT_WRITE))`, so the kernel's `elf_map` of the first segment
+    fails with EACCES before the entry point runs — the Case B exec-refusal
+    class this part exists for. GNU ld splits code (RX) from writable data
+    (RW) for this reason.
+  * Fix, all in `formal/elf.py`: `_layout` now puts a page-aligned `data_off`
+    boundary after the read-only half (headers, `.text`, `.interp`,
+    `.dynstr`, `.dynsym`, `.hash`) and places `.dynamic`, `.got`,
+    `.init_array` and `.rela.dyn` after it; `_layout` counts an extra RW
+    PT_LOAD for a dynamic image; `_assemble` emits the first PT_LOAD with
+    `PF_R|PF_X` (never `PF_W`) sized through `data_off` (or through the
+    globals/body end for a static image), then a separate page-congruent RW
+    PT_LOAD (`PF_R|PF_W`, no `PF_X`) from `data_off` to `globals_off` (the
+    body end when there are no globals), with the globals PT_LOAD still last
+    at `GLOBALS_VM`. The three PT_LOADs tile the file body without a gap;
+    `compute_got_addrs` reads the same `_layout`, so patched call sites move
+    together with the shifted offsets; the dynamic tables keep their
+    existing ABI alignment (all remain 8-byte aligned inside the RW
+    segment). Header-page size is unchanged (`e_phnum <= 6`, 400 bytes).
+  * Pin, beside the kernel-refusal/alignment pins in
+    `test_formal_elf_needed_roundtrip.py` and over the SAME
+    `_kernel_images()` shape list plus an ET_EXEC-static-with-globals shape:
+    `test_no_load_segment_is_writable_and_executable`. It asserts (a) no
+    PT_LOAD carries both `PF_W` and `PF_X`, (b) `e_entry` is inside an
+    executable NON-writable PT_LOAD, and (c) every `PT_DYNAMIC` lies inside
+    a writable, non-executable PT_LOAD (the loader adjusts `.dynamic`
+    pointers in place for ET_DYN and writes GLOB_DAT/RELATIVE slots). Pre-fix
+    on this tree under `tools/memslot.py --gb 8`:
+    `test_formal_elf_needed_roundtrip.py` `320/332` with exactly the 12 new
+    failures (4 dynamic shapes x 3 checks; each saw only the RWE segment at
+    `0x3ff000` with flags `0x7`); post-fix `348/348`, exit 0.
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, all exit 0:
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when); `test_formal_x86_64_dylib.py`
+    `PASS=23 FAIL=0` (its ELF segment-tiling, zero-tail and
+    `.init_array`-mapped assertions included).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above; a further loader error now additionally has
+    a W^X segment table excluded, so paste `readelf -l -d -r --dyn-syms`
+    plus the stderr into this Status.

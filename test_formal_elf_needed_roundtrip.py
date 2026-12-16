@@ -1112,6 +1112,62 @@ def test_dynstr_starts_with_the_empty_string():
               f"{strings[1:24]!r}")
 
 
+def test_no_load_segment_is_writable_and_executable():
+    """No PT_LOAD is both writable and executable (W^X), and the dynamic
+    tables are in a writable, non-executable segment.
+
+    The writer used to put `.dynamic`, `.got`, `.init_array` and `.rela.dyn`
+    in the SAME PT_LOAD as the code, so every dynamic image carried a
+    RWE LOAD. A private file mapping that requests both PROT_WRITE and
+    PROT_EXEC is refused at exec/mmap time by a W^X / SELinux
+    `default_noexec` policy -- `security/selinux/hooks.c::file_map_prot_check`
+    requires PROCESS__EXECMEM for exactly `(prot & PROT_EXEC) && (!shared &&
+    (prot & PROT_WRITE))` -- before the entry point runs, and GNU ld splits
+    code (RX) from dynamic data (RW) for this reason. The RX segment must
+    contain the headers and code but never PF_W; a dynamic image's PT_DYNAMIC
+    must be inside a PT_LOAD with PF_W and no PF_X (the loader writes
+    .dynamic pointers, GLOB_DAT slots and RELATIVE .init_array slots there).
+
+    Read back from the FILE for every image shape the backend emits.
+    """
+    from formal.model import GlobalDataImage
+    gimg = GlobalDataImage(blob=b"\x00" * 64, fixups=[],
+                           init_flag_offset=0)
+    shapes = list(_kernel_images()) + [
+        ("ET_EXEC static with globals", elf.build_elf(
+            _KERNEL_CODE, globals_image=gimg)),
+    ]
+    for what, image in shapes:
+        head = elf._read_header(image)
+        phdrs = elf._program_headers(image, head)
+        loads = [p for p in phdrs if p[0] == elf.PT_LOAD]
+        rwx = [(hex(p[3]), hex(p[1])) for p in loads
+               if (p[1] & elf.PF_W) and (p[1] & elf.PF_X)]
+        check(not rwx,
+              f"{what}: no PT_LOAD is both writable and executable (W^X); "
+              f"a RWX private file mapping is refused by a default_noexec "
+              f"policy protected by PROCESS__EXECMEM", rwx)
+        (e_entry,) = struct.unpack_from("<Q", image, 24)
+        entry_loads = [p for p in loads
+                       if p[3] <= e_entry < p[3] + p[4]]
+        check(any((p[1] & elf.PF_X) and not (p[1] & elf.PF_W)
+                  for p in entry_loads),
+              f"{what}: e_entry {e_entry:#x} is inside an executable, "
+              f"NON-writable PT_LOAD",
+              [(hex(p[3]), hex(p[1])) for p in entry_loads])
+        dyn = [p for p in phdrs if p[0] == elf.PT_DYNAMIC]
+        for _pt, _pf, _do, d_vaddr, d_filesz, _dm in dyn:
+            holders = [p for p in loads
+                       if p[3] <= d_vaddr
+                       and d_vaddr + d_filesz <= p[3] + p[4]]
+            check(any((p[1] & elf.PF_W) and not (p[1] & elf.PF_X)
+                      for p in holders),
+                  f"{what}: PT_DYNAMIC at {d_vaddr:#x} is inside a "
+                  f"writable, non-executable PT_LOAD (the loader adjusts "
+                  f"dynamic entries there)",
+                  [(hex(p[3]), hex(p[1])) for p in holders])
+
+
 def test_every_image_declares_a_non_executable_stack():
     """Every emitted image carries PT_GNU_STACK asking for a NON-EXEC stack.
 
@@ -1253,6 +1309,7 @@ def main():
                  test_exported_symbol_values_receive_the_load_bias,
                  test_dynstr_starts_with_the_empty_string,
                  test_dynamic_tables_are_naturally_aligned,
+                 test_no_load_segment_is_writable_and_executable,
                  test_every_image_declares_a_non_executable_stack):
         try:
             case()
