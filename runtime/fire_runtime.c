@@ -1431,6 +1431,19 @@ void mojo_close(MojoFileHandle fh) {
     Py_DECREF(file_obj);
 }
 
+void mojo_flush(MojoFileHandle fh) {
+    if (!fh) return;
+
+    PyObject *file_obj = (PyObject *)fh;
+    PyObject *flush_result = PyObject_CallMethod(file_obj, "flush", NULL);
+
+    if (flush_result) {
+        Py_DECREF(flush_result);
+    } else {
+        PyErr_Print();
+    }
+}
+
 int64_t mojo_write(MojoFileHandle fh, char *data, int64_t len) {
     if (!fh || !data) return -1;
 
@@ -1560,6 +1573,10 @@ void mojo_close(MojoFileHandle fh) {
         mojo_file_unregister((int64_t)(intptr_t)fh);
         fclose((FILE *)fh);
     }
+}
+
+void mojo_flush(MojoFileHandle fh) {
+    if (fh) fflush((FILE *)fh);
 }
 
 int64_t mojo_write(MojoFileHandle fh, char *data, int64_t len) {
