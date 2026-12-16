@@ -2758,7 +2758,7 @@ def template_closure(roots, project_root: str = None) -> tuple:
         if key in visited:
             return
         visited.add(key)
-        names = MM.template_names(module_source_text(p))
+        names = MM.demandable_template_names(module_source_text(p))
         if names:
             templates[key] = names
         deps = []
@@ -3963,14 +3963,30 @@ _KIND_HOPS = 4
 
 
 def _own_declared_kinds(path: str) -> dict:
-    """{name: "function"|"type"} for what ONE file declares at top level."""
+    """{name: "function"|"type"|"template"} for what ONE file declares.
+
+    A FUNCTION whose node is instantiation-dependent (bracket
+    parameters, a variadic parameter, a `Some[…]` existential —
+    `monomorph._instantiation_dependent_shape`, the one shape reader)
+    is filed `"template"`, not `"function"`: no plain boundary symbol
+    exists for it in the defining library (each instantiation or
+    witness clone is the symbol), so the re-export check that asks
+    "is the plain name provided" must not ask it of a template —
+    measured on the row-31 chain, where `fmtlib` re-exporting
+    `probe_nan` (a template of `nanlib`) was refused as a missing
+    definition though every instantiation a consumer binds arrives
+    through the demand machinery under its mangled name."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
     out: dict = {}
     for st in module_statements(path):
         name = getattr(st, "name", None)
         if not name:
             continue
         if isinstance(st, F.FunctionDef):
-            out.setdefault(name, "function")
+            out.setdefault(
+                name,
+                "template" if MM._instantiation_dependent_shape(st)
+                else "function")
         elif isinstance(st, (F.StructDef, F.TraitDef)):
             out.setdefault(name, "type")
     return out
@@ -4023,7 +4039,8 @@ def _fill_forwarded_kinds(path: str, out: dict, memo: dict, hops: int,
 
 
 def declared_kinds(path: str) -> dict:
-    """{name: "function"|"type"} for what `path` declares — or FORWARDS.
+    """{name: "function"|"type"|"template"} for what `path` declares — or
+    FORWARDS (the template filing is `_own_declared_kinds`'s).
 
     Read from the module's OWN source — the same file the dylib is built from,
     so the two cannot disagree about what the module contains. A name the
@@ -4420,7 +4437,7 @@ def library_free_edges(importer_path: str, stmts: list,
     for key, (bound, keep) in edges.items():
         if keep or (demands or {}).get(key):
             continue
-        templates = set(MM.template_names(module_source_text(key)))
+        templates = set(MM.demandable_template_names(module_source_text(key)))
         bindings = sorted(set(bound))
         # BOTH spellings, and the reason is an ALIAS: `from x import f as g`
         # binds `g` here and the symbol the link line has to carry is `x`'s
@@ -5326,7 +5343,7 @@ def _nested_instantiated_texts(source_path: str, wanted: dict,
         return wanted, bare_inferred, []
     from formal import monomorph as MM            # lazy — pulls the middle tier
     module_src = module_source_text(source_path)
-    own_names = set(MM.template_names(module_src))
+    own_names = set(MM.demandable_template_names(module_src))
     texts: list = []
     for _round in range(32):
         made, _failed = MM.instantiate_all(module_src, wanted,
@@ -5545,7 +5562,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     _below_demands, _below_bare = _instantiation_demands_with_provenance(
             source_path, module_source_text(source_path),
             project_root=project_root or source_path,
-            own_templates=MM.template_names(module_source_text(source_path)),
+            own_templates=MM.demandable_template_names(module_source_text(source_path)),
             closure=closure)
     _merge_demand_tables(below, _below_demands)
     # The provenance half of the same merge (step-22-c round 5): each level
@@ -5569,7 +5586,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             _nd, _nb = _instantiation_demands_with_provenance(
                     _dep_path, _text,
                     project_root=project_root or source_path,
-                    own_templates=MM.template_names(
+                    own_templates=MM.demandable_template_names(
                         module_source_text(source_path)),
                     closure=closure)
             _merge_demand_tables(below, _nd)
@@ -5774,7 +5791,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # comes out of the `made` this library's own instantiation came out
             # of — one mangler, one table, and a name a rewritten call site and a
             # published definition cannot disagree about.
-            own_names = set(MM.template_names(module_source_text(source_path)))
+            own_names = set(MM.demandable_template_names(module_source_text(source_path)))
             own_demap = {(t, a): m for t, m, a, _p in extra_sources
                          if t in own_names}
             # …and the OTHER half of the same rewrite: the templates this module

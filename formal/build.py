@@ -23991,7 +23991,14 @@ def _namespace_library(output: str, install_name: str, arch: str,
     reads `traits` so the names are visible to a reader without re-parsing the
     source, the same reason `module` and `reexports` are read back.
     """
-    functions = {n: v for n, v in reexports.items() if v[1] != "type"}
+    # A TEMPLATE re-export is out of the plain-symbol set for the type
+    # reason: a generic/existential name has no plain symbol in the
+    # defining library — each instantiation (or witness clone) is the
+    # symbol, reached through the demand machinery under its mangled
+    # name — so asking "provided" of the plain name refused every
+    # namespace module forwarding a template (row 31's chain).
+    functions = {n: v for n, v in reexports.items()
+                 if v[1] not in ("type", "template")}
     # A re-exported name is missing only if NO module this one imports provides
     # it — by SYMBOL or, for a constant, by VALUE. A constant has no symbol to
     # forward, so counting it missing refused every package that re-exports one
