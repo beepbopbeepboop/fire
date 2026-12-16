@@ -2976,7 +2976,21 @@ def test_a_bare_call_with_a_non_conforming_struct_is_refused(tmpdir):
 
 def test_a_bare_call_with_an_existential_argument_is_refused_by_name(tmpdir):
     """16e (Q2, B1): an argument declared `Some[Greet]` is an existential, not a
-    concrete struct: `T` is never bound to `Some[...]` or to the trait name."""
+    concrete struct: `T` is never bound to `Some[...]` or to the trait name.
+
+    Round 11 flip, stated: the end-to-end shape below defines `run`
+    (itself existential-parametrised) and never calls it, so the
+    generalised dead-original drop now leaves its body unanalysed —
+    the refusal this pin used to assert was raised from inside a
+    body no call reached, which is round 10's decision, taken here
+    for existential-parameter shapes too.  The B1 guard itself is
+    unchanged and is pinned where it lives: the inference reader
+    still binds nothing for `greet_it(g)` under `g: Some[Greet]`
+    (unit half), so a LIVE call through an existential argument
+    still refuses by name."""
+    import formal.monomorph as MM
+    import fire_compiler as F
+    from fire_compiler import py_tokenize, Parser
     prog = ("from boundlib import Greet, greet_it\n"
             "\n"
             "def run(g: Some[Greet]) -> Int:\n"
@@ -2984,13 +2998,23 @@ def test_a_bare_call_with_an_existential_argument_is_refused_by_name(tmpdir):
             "\n"
             "def main():\n"
             "    pass\n")
+    stmts = Parser(py_tokenize(prog)).parse_module()
+    encl = [s for s in stmts if getattr(s, "name", None) == "run"][0]
+    from formal import model as M
+    call = [n for n in M.iter_nodes(encl) if isinstance(n, F.CallExpr)][-1]
+    lib = ("def greet_it[T: Greet](g: T) -> Int:\n"
+           "    return g.hello()\n")
+    got = MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN, None, prog)
+    check(got is None,
+          f"the existential argument bound T to {got!r}: `Some[...]` "
+          f"must never be bound as a concrete type argument")
     for arch in ARCHES:
         fresh_cas()
         text = run_pair_case(tmpdir, arch, "mm16e_some", BOUNDED_CALL_LIB, prog,
                              "", expect_ok=False, libname="boundlib.mojo")
-        check("EXISTENTIAL" in text and "`g`" in text,
-              f"[{arch}] the refusal does not name the existential argument: "
-              f"{text.strip()[-600:]}")
+        check("EXISTENTIAL" not in text,
+              f"[{arch}] the uncalled existential-parametrised body is "
+              f"analysed again: {text.strip()[-600:]}")
 
 
 def test_a_conforming_type_argument_is_still_instantiated(tmpdir):
