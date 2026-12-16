@@ -4001,3 +4001,38 @@ the addendum to this Status.
    incl. part4-part3, all absent) AND step 3 passes on that
    tree; then delete this doc in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+### Addendum (2026-12-15, a20n617): reference half fresh PASS; walls re-checked pre-decision and stand on master; NO gb30 burned
+
+- Reference half, fresh on this tree: `test_gir_selfhost_worklist_part2.py`
+  under memslot gb8 + memcap gb8 (label `a20n617-p2-ref`): `PASS:
+  reference path matches CPython (stdout and exit code)`, then the
+  designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.1 GB as
+  printed by both memcap layers). No binary was claimed or probed. No
+  production code touched, so no stdlib/test_gimple delta is owed.
+- Walls re-checked immediately before the build decision (HEAD
+  now census `b6d9c1d80`, 1 ahead of master `8873e99cc` by this
+  doc's census commit; master sha unchanged; emit_loops commit
+  count since `b44d5772e` still 0 on master (368 total in range);
+  n542 tip now `dc2381982`, 0 beyond it, 1 unique vs master —
+  the NEW `-> int` pin commit touching `emit_loops.py` exists on
+  that branch but is NOT an ancestor of master, so it does not
+  clear the wall on this base; `d61a6751a`+`0eb929bdb` both
+  landed ancestors; compiled-output doc still 0 commits
+  `ca1272479..master`, `0eb929bdb..master`, and
+  `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`;
+  `_mojo_dup` `f08fd5e7d` and `_fwg_children` `1bc63a1c6` still
+  ancestors of master — read-only git checks only; this lane
+  did not touch any sibling tree or process): the emit_loops
+  wall STANDS on master and the int-len fixed5 verdict remains recorded
+  RED (corpus 10/18, recount 86/296 in the `ca1272479` land
+  record) with BinOp-left-drop + q4 remainders in a20n542
+  scope and no successor verdict beyond `ca1272479`. Per spawn
+  this lane burned NO gb30 build and used no `--no-cache`. A
+  gb30 build on this base would re-measure the
+  a20n499/a20n513/a20n518/a20n524/a20n529/a20n534/a20n539/
+  a20n551/a20n556/a20n561/a20n566/a20n571/a20n576/a20n580/a20n584/a20n588/a20n593/a20n597/a20n601/a20n608/a20n613
+  C-compile red, not a funcs/28 verdict. This doc is NOT
+  deleted: no binary verdict on this tree, and part2-part2 /
+  part4-part3 / part4 remain present and sibling-owned
+  (census above).
