@@ -1596,6 +1596,141 @@ umbrella funcs/39,42 + call_args/10, Done-when both
 halves; deletion + citer repair + ratchet zero-NEW only
 on all-`identical`.
 
+## Status (2026-12-15, lane a20n686 census on HEAD `aa54a4d20` == master): SPLIT sub-children closed/ancestors, only this doc remains; n542 erased-None stack LANDED (`7489e4820`); NEW 11-error build wall owned by a20n683 still NOT on master (0 commits touching its loci files since `7489e4820`); reference half + pre-decision re-check in addendum below
+
+Census (`git merge-base --is-ancestor <h> HEAD/master`, HEAD
+`aa54a4d20` == master tip at census; ancestry checked FIRST,
+read-only git only, sibling tree/processes untouched):
+
+- SPLIT: this doc `:1` — none open below it: part1 closed
+  `51a2237de`, part2-part2 closed probe-identical `5415aa2cf`;
+  both YES ancestors of HEAD and master. Child docs
+  `...-part2-part1.md`, `...-part2-part2-part1.md`,
+  `...-part2-part2-part2.md` ABSENT; only this doc remains
+  under `part2-part2*`. Pin tests
+  `test_gir_selfhost_worklist_part2_part2_part1.py` /
+  `..._part2.py` present. Parent SPLIT
+  `bugs/focus/GIR_selfhost_worklist-part2.md:1` still lists
+  part2-part2 + part4 open (part1/part3 closed). This doc's
+  own binary half (all three shapes on a from-tree binary at
+  this HEAD) remains owed; no shape claimed `identical` here.
+- n542 erased-None stack LANDED, superseding the a20n679
+  census: `7489e4820` (parent merge, Priority1+2) YES,
+  `dc2381982` YES, `1d3fba2a5` YES, `6a561f16a` YES — each an
+  ancestor of HEAD and master (parent-isolated `test_gimple`
+  537/0 per brief / `966285dc4`).
+- Successor lane a20n683's fix is NOT on master, measured:
+  `git log 7489e4820..master -- mojo/middle/coro.py
+  gimple_codegen.py myinterpreter.py mojo/middle/loops_shared.py`
+  is EMPTY (16 commits in `7489e4820..master` total, none
+  touching those files). Sibling branch
+  `work/a20n683-gir-selfhost-compiled-output-d` tip is
+  exactly `c34dd3259` (its census commit, HEAD-at-census
+  `658b42fd0`): `master..n683` = 1 unique, `n683..master`
+  = 6, `c34dd3259` NOT an ancestor of master, and that sole
+  unique commit is the census — no 11-error registrations
+  fix commit exists on that branch tip (read-only git only;
+  sibling tree/processes not inspected or touched).
+- NEW from-tree build wall stands at HEAD since
+  `7489e4820`, measured identically by n683 + n685
+  (verbatim in `...-part2-part4.md:5093-5103`, a20n685's
+  sole gb30 build RED exit 1 peak 17.0 GB): conflicting
+  types for `mojo_middle_coro__ParamFlow_use_ok` x2
+  (definitions `_Bool(_ParamFlow *, FunctionDef *, char *,
+  MojoSet *)` vs stub prototype `gimple_codegen.py:315`
+  note `_Bool(_ParamFlow *, int64_t, char *, MojoSet *)`)
+  and pointer-from-integer x9 in `Interpreter_invoke` /
+  `_bind_bracket_comptime` at
+  `myinterpreter.py:4443/8788/12073/12081/12201`. Forms on
+  this HEAD by inspection: `coro.py:1970`
+  `def use_ok(self, fd: N.FunctionDef, pname: str, ...)`;
+  `myinterpreter.py:12083` `def invoke(self, func, *args,
+  **kwargs)` called at the briefed sites. Successor lane
+  a20n683 OWNS the fix, tracing via reference dump-full
+  with arm-level registration fixes in its lane — not
+  duplicated here.
+- Citers live, untouched: parent SPLIT `:1`, sibling
+  `...-part2-part4.md:15` (cited again `:949` ff.),
+  `bugs/hard/README.md:39`, stage2 doc `:720,748` ff.
+  Ratchet pre-edit rc=0 (539 `bugs/`-prefixed/130 files,
+  90 bare/46 files, zero-NEW).
+
+Exact closing sequence unchanged in form, updated in
+condition: re-check ancestry of a20n683's 11-error fix
+against the then-master first; only if that fix LANDED —
+sole gb30 fleet-form build (`tools/memslot.py --gb 30
+--minutes 240 -- tools/selfhost_probe.py build <ABS>`),
+ladder, probe trivial + s1/s2/s3 + umbrella funcs/39,42 +
+call_args/10 identical, Done-when both halves; deletion
+only when SPLIT children all deleted (this doc is the
+last below its parent line) + citer repair + ratchet
+zero-NEW in the same commit.
+
+## Status (2026-12-15, lane a20n686 addendum on HEAD `6188b8905`, re-checked vs master `aa54a4d20`): reference half fresh PASS (gb8: main 3 shapes peak 0.1 GB + both child pins), 11-error wall re-checked pre-decision and stands; NO gb30 burned (explicit justification); doc stays (partial)
+
+Fresh reference runs (memslot `--gb 8 --minutes 60` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on
+  3 shapes`, then the designed `FAIL: SELFHOST_OUT is
+  unset` (child exit 1, peak 0.1 GB) — reference PASS,
+  binary half unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr),
+  exit 0, peak 0.0 GB.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0,
+  peak 0.1 GB.
+
+Pre-decision re-check (immediately before the build
+decision; master unchanged at `aa54a4d20`, HEAD =
+`6188b8905` census commit on top): `7489e4820` /
+`dc2381982` / `1d3fba2a5` / `6a561f16a` still YES ancestors
+of master; `c34dd3259` (n683 tip) still NOT an ancestor;
+`7489e4820..master` over `coro.py` / `gimple_codegen.py` /
+`myinterpreter.py` / `loops_shared.py` still EMPTY
+(count 0); n683 tip still exactly `c34dd3259` (1 unique
+vs master, census only); `coro.py:1970` still
+`def use_ok(self, fd: N.FunctionDef, ...)`,
+`myinterpreter.py:12083` still
+`def invoke(self, func, *args, **kwargs)`. Ratchet
+pre-addendum rc=0 (539 `bugs/`-prefixed/130 files, 90
+bare/46 files, zero-NEW).
+
+NO gb30 build burned, explicitly justified: the spawn
+condition for the sole gb30 build — a20n683's 11-error
+registrations fix (`ParamFlow_use_ok` conflicting types
+x2 vs `gimple_codegen.py:315` stub + `Interpreter_invoke` /
+`_bind_bracket_comptime` pointer-from-integer x9 at
+`myinterpreter.py:4443/8788/12073/12081/12201`) LANDED on
+master — is false (0 commits touching its loci files
+since `7489e4820`; successor branch tip is census-only).
+Such a build would exit 1 on the same 11 gcc errors
+a20n685 just measured (`...-part2-part4.md:5093-5103`,
+sole gb30 at `658b42fd0` RED exit 1 peak 17.0 GB, no
+binary) and a20n683 measured identically from-tree at
+HEAD — the loci files are unchanged between that base
+and this master by the EMPTY log above — so it could not
+produce a binary, the umbrella probes (funcs/39,42 +
+call_args/10 `identical`), or the Done-when both-halves
+pass. No `--no-cache` used; no production code changed
+(no stdlib-compile/`test_gimple` delta owed). Read-only
+git only on the sibling tree; no sibling processes
+touched.
+
+Disposition: **doc STAYS (partial); citers untouched**
+(parent SPLIT `:1`, sibling part4 `:15`/`:949` ff.,
+`bugs/hard/README.md:39`, stage2 doc `:720,748` ff. —
+re-verified at census; no `tools/suite.py` registration
+names this doc, grep count 0). Closing sequence unchanged
+from the census Status above: re-check ancestry of
+a20n683's 11-error fix against the then-master first,
+then sole gb30 fleet-form build, ladder, probe trivial +
+s1/s2/s3 + umbrella funcs/39,42 + call_args/10,
+Done-when both halves; deletion + citer repair + ratchet
+zero-NEW only on all-`identical`.
+
 ## Status (2026-12-15, lane a20n679 census on HEAD `d1129a403` == master): SPLIT sub-children closed/ancestors, only this doc remains; n542 successor `1d3fba2a5` still NOT landed (tip exactly it, 0 beyond, 1 unique), no successor landed; emit_loops x13 CLEARED (unchanged); remaining walls stand verbatim on master; reference half + pre-decision re-check in addendum below
 
 Census (`git merge-base --is-ancestor <h> HEAD/master`, HEAD
