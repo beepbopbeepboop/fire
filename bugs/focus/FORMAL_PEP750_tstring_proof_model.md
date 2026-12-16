@@ -3618,6 +3618,32 @@ the finished tree): readback layers 1–30, `TestCallProofs` +
 `TestX86TemplateTie` 23, t-string set in `test_formal_run.py`
 179/0 (r31 recorded; own recount on the finished tree).
 
+Locus (1) segment identity supplied by construction landed
+(a20n622 r32): `lib/Extern.lean` gains
+`templateNewBody_templateAt_walked` (arch-neutral over `CallView`:
+a `TemplateNewBody` return hypothesis + `hStores` — every store's
+address is the chain call's stack pointer plus a frame offset
+within `frameSize` — ⇒ `TemplateAt` over the segment folded over
+the returned memory; entry memory and frame interval are DEFINED
+by the conclusion, so `hEntry` is `rfl` and `hsp` is `le_refl`
+inside, freshness from the contract's `heap_range` field) with
+arm64/x86 wrappers `template_new_templateAt_walked`(+`_x86`)
+taking the chain hypothesis itself.  Every `_chains_*` gains a
+`_walks_*` companion (all four supply shapes, both archs): no
+`hEntry`/`hFrame`/`hsp` hypothesis and no `memEntry`/`lo`/`hi`
+binder remains; the conclusion is stated over
+`mem_write_u64_list (V.mem sChainRet) ws` through the library
+theorem into `_discharges_*` — no `sorry`.  NOT claimed,
+precisely: extracting `ws`/`hStores` (and `frameSize`) from a
+concrete walked block-run segment between the chain `BL` and the
+callee entry — the `STR` offsets a walk's `emit_block` path reads
+— those stay binders in the `_walks_*` signature, isolated there
+where `_chains_*` also carried segment identity and the frame
+interval.  Tests: walks test (library source pins, all four
+shapes both archs, no segment-identity premise in the signature,
+param full file Lean-checked 0 sorries) PASS; library rebuilt
+clean after one implicit-`hi` fix (gb16, peak 2.3 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

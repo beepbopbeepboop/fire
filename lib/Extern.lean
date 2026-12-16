@@ -1310,6 +1310,49 @@ theorem template_new_templateAt_entry (s s' : Arm64State)
   templateNewBody_templateAt_entry arm64CallView s s' strs_addr interps_addr
     strs interps h.toTemplateNewBody hEntry hFrame hsp
 
+/-- The WALKED-segment discharge (round 32): segment identity supplied
+by construction instead of carried as hypotheses.  The entry memory IS
+the segment `ws` folded over the returned memory (so `hEntry` is
+`rfl` — no `memEntry` binder), the frame interval IS
+`[V.sp s, V.sp s + frameSize)` (so `hsp` is `le_refl` — no `lo`/`hi`
+binders), and the one remaining premise is the shape a walked segment
+actually emits: every store's address is the call's stack pointer plus
+a frame offset within the frame (`hStores` — the `STR` offsets a walk
+reads out of its block runs).  Freshness is discharged inside from
+the contract's own `heap_range` field, as in
+`templateNewBody_templateAt_entry`. -/
+theorem templateNewBody_templateAt_walked {σ : Type} (V : CallView σ)
+    (s s' : σ) (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewBody V s s' strs_addr interps_addr strs interps)
+    {ws : List (Nat × UInt64)} {frameSize : Nat}
+    (hStores : ∀ p ∈ ws, ∃ k, p.1 = V.sp s + k ∧ k + 8 ≤ frameSize) :
+    TemplateAt (mem_write_u64_list (V.mem s') ws) (V.ret s').toNat
+      (mojo_template_new strs interps) :=
+  templateNewBody_templateAt_entry V s s' strs_addr interps_addr strs
+    interps h (memEntry := mem_write_u64_list (V.mem s') ws)
+    (lo := V.sp s) (hi := V.sp s + frameSize) (ws := ws) rfl
+    (fun p hp => by
+      obtain ⟨k, hk, hk8⟩ := hStores p hp
+      refine ⟨by omega, by omega⟩)
+    (Nat.le_refl _)
+
+/-- The walked-segment discharge on arm64 (round 32):
+`templateNewBody_templateAt_walked` at `arm64CallView`, taking the
+chain hypothesis itself (`TemplateNewReturns`) — segment identity
+(`hEntry`/`hFrame`/`hsp`) supplied by construction; the per-store
+sp-relative shape is the walk's remaining premise. -/
+theorem template_new_templateAt_walked (s s' : Arm64State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturns s s' strs_addr interps_addr strs interps)
+    {ws : List (Nat × UInt64)} {frameSize : Nat}
+    (hStores : ∀ p ∈ ws, ∃ k, p.1 = s.sp.toNat + k ∧ k + 8 ≤ frameSize) :
+    TemplateAt (mem_write_u64_list s'.mem ws) s'.x0.toNat
+      (mojo_template_new strs interps) :=
+  templateNewBody_templateAt_walked arm64CallView s s' strs_addr
+    interps_addr strs interps h.toTemplateNewBody hStores
+
 /-- The text an interpolation's `conversion` renders as, in the helper's
     own spelling: CPython's `Interpolation.conversion` is `None` or the
     one-character string, and `mojo_interpolation_conversion_str` answers
