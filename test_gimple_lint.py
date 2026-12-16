@@ -757,6 +757,38 @@ def test_dict_param_return_agreement() -> None:
               f"dict-param case lints clean ({len(rep.findings)} findings)")
 
 
+def test_module_accessor_named_only() -> None:
+    """`sys.modules` module-object accessors are emitted for NAMED modules
+    only. 2f5b172ec1 hoisted `_mo_obj_name`/`_mo_obj_safe`/`_mo_acc_emitted`
+    out of the globals block (fixing the no-globals arm's unbound read) but
+    bound `_mo_obj_name` to the "root" fallback, so every UNNAMED unit -- a
+    bare main/`--dump` module, a generic-instantiation template -- emitted a
+    `_mojo_moduleattr_get_root`/`_set_root` pair whose `(void)name;`/
+    `(void)out;`/`(void)v;` miss arms the typed-IR linter counts as
+    cast-illegal: 4 findings per dump, 52 over the CORPUS, the gate's
+    gimple-lint job red. An unnamed unit is a private template object, not
+    an importable module; every one of them would claim the fallback name
+    and conflate their globals."""
+    print("module accessors: named modules only")
+    from fire_compiler import py_tokenize, Parser
+    from gimple_codegen import GimpleGen
+
+    def emit(src: str, **kw) -> str:
+        gen = GimpleGen(emit_entry_points=False, **kw)
+        return gen.gen_module(Parser(py_tokenize(src)).parse_module())
+
+    src = "def f(x: int64) -> int64:\n    return x\n"
+    unnamed = emit(src)
+    check('_mojo_moduleattr_get_' not in unnamed,
+          "an unnamed unit emits no module-object accessor (the 'root' pair "
+          "lints as cast-illegal)")
+    named = emit(src, module_name='mymod')
+    check('_mojo_moduleattr_get_mymod' in named
+          and '_mojo_moduleattr_set_mymod' in named,
+          "a named module with no globals emits its accessor pair "
+          "(the empty-arm `sys.modules[__name__]` answer)")
+
+
 def main() -> int:
     which = sys.argv[1:] or ['unit', 'ratchet']
     if 'unit' in which:
@@ -770,6 +802,7 @@ def main() -> int:
         test_text_casts()
         test_text_cf()
         test_dict_param_return_agreement()
+        test_module_accessor_named_only()
     if 'ratchet' in which:
         test_ratchet()
     print(f"\n{'FAILED' if _fails else 'passed'}: {_fails} failure(s)")

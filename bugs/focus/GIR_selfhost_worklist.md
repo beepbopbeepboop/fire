@@ -635,3 +635,3089 @@ Exact closing sequence:
 5. Only when the SPLIT line is empty, delete this file in that
    commit and run `python3 tools/dangling_doc_refs.py --ratchet`
    to zero-NEW.
+
+## Status 2026-12-15 (a20n512 census vs HEAD `76facd728`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n512-gir-selfhost-worklist`, at master `76facd728`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `ls`/`find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n477 census at `95fcf54a0` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n510 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n511). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n512): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `76facd728` (= master at round start;
+code identical at the census commit), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477
+  rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32,
+  41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n512-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n512-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n512-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `76facd728` and
+re-checked immediately before the build decision on master
+`7f6c54948` (master advanced one unrelated land commit mid-round,
+touching only an unrelated `bugs/` doc; HEAD here is the census
+commit on `76facd728`):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on lane a20n493's branch. Lane
+  a20n493's tip beyond `85bff83a3`: `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `85bff83a3` exactly, an ancestor of master.
+  The wall STANDS unaddressed.
+- int-len fixed4 binary verdict: loci 1-4 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`; also
+  `126e6bd29` `_is_instance` and `ac0b60267` ctor), but the fixed4
+  REBUILD verdict is still OWED. Measured by reading only
+  (sibling tree and processes untouched beyond ps/log
+  identification, never waited on or killed): the build is still
+  LIVE in memslot (label `a20n493-build-fixed4`; ps tree bash
+  35565 / memslot 35578 / memcap 48282 / `selfhost_probe.py build`
+  48284, with gcc 69376 / `cc1` 69377 still compiling `fire.ci` at
+  the pre-decision re-check, cc1 etime 12:02, tree etime 38:30),
+  its out dir `build/selfhost-a20n493-fixed4/` in the sibling tree
+  is still empty, and its build log is still 2 lines. Not cleared;
+  ancestry alone is not a binary verdict for this base.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n477
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the int-len
+   fixed-rebuild (fixed4 or successor) binary verdict recorded
+   on a master tree.
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the owed fixed4 verdict). This doc is NOT deleted:
+the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n517 census vs HEAD `ab30eaf41`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n517-gir-selfhost-worklist`, at master `ab30eaf41`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n512 census at `76facd728` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n515 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n516). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n517): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `ab30eaf41` (= master at round start
+and at the pre-decision re-check; code identical at the census
+commit `2d744a55e`), each under `tools/memslot.py --gb 8
+--minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512 rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26,
+  28, 32, 41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.4 GB (label
+  `a20n517-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n517-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n517-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `ab30eaf41` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `2d744a55e` on `ab30eaf41`):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on lane a20n493's branch. Lane
+  a20n493's tip beyond `85bff83a3`: `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `85bff83a3` exactly, an ancestor of master.
+  The wall STANDS unaddressed.
+- int-len fixed4 binary verdict: loci 1-4 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`; also
+  `126e6bd29` `_is_instance` and `ac0b60267` ctor), but the fixed4
+  REBUILD verdict is still OWED. Measured by reading only
+  (sibling tree and processes untouched beyond ps/log
+  identification, never waited on or killed): the build is still
+  LIVE in memslot (label `a20n493-build-fixed4`; ps tree bash
+  35565 / memslot 35578 / memcap 48282 / `selfhost_probe.py build`
+  48284, with gcc 69376 / `cc1` 69377 still compiling `fire.ci` at
+  the pre-decision re-check, cc1 etime 24:11 at 98.8% CPU, tree
+  etime 50:39), its out dir `build/selfhost-a20n493-fixed4/` in
+  the sibling tree is still empty, and its build log is still
+  2 lines. Not cleared; ancestry alone is not a binary verdict
+  for this base.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n512
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the int-len
+   fixed-rebuild (fixed4 or successor) binary verdict recorded
+   on a master tree.
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the owed fixed4 verdict). This doc is NOT deleted:
+the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n523 census vs HEAD `209dd3248`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n523-gir-selfhost-worklist`, at master `209dd3248`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n517 census at `ab30eaf41` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n520 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n521). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n523): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `209dd3248` (= master at round start
+and at the pre-decision re-check; code identical at the census
+commit `ee859e259`), each under `tools/memslot.py --gb 8
+--minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517 rounds named (strings/17, 19, 20, 18, 10, 32;
+  funcs/26, 28, 32, 41, 42; params/21, 30, 33; containers/34;
+  flow/14): `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n523-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n523-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n523-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `209dd3248` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `ee859e259` on `209dd3248`):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on lane a20n493's branch. Lane
+  a20n493's tip beyond `85bff83a3`: `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `85bff83a3` exactly, an ancestor of master.
+  The wall STANDS unaddressed.
+- int-len fixed4 binary verdict: loci 1-4 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`; also
+  `126e6bd29` `_is_instance` and `ac0b60267` ctor). The fixed4
+  BUILD itself finished rc0-linked in the sibling lane
+  (sibling-measured in a20n519: peak 17.3 GB, `mojo_selfhost`
+  present there), but the corpus PROBE verdict is still owed by
+  the a20n493 owner lane: read-only git reads only this round
+  (sibling tree and processes never touched, not waited on or
+  killed) show NO recount/verdict commits on the n493 branch
+  beyond `85bff83a3` (`85bff83a3..<branch>` and `master..<branch>`
+  both empty). A sibling build rc0 is not a master-tree corpus
+  verdict — the same position a20n520/a20n521 recorded. Not
+  cleared; and the standing emit_loops wall keeps this step open
+  regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n517
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the int-len
+   fixed-rebuild (fixed4 or successor) corpus-probe verdict
+   recorded on a master tree (the fixed4 build rc0 alone does
+   not satisfy it).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the owed fixed4 corpus verdict). This doc is NOT
+deleted: the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n528 census vs HEAD `081708628`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n528-gir-selfhost-worklist`, at master `081708628`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n523 census at `209dd3248` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n526 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n527). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n528): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `081708628` (= master at round start
+and at the pre-decision re-check; code identical at the census
+commit `20ac17e07`), each under `tools/memslot.py --gb 8
+--minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523 rounds named (strings/17, 19, 20, 18, 10,
+  32; funcs/26, 28, 32, 41, 42; params/21, 30, 33; containers/34;
+  flow/14): `16 programs: OK 16`, exit 0, peak 2.2 GB (label
+  `a20n528-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n528-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n528-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `081708628` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `20ac17e07` on `081708628`):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on lane a20n493's branch. Lane
+  a20n493's tip beyond `f33b2f55b`: `git log
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `f33b2f55b` exactly (locus5, landed via the
+  interim land), 0 unique commits vs master
+  (`master..<branch>` empty; `master...<branch>` = 179/0). The
+  wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), but the fixed5 REBUILD corpus-probe verdict is still
+  OWED by the a20n493 owner lane: read-only git reads only this
+  round (sibling tree and processes never touched, not waited on
+  or killed) show NO verdict/recount commit on the n493 branch
+  beyond `f33b2f55b` (`f33b2f55b..<branch>` empty), and the only
+  `fixed5` mentions on master are the `2f5f7fa28` interim land
+  ("fixed5 building") and sibling-lane Status commits recording
+  the verdict as owed — no corpus verdict commit. A sibling build
+  rc0 is not a master-tree corpus verdict — the same position
+  a20n523/a20n526/a20n527 recorded. Not cleared; and the standing
+  emit_loops wall keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n523
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the int-len
+   fixed-rebuild (fixed5 or successor) corpus-probe verdict
+   recorded on a master tree (a sibling build rc0 alone does
+   not satisfy it).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the owed fixed5 corpus verdict). This doc is NOT
+deleted: the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n533 census vs HEAD `00460ce78`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n533-gir-selfhost-worklist`, at master `00460ce78`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n528 census at `081708628` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n531 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n532). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n533): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `00460ce78` (= master at round start
+and at the pre-decision re-check; code identical at the census
+commit `5c0e3b360`), each under `tools/memslot.py --gb 8
+--minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528 rounds named (strings/17, 19, 20,
+  18, 10, 32; funcs/26, 28, 32, 41, 42; params/21, 30, 33;
+  containers/34; flow/14): `16 programs: OK 16`, exit 0, peak 2.2 GB
+  (label `a20n533-pydiff16`). So none of the top-of-file bullets
+  reproduce reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n533-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n533-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `00460ce78` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `5c0e3b360` on `00460ce78`, so
+`HEAD...master` = 1/0):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on lane a20n493's branch. Lane
+  a20n493's tip beyond `f33b2f55b`: `git log
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `f33b2f55b` exactly (locus5, landed via the
+  interim land), 0 unique commits vs master
+  (`master..<branch>` empty; `master...<branch>` = 191/0). The
+  wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), but the fixed5 REBUILD corpus-probe verdict is still
+  OWED by the a20n493 owner lane: read-only git reads only this
+  round (sibling tree and processes never touched, not waited on
+  or killed) show NO verdict/recount commit on the n493 branch
+  beyond `f33b2f55b` (`f33b2f55b..<branch>` empty), and the only
+  `fixed5` mentions on master are the `2f5f7fa28` interim land
+  ("fixed5 building") and sibling-lane Status commits recording
+  the verdict as owed — no corpus verdict commit. A sibling build
+  rc0 is not a master-tree corpus verdict — the same position
+  a20n528/a20n531/a20n532 recorded. Not cleared; and the standing
+  emit_loops wall keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n528
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the int-len
+   fixed-rebuild (fixed5 or successor) corpus-probe verdict
+   recorded on a master tree (a sibling build rc0 alone does
+   not satisfy it).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the owed fixed5 corpus verdict). This doc is NOT
+deleted: the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n538 census vs HEAD `a734a23d6`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n538-gir-selfhost-worklist`, at master `a734a23d6`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n533 census at `00460ce78` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n536 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n537). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n538): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `a734a23d6` (= master at round start
+and at the pre-decision re-check; code identical at the census
+commit `9c8eebe9e`), each under `tools/memslot.py --gb 8
+--minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533 rounds named (strings/17, 19,
+  20, 18, 10, 32; funcs/26, 28, 32, 41, 42; params/21, 30, 33;
+  containers/34; flow/14): `16 programs: OK 16`, exit 0, peak 2.3 GB
+  (label `a20n538-pydiff16`). So none of the top-of-file bullets
+  reproduce reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n538-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n538-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:3872`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `a734a23d6` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `9c8eebe9e` on `a734a23d6`, so
+`HEAD...master` = 1/0):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on lane a20n493's branch. Lane
+  a20n493's tip beyond `f33b2f55b`: `git log
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `f33b2f55b` exactly (locus5, landed via the
+  interim land), 0 unique commits vs master
+  (`master..<branch>` empty; `master...<branch>` = 204/0). The
+  wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), but the fixed5 REBUILD corpus-probe verdict is still
+  OWED by the a20n493 owner lane: read-only git reads only this
+  round (sibling tree and processes never touched, not waited on
+  or killed) show NO verdict/recount commit on the n493 branch
+  beyond `f33b2f55b` (`f33b2f55b..<branch>` empty, and a
+  `--grep=fixed5` log of that branch is empty), and the only
+  `fixed5` mentions on master are the `2f5f7fa28` interim land
+  ("fixed5 building") and sibling-lane Status commits recording
+  the verdict as owed — no corpus verdict commit. A sibling build
+  rc0 is not a master-tree corpus verdict — the same position
+  a20n533/a20n536/a20n537 recorded. Not cleared; and the standing
+  emit_loops wall keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n533
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the int-len
+   fixed-rebuild (fixed5 or successor) corpus-probe verdict
+   recorded on a master tree (a sibling build rc0 alone does
+   not satisfy it).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the owed fixed5 corpus verdict). This doc is NOT
+deleted: the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
+## Status 2026-12-15 (a20n550 census vs HEAD `8530db6c9`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n550-gir-selfhost-worklist`, at master `8530db6c9`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n538 census at `a734a23d6` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n546): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n547 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n537; lane a20n549's tip is `36012b3c9`, an ancestor with 0 unique commits, so nothing newer is landed). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+### Addendum 2026-12-15 (a20n550): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `8530db6c9` (= master at round start
+and at the pre-decision re-check; code identical at the census
+commit `fd945ba8d`), each under `tools/memslot.py --gb 8
+--minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538 rounds named
+  (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32, 41, 42;
+  params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.4 GB (label
+  `a20n550-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n550-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n550-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021` — line
+  moved since a20n538's `:3872`, default `None` at
+  `elab_intu.py:5114`, zero hits in `gimple_codegen.py`). C — no
+  `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `8530db6c9` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `fd945ba8d` on `8530db6c9`, so
+`HEAD...master` = 1/0). Read-only git only this round: the
+sibling a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0).
+  That lane owns the compiled-output doc and its tip beyond
+  `ca1272479` is EMPTY — the tip IS `ca1272479` exactly
+  (`ca1272479..<branch>` empty, `master..<branch>` empty, 0 unique
+  commits vs master; `ca1272479` is an ancestor of master and is
+  the doc-only land of `b691a7ea9`, 150 insertions in the
+  compiled-output doc only). The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is now RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. That is
+  not a cleared verdict for current master, and the standing
+  emit_loops wall keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n538
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n555 census vs HEAD `196a4e6cc`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n555-gir-selfhost-worklist`, at `196a4e6cc`
+(`git rev-list --left-right --count HEAD...master` = 0/2; master
+`5489afccc` is two doc-only commits ahead — the a20n553 part4
+Status land, touching only that part doc). No production code
+touched. Census method, fresh this round: `find bugs -name
+'GIR_selfhost_worklist*.md'` plus `git merge-base --is-ancestor
+<closing> HEAD` for every closing commit below (all verified
+ancestors of HEAD unless stated). `find bugs` shows exactly seven
+such docs, all under `bugs/focus/`: this umbrella, part2,
+part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified ancestor.
+This refreshes the a20n550 census at `8530db6c9` (and the a20n538
+census at `a734a23d6` in this file) and finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n546): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n553 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n554). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n555): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `196a4e6cc` (= HEAD at round start;
+code identical at the census commit `470f3de4f`; master
+`5489afccc` is two doc-only a20n553 part4 commits ahead), each
+under `tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n550 rounds
+  named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32, 41, 42;
+  params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.4 GB (label
+  `a20n555-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n555-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n555-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `5489afccc` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `470f3de4f` on `196a4e6cc`, so
+`HEAD...master` = 1/2). Read-only git only this round: the
+sibling a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0).
+  That lane owns the compiled-output doc and its tip beyond
+  `ca1272479` is EMPTY — the tip IS `ca1272479` exactly
+  (`ca1272479..<branch>` empty, `master..<branch>` empty, 0 unique
+  commits vs master; `master...<branch>` = 25/0; `ca1272479` is an
+  ancestor of master and is the doc-only land of `b691a7ea9`, 150
+  insertions in the compiled-output doc only). The wall STANDS
+  unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is now RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. No
+  successor verdict commits exist: `ca1272479..<n542 branch>` is
+  empty and the compiled-output doc has 0 commits in
+  `ca1272479..master`. That is not a cleared verdict for current
+  master, and the standing emit_loops wall keeps this step open
+  regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum. No production code
+touched; no stdlib/`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n550
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n560 census vs HEAD `75ee6de95`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n560-gir-selfhost-worklist`, at master `75ee6de95`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n555 census at `196a4e6cc` (landed
+`f05cb699a`) and finds it unchanged; the intervening master commits
+are doc-only lands for sibling GIR docs (a20n556 part2, a20n557
+stage2, a20n558 part4), none touching this umbrella's children set.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n546): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n558 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n554; leaf doc untouched in `196a4e6cc..master`). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n560): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `75ee6de95` (= master at round start;
+code identical at the census commit `9bce5a9c1`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n550/a20n555
+  rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32,
+  41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.4 GB (label
+  `a20n560-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n560-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n560-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `75ee6de95` and
+re-checked immediately before the build decision on master
+`db65e1b92` (master advanced two doc-only a20n559 part7-leaf
+commits mid-round, touching only that leaf doc; HEAD here is the
+census commit `9bce5a9c1` on `75ee6de95`, so
+`HEAD...master` = 1/2). Read-only git only this round: the
+sibling a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0).
+  That lane owns the compiled-output doc and its tip beyond
+  `ca1272479` is EMPTY — the tip IS `ca1272479` exactly
+  (`ca1272479..<branch>` empty, `master..<branch>` empty, 0 unique
+  commits vs master; `master...<branch>` = 37/0 at the re-check;
+  `ca1272479` is an ancestor of master and is the doc-only land
+  of `b691a7ea9`, 150 insertions in the compiled-output doc
+  only). The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is now RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. No
+  successor verdict commits exist: `ca1272479..<n542 branch>` is
+  empty and the compiled-output doc has 0 commits in
+  `ca1272479..master`. That is not a cleared verdict for current
+  master, and the standing emit_loops wall keeps this step open
+  regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n555
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n565 census vs HEAD `e576c6512`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n565-gir-selfhost-worklist`, at `e576c6512`
+(`git rev-list --left-right --count HEAD...master` = 0/2; master
+`5bf342617` is two gate-ledger commits ahead, touching only
+`bugs/gate-*.md` docs and `tools/suite.py`, none touching this
+umbrella's children set). No production code touched. Census
+method, fresh this round: `find bugs -name
+'GIR_selfhost_worklist*.md'` plus `git merge-base --is-ancestor
+<closing> HEAD` for every closing commit below (all verified
+ancestors of HEAD unless stated). `find bugs` shows exactly seven
+such docs, all under `bugs/focus/`: this umbrella, part2,
+part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified ancestor.
+This refreshes the a20n560 census at `75ee6de95` and finds it
+unchanged; the intervening commits on this base are doc-only
+lands for sibling GIR docs (a20n561 part2, a20n563 part4, a20n564
+part7-leaf) plus the a20n542 priority-1 land `62508ae61` (code
+`d61a6751a`, doc deletions `0eb929bdb`, both ancestors), none
+touching this umbrella's children set.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there; refreshed a20n561) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n546): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n563 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n564). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n565): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `e576c6512` (= HEAD at round start;
+code identical at the census commit `fcd4618bb`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n550/a20n555/
+  a20n560 rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26,
+  28, 32, 41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n565-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n565-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n565-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `5bf342617` and
+re-checked immediately before the build decision on master
+`e8acd5029` (master advanced five commits mid-round — two
+gate-ledger commits and the a20n566 part2 land, touching only
+that part doc, the gate docs and `tools/suite.py`; HEAD here is
+the census commit `fcd4618bb` on `e576c6512`, so
+`HEAD...master` = 1/5). Read-only git only this round: the
+sibling a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0),
+  and beyond the priority-1 commits `d61a6751a`/`0eb929bdb`
+  (count 0 to master and to that branch). That lane owns the
+  compiled-output doc and its tip beyond `ca1272479` is exactly
+  the two landed priority-1 commits — `d61a6751a` (code-only in
+  `emit_calls.py`/`emit_infra.py`/`emit_stmts.py`, no
+  `emit_loops.py`) and `0eb929bdb` (doc deletions only) — the tip
+  IS `0eb929bdb` exactly (`ca1272479..<branch>` is those two,
+  `master..<branch>` empty, 0 unique commits vs master;
+  `master...<branch>` = 58/0 at the re-check; both are ancestors
+  of master and of this HEAD). The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is now RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. No
+  successor verdict commits exist: `ca1272479..<n542 branch>` is
+  exactly `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit
+  in that range) and the compiled-output doc has 0 commits in
+  `ca1272479..master`, in `ca1272479..0eb929bdb`, and in
+  `ca1272479..<n542 branch>`. That is not a cleared verdict for
+  current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n560
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n570 census vs HEAD `740965069`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n570-gir-selfhost-worklist`, at master `740965069`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD). `find bugs` shows
+exactly seven such docs, all under `bugs/focus/`: this umbrella,
+part2, part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified ancestor.
+This refreshes the a20n565 census at `e576c6512` and finds it
+unchanged; the intervening lands on this base are sibling-lane
+doc-only Status rounds (a20n566 part2, a20n567 stage2, a20n568
+part4, a20n569 part7-leaf) plus gate-ledger commits, none touching
+this umbrella's children set.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there; refreshed a20n566) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n546 via a20n565): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506 via a20n565): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n568 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n569). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n570): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `740965069` (= master at round start;
+code identical at the census commit `abb52b0fb`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n550/a20n555/
+  a20n560/a20n565 rounds named (strings/17, 19, 20, 18, 10, 32;
+  funcs/26, 28, 32, 41, 42; params/21, 30, 33; containers/34;
+  flow/14): `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n570-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n570-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n570-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `740965069` and
+re-checked immediately before the build decision on master
+`06b87da26` (master advanced two commits mid-round — the a20n569
+part7-leaf Status `93e0b883a` and its land `06b87da26`, touching
+only that part doc; HEAD here is the census commit `abb52b0fb` on
+`740965069`, so `HEAD...master` = 1/2). Read-only git only this
+round: the sibling a20n542 tree and its processes were never
+touched, waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0),
+  and beyond the priority-1 commits `d61a6751a`/`0eb929bdb`
+  (count 0 to master and to that branch). That lane owns the
+  compiled-output doc and its tip beyond `ca1272479` is exactly
+  the two landed priority-1 commits — `d61a6751a` (code-only in
+  `emit_calls.py`/`emit_infra.py`/`emit_stmts.py`, no
+  `emit_loops.py`) and `0eb929bdb` (doc deletions only) — the tip
+  IS `0eb929bdb` exactly (`ca1272479..<branch>` is those two,
+  `master..<branch>` empty, 0 unique commits vs master;
+  `master...<branch>` = 67/0 at the re-check; both are ancestors
+  of master and of this HEAD). The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is now RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. No
+  successor verdict commits exist: `ca1272479..<n542 branch>` is
+  exactly `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit
+  in that range) and the compiled-output doc has 0 commits in
+  `ca1272479..master`, in `ca1272479..0eb929bdb`, and in
+  `ca1272479..<n542 branch>`. That is not a cleared verdict for
+  current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n565
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n575 census vs HEAD `22ff2f9b9`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n575-gir-selfhost-worklist`, at `22ff2f9b9`
+(master `f17526a48` at census start, 2 ahead — the a20n574
+part7-part1-part1 Status `7a513f54c` and its land, touching only
+that part doc; `git rev-list --left-right --count HEAD...master`
+= 0/2). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD). `find bugs` shows
+exactly seven such docs, all under `bugs/focus/`: this umbrella,
+part2, part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n570 census at `740965069` and
+finds it unchanged apart from sibling-lane doc-only Status
+rounds landed in between (a20n571 part2, a20n572 stage2, a20n573
+part4 — all ancestors of HEAD).
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there; refreshed a20n571) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n546 via a20n570): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506 via a20n570): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n573 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n569 at HEAD; a20n574 on master). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n575): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `22ff2f9b9` (= HEAD at census; code
+identical at the census commit `62eeb19dc`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n550/a20n555/
+  a20n560/a20n565/a20n570 rounds named (strings/17, 19, 20, 18, 10,
+  32; funcs/26, 28, 32, 41, 42; params/21, 30, 33; containers/34;
+  flow/14): `16 programs: OK 16`, exit 0, peak 2.4 GB (label
+  `a20n575-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n575-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n575-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `f17526a48` and
+re-checked immediately before the build decision on master
+`fa4200a9a` (master advanced 12 commits mid-round — integ merges
+plus the a20n576 part2 Status land, touching no
+`emit_loops.py`/compiled-output doc; HEAD here is the census
+commit `62eeb19dc` on `22ff2f9b9`, so `HEAD...master` = 1/12).
+Read-only git only this round: the sibling a20n542 tree and its
+processes were never touched, waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0),
+  and beyond the priority-1 commits `d61a6751a`/`0eb929bdb`
+  (count 0 to master and to that branch). That lane owns the
+  compiled-output doc and its tip beyond `ca1272479` is exactly
+  the two landed priority-1 commits — `d61a6751a` (code-only in
+  `emit_calls.py`/`emit_infra.py`/`emit_stmts.py`, no
+  `emit_loops.py`) and `0eb929bdb` (doc deletions only) — the tip
+  IS `0eb929bdb` exactly (`ca1272479..<branch>` is those two,
+  `master..<branch>` empty, 0 unique commits vs master;
+  `master...<branch>` = 89/0 at the re-check; both are ancestors
+  of master and of this HEAD). The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is now RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. No
+  successor verdict commits exist: `ca1272479..<n542 branch>` is
+  exactly `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit
+  in that range) and the compiled-output doc has 0 commits in
+  `ca1272479..master`, in `ca1272479..0eb929bdb`, and in
+  `ca1272479..<n542 branch>`. That is not a cleared verdict for
+  current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n570
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n583 census vs HEAD `998f2f49d`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n583-gir-selfhost-worklist`, at `998f2f49d`
+(master `998f2f49d` at census start, 0/0 — the a20n581 land).
+No production code touched. Census method, fresh this round:
+`find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD). `find bugs` shows
+exactly seven such docs, all under `bugs/focus/`: this umbrella,
+part2, part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n575 census at `22ff2f9b9` and
+finds it unchanged apart from sibling-lane doc-only Status
+rounds landed in between (a20n578 part4, a20n580 this umbrella,
+a20n581 stage2-attrib, a20n579 part7-part1-part1 — all ancestors
+of HEAD).
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed via a20n570/a20n575): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed via a20n505/506/a20n570/a20n575): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n578 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n579 on master). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n583): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `998f2f49d` (= HEAD at census; code
+identical at the census commit `dff65598c`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n550/a20n555/
+  a20n560/a20n565/a20n570/a20n575 rounds named (strings/17, 19, 20, 18, 10,
+  32; funcs/26, 28, 32, 41, 42; params/21, 30, 33; containers/34;
+  flow/14): `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n583-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n583-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n583-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `998f2f49d` and
+re-checked immediately before the build decision on the same
+master `998f2f49d` (master did not advance mid-round; HEAD here
+is the census commit `dff65598c` on `998f2f49d`, so
+`HEAD...master` = 1/0). Read-only git only this round: the
+sibling a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  --no-merges b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  is EMPTY (count 0 over 284 commits), as is the same range on
+  successor lane a20n542's branch
+  `work/a20n542-gir-selfhost-compiled-output-d` (count 0), and
+  beyond the priority-1 commits `d61a6751a`/`0eb929bdb`
+  (non-merge count 0 to master and to that branch). That lane
+  owns the compiled-output doc and its tip beyond `ca1272479`
+  is exactly the two landed priority-1 commits — `d61a6751a`
+  (code-only in `emit_calls.py`/`emit_infra.py`/`emit_stmts.py`,
+  no `emit_loops.py`) and `0eb929bdb` (doc deletions only) —
+  the tip IS `0eb929bdb` exactly (`ca1272479..<branch>` is
+  those two, `master..<branch>` empty, 0 unique commits vs
+  master; `master...<branch>` = 108/0 at the re-check; both are
+  ancestors of master and of this HEAD). No NEW `-> int`
+  emit_loops commit exists on any ref (`git log --all -S '-> int'
+  -- mojo/backend_gimple/emit_loops.py` empty): the annotation
+  fix noted uncommitted/build2-testing in the sibling tree at
+  last measure has NOT landed as a commit. The wall STANDS
+  unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is RECORDED on master — `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` — but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope,
+  and the strings/17/19/20 identicals hold only at that
+  `6181c3fbf` base where the emit_loops wall is absent. No
+  successor verdict commits exist: `ca1272479..<n542 branch>`
+  is exactly `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict
+  commit in that range; the only since-`ca1272479` message hits
+  on master are sibling Status rounds repeating this RED) and
+  the compiled-output doc
+  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master`, in
+  `ca1272479..0eb929bdb`, and in `ca1272479..<n542 branch>`.
+  That is not a cleared verdict for current master, and the
+  standing emit_loops wall keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n575
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`: `python3 tools/memslot.py --gb 30 --minutes 240
+   -- python3 tools/selfhost_probe.py build <abs-out>`; the
+   binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census + reference half + wall
+ancestry landed; binary clause blocked by the standing emit_loops
+x13 wall and the uncleared fixed5 remainders in a20n542 scope).
+This doc is NOT deleted: the SPLIT line still names part2, part4
+and part7 (leaf part7-part1-part1 live), and programmes A-D remain.
+
+## Status 2026-12-15 (a20n587 census vs HEAD `a005168fd`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n587-gir-selfhost-worklist`, at master `a005168fd`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master at census time). No production code touched. Census method,
+fresh this round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD). `find bugs` shows
+exactly seven such docs, all under `bugs/focus/`: this umbrella,
+part2, part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified ancestor.
+This refreshes the a20n583 census at `998f2f49d` and finds it
+unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n582 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n581/584/585). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Walls ancestry-checked at census time on master `a005168fd`
+(read-only git only; the successor a20n542 tree and its processes
+were never touched, waited on, or killed):
+
+- emit_loops x13 wall (a20n499 at `b44d5772e`): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` EMPTY
+  (0), as is the same range on successor lane a20n542's branch
+  `work/a20n542-gir-selfhost-compiled-output-d` (0). That branch's
+  tip IS `0eb929bdb` exactly (0 beyond it, 0 unique vs master);
+  `d61a6751a` touches only `emit_calls.py`/`emit_infra.py`/
+  `emit_stmts.py` and `0eb929bdb` deletes two unrelated docs -
+  neither touches `emit_loops.py`. No NEW `-> int` emit_loops
+  commit on any ref (`git log --all -S '-> int'` for that file
+  empty): the annotation fix noted uncommitted/build2-testing at
+  last measure has NOT landed. Wall STANDS.
+- int-len fixed5 verdict: recorded RED at pre-wall base
+  `6181c3fbf` (`b691a7ea9`, land `ca1272479`: corpus 10/18,
+  recount 86/314 in `b691a7ea9`, 86/296 in the land); BinOp-
+  left-drop and tsolve-q4 remain in successor a20n542 scope, no
+  successor verdict commits (`ca1272479..<n542>` is exactly
+  `d61a6751a`+`0eb929bdb`). Compiled-output doc: 0 commits in
+  `ca1272479..master`.
+- `_mojo_dup` CLEARED `f08fd5e7d` (ancestor, yes);
+  `_fwg_children` LANDED `1bc63a1c6` (ancestor, yes).
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme A-D is met. It is not empty: part2
+(incl. part2-part2/part2-part4/part2-part4-part3), part4 and the
+part7-part1-part1 leaf are all present, and programmes A-D remain.
+Reference-half verification, the pre-decision wall re-check and the
+build decision follow in the addendum to this entry; no child doc
+was edited by this lane (stay-in-stem). Ratchet rc=0 pre-commit
+(539 `bugs/`-prefixed across 130 files, 90 bare across 46 files).
+
+### Addendum 2026-12-15 (a20n587): reference half fresh 16/16 + params/41 split; walls stand on master - no gb30 burned, doc stays
+
+Reference half fresh at base `a005168fd` (= master at round start;
+code identical at the census commit `dab668295`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n575/a20n583
+  rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32,
+  41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.2 GB (label
+  `a20n587-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n587-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n587-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A - `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B - `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C - no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D - strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `a005168fd` and
+re-checked immediately before the build decision on master
+`6a4d51a04` (master advanced mid-round; HEAD here is the census
+commit `dab668295` on `a005168fd`). Read-only git only this round:
+the successor a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0), as is the same range on successor lane a20n542's
+  branch `work/a20n542-gir-selfhost-compiled-output-d` (count 0).
+  That lane owns the compiled-output doc; its tip IS `0eb929bdb`
+  exactly (0 beyond `0eb929bdb`, 0 unique vs master), landed via
+  `d61a6751a` (code-only in `emit_calls.py`/`emit_infra.py`/
+  `emit_stmts.py`) + `0eb929bdb` (doc deletions only) - neither
+  touches `emit_loops.py`. No NEW `-> int` emit_loops annotation
+  commit exists on any ref (`git log --all -S '-> int'` for that
+  file empty): the fix noted uncommitted/build2-testing in the
+  sibling tree at last measure has NOT landed as a commit. The
+  wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is RECORDED on master - `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` - but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope, and
+  the strings/17/19/20 identicals hold only at that `6181c3fbf`
+  base where the emit_loops wall is absent. No successor verdict
+  commits exist: `ca1272479..<n542 branch>` is exactly
+  `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit in that
+  range; the only since-`ca1272479` message hits on master are
+  sibling Status rounds repeating this RED) and the
+  compiled-output doc
+  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
+  in `ca1272479..<n542 branch>`. That is not a cleared verdict
+  for current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n583
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`;
+   the binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census `dab668295` + reference
+half fresh + wall ancestry landed; binary clause blocked by the
+standing emit_loops x13 wall and the uncleared fixed5 remainders
+in a20n542 scope). This doc is NOT deleted: the SPLIT line still
+names part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A-D remain.
+
+## Status 2026-12-15 (a20n592 census vs HEAD `84805f80a`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n592-gir-selfhost-worklist`, at `84805f80a`
+(master `07b732839` at census start, 2 ahead - the a20n590 part4
+Status `57e1ac8c6` and its land, touching only that part doc;
+`git rev-list --left-right --count HEAD...master` = 0/2). No
+production code touched. Census method, fresh this round:
+`find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD). `find bugs` shows
+exactly seven such docs, all under `bugs/focus/`: this umbrella,
+part2, part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified ancestor.
+This refreshes the a20n587 census at `a005168fd` and finds it
+unchanged apart from sibling-lane doc-only Status rounds landed
+in between (a20n590 part4 on master, a20n591 part7-part1-part1 at
+HEAD - both ancestors of HEAD/master as applicable).
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n590 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n591 at HEAD). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Walls ancestry-checked at census time on master `07b732839`
+(read-only git only; the successor a20n542 tree and its processes
+were never touched, waited on, or killed):
+
+- emit_loops x13 wall (a20n499 at `b44d5772e`): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` EMPTY
+  (0 over 311 commits), as is the same range on successor lane
+  a20n542's branch `work/a20n542-gir-selfhost-compiled-output-d`
+  (0). That branch's tip IS `0eb929bdb` exactly (0 beyond it,
+  0 unique vs master); `d61a6751a` touches only
+  `emit_calls.py`/`emit_infra.py`/`emit_stmts.py` and `0eb929bdb`
+  deletes two unrelated docs - neither touches `emit_loops.py`.
+  No NEW `-> int` emit_loops commit on any ref
+  (`git log --all -S '-> int'` for that file empty): the
+  annotation fix noted uncommitted/build2-testing at last measure
+  has NOT landed as a commit. Non-master emit_loops hits on other
+  branches, if any, do not clear the master wall. Wall STANDS.
+- int-len fixed5 verdict: recorded RED at pre-wall base
+  `6181c3fbf` (`b691a7ea9`, land `ca1272479`: corpus 10/18,
+  recount 86/314 in `b691a7ea9`, 86/296 in the land); BinOp-
+  left-drop and tsolve-q4 remain in successor a20n542 scope, no
+  successor verdict commits (`ca1272479..<n542>` is exactly
+  `d61a6751a`+`0eb929bdb`). Compiled-output doc: 0 commits in
+  `ca1272479..master`.
+- `_mojo_dup` CLEARED `f08fd5e7d` (ancestor of HEAD/master, yes);
+  `_fwg_children` LANDED `1bc63a1c6` (ancestor, yes).
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme A-D is met. It is not empty: part2
+(incl. part2-part2/part2-part4/part2-part4-part3), part4 and the
+part7-part1-part1 leaf are all present, and programmes A-D remain.
+Reference-half verification, the pre-decision wall re-check and the
+build decision follow in the addendum to this entry; no child doc
+was edited by this lane (stay-in-stem).
+
+### Addendum 2026-12-15 (a20n592): reference half fresh 16/16 + params/41 split; walls stand on master - no gb30 burned, doc stays
+
+Reference half fresh at base `84805f80a` (= HEAD at census; code
+identical at the census commit `142d96568`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n575/a20n583/
+  a20n587 rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26,
+  28, 32, 41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n592-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n592-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n592-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A - `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B - `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C - no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D - strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `07b732839` and
+re-checked immediately before the build decision on master
+`30bbdeaae` (master advanced five doc-only commits mid-round -
+the a20n590 part4 land pair and the a20n593 part2 census/Status
+plus its land, touching only the part2/part4 docs; HEAD here is
+the census commit `142d96568` on `84805f80a`, so
+`HEAD...master` = 1/5). Read-only git only this round: the
+successor a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0 over 314 commits at the re-check), as is the same range
+  on successor lane a20n542's branch
+  `work/a20n542-gir-selfhost-compiled-output-d` (count 0). That
+  lane owns the compiled-output doc; its tip IS `0eb929bdb`
+  exactly (0 beyond `0eb929bdb`, 0 unique vs master), landed via
+  `d61a6751a` (code-only in `emit_calls.py`/`emit_infra.py`/
+  `emit_stmts.py`) + `0eb929bdb` (doc deletions only) - neither
+  touches `emit_loops.py`. No NEW `-> int` emit_loops annotation
+  commit exists on any ref (`git log --all -S '-> int'` for that
+  file empty): the fix noted uncommitted/build2-testing in the
+  sibling tree at last measure has NOT landed as a commit.
+  Non-master emit_loops hits on other branches do not clear the
+  master wall. The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is RECORDED on master - `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` - but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope, and
+  the strings/17/19/20 identicals hold only at that `6181c3fbf`
+  base where the emit_loops wall is absent. No successor verdict
+  commits exist: `ca1272479..<n542 branch>` is exactly
+  `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit in that
+  range; the only since-`ca1272479` message hits on master are
+  sibling Status rounds repeating this RED) and the
+  compiled-output doc
+  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
+  in `ca1272479..<n542 branch>`. That is not a cleared verdict
+  for current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n587
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`;
+   the binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census `142d96568` + reference
+half fresh + wall ancestry landed; binary clause blocked by the
+standing emit_loops x13 wall and the uncleared fixed5 remainders
+in a20n542 scope). This doc is NOT deleted: the SPLIT line still
+names part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A-D remain.
+
+## Status 2026-12-15 (a20n600 census vs HEAD `77529b6e9`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n600-gir-selfhost-worklist`, at master `77529b6e9`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n592 census at `84805f80a` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n595 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n596). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n600): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `77529b6e9` (= master at round start;
+code identical at the census commit `72ff64e30`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n587/a20n592
+  rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32,
+  41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.1 GB (label
+  `a20n600-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n600-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n600-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `77529b6e9` and
+re-checked immediately before the build decision on master
+`2a394702b` (master advanced two doc-only commits mid-round — the
+a20n599 part4 Status pair, touching only the part4 doc; HEAD here
+is the census commit `72ff64e30` on `77529b6e9`, so
+`HEAD...master` = 1/2). Read-only git only this round: the
+successor a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0 over 331 commits at the re-check), as is the same range
+  on successor lane a20n542's branch
+  `work/a20n542-gir-selfhost-compiled-output-d` (count 0). That
+  lane owns the compiled-output doc; its tip IS `0eb929bdb`
+  exactly (0 beyond `0eb929bdb`, 0 unique vs master), landed via
+  `d61a6751a` (code-only in `emit_calls.py`/`emit_infra.py`/
+  `emit_stmts.py`) + `0eb929bdb` (doc deletions only) - neither
+  touches `emit_loops.py`. No NEW `-> int` emit_loops annotation
+  commit exists on any ref (`git log --all -S '-> int'` for that
+  file empty): the fix noted uncommitted/build2-testing in the
+  sibling tree at last measure has NOT landed as a commit.
+  Non-master emit_loops hits on other branches do not clear the
+  master wall. The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is RECORDED on master - `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` - but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope, and
+  the strings/17/19/20 identicals hold only at that `6181c3fbf`
+  base where the emit_loops wall is absent. No successor verdict
+  commits exist: `ca1272479..<n542 branch>` is exactly
+  `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit in that
+  range; the only since-`ca1272479` message hits on master are
+  sibling Status rounds repeating this RED) and the
+  compiled-output doc
+  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
+  in `ca1272479..<n542 branch>`. That is not a cleared verdict
+  for current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n592
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`;
+   the binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census `72ff64e30` + reference
+half fresh + wall ancestry landed; binary clause blocked by the
+standing emit_loops x13 wall and the uncleared fixed5 remainders
+in a20n542 scope). This doc is NOT deleted: the SPLIT line still
+names part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A-D remain.
+
+## Status 2026-12-15 (a20n607 census vs HEAD `a53299d36`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n607-gir-selfhost-worklist`, at master `a53299d36`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n600 census at `77529b6e9` and
+finds it unchanged.
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal-half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain (`ls` no match) | stays: its own binary verdict at this base still owed (a20n599 partial; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n606 at HEAD). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n607): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `a53299d36` (= master at round start;
+code identical at the census commit `34c195157`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n587/a20n592/
+  a20n600 rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26,
+  28, 32, 41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.3 GB (label
+  `a20n607-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n607-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n607-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `a53299d36` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `34c195157` on `a53299d36`, so
+`HEAD...master` = 1/0). Read-only git only this round: the
+successor a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0 over 343 commits at both checks), as is the same range
+  on successor lane a20n542's branch
+  `work/a20n542-gir-selfhost-compiled-output-d` (count 0 over 176).
+  That lane owns the compiled-output doc; its tip IS `0eb929bdb`
+  exactly (0 beyond `0eb929bdb`, 0 unique vs master), landed via
+  `d61a6751a` (code-only in `emit_calls.py`/`emit_infra.py`/
+  `emit_stmts.py`) + `0eb929bdb` (doc deletions only) - neither
+  touches `emit_loops.py`. No NEW `-> int` emit_loops annotation
+  commit exists on any ref (`git log --all -S '-> int'` for that
+  file empty): the fix noted uncommitted/build2-testing in the
+  sibling tree at last measure has NOT landed as a commit.
+  Non-master emit_loops hits on other branches do not clear the
+  master wall. The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is RECORDED on master - `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` - but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope, and
+  the strings/17/19/20 identicals hold only at that `6181c3fbf`
+  base where the emit_loops wall is absent. No successor verdict
+  commits exist: `ca1272479..<n542 branch>` is exactly
+  `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit in that
+  range; the only since-`ca1272479` message hits on master are
+  sibling Status rounds repeating this RED) and the
+  compiled-output doc
+  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
+  in `ca1272479..<n542 branch>`. That is not a cleared verdict
+  for current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n600
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`;
+   the binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census `34c195157` + reference
+half fresh + wall ancestry landed; binary clause blocked by the
+standing emit_loops x13 wall and the uncleared fixed5 remainders
+in a20n542 scope). This doc is NOT deleted: the SPLIT line still
+names part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A-D remain.
+
+## Status 2026-12-15 (a20n612 census vs HEAD `17fbebc61`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n612-gir-selfhost-worklist`, at master `17fbebc61`
+(`git rev-list --left-right --count HEAD...master` = 0/0; HEAD ==
+master). No production code touched. Census method, fresh this
+round: `find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD unless stated).
+`find bugs` shows exactly seven such docs, all under `bugs/focus/`:
+this umbrella, part2, part2-part2, part2-part4, part2-part4-part3,
+part4, and part7-part1-part1. Fleet-green `3169f082c` also verified
+ancestor. This refreshes the a20n607 census at `a53299d36` and
+finds it unchanged apart from the a20n608 part2 and a20n610 part4
+doc-only Status rounds landed in between (both ancestors of HEAD).
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there; refreshed a20n608) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n610 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n606 at ancestor `a53299d36`; leaf doc has 0 commits in `a53299d36..master`). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme above (A-D at the a20n05/a20n365 entries)
+is met. It is not empty: part2 (incl. part2-part2/part2-part4/
+part2-part4-part3), part4 and the part7-part1-part1 leaf are all
+present, and programmes A-D remain. Reference-half verification,
+the wall ancestry re-check and the build decision follow in the
+addendum to this entry; no child doc was edited by this lane
+(stay-in-stem).
+
+### Addendum 2026-12-15 (a20n612): reference half fresh 16/16 + params/41 split; walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `17fbebc61` (= master at round start;
+code identical at the census commit `1ca598494`), each under
+`tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n587/a20n592/
+  a20n600/a20n607 rounds named (strings/17, 19, 20, 18, 10, 32;
+  funcs/26, 28, 32, 41, 42; params/21, 30, 33; containers/34;
+  flow/14): `16 programs: OK 16`, exit 0, peak 2.4 GB (label
+  `a20n612-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n612-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n612-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8877`
+  (called `:8822`/`:8867`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:4074`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked at round start on master `17fbebc61` and
+re-checked immediately before the build decision on the same
+master (master did not advance during this round; HEAD here is
+the census commit `1ca598494` on `17fbebc61`, so
+`HEAD...master` = 1/0). Read-only git only this round: the
+successor a20n542 tree and its processes were never touched,
+waited on, or killed.
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` is EMPTY
+  (count 0 over 355 commits at both checks), as is the same range
+  on successor lane a20n542's branch
+  `work/a20n542-gir-selfhost-compiled-output-d` (count 0 over 176).
+  That lane owns the compiled-output doc; its tip IS `0eb929bdb`
+  exactly (0 beyond `0eb929bdb`, 0 unique vs master;
+  `master...<branch>` = 179/0 at the re-check), landed via
+  `d61a6751a` (code-only in `emit_calls.py`/`emit_infra.py`/
+  `emit_stmts.py`) + `0eb929bdb` (doc deletions only) - neither
+  touches `emit_loops.py`, and `git diff 0eb929bdb master --`
+  that file is empty. No NEW `-> int` emit_loops annotation
+  commit exists on any ref (`git log --all -S '-> int'` for that
+  file empty): the fix noted uncommitted/build2-testing in the
+  sibling tree at last measure has NOT landed as a commit.
+  Non-master emit_loops hits on other branches do not clear the
+  master wall. The wall STANDS unaddressed.
+- int-len fixed5 corpus verdict: loci 1-5 are all ancestors of
+  master (`1bc63a1c6`, `38352a9bb`, `576045936`, `85bff83a3`,
+  `f33b2f55b`; also `126e6bd29` `_is_instance` and `ac0b60267`
+  ctor), and the verdict is RECORDED on master - `b691a7ea9`
+  (a20n493 final Status, ancestor of master and of the a20n542
+  tip) plus its land `ca1272479` - but it is RED and recorded at
+  the pre-wall base `6181c3fbf` only: fixed5 corpus 10/18
+  identical, recount 86/314 in `b691a7ea9`'s message (its land
+  `ca1272479` says "corpus 86/296 recount"); BinOp-left-drop,
+  tsolve-q4 segv and subscriptable/unpack remainders remain,
+  dispositioned to successor a20n542's compiled-output scope, and
+  the strings/17/19/20 identicals hold only at that `6181c3fbf`
+  base where the emit_loops wall is absent. No successor verdict
+  commits exist: `ca1272479..<n542 branch>` is exactly
+  `d61a6751a`+`0eb929bdb` (no fixed5/corpus/verdict commit in that
+  range; the only since-`ca1272479` message hits on master are
+  sibling Status rounds repeating this RED) and the
+  compiled-output doc
+  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
+  in `ca1272479..<n542 branch>`. That is not a cleared verdict
+  for current master, and the standing emit_loops wall keeps this
+  step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round, both checks).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round, both checks).
+
+Per the brief, no gb30 build was burned: the walls stand by
+ancestry measured immediately before the build decision. No
+`--no-cache` used anywhere this round and no cas.py bug is proven
+or claimed. No shape is claimed `identical` on a binary from this
+base; no child doc was edited (stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all at
+or below baseline); re-run after this addendum before committing
+it. No production code touched; no stdlib/`test_gimple` delta
+owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n607
+sequence above):
+
+1. An emit_loops x13 fix landed on master AND the fixed5
+   remainders (BinOp-left-drop, tsolve-q4, subscriptable/unpack)
+   cleared in successor a20n542's compiled-output scope with a
+   corpus-probe verdict recorded on a master tree (the recorded
+   RED 10/18 verdict at the pre-wall `6181c3fbf` base does not
+   satisfy this; a sibling build rc0 alone does not either).
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`;
+   the binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census `1ca598494` + reference
+half fresh + wall ancestry landed; binary clause blocked by the
+standing emit_loops x13 wall and the uncleared fixed5 remainders
+in a20n542 scope). This doc is NOT deleted: the SPLIT line still
+names part2, part4 and part7 (leaf part7-part1-part1 live), and
+programmes A-D remain.

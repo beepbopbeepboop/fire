@@ -1065,8 +1065,12 @@ def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
     `var x = func(); keep(x)` with a CONCRETE function-typed parameter
     (`func: def() thin -> Int`): the return-type read gives `x` its `Int`.
     The generic twin (`-> T_out`, the enclosing template's own parameter)
-    still refuses, as does forwarding an enclosing `ref[origin]` parameter
-    — both measured in the unit pin below."""
+    still infers NOTHING (unit pin below), as does forwarding an
+    enclosing `ref[origin]` parameter.  Its build half flipped in
+    step-22-c round 10 for the dead-body reason, not an inference one:
+    that program never calls `run`, so the executable drops the dead
+    generic original unanalysed (`_dead_fn_template_names`) and builds
+    (prints 1) instead of refusing inside a body no call reached."""
     lib = ("def keep[T: AnyType, origin: Origin, //]"
            "(ref[origin] value: T) -> Int:\n    return 7\n")
     prog = ("from keeplib import keep\n"
@@ -1122,12 +1126,10 @@ def test_a_bare_keep_call_with_an_inferred_origin_builds_and_runs(tmpdir):
         check(got == "7\n", f"[{arch}] nested printed {got!r}, "
               f"expected '7\\n'")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
-                             generic, cpython, expect_ok=False,
-                             libname="keeplib.mojo")
-        check("does not export it" in text and "keep" in text,
-              f"[{arch}] the generic T_out caller no longer refuses at "
-              f"the imported template: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_keep_origin_generic", lib,
+                            generic, "def main():\n    print(1)\n",
+                            libname="keeplib.mojo")
+        check(got == "1\n", f"[{arch}] generic-neighbour printed {got!r}")
 
 
 def test_origin_and_function_type_inference_for_a_bare_ref_call(_tmpdir):
@@ -2163,11 +2165,12 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
     the `_drop_var` rule's twin and rides `mine` in the artifact
     identity. An own-module bracketed call to the same template is
     rewritten to the mangled name by the combined demap, so dropping
-    the original strands no call site. The SAME-MODULE spelling still
-    refuses at the fold sentence: the executable path compiles the
-    original template body beside its clone (round 5 locus 3's
-    uninstantiated-body decision, still open there). Both
-    architectures, CPython differential for the building halves."""
+    the original strands no call site. The SAME-MODULE spelling builds
+    too (step-22-c round 10): the executable twin drops a function
+    template's original when no remaining call in the image binds its
+    name (`monomorph._dead_fn_template_names`, read off the
+    post-rewrite list), so the clone is the only body compiled there
+    as well. Both architectures, CPython differential."""
     lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
            "    comptime n = len(sizes)\n"
@@ -2200,12 +2203,10 @@ def test_a_demanded_function_template_drops_its_body_in_the_defining_library(tmp
         check(got == "15\n", f"[{arch}] own-call printed {got!r}, "
               f"expected '15\\n'")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
-                             same, "def main():\n    print(18)\n",
-                             expect_ok=False)
-        check("does not fold to a compile-time constant" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the fold: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_len_drop_same", None,
+                            same, "def main():\n    print(18)\n")
+        check(got == "18\n", f"[{arch}] same-module printed {got!r}, "
+              f"expected '18\\n'")
 
 
 def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
@@ -2220,10 +2221,10 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
     (the defining-library clone, where `sizes[i]` became `[4, 2][i]`),
     both architectures, CPython differential: `acc` gains `4*1` then
     `2*2` over `[4, 2]` from 10, printing 18. The same-module spelling
-    still refuses at the fold sentence: the executable path compiles
-    the original generic body, whose `range(len(sizes))` over the
-    parameter does not fold to a loop at all (W1's executable half,
-    held in the W1 pin above)."""
+    builds too (step-22-c round 10): the executable drops the dead
+    original — whose `range(len(sizes))` over the parameter does not
+    fold to a loop at all — when no remaining call binds its name, so
+    only the folded clone is compiled."""
     lib = ("def f[sizes: List[Int]](v: Int) -> Int:\n"
            "    var acc: Int = v\n"
            "    comptime for i in range(len(sizes)):\n"
@@ -2242,11 +2243,9 @@ def test_a_nested_comptime_binding_reads_the_loop_target(tmpdir):
                             prog, py, libname="tlib.mojo")
         check(got == "18\n", f"[{arch}] imported printed {got!r}")
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
-                             same, py, expect_ok=False)
-        check("does not fold to a compile-time constant" in text,
-              f"[{arch}] the same-module neighbour no longer refuses "
-              f"at the fold: {text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_nested_sec_same", None,
+                            same, py)
+        check(got == "18\n", f"[{arch}] same-module printed {got!r}")
 
 
 def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
@@ -2302,6 +2301,318 @@ def test_a_twin_list_bracket_tile2d_shape_builds_and_runs(tmpdir):
                             libname="tlib.mojo")
         check(got == "3200\n3230\n3202\n3232\n3204\n3234\n",
               f"[{arch}] tile2d printed {got!r}")
+
+
+def test_a_variadic_clone_renders_comptime_statements(tmpdir):
+    """Step-22-c round 9, row 27 overload 3 (locus W2-a): a variadic
+    clone whose body carries COMPTIME statements renders them instead
+    of publishing `pass` bodies.
+
+    Measured before this locus, unit level: the variadic clone of a
+    body with `comptime n = len(...)` and a `comptime for i` over
+    `primary[i]` rendered both comptime statements as `pass` — the
+    renderer had no `ComptimeVarStmt` arm, and its `ComptimeForStmt`
+    arm raised AttributeError on the missing `else_body` attribute
+    into the blanket except — and a non-literal variadic subscript
+    (`primary[i]`, `i` the loop target) kept the bare variadic name,
+    which has no home in the clone.  The clone now carries the
+    comptime binding, the unrolled-by-fold loop, and a tuple
+    subscript over the extras (`(primary_0, primary_1)[i]`), which
+    folds per iteration on both architectures (census probe).  Build
+    half: the imported bare shape prints 38 both architectures
+    (CPython differential); before this locus it published `pass`
+    bodies and printed the offset alone."""
+    import formal.monomorph as MM
+    lib = ("def f(offset: Int, *primary: Int, cleanup: Int) -> Int:\n"
+           "    var acc: Int = offset\n"
+           "    comptime n = len([4, 2])\n"
+           "    comptime for i in range(n):\n"
+           "        acc += primary[i] + [4, 2][i] + cleanup\n"
+           "    return acc\n")
+    _mangled, _text = MM.instantiate(lib, "f", ("__variadic_2_1__",))
+    check("comptime n = len([4, 2])" in _text
+          and "comptime for i in range(n):" in _text
+          and "(primary_0, primary_1)[i]" in _text
+          and "pass" not in _text,
+          f"variadic clone dropped its comptime statements: {_text!r}")
+    prog = ("from vlib import f\n"
+            "\n"
+            "def main():\n"
+            "    print(f(10, 3, 5, cleanup=7))\n")
+    py = ("def f(offset, *primary, cleanup):\n"
+          "    acc = offset\n"
+          "    for i in range(2):\n"
+          "        acc += primary[i] + [4, 2][i] + cleanup\n"
+          "    return acc\n"
+          "\n"
+          "def main():\n"
+          "    print(f(10, 3, 5, cleanup=7))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_var_comptime_imp", lib,
+                            prog, py, libname="vlib.mojo")
+        check(got == "38\n", f"[{arch}] comptime variadic printed {got!r}")
+
+
+def test_a_joint_bracket_and_variadic_instantiation_composes(tmpdir):
+    """Step-22-c round 9, row 27 overload 3 (locus W2-b, unit half):
+    `instantiate` composes the bracket and variadic axes for a joint
+    demand `(bracket…, __variadic_<extras>_<fixed>_<trailing>__)`.
+
+    Measured in the round-8 census: the bracket clone alone publishes
+    still-variadic (`*primary: Int`, body reading `primary[i]` — a
+    name with no home in any image), and the variadic clone alone
+    leaves the bracket parameters free and dropped its comptime
+    statements as `pass` (locus W2-a).  The joint clone expands the
+    bracket clone: bracket substitutions landed (`len([4, 2])`,
+    `[4, 2][i]`, `+ 1` for cleanup), extras spelled out
+    (`primary_0`, `primary_1`), trailing parameter carried, tuple
+    subscript over the extras, no `pass`, no bare `primary`.  A tag
+    whose fixed count disagrees with the declaration refuses by name,
+    and a joint tag on a non-variadic template refuses as not
+    variadic — neither publishes a clone."""
+    import formal.monomorph as MM
+    lib = ("def tile3[sec: List[Int], cleanup: Int]("
+           "offset: Int, upperbound: Int, *primary: Int, "
+           "primary_cleanup: Int) -> Int:\n"
+           "    var acc: Int = offset\n"
+           "    comptime n = len(sec)\n"
+           "    comptime for i in range(n):\n"
+           "        acc += primary[i] + sec[i] + cleanup\n"
+           "    return acc + primary_cleanup * 0\n")
+    mangled, concrete = MM.instantiate(
+        lib, "tile3", ("[4, 2]", "1", "__variadic_2_2_1__"))
+    check("primary_0: Int, primary_1: Int, primary_cleanup: Int"
+          in concrete
+          and "comptime n = len([4, 2])" in concrete
+          and "(primary_0, primary_1)[i]" in concrete
+          and "*primary" not in concrete
+          and "pass" not in concrete
+          and mangled.startswith("tile3_"),
+          f"joint clone text wrong:\n{mangled}\n{concrete}")
+    try:
+        MM.instantiate(lib, "tile3",
+                       ("[4, 2]", "1", "__variadic_2_9_1__"))
+    except MM.MonomorphError as e:
+        check("9 fixed parameter" in str(e),
+              f"a disagreeing tag refused for the wrong reason: {e}")
+    else:
+        raise TestFailure("a tag with a wrong fixed count published "
+                          "a joint clone")
+    plain = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+             "    var acc: Int = v\n"
+             "    comptime for s in sizes:\n"
+             "        acc += s\n"
+             "    return acc + cleanup\n")
+    try:
+        MM.instantiate(plain, "tile3",
+                       ("[4, 2]", "1", "__variadic_2_1_0__"))
+    except MM.MonomorphError as e:
+        check("not variadic" in str(e),
+              f"a joint tag on a plain template refused wrongly: {e}")
+    else:
+        raise TestFailure("a joint tag published a clone of a "
+                          "non-variadic template")
+    # Build half (locus W2-c): the joint demand forms at the bracketed
+    # call, the plain bracket demand is subsumed, and both the
+    # arithmetic miniature and the real workgroup shape build imported
+    # on both architectures (CPython differential).  Before W2 the
+    # bracket clone published still-variadic and the defining library
+    # refused `'primary' has no home`.
+    arith_lib = ("def tile3[sec: List[Int], cleanup: Int]("
+                 "offset: Int, upperbound: Int, *primary: Int, "
+                 "primary_cleanup: Int) -> Int:\n"
+                 "    var acc: Int = offset\n"
+                 "    comptime n = len(sec)\n"
+                 "    comptime for i in range(n):\n"
+                 "        acc += primary[i] + sec[i] + cleanup\n"
+                 "    return acc\n")
+    arith_prog = ("from tlib import tile3\n"
+                  "\n"
+                  "def main():\n"
+                  "    print(tile3[[4, 2], 1](10, 99, 3, 5, 7))\n")
+    check(MM.joint_variadic_demands(arith_prog, arith_lib, ["tile3"])
+          == {"tile3": [("[4, 2]", "1", "__variadic_2_2_1__")]},
+          f"the joint demand was not formed: "
+          f"{MM.joint_variadic_demands(arith_prog, arith_lib, ['tile3'])!r}")
+    check(MM.variadic_demands(arith_prog,
+                              MM.variadic_arities(arith_lib)) == {},
+          "the bare variadic reader claimed a bracketed call")
+    wg_lib = ("comptime Bf = def[width: Int](Int, Int) -> None\n"
+              "\n"
+              "def tile3[sec: List[Int], cleanup: Int]("
+              "offset: Int, upperbound: Int, *primary: Int, "
+              "primary_cleanup: Int, wg: Some[Bf]):\n"
+              "    var work_idx: Int = offset\n"
+              "    comptime num_tiles = len(sec)\n"
+              "    comptime for i in range(num_tiles):\n"
+              "        comptime s = sec[i]\n"
+              "        var prim = primary[i]\n"
+              "        while work_idx <= upperbound - prim:\n"
+              "            wg[s](work_idx, prim)\n"
+              "            work_idx += prim\n"
+              "    if work_idx < upperbound:\n"
+              "        wg[cleanup](work_idx, primary_cleanup)\n")
+    wg_prog = ("from tlib import tile3\n"
+               "\n"
+               "def work_on[width: Int](off: Int, prim: Int) -> None:\n"
+               "    print(width * 1000 + prim * 100 + off)\n"
+               "\n"
+               "def main():\n"
+               "    tile3[[4, 2], 1](0, 6, 3, 1, 9, wg=work_on)\n")
+    wg_py = ("def work_on(off, prim, width):\n"
+             "    print(width * 1000 + prim * 100 + off)\n"
+             "\n"
+             "def tile3(sec, cleanup, offset, upperbound, *primary, "
+             "primary_cleanup, wg):\n"
+             "    work_idx = offset\n"
+             "    for i in range(len(sec)):\n"
+             "        s = sec[i]\n"
+             "        prim = primary[i]\n"
+             "        while work_idx <= upperbound - prim:\n"
+             "            wg(work_idx, prim, s)\n"
+             "            work_idx += prim\n"
+             "    if work_idx < upperbound:\n"
+             "        wg(work_idx, primary_cleanup, cleanup)\n"
+             "\n"
+             "def main():\n"
+             "    tile3([4, 2], 1, 0, 6, 3, 1, primary_cleanup=9, "
+             "wg=work_on)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3real_arith_imp",
+                            arith_lib, arith_prog,
+                            "def main():\n    print(26)\n",
+                            libname="tlib.mojo")
+        check(got == "26\n", f"[{arch}] o3-real arith printed {got!r}")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3real_wg_imp", wg_lib,
+                            wg_prog, wg_py, libname="tlib.mojo")
+        check(got == "4300\n4303\n",
+              f"[{arch}] o3-real wg printed {got!r}")
+        # Two arities of ONE bracket in one program bind separately
+        # (the demap key carries the tag; the rewrite recovers it from
+        # each call's total supplied arguments).
+        two_lib = ("def tile3[sec: List[Int], cleanup: Int]("
+                   "offset: Int, *primary: Int, trail: Int) -> Int:\n"
+                   "    var acc: Int = offset + primary[0] + trail\n"
+                   "    comptime for s in sec:\n"
+                   "        acc += s + cleanup\n"
+                   "    return acc\n")
+        two_prog = ("from tlib import tile3\n"
+                    "\n"
+                    "def main():\n"
+                    "    print(tile3[[4, 2], 1](10, 3, 5, 7))\n"
+                    "    print(tile3[[4, 2], 1](20, 3, 7))\n")
+        two_py = ("def tile3(sec, cleanup, offset, *primary, trail):\n"
+                  "    acc = offset + primary[0] + trail\n"
+                  "    for s in sec:\n"
+                  "        acc += s + cleanup\n"
+                  "    return acc\n"
+                  "\n"
+                  "def main():\n"
+                  "    print(tile3([4, 2], 1, 10, 3, 5, trail=7))\n"
+                  "    print(tile3([4, 2], 1, 20, 3, trail=7))\n")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3_twoarity_imp", two_lib,
+                            two_prog, two_py, libname="tlib.mojo")
+        check(got == "28\n38\n",
+              f"[{arch}] two-arity printed {got!r}")
+        # Same-module neighbour (step-22-c round 10): the executable
+        # drops the original generic body when no remaining call binds
+        # its name — the joint call rewrote to the clone, so the
+        # original's bare variadic name (`'primary' has no home`) is
+        # never analysed and the clone alone is compiled, printing 26
+        # like the imported axis above.  A template a remaining call
+        # still binds (the local machinery's all-literal bracket)
+        # keeps its original; that neighbour is pinned by the
+        # specialization cases in the full file.
+        same = arith_lib + "\ndef main():\n    print(tile3[[4, 2], 1](10, 99, 3, 5, 7))\n"
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_o3real_same", None, same,
+                            "def main():\n    print(26)\n")
+        check(got == "26\n", f"[{arch}] same-module printed {got!r}")
+
+
+def test_a_dynamic_display_element_states_no_generic_source_demand(tmpdir):
+    """Step-22-c round 9, row 27 overload 3 (locus W2-d): a display
+    element naming the reading scope's own template parameter states
+    no demand from generic source.
+
+    Measured before this locus (round-8 census, re-measured round 9):
+    `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `[w, 2]` as a
+    closed spelling — `w` is a bracket parameter, invisible to
+    `_names_bound_in`, so the demand reader read it as a type name
+    nothing binds — published a clone with free `w` in the defining
+    library, and refused there (`'w' has no home`).  The display-scope
+    guard (`_display_element_text`) now spells such an element as
+    nothing: `value_demands_for` from the generic source is `{}`.
+    Round 9 held the build there as a refusal-hold (the consumer
+    refused at the explicit-parameter-list sentence — never a
+    free-`w` clone in the defining library, never a tuple index).
+    Round 10 builds it: `wrap`'s body brackets a call with a display
+    element naming its own parameter, so the local machinery cannot
+    answer `wrap[9]` closed — `_dynamic_display_own_demands` admits
+    that all-literal own bracket under bare-inferred provenance
+    (`instantiate` still gates it), the `wrap[9]` clone publishes
+    `tile3[[9, 2], 1]`, and the instantiated-body walks demand the
+    closed display from it.  The generic-source guard above is
+    unchanged; a template without that body shape (`widen[x]`)
+    states no such demand and keeps the local machinery's body,
+    pinned below.  A bare bracket argument naming an enclosing
+    parameter keeps today's reading (display-only guard), pinned by
+    the neighbours in the full file."""
+    import formal.monomorph as MM
+    lib = ("def tile3[sizes: List[Int], cleanup: Int](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc += s\n"
+           "    return acc + cleanup\n")
+    prog = ("from tlib import tile3\n"
+            "\n"
+            "def wrap[w: Int](v: Int) -> Int:\n"
+            "    return tile3[[w, 2], 1](v)\n"
+            "\n"
+            "def main():\n"
+            "    print(wrap[9](10))\n")
+    check(MM.value_demands_for(prog, lib, ["tile3"]) == {},
+          f"the generic source stated a dynamic display demand: "
+          f"{MM.value_demands_for(prog, lib, ['tile3'])!r}")
+    check(MM.all_bracketed_calls(prog).get("tile3", ())
+          in ((), None) or "[w, 2]" not in str(
+              MM.all_bracketed_calls(prog)),
+          f"the bracket walk still read the dynamic display: "
+          f"{MM.all_bracketed_calls(prog)!r}")
+    concrete = ("def wrap_9(v: Int) -> Int:\n"
+                "    return tile3[[9, 2], 1](v)\n")
+    check(MM.all_bracketed_calls(concrete)
+          == {"tile3": [("[9, 2]", "1")]},
+          f"the concrete body did not read closed: "
+          f"{MM.all_bracketed_calls(concrete)!r}")
+    # The narrow admission (round 10): `wrap`'s body shape triggers,
+    # its all-literal call is demanded under bare-inferred provenance,
+    # and a `widen`-shaped template (no display element) is not.
+    check(MM._dynamic_display_fn_templates(prog) == {"wrap"},
+          f"the dynamic-display template set read wrong: "
+          f"{MM._dynamic_display_fn_templates(prog)!r}")
+    check(MM.own_demands(prog).get("wrap") == [("9",)],
+          f"the wrap[9] demand was not formed: "
+          f"{MM.own_demands(prog)!r}")
+    widen_prog = ("def widen[x: Int](v: Int) -> Int:\n"
+                  "    return v * x\n"
+                  "\n"
+                  "def main():\n"
+                  "    var y: Int = widen[3](5)\n"
+                  "    print(y)\n")
+    check(MM.own_demands(widen_prog) == {},
+          f"a widen-shaped template stated a demand: "
+          f"{MM.own_demands(widen_prog)!r}")
+    py = "def main():\n    print(22)\n"
+    for arch in ARCHES:
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_dyn_disp_imp", lib, prog,
+                            py, libname="tlib.mojo")
+        check(got == "22\n", f"[{arch}] dynamic display printed {got!r}")
 
 
 def test_no_sqrt_or_count_leading_zeros_name_exception(_tmpdir):
@@ -6776,6 +7087,12 @@ TESTS = [
      test_a_nested_comptime_binding_reads_the_loop_target),
     ("twin list-bracket tile2d shape builds and runs (step-22-c row 27 o4)",
      test_a_twin_list_bracket_tile2d_shape_builds_and_runs),
+    ("variadic clone renders comptime statements (step-22-c row 27 o3)",
+     test_a_variadic_clone_renders_comptime_statements),
+    ("joint bracket and variadic instantiation composes (step-22-c o3)",
+     test_a_joint_bracket_and_variadic_instantiation_composes),
+    ("dynamic display element states no generic demand (step-22-c o3)",
+     test_a_dynamic_display_element_states_no_generic_source_demand),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",

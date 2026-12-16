@@ -2625,6 +2625,42 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         # and run its `__init__` through the cross-unit dispatcher, instead
         # of the module-not-compiled raise below. Unregistered tags (no home
         # allocation registered) keep the raise exactly as before.
+        # `itertools.islice(iterable, stop)` / `(iterable, start, stop)`:
+        # itertools has no TU in the dylib (it is a CPython builtin
+        # module), so the call fell to the unavailable-callable stub
+        # (`NotImplementedError: itertools.islice`, a20n467:
+        # summarize_stats' pair-count table over
+        # `islice(sorted(...), 100)`). The word-slice runtime entry is
+        # exactly islice's contract for the shapes this receiver can
+        # hold (a list answers its slice; an iterable word is consumed
+        # through the same iterator protocol `x[a:b]` already uses).
+        # Keyword `stop=`/`start=` spellings keep the previous raise.
+        if _marker_mod == 'itertools' and method == 'islice' \
+                and not _kwds and len(_widened) in (2, 3):
+            if len(_widened) == 2:
+                _is_raw = gen._call_expr(
+                    'int64_t', 'mojo_word_slice_step',
+                    [('int64_t', gen._cast('int64_t', _widened[0])),
+                     ('int', '0'), ('int64_t', '0'),
+                     ('int', '1'), ('int64_t', _widened[1]), ('int64_t', '1')])
+            else:
+                _is_raw = gen._call_expr(
+                    'int64_t', 'mojo_word_slice_step',
+                    [('int64_t', gen._cast('int64_t', _widened[0])),
+                     ('int', '1'),
+                     ('int64_t', _widened[1]), ('int', '1'),
+                     ('int64_t', _widened[2]), ('int64_t', '1')])
+            return 'MojoList *', gen._cast('MojoList *', _is_raw)
+        # `collections.defaultdict(factory)` has NO home TU in the dylib
+        # (the Mojo stdlib collections port defines no such class), so
+        # the alloc-by-tag attempt below could only raise — build it
+        # from the runtime's plain-dict-plus-factory backing instead
+        # (a20n467: summarize_stats' `collections.defaultdict(list)`).
+        if _marker_mod == 'collections' and method == 'defaultdict':
+            _fac = _widened[0] if _widened else '0'
+            _dd_res = gen._call_expr('int64_t', 'mojo_defaultdict_new',
+                                     [('int64_t', _fac)])
+            return 'int64_t', _dd_res
         if method[:1].isupper() and len(_widened) <= 8:
             _alloc_v = gen._call_expr(
                 'int64_t', 'mojo_struct_alloc_by_tag',
@@ -3147,7 +3183,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # a Mojo `Int`'s methods are real scalar methods the arms above
     # already answered, and this file's own field-name coincidence must
     # not redirect them (the callable-field arm's own gate).
-    if (gimple_ctypes.TypeLattice.is_int_word(ot) and len(node.args) <= 8 and not node.kwargs
+    if (gimple_ctypes.TypeLattice.is_int_word(ot) and len(node.args) <= 8
             and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')):
         # A dyn word by NAME (`_is_dyn_word`) OR a word of unknown kind that
         # reached here because no specific arm claimed the call — a `d[k]`
@@ -3563,17 +3599,32 @@ def _lmc_dyn_object_call(gen, node: gimple_ctypes.CallExpr, method: str, recv64)
     """`recv.<method>(args)` on a word whose kind only the run time knows, when it is
     an object: the runtime's per-tag class table answers the method (through
     `_mojo_dispatch_getattr`), and `mojo_maybe_bound_call_N` calls it. Returns the
-    result word. A word that is not an object raises what CPython raises."""
+    result word. A word that is not an object raises what CPython raises.
+
+    Keyword arguments (and `**` spreads) pack through the same partition
+    + dict helpers the bound-value arms use and thread through the
+    `mojo_maybe_bound_call_kw_N` twin (a20n467): without this arm the
+    caller's `not node.kwargs` gate sent every keyword call on a word
+    receiver to the echo stub, answering the RECEIVER — `p._get_
+    positional_kwargs('inputs', nargs='*')` in a client TU bound `kw`
+    to the ArgumentParser itself, so `add_argument`'s internal
+    `self._get_positional_kwargs(*args, **kwargs)` hop (and every
+    dyn-receiver keyword call like it) silently never ran."""
     _dynm_vp = gen._cast('void *', recv64)
     _dynm_fn = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                               [('void *', _dynm_vp), ('char *', f'"{method}"')])
     _dynm_fp = gen._cast('void *', _dynm_fn)
-    _dynm_args = [('void *', _dynm_fp)]
-    for _dynm_a in node.args:
-        _dynm_at, _dynm_av = gen.lower_expr(_dynm_a)
-        _dynm_args.append(('int64_t', gen._to_int64(_dynm_at, _dynm_av)))
-    _dynm_res = gen._call_expr('int64_t',
-                               f'mojo_maybe_bound_call_{len(node.args)}', _dynm_args)
+    _widened, _spreads = _bound_call_args_partition(gen, node)
+    _kwargs = getattr(node, 'kwargs', None) or []
+    if _kwargs or _spreads:
+        _kw = _bound_call_kw_dict(gen, _kwargs, _spreads)
+        _dynm_args = [('void *', _dynm_fp), ('void *', _kw)]
+        _helper = f'mojo_maybe_bound_call_kw_{min(len(_widened), 8)}'
+    else:
+        _dynm_args = [('void *', _dynm_fp)]
+        _helper = f'mojo_maybe_bound_call_{min(len(_widened), 8)}'
+    _dynm_args += [('int64_t', _w) for _w in _widened[:8]]
+    _dynm_res = gen._call_expr('int64_t', _helper, _dynm_args)
     gen._word_mark_dyn(_dynm_res)
     return _dynm_res
 
@@ -3659,6 +3710,104 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     gen._emit_label(bb_join)
     gen._word_mark_dyn(res)
     return 'int64_t', res
+
+
+_PATH_METHOD_HELPERS = {
+    # pathlib method name -> (runtime helper, result ctype). The word
+    # helpers take the receiver word and answer kind-blind (bytes/unboxed
+    # char* alike), exactly the os.path.* spellings the GIMPLE path uses.
+    'is_file': ('mojo_os_path_isfile_w', '_Bool'),
+    'is_dir': ('mojo_os_path_isdir_w', '_Bool'),
+    'exists': ('mojo_os_path_exists_w', '_Bool'),
+}
+
+
+def _lmc_path_iterdir_joined(gen, recv64) -> str:
+    """`mojo_listdir(recv)` rebuilt with `mojo_path_join(recv, name)`
+    per element: `Path.iterdir()` yields joined paths, `mojo_listdir`
+    answers bare names (os.listdir semantics) — the bare name reaching
+    `open(filename)` raised FileNotFoundError (a20n467)."""
+    _raw = gen._call_expr('MojoList *', 'mojo_listdir', [('char *', recv64)])
+    _joined = gen._call_expr('MojoList *', 'mojo_list_new', [])
+    _raw_len = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _raw)])
+    _idx = gen._new_temp('int64_t')
+    gen._copy(_idx, gen._new_val('int64_t', '0'))
+    _bb_loop = gen._new_bb()
+    _bb_body = gen._new_bb()
+    _bb_done = gen._new_bb()
+    gen._goto(_bb_loop)
+    gen._emit_label(_bb_loop)
+    _lt = gen._new_temp('_Bool')
+    gen._binop_into(_lt, _idx, '<', _raw_len)
+    gen._cond_goto(_lt, _bb_body, _bb_done)
+    gen._emit_label(_bb_body)
+    _nm = gen._call_expr('char *', 'mojo_list_get_str',
+                         [('MojoList *', _raw), ('int64_t', _idx)])
+    _joined_path = gen._call_expr('char *', 'mojo_path_join',
+                                  [('char *', recv64), ('char *', _nm)])
+    gen._rt_void('mojo_list_append_str', [_joined, _joined_path])
+    _idx2 = gen._new_temp('int64_t')
+    gen._binop_into(_idx2, _idx, '+', gen._new_val('int64_t', '1'))
+    gen._copy(_idx, _idx2)
+    gen._goto(_bb_loop)
+    gen._emit_label(_bb_done)
+    return _joined
+
+
+def _lmc_path_method_split(gen, node: gimple_ctypes.CallExpr, method: str,
+                           ot: str, ov) -> tuple[str, str]:
+    """`recv.is_file()` / `.is_dir()` / `.exists()` / `.iterdir()` where
+    `recv` is a word of unknown kind (a20n467).
+
+    In this codegen a `pathlib.Path(x)` value IS its char* (the opaque
+    ctor passthrough in `_lower_opaque_ctor`), but a receiver that
+    arrived through an erased parameter (`def load(input: Path)`) is a
+    plain int64_t word, so the method call reached the tag dispatch on
+    a char* word and raised `AttributeError: is_file`. The kind decides
+    at run time, as in `_lmc_dyn_word_container_split`: a struct
+    instance takes the tag dispatch (a real `Path` object from an
+    alloc-by-tag construction, a DirEntry, any class defining the
+    method), a registered string takes the runtime os.path helper for
+    the char* path representation, and anything else takes the tag
+    dispatch too (which raises the AttributeError CPython raises).
+    `iterdir` has no word helper: `mojo_listdir` on the char* view
+    answers the same filename list the char* model iterates elsewhere.
+    """
+    recv64 = gen._to_int64(ot, ov)
+    if method == 'iterdir':
+        _res_t = 'MojoList *'
+        _helper = 'mojo_listdir'
+        _helper_args = [('char *', recv64)]
+    else:
+        _helper, _res_t = _PATH_METHOD_HELPERS[method]
+        _helper_args = [('int64_t', recv64)]
+    res = gen._new_temp(_res_t)
+    bb_obj = gen._new_bb()
+    bb_path = gen._new_bb()
+    bb_helper = gen._new_bb()
+    bb_join = gen._new_bb()
+    _isobj = gen._call_expr('int', 'mojo_is_struct_instance',
+                            [('int64_t', recv64)])
+    gen._cond_goto(_isobj, bb_obj, bb_path)
+    gen._emit_label(bb_obj)
+    _obj_res = _lmc_dyn_object_call(gen, node, method, recv64)
+    gen._copy(res, _obj_res if _res_t == 'int64_t'
+              else gen._coerce_to_type('int64_t', _res_t, _obj_res))
+    gen._goto(bb_join)
+    gen._emit_label(bb_path)
+    _isstr = gen._call_expr('int', 'mojo_boxed_is_str',
+                            [('int64_t', recv64)])
+    gen._cond_goto(_isstr, bb_helper, bb_obj)
+    gen._emit_label(bb_helper)
+    if method == 'iterdir':
+        gen._copy(res, _lmc_path_iterdir_joined(gen, recv64))
+    else:
+        _hres = gen._call_expr(_res_t, _helper, _helper_args)
+        gen._copy(res, _hres)
+    gen._goto(bb_join)
+    gen._emit_label(bb_join)
+    gen._word_mark_dyn(res)
+    return _res_t, res
 
 
 def _lmc_tagged_word_receiver(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str] | None:
@@ -6763,6 +6912,65 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
 
+    # `date.today()` / `datetime.date.today()` and the `date(y, m, d)`
+    # construction (a20n467): `datetime` has no TU in the dylib (the
+    # Lib shim re-exports `date` from `_pydatetime`, which no compile
+    # here inlines — inlining it cascades into the whole Lib closure
+    # and still needs a `time` module the runtime does not model), so
+    # a class-value receiver dispatched against a class table that
+    # never contained `date` and raised AttributeError. The runtime
+    # answers the two shapes a date consumer actually prints with the
+    # ISO spelling (`mojo_date_today` / `mojo_date_new`, registered
+    # strings), typed `char *` — the surface `print`/`str`/f-string of
+    # a date consumes. Full `datetime` semantics (`.year`, arithmetic,
+    # `repr`) remain the documented remainder. Gates are the recorded
+    # import alias (shape A) / the canonical module behind the alias
+    # (shape B), so a user's own local `date` class or variable keeps
+    # its ordinary lowering.
+    if isinstance(func, gimple_ctypes.MemberExpr) and not node.kwargs:
+        _dt_recv = func.obj
+        _dt_is_date_cls = False
+        _dt_canon_mod = ''
+        _dt_bind = ''
+        if isinstance(_dt_recv, gimple_ctypes.IdentExpr):
+            _dt_nm = _as_str(_dt_recv.name)
+            _dt_bind = _dt_nm
+            if (_dt_nm in gen._struct_import_aliases
+                    and _struct_import_alias(gen, _dt_nm) == 'date'):
+                _dt_is_date_cls = True
+            _dt_entry = (gen.imported_symbols.get(_dt_nm)
+                         if isinstance(getattr(gen, 'imported_symbols', None), dict)
+                         else None)
+            _dt_canon_mod = (_as_str(_dt_entry.get('module') or _dt_nm)
+                             if isinstance(_dt_entry, dict) else _dt_nm)
+        elif (isinstance(_dt_recv, gimple_ctypes.MemberExpr)
+                and isinstance(_dt_recv.obj, gimple_ctypes.IdentExpr)
+                and _as_str(_dt_recv.member) == 'date'):
+            _dt_base = _as_str(_dt_recv.obj.name)
+            _dt_bind = _dt_base
+            _dt_entry = (gen.imported_symbols.get(_dt_base)
+                         if isinstance(getattr(gen, 'imported_symbols', None), dict)
+                         else None)
+            _dt_canon_mod = (_as_str(_dt_entry.get('module') or _dt_base)
+                             if isinstance(_dt_entry, dict) else _dt_base)
+            if _dt_canon_mod == 'datetime':
+                _dt_is_date_cls = True
+        # A local/parameter binding of the receiver name shadows the
+        # class/module — its ordinary lowering owns the call.
+        if _dt_bind and (_dt_bind in gen.var_types
+                         or _dt_bind in gen.func_param_types):
+            _dt_is_date_cls = False
+            _dt_canon_mod = ''
+        if _dt_is_date_cls and func.member == 'today' and not node.args:
+            return 'char *', gen._call_expr('char *', 'mojo_date_today', [])
+        if _dt_canon_mod == 'datetime' and _as_str(func.member) == 'date' \
+                and len(node.args) == 3:
+            _dt_args = []
+            for _da in node.args:
+                _dat, _dav = gen.lower_expr(_da)
+                _dt_args.append(('int64_t', gen._to_int64(_dat, _dav)))
+            return 'char *', gen._call_expr('char *', 'mojo_date_new', _dt_args)
+
     # A keyword call through a MODULE-HANDLE slot global (`_wm._add_filter(
     # ..., append=append)` in Lib/_py_warnings.py): the receiver word is an
     # `int64_t` module handle, so every arm below either declines keywords
@@ -6777,6 +6985,34 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         _mh_call = _lmc_module_handle_call(gen, node, func)
         if _mh_call is not None:
             return _mh_call
+
+    # A pathlib method on a path-shaped receiver (`input.is_file()` on an
+    # erased `Path` parameter): in this codegen a Path value IS its char*
+    # (the opaque-ctor passthrough), so the receiver word is a string the
+    # tag dispatch cannot answer. Decide the kind at run time
+    # (`_lmc_path_method_split`): struct instance -> tag dispatch, string
+    # -> the os.path runtime helper. A statically char* receiver takes
+    # the helper directly. Zero-argument calls only (the helpers' shape);
+    # anything else falls through unchanged. See the split's docstring.
+    if (not _no_dyn_split and isinstance(func, gimple_ctypes.MemberExpr)
+            and (func.member in _PATH_METHOD_HELPERS or func.member == 'iterdir')
+            and not node.args and not getattr(node, 'kwargs', None)):
+        _pm_peek = gen._quick_type(func.obj)
+        if (gimple_ctypes.TypeLattice.is_cstr(_pm_peek)
+                or gimple_ctypes.TypeLattice.is_int_word(_pm_peek)):
+            _pm_ot, _pm_ov = gen.lower_expr(func.obj)
+            if gimple_ctypes.TypeLattice.is_cstr(_pm_ot):
+                if func.member == 'iterdir':
+                    _pm_res = _lmc_path_iterdir_joined(
+                        gen, gen._to_int64(_pm_ot, _pm_ov))
+                    return 'MojoList *', _pm_res
+                _pm_helper, _pm_t = _PATH_METHOD_HELPERS[func.member]
+                _pm_res = gen._call_expr(_pm_t, _pm_helper,
+                                         [('int64_t', gen._to_int64(_pm_ot, _pm_ov))])
+                return _pm_t, _pm_res
+            return _lmc_path_method_split(gen, node, func.member, _pm_ot, _pm_ov)
+        # A statically struct-typed receiver falls through to its direct
+        # call below, unlowered (the peek above emitted nothing).
 
     # A container-named method on a DYN word local decides the receiver's kind at
     # run time (`_lmc_dyn_word_container_split`); see that function for why the name
@@ -8398,22 +8634,10 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # place of every rewrite it had just matched. Python sources only: a
     # Mojo `Int`'s methods are real scalar methods, and a field-name
     # coincidence there must not redirect them.
-    if (gimple_ctypes.TypeLattice.is_int_word(ot) and len(node.args) <= 8 and not node.kwargs
+    if (gimple_ctypes.TypeLattice.is_int_word(ot) and len(node.args) <= 8
             and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
             and _is_callable_field_name(gen, method)):
-        _cf_obj = gen._to_int64(ot, ov)
-        _cf_vp = gen._cast('void *', _cf_obj)
-        _cf_fn = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
-                                [('void *', _cf_vp), ('char *', f'"{method}"')])
-        _cf_fp = gen._cast('void *', _cf_fn)
-        _cf_args = [('void *', _cf_fp)]
-        for _cf_a in node.args:
-            _cf_at, _cf_av = gen.lower_expr(_cf_a)
-            _cf_args.append(('int64_t', gen._to_int64(_cf_at, _cf_av)))
-        _cf_res = gen._call_expr('int64_t', f'mojo_maybe_bound_call_{len(node.args)}', _cf_args)
-        # Whatever the callable returns is a word of unknown kind.
-        gen._word_mark_dyn(_cf_res)
-        return 'int64_t', _cf_res
+        return 'int64_t', _lmc_dyn_object_call(gen, node, method, gen._to_int64(ot, ov))
 
     # A str-only method on a word of unknown kind (a key from the dict arm
     # of an untyped `for`, an untyped attribute read): the word is a string,
@@ -9605,6 +9829,30 @@ def _ldm_values(gen, ov: str) -> tuple:
     # decimal.
     if not (gimple_ctypes.TypeLattice.is_word(_vt) and gen._dict_val_repr.get(ov)) and _vt:
         _elem_put(gen, t, _vt)
+    # A MIXED value domain ('mixed' / 'mixedbox' — disagreeing stores, or a
+    # None store) is NOT one statically-known kind, and the runtime already
+    # describes the result per slot: `mojo_dict_values` builds a kinds row
+    # from the dict's per-slot kind bytes (`fire_runtime.c`). What was
+    # missing is the CODEGEN half of that row: without the mark, every
+    # element reader took the homogeneous int arm and read each slot with
+    # the plain int accessor, so a None slot arrived as the bare 0 — the
+    # same word as the integer 0 — and iteration could not tell them
+    # apart. Measured (2026-12-15, dict-values None-kind loss; pinned by
+    # test_dict_read_source_propagation.py Test 26):
+    # `[v for v in d.values() if v is None]` over `{"a": 0, "b": None,
+    # "c": 7}` printed `[]` where CPython prints `[None]`, the `is not
+    # None` filter printed `[0, 0, 7]`, and the `for` statement over the
+    # same list missed the None too. Marking the temp is how every
+    # kinded-list reader (`_compr_list_loop`, `_gen_for_list`,
+    # `loops_shared`) routes the element reads through the boxed/tagged
+    # accessor and how `_list_repr_fn` picks the kinds walker for
+    # `print(d.values())` — the same mark the `keys()` arm sets for a
+    # runtime-kinded key domain (`_dict_key_list_elem`) and the `items()`
+    # arm sets for every pair's value slot. Deliberately NOT for a
+    # homogeneous domain: its single accessor is exact, and the
+    # containers/19 (all-int scores) paths depend on it staying exact.
+    if ginf._dict_val_mixed(gen, ov):
+        gen._word_mark_slot_kinds(t)
     return 'MojoList *', t
 
 

@@ -2387,6 +2387,10 @@ CASES = [
      # trait-bound parameter, and the method set is the bound's,
      # instantiated per concrete type. `refuse_without:` pins the 'int'
      # guess absent, so the default-kind claim cannot quietly come back.
+     # Step-22-c round 10: `show` is CALLED here (`show(5)`) — the
+     # original uncalled shape now builds, because the executable drops
+     # a function-template original no call binds (dead-drop), so the
+     # trait wording is pinned through the live template instead.
      ("trait_bound_generic_receiver_method_refusal_names_the_trait",
       "def show[T: Writable](value: T) -> Int:\n"
       "    var s = String()\n"
@@ -2394,7 +2398,7 @@ CASES = [
       "    return 0\n"
       "\n"
       "def main(n: Int) -> Int:\n"
-      "    return 0\n",
+      "    return show(5)\n",
       "refuse_without:its receiver is the trait-bound generic parameter "
       "`T`, bounded by `Writable`:would be a guess about what it means on",
       None),
@@ -15048,9 +15052,9 @@ SUBSCRIPT_CASES = [
      "refuse:element 1 `StaticString` is a type this image knows; element "
      "2 `ImmStaticOrigin` is a builtin origin alias "
      "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-     "`Origin[_mlir_origin=__mlir_attr[...]]()`), a compile-time origin "
-     "token this image has no binding for. That is where the missing word "
-     "is.", None),
+     "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
+     "origin token (admitted as a token; it binds no word). That is where "
+     "the missing word is.", None),
     # A BRACKETED type as an element — `List[Int]` — is a type, and it is the
     # case a first version of the classifier got wrong by asking
     # `subscript_is_a_type_application`, which answers about the WHOLE

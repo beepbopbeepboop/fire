@@ -1068,6 +1068,37 @@ def test_counter_tagged_construction_and_len_cross_unit_runs():
     assert out.stdout == COUNTER_XUNIT_OUTPUT, out.stdout + out.stderr
 
 
+# Counter subscript read/store through an erased receiver (a20n467):
+# `stats[k] += v` on a cross-TU Counter reached
+# `mojo_dict_subscript_boxed` with the tagged struct word cast to
+# `MojoDict *` — the runtime read the struct header as a dict and
+# segfaulted in `_dict_lookup_k`. The dict funnels now unwrap a
+# registered dict-subclass word through the home TU's `_data` getter
+# (`mojo_register_dictsub_data`), so reads, subscript stores, and
+# `in` all answer from the backing dict; an absent key reads through
+# `Counter.__missing__` (0) as CPython answers.
+COUNTER_SUBSCRIPT_SRC = (
+    'import collections\n'
+    '\n'
+    'def main():\n'
+    '    stats = collections.Counter()\n'
+    '    stats["a"] += 1\n'
+    '    stats["a"] += 2\n'
+    '    stats["b"] += 5\n'
+    '    print(stats["a"], stats["b"], len(stats))\n'
+    '    print(stats["missing"])\n'
+    '    print("a" in stats, dict(stats))\n'
+    '\n'
+    'main()\n')
+
+
+def test_counter_subscript_augassign_cross_unit_runs():
+    out = _run_via_fire(COUNTER_SUBSCRIPT_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == '3 5 2\n0\nTrue {\'a\': 3, \'b\': 5}\n', (
+        out.stdout + out.stderr)
+
+
 def test_os_name_module_constant_runs():
     out = _run_via_fire('import os\nprint(os.name)\n')
     assert out.returncode == 0, out.stderr[-2000:]
@@ -1104,6 +1135,64 @@ def test_argparse_argumentparser_cross_unit_runs():
     out = _run_via_fire(ARGPARSE_XUNIT_SRC)
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout == 'hello\n', out.stdout + out.stderr
+
+
+# Bound calls with FEWER positionals than the callee's arity must pad
+# the registered defaults (a20n467, summarize_stats' real main()):
+# `p.parse_args()` reached `mojo_bound_method_call_0`, whose
+# non-vararg inline called the callee with only `self`, leaving
+# `args`/`namespace` as register garbage in `parse_args(self, args=
+# None, namespace=None)` — the sys.argv slice was never taken, no
+# positional matched, and the masked required-argument error surfaced
+# as `AttributeError: option_strings`. Registered callees now route
+# through `mojo_bound_method_call_kw` (`mojo_bound_method_has_sig`),
+# which pads the registry defaults. Shape is summarize_stats.main()'s:
+# `nargs="*"` positional with a list default read back off the
+# Namespace, plus an absent `--json-output` optional whose `None`
+# default must land on the Namespace too.
+ARGPARSE_DEFAULTS_PAD_SRC = (
+    'import argparse\n'
+    '\n'
+    'def main():\n'
+    '    parser = argparse.ArgumentParser(description="Summarize")\n'
+    '    parser.add_argument(\n'
+    '        "inputs", nargs="*", type=str,\n'
+    '        default=["/tmp/py_stats/"], help="Input source(s).")\n'
+    '    parser.add_argument(\n'
+    '        "--json-output", nargs="?",\n'
+    '        help="Output complete raw results.")\n'
+    '    args = parser.parse_args()\n'
+    '    print(args.inputs)\n'
+    '    print(args.json_output)\n'
+    '\n'
+    'main()\n')
+
+
+def test_argparse_parse_args_defaults_pad_through_bound_call():
+    os.makedirs(os.path.join(_HERE, '.tmp'), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.join(_HERE, '.tmp')) as d:
+        src_path = os.path.join(d, 'prog_src.py')
+        exe_path = os.path.join(d, 'prog')
+        with open(src_path, 'w') as f:
+            f.write(ARGPARSE_DEFAULTS_PAD_SRC)
+        r = subprocess.run([sys.executable, os.path.join(_HERE, 'fire.py'),
+                            'build', '-o', exe_path, src_path],
+                           cwd=_HERE, capture_output=True, text=True,
+                           timeout=900)
+        assert r.returncode == 0, r.stderr[-3000:]
+        cp = subprocess.run([sys.executable, src_path, 'hello', 'world'],
+                            capture_output=True, text=True, timeout=120)
+        assert cp.returncode == 0, cp.stderr[-2000:]
+        out = subprocess.run([exe_path, 'hello', 'world'],
+                             capture_output=True, text=True, timeout=120)
+        assert out.returncode == 0, out.stderr[-2000:]
+        assert out.stdout == cp.stdout, (
+            out.stdout + out.stderr + ' != CPython ' + cp.stdout)
+        out2 = subprocess.run([exe_path], capture_output=True, text=True,
+                              timeout=120)
+        assert out2.returncode == 0, out2.stderr[-2000:]
+        assert out2.stdout == "['/tmp/py_stats/']\nNone\n", (
+            out2.stdout + out2.stderr)
 
 
 # `**kwargs` through a bound VALUE (the argparse `_ArgumentGroup` hop):
@@ -1381,3 +1470,59 @@ def test_gettext_percent_format_identity_runs():
         'print(_(\'hi %s\') % "there")\n')
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout == 'hi there\n', out.stdout + out.stderr
+
+
+# `class Count(int)` (a20n467, summarize_stats' Count.markdown):
+# pre-fix the constructor dropped its argument (no field stored the
+# int base value) and `format(self, ",d")` bound the weak
+# unavailable stub. The synthesized `_int_value` first field retains
+# it; the format arm reads it. Twin of test_gimple's
+# `int_subclass_ctor_value_and_format` syntax pin.
+INT_SUBCLASS_SRC = (
+    'class Count(int):\n'
+    '    def markdown(self) -> str:\n'
+    '        return format(self, ",d")\n'
+    '\n'
+    'def main():\n'
+    '    c = Count(1234567)\n'
+    '    print(c.markdown())\n'
+    '    print(format(c, ",d"))\n'
+    '    print(Count(42).markdown())\n'
+    '\n'
+    'main()\n')
+
+
+def test_int_subclass_value_retained_and_formatted_runs():
+    out = _run_via_fire(INT_SUBCLASS_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    cp = subprocess.run([sys.executable, '-c', INT_SUBCLASS_SRC],
+                        capture_output=True, text=True, timeout=60)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout
+
+
+# `date.today()` / `datetime.date.today()` / `date(y, m, d)`
+# (a20n467): `datetime` has no dylib TU (the shim re-exports `date`
+# from `_pydatetime`), so every shape raised AttributeError. The
+# recorded-alias + tag arms answer with the runtime ISO helpers.
+# Twin of test_gimple's `datetime_date_today_and_ctor` syntax pin.
+DATETIME_DATE_SRC = (
+    'from datetime import date\n'
+    'import datetime\n'
+    '\n'
+    'def main():\n'
+    '    print(date.today())\n'
+    '    print(datetime.date.today())\n'
+    '    print(date(2026, 12, 15))\n'
+    '    print(datetime.date(2026, 12, 15))\n'
+    '\n'
+    'main()\n')
+
+
+def test_datetime_date_today_and_ctor_runs():
+    out = _run_via_fire(DATETIME_DATE_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    cp = subprocess.run([sys.executable, '-c', DATETIME_DATE_SRC],
+                        capture_output=True, text=True, timeout=60)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert out.stdout == cp.stdout, out.stdout + ' != CPython ' + cp.stdout

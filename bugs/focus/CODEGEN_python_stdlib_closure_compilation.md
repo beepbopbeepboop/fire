@@ -2,6 +2,138 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-15 (a20n503 fix, this lane's ONE locus: the
+`_mojo_dup` dylib-load wall FIXED; umbrella remainders
+bpayload/tokenlist/mock/headerregistry/yield-delegate untouched —
+doc stays for them).** Correction to the census entry below: this
+branch's base is `39536758b`, not `f753ddc71` (main-tree HEAD when
+the repro ran); `39536758b..f753ddc71` touches only `formal/*`
+(measured, 7 files), none of the backend files named here, so the
+census mechanism is identical on both.
+
+- **Root cause (two halves, both measured in the io TU):**
+  (1) `_func_mangleable` (`emit_funcs.py`) returned False at its
+  `_LIBC_DECLARED` short-circuit before the signature tier — and
+  in a per-file TU the `_imported_def_pts`/`_imported_src_def_pts`
+  tiers above it are unpopulated (store probed empty: no
+  `_register_sym` snapshot runs on the per-file path; the src tier
+  answers only for overloaded names), so the importer emitted the
+  `_safe_name` base `mojo_dup`. (2) The `_NEEDS_SELF_EXTERN` libc
+  pin (`emit_infra.py`) overwrote the recorded param types with
+  `['int']`, so even a mangled name would hash `_0197ef` against
+  the definition's `_9f63a2` (`['int64_t']` probed via
+  `overload_suffix_for`), and would declare the mangled symbol
+  `int ...(int)` against its `int64_t ...(int64_t)` definition.
+- **Fix:** the signature tier in `_func_mangleable` now outranks
+  the libc short-circuit for a name whose import entry names a
+  real defining module (a signature naming no module still keeps
+  the plain libc name; pure libc names are unchanged); the
+  `emit_infra` pin applies only when the name will NOT mangle
+  (`_func_mangleable` now, or the export evidence — signature from
+  a real named module — that the mangle gate below will read),
+  and the signature-sanitize skip keys off the same `_pin_applies`.
+  Covers the dup2 twin (`std/testing/assert_aborts.mojo`) and the
+  rest of the libc-named wrapper family by the same tiers.
+- **Pin:** `test_libc_dup_wrapper_mangling.py` (registered
+  `libc-dup-wrapper-mangling`, tiny/check): compiles `_libc.mojo`,
+  `io.mojo` and `assert_aborts.mojo` per-file and requires
+  definition + mangled extern + mangled call to agree, with no
+  bare `mojo_dup (` call or `_funcptr_mojo_dup` slot. Pre-fix the
+  io TU emitted exactly those orphans (probed verbatim); post-fix
+  PASS.
+- **Verified (memslot gb8, cached path):** written-kwarg control
+  prints `x`, rc0 (pre-fix rc134 dyld `_mojo_dup`); `nm -u` on the
+  rebuilt dylib clean of `_mojo_dup*` (only libc `_dup`/`_dup2`
+  remain undefined); `build_stdlib_dylib.py` **rc0, 254 modules,
+  0 skipped** (export 1351/1352, same 1 lazy undefined;
+  cas hits=14 misses=2 — genuine rebuild of the changed TUs, no
+  `--no-cache`); `test_gimple.py` **529 passed / 3 failed** vs a
+  fresh disposable-worktree base run at `39536758b` of **528/4** —
+  the 3 failures are verbatim-identical pre-existing base failures
+  (`int_dispatch_on_struct_ordinary_path`,
+  `every_ast_mutation_site_invalidates_the_walk_memo`,
+  `callable_return_type_survives_its_carrier`), i.e. Δ0 new
+  failures (the 4th base failure, `flagged_re_compile_*`, passed
+  in the fix run); header scan **81 passed / 21 failed / 102
+  checks, byte-identical at the disposable-worktree base run** —
+  the 21 are pre-existing quoted-figure drifts (FORMAL/build
+  texts vs `runtime_abi()`), Δ0, and no runtime header changed
+  here so no `--fix` is owed; `rt_sigs` regen byte-identical.
+  `test_suite.py`'s full self-test TIMED OUT queued behind fleet
+  55 GB sweeps (20 min memcap kill, no verdict — recorded, not
+  claimed); registry validation instead via `tools/suite.py
+  --list`: pin listed `[check,gate]`, mem tiny, in the 218-test
+  check bucket, registry loads clean.
+
+**Status 2026-12-15 (a20n503 census, this lane's ONE locus: the
+`_mojo_dup` dylib-load wall; umbrella remainders
+bpayload/tokenlist/mock/headerregistry/yield-delegate are other
+lanes'/future scope and are NOT touched here). Census on HEAD
+`f753ddc71`; repro reproduced verbatim pre-fix; mechanism isolated
+to `_func_mangleable`'s tier order; fix next.**
+
+- **Repro (measured this lane, memslot gb8):** written-kwarg control
+  `def label(name, sep="", tail=""): return name + sep + tail` +
+  `print(label(name="x"))`: `fire.py build` rc0 (peak 1.1 GB) but
+  the exe aborts pre-main — `dyld: symbol not found in flat
+  namespace '_mojo_dup'`, rc134 (CPython prints `x`). Identical to
+  a20n500's measurement at `9569ee8ce` (CAS cleared there by a
+  genuine `--no-cache` rebuild; no cache suspicion carried here).
+- **Dylib census (`nm build/libmojostdlib.arm64.dylib`):**
+  DEFINED `T _std_sys__libc_mojo_dup_9f63a2` and
+  `T _std_sys__libc_mojo_dup2_2dbb98` (the `std.sys._libc` wrappers,
+  `@inline(.always)` `external_call["dup", c_int]` bodies in the
+  host Mojo stdlib); UNDEFINED `_dup`, `_dup2` (libc — correct)
+  AND `_mojo_dup`, `_mojo_dup2` (orphans — the wall). No source at
+  HEAD spells `mojo_dup` (`git grep` over py/c/h/mofo empty): the
+  orphan is minted dynamically by `_safe_name('dup') -> 'mojo_dup'`
+  (`mojo/middle/types.py:3072-3073`, `dup` ∈ `_C_RESERVED_FUNCS`).
+- **Mechanism (three spellings for one imported name):** in an
+  importer TU (measured callers: `std/io/io.mojo:45,78` imports and
+  calls `dup`; `std/testing/assert_aborts.mojo:28,150` likewise
+  `dup2`), `_func_csym('dup')` answers the UNMANGLED base
+  `mojo_dup` because `_func_mangleable` (`emit_funcs.py:4861`)
+  returns False at its `_LIBC_DECLARED` short-circuit BEFORE the
+  `_imported_def_pts`/`_imported_src_def_pts` tiers (4874-4877)
+  that would have recognised the real imported Mojo definition.
+  The definition TU answers the mangled
+  `std_sys__libc_mojo_dup_9f63a2` (its local-def tier at 4859
+  fires first), and the importer extern (`emit_infra.py:1963-1968`
+  `_NEEDS_SELF_EXTERN` pin + 2007 mangle gate) declares plain libc
+  `int dup (int)`. Call, extern and definition therefore name
+  three different symbols; only the call's spelling is defined
+  nowhere, and dyld's flat namespace aborts every exe linking the
+  dylib before `main`.
+- **Window census (negatives measured, not assumed):** the
+  briefed introducing range `1cf9c3fa6..9569ee8ce` is
+  empty/reversed — `9569ee8ce` is an ANCESTOR of `1cf9c3fa6`
+  (`merge-base --is-ancestor`), so that window claim is refuted as
+  stated. a20n490's commits `5eb5747c7`/`58554b424` (the
+  `fire_coro_gen.c` candidate) contain no dup/pipe/close emission
+  (diff grep: only the word "closed") — refuted as the textual
+  source. Parent2 `b051cb759` is a docs-only move (3 files under
+  `bugs/x86/`), no code. The `_LIBC_DECLARED` short-circuit
+  predates the window (present since the `f785141ef` restructure);
+  `47c861504` (2026-11-15, stdlib-dylib part 8) added the
+  `_imported_def_pts` tier BELOW it, leaving the libc pre-emption
+  in place. `emit_funcs.py`/`emit_calls.py`/`emit_infra.py` have
+  zero commits in `9569ee8ce..f753ddc71`, so the wall stands
+  unchanged on current master. The exact commit that first
+  exposed the orphan in a built dylib is not isolated (a20n493's
+  absent-at-base verdict was measured against its own base's
+  generated references, not this dylib's); the mechanism above
+  needs no introducing commit to fix.
+- **Fix locus (next, this lane):** move the `_LIBC_DECLARED`
+  short-circuit in `_func_mangleable` below the
+  `_imported_def_pts`/`_imported_src_def_pts` tiers (keeping it
+  above the final `imported_symbols`-signature tier): a name with
+  a real recorded Mojo home definition mangles to the definition's
+  symbol in importer TUs too; a pure libc name with no home
+  definition still answers False and keeps its plain spelling.
+  Single implementation site (`gimple_codegen.py:6218` delegates
+  to `emit_funcs._func_mangleable`). Pin: control prints `x`,
+  `nm -u` clean of `_mojo_dup*`, dylib rc0/0-skips.
+
 **Status 2026-12-15 (tenth entry, a20n482 census): open — census on
 base `7495aba32`; ec65/prototype/ctor ancestry verified, the
 `_is_instance` annotation (`126e6bd29`, lane a20n470) is NOT an
