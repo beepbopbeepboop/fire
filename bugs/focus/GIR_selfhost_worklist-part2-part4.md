@@ -1162,3 +1162,85 @@ citers (at this writing `bugs/hard/README.md:42`,
 `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` — re-check
 then), and run `python3 tools/dangling_doc_refs.py --ratchet`
 to zero-NEW.
+
+## Status (2026-12-15, lane a20n669 census-interim: SPLIT census vs HEAD `96b85232a`; n542 ancestry FIRST — tip still exactly `dc2381982`, 0 beyond/0 unique, remaining fixes uncommitted-only in its tree, none on master)
+
+Branch `work/a20n669-gir-selfhost-worklist-part2-pa`, HEAD
+`96b85232a` == master (`git fetch mainrepo master` FETCH_HEAD
+== HEAD at this check). No production code changed. This
+census commit lands first, before the fresh reference half;
+the final Status below supersedes the build decision.
+
+**SPLIT descendant census vs HEAD (fresh, this worktree):**
+
+- SPLIT line 1 names only
+  `GIR_selfhost_worklist-part2-part4-part3` as the open child.
+- `GIR_selfhost_worklist-part2-part4-part1.md` **ABSENT** —
+  closed by a20n439, deletion `ccde47e27`, ancestor of HEAD
+  TRUE.
+- `GIR_selfhost_worklist-part2-part4-part2.md` **ABSENT** —
+  closed by a20n438, deletion `51467edc4`, ancestor TRUE.
+- `GIR_selfhost_worklist-part2-part4-part3.md` **PRESENT**
+  in `bugs/focus/` (its own SPLIT line reports its children
+  closed; read-only here, not edited by this lane).
+- This umbrella `GIR_selfhost_worklist-part2-part4.md`
+  **PRESENT**. Umbrella deletion is therefore blocked on
+  part4-part3 regardless of this lane's reference results.
+- Citers re-verified: `bugs/hard/README.md:41` (part4-part3
+  row) and `:42` (this umbrella's row);
+  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  this doc. No `tools/suite.py` registration names this doc
+  or its test (grep count 0 this round).
+- Ratchet before this edit: `python3
+  tools/dangling_doc_refs.py --ratchet` rc=0 (539
+  `bugs/`-prefixed across 130 files, 90 bare across 46
+  files, all at or below baseline); re-run after.
+
+**n542 ancestry FIRST (read-only git only; sibling tree and
+processes never touched, waited on, killed, or built from):**
+
+- emit_loops x13 CLEARED, as briefed: fix `dc2381982`
+  ("pin `_gen_for_list` return -> int") ancestor of HEAD
+  TRUE, landed via `abf8ed030` (ancestor TRUE). Master's
+  later `emit_loops.py` touches in `b44d5772e..HEAD` are
+  exactly `dc2381982`, `b78cb6562` (proven-int fold, via
+  merge `3a4250f47`) and that merge; the `dc2381982..HEAD`
+  `emit_loops.py` diff is 149 lines with 0 hits for
+  `_gen_for_list`, `_slit`, `_eci`, `DBG53` or
+  `_async_value_api` — discriminated, not a remaining fix.
+- Successor lane a20n542
+  (`work/a20n542-gir-selfhost-compiled-output-d`): branch tip
+  is still exactly `dc2381982b5ebe3d5723e47668a71eb24facee3c`
+  — ZERO commits beyond `dc2381982`, ZERO unique commits vs
+  HEAD/master, tip is an ancestor of HEAD. No NEW follow-on
+  commits exist. `git log dc2381982..HEAD` on the
+  compiled-output doc
+  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`) is
+  empty (count 0), and `git diff dc2381982..HEAD` over
+  `mojo/middle/comptime.py`, `mojo/middle/coro.py` and
+  `mojo/tsolve/solve.py` is 0 lines; the same diff range
+  over `emit_calls.py`/`emit_exprs.py`/`module_gen.py` has
+  0 added-line hits for `_slit`, `DBG53`, `_eci` or
+  `_async_value_api`.
+- Remaining loci still read the old form on HEAD, the n542
+  tip and master (all three verified `git show <rev>:...`
+  this round): `_eci` presence at `comptime.py:2237` still
+  `v = bindings.get(node.name)` (BinOp-left-drop family);
+  coro refuse-multi-slot still `if callee is not None:`,
+  with `DBG53` at 0 hits in committed `*.py` on HEAD
+  (funcs/26+g shapes); tsolve `mul_of` still `if rep is not
+  None:` (q4 family); and `module_gen.py:8594-8595` still
+  `if _aapi is not None:` for `_async_value_api`. A
+  read-only `git status` of the sibling worktree shows its
+  candidate fixes are still uncommitted working-tree edits
+  only (modified `comptime.py`/`coro.py`/`solve.py`; no
+  `module_gen.py` edit yet, matching the briefed "queued
+  after build6") — none is committed, none is on master,
+  and none is claimed here as a verdict.
+- Previously cleared walls stay cleared by ancestry:
+  `_mojo_dup` fix `f08fd5e7d` and `_fwg_children` fix
+  `1bc63a1c6` are both ancestors of HEAD.
+
+Disposition at census: **doc STAYS.** The reference half and
+the pre-build re-check follow in the final Status; no gb30
+decision is taken on this interim alone.
