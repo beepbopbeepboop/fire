@@ -3751,6 +3751,73 @@ today, refusal pin stands); `f"{t}"` with the general f-string
 programme; and the ELF container's own doc.  The doc stays
 open for this remainder; its Done-when remains met.
 
+### 2026-12-15 (thirty-third round, a20n670 census): r32 ancestry re-verified; remainders (1)–(4) re-measured verbatim, both archs
+
+Census on branch
+`work/a20n670-formal-pep750-tstring-proof-mo` at HEAD
+`685b3beb2` (r32 land merge; focus-lane quick-close; no code
+changed yet this round):
+
+- **Ancestry**: r32 commits `024910bf6` (census), `426c3f5cf`
+  (locus 1), `a970e8a4e` (locus 2), `51b5c6e08` (locus 3+4) and
+  `f9fe2e065` (wrap-up) are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted; one
+  gb8 run, peak 0.5 GB, child exit 0):
+  - **(1) Concrete segment supply**: param supply (literal
+    argument to a `Template` parameter read as `t.strings[0]`,
+    524900-byte arm64 / 106703-byte x86_64 file) and helper-return
+    via-name (535401 / 108035 bytes) GENERATE on both archs, and
+    every `_chains_*` still carries segment identity as fresh
+    hypotheses verbatim (`(hsp : V.sp sChain ≤ lo) (hEntry :
+    memEntry = mem_write_u64_list (V.mem sChainRet) ws) (hFrame :
+    ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi)`), while every
+    `_walks_*` still takes `ws`/`frameSize` as binders and
+    `hStores : ∀ p ∈ ws, ∃ k, p.1 = V.sp sChain + k ∧ k + 8 ≤
+    frameSize` as its one premise — no theorem/class supplies
+    `ws`/`hStores`/`frameSize` from a concrete walked
+    argument-setup segment (locus 1's remaining half stands
+    verbatim).
+  - **(2) Dup-cond proof-size**: twice-entered conditional
+    callee (`f` prints under `if n > 0:`, `return f(n) + f(n)`)
+    GENERATES on arm64 (560890-byte file, `main_returns_on_other_arm`
+    + `main_call_or_return` present — the r32 factored size,
+    561 KB recorded; the r32 Lean boundary measured at that size,
+    call terminal clean at default `-M 6144`, returns theorem
+    `(kernel) excessive memory` at `-M 6144` / clean at
+    `-M 8192`, is not re-claimed by this generation-only census).
+  - **(3) Followed-callee range loops**: a range loop in a
+    FOLLOWED callee refuses on arm64 verbatim (`ValueError:
+    unsupported cbz taken continuation to 0x100000818`, single
+    entry; `…0x100000878`, twice-entered); x86_64 generates both
+    arities (79026 / 99602 bytes).  The refusal pin stands.
+  - **(4) `f"{t}"` boundary**: both archs refuse at the emitter
+    (`printf("%s", f"{t}")` line 3 and the Int control `f"n={n}"`
+    line 2, identical general f-string word, "an f-string literal
+    on line N is refused on this path: its value is its
+    INTERPOLATED text, and this path has no buffer to compose one
+    in").  ELF remains its own doc, untouched.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves if unavoidable, 0-sorry bar for landed layers kept):
+(1) extract `ws`/`hStores`/`frameSize` from a concrete walked
+segment in `emit_block` (the walk's half of segment identity;
+locus 1 landed the by-construction side); (2) factor the returns
+theorem's nested continuation into a shared per-entry lemma so
+it Lean-checks at the DEFAULT `-M 6144` (call terminal already
+does; file clean at `-M 8192`); (3) followed-callee range loops:
+model-name parameterization, per-visit `Pf`/`ret_to`,
+flow-order tail (refusal pin stands until closable); (4)
+`f"{t}"` general f-string programme (measured only so far).
+Baselines to delta against (r32 recorded, to re-run on the
+finished tree): readback layers 1–30 PASS, `TestCallProofs` +
+`TestX86TemplateTie` 23 delta-zero, neighbours 5 passed,
+t-string set PASS=179 FAIL=0, ratchet rc0.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
