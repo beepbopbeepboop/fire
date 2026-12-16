@@ -1697,6 +1697,130 @@ and `formal/build.py` are formal-path tooling — so no stdlib
 compile is owed, as in rounds 2–9. No gate/bootstrap/native/
 full-check run (lane rules).
 
+## 2026-12-15 (round 11, loci A–C): dead-original drop generalized to private templates and methods — row 33 PASSes standalone both architectures, rows 29/31 advance to named dependency walls; concrete axes measured to their exact programmes
+
+**Locus A — private FN templates (`formal/monomorph.py`, pins
+`test_an_unbound_private_generic_template_is_dropped_in_the_executable`
+and `test_a_private_template_demand_forms_but_the_chain_refuses`).**
+Round 10's drop read its population from `template_names` (the
+export rule), which files `_write_float` as `private` — measured
+`template_names(_format_float.mojo) == ['FP']`. The population now
+also reads `_instantiation_dependent_shape` off the node (bracket
+parameters, a variadic parameter, a `Some[…]` parameter — one
+shape reader, also used for the method half below), and liveness
+is one fixpoint over UNITS (top-level functions, individual
+methods, module statements) in `_dead_instantiation_dependent_defs`;
+`_dead_fn_template_names` is its fn half, unchanged in name and
+contract. Standalone `_format_float.mojo` no longer refuses in-file
+(the `isnan` wall is gone): at the sweep's default 300 s bound the
+arm64 run times out in its dependency closure under load (TOOL,
+not a verdict); at `-t 1500` both architectures reach the same
+dependency wall: `std.memory.unsafe` → `SIMDLength.__rshift__` →
+private `_select_register_value` (`FORMAL_known_limits` §1.1's
+settled private-export limit) — CODEGEN/DEPENDENCY, recorded as
+row 31's file-axis remainder.
+
+Concrete axis, measured in three stacked pieces: (i) demands now
+FORM for private templates — `demandable_template_names` (export
+set ∪ AST private FN templates) feeds the demand readers only
+(`template_closure`, `own_demands`, the bare-inferred own filter,
+the dylib own-name filters, the library-free edge rule);
+`template_names` itself is untouched, the export rule's one
+answer for every export reader. (ii) The shared scope table now
+reads a constructor-initialised local's type (`var w = W(10)` →
+`W`, the existential reader's ctor-var rule; unit-probed demand
+`{_write_float: [(W, DType.float32)]}`), and generic templates
+re-exported through a namespace module are filed kind `template`
+(`_own_declared_kinds`, via the same shape reader) and exempted
+from the plain-symbol check (`_namespace_library`). (iii) The
+chain still refuses, measured: with the consumer-struct writer
+the consumer-struct filter in `instantiation_demands` drops the
+demand (`W` declared only in the consumer), so `fmtlib`'s library
+builds with no `mine` demand and compiles the generic original —
+the pin holds that refusal at `probe_nan`; with a builtin writer
+(`Int`) the demand reaches the defining library but the
+executable's rewritten call binds a mangled symbol nothing on
+the link line provides (private-template publishing against the
+library-free edge). Closing sequence: publish a consumer-typed
+FN instantiation in the caller image (the existential-clone
+rule generalised to templates — `_demap_for_consumer_text`
+currently appends only struct declarations exe-side), then the
+private publishing half.
+
+**Locus B — existential methods (row 33 CLOSED standalone).** Pin
+`test_an_unbound_existential_method_is_dropped_in_the_executable`:
+`NoneType.write_to`-shaped originals (existential parameter, no
+witness in the image) drop executable-only; a struct name spelt
+in a live unit keeps its candidate methods (trait dispatch
+spells no member — over-keep by design). Standalone `none.mojo`
+PASSes the sweep on BOTH architectures (was CODEGEN at the
+writer-method table); the concrete axis was already closed in
+round 7 (cross-module method pin prints 16, green again in the
+full run below). Row 33's Done-when — sweep pass plus a
+build-and-run repro — is met.
+
+**Locus C — generic methods (row 29 file axis).** Pin
+`test_an_unbound_generic_method_is_dropped_in_the_executable`:
+`QuickBench.run[...]` overloads drop unbound executable-only
+(method filtering on a shallow struct COPY — the shared memoised
+parse is never mutated; only instantiation-dependent overloads
+leave, a concrete same-name overload stays). Standalone
+`quick_bench.mojo` no longer refuses in-file (the `keep` wall is
+gone); both architectures now stop at the same dependency wall:
+`.bencher` → `time.mojo:311` `min(remaining, UInt64(MAX_SLEEP_NS))`
+inside `comptime if is_gpu()` / `is_nvidia_gpu()` (with
+`llvm_intrinsic` behind it) — CODEGEN/DEPENDENCY, recorded as
+row 29's file-axis remainder. Concrete axis measured and held:
+a concrete `q.run(give)` call still refuses at the imported
+`keep` — no demand reader forms a generic-METHOD instantiation
+(otherwise the programme is round 7 locus 2 for methods), and
+behind that stands row 28's `inlined_assembly` in the real
+`keep` body.
+
+**Consequent flips (both the decisions, neither a regression).**
+(1) Round 7's generic-forwarder neighbour in the by-reference
+pin now builds and prints 1: the ctor-var read forms the
+`wrap[W]` demand, its instantiated body states the witness —
+pin flipped deliberately. (2) The 16e existential-argument pin
+now asserts the drop of the uncalled existential-parametrised
+body (round 10's decision for this shape) with the B1 guard
+pinned unit-level (`infer_bare_call` still binds nothing for a
+`Some[Greet]` argument).
+
+### Round 11 final verification (memslot gb8/gb16 throughout)
+
+First full monomorph run surfaced flip (2) above (103/3); flipped
+deliberately with reasons, then recounted. Final:
+`test_formal_monomorph.py` PASS=104 FAIL=2 — disposable clean
+worktree at census base `ca1272479` measures 100/2 with identical
+FAIL names (non-conforming-struct refusal wording, constants-only
+module; removed after), so +4 new pins, zero delta.
+`test_formal_imports.py` PASS=89 FAIL=13 — identical 13 names on
+the same clean worktree (removed after). `test_formal_run.py`
+PASS=1482 FAIL=0 (gb16, `--minutes 90`) — the given 1481/1
+baseline was at the older `af53f0a5e` base; the clean
+`ca1272479` worktree also measures 1482/0 (the sole FAIL was
+fixed upstream between bases), zero delta from this lane.
+`test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366. Rows re-swept both
+architectures post-change: 27 PASS both (round 10's closure
+stands); 29 CODEGEN/DEPENDENCY both (`.bencher` → `time.mojo`
+`min`, was in-file `keep` CODEGEN); 31 CODEGEN/DEPENDENCY both
+at `-t 1500` (`std.memory.unsafe` → private
+`_select_register_value`, was in-file `isnan` CODEGEN; at the
+default bound the arm64 run is a TOOL timeout in the closure,
+not a verdict); 33 PASS both. No other-refusal shape anywhere.
+`tools/dangling_doc_refs.py --ratchet` exit 0. This doc stays:
+rows 29/31 remain open at the dependency walls and concrete
+programmes above; rows 23–25/28/30/32 true limits unchanged
+(assessed only — no named programme of theirs is in this
+lane's remainders); rows 26/27/33 are closed (26 PASS since
+round 1, 27 round 10, 33 this round). No compiled-path file
+was touched — `formal/monomorph.py`, `formal/imports.py`,
+`formal/build.py` are formal-path tooling — so no stdlib
+compile is owed, as in rounds 2–10. No gate/bootstrap/native/
+full-check run (lane rules).
+
 ## 2026-12-15 (round 11): census on base `ca1272479` — W1 stack ancestry verified, rows 27/29/31/33 re-measured both architectures verbatim, rows 29/31/33 remainders owned in doc order
 
 Lane `a20n544-step-22-verdicts-c` (branch
