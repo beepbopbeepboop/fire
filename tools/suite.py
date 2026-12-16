@@ -5375,8 +5375,7 @@ test('trait-requirement-evidence-diagnostic', [PY, 'test_trait_requirement_evide
      desc='trait method requirement evidence at use sites (part 2): '
           'conditional methods, mismatched constraints, conditional defaults '
           'and the MOCO-4214/4400 shapes are refused with the modular '
-          'diagnostic, and the positive controls still compile',
-     disabled='bugs/gate-trait-requirement-evidence-diagnostic.md')
+          'diagnostic, and the positive controls still compile')
 # Landed with ec12b76e1 ("Diagnose missing witness table for rebind downcast
 # (trait conformance part 7)") and registered nowhere: the same hole the
 # part-2 file was in, one part later, and the same shape the part-4 file was
