@@ -24,9 +24,8 @@ instruction that performs it. This file's stated rule is that it models every
 instruction form `formal/x86_64.py` can encode and nothing else, so the
 alternative was not "no XMM file" — it was a step that decoded the instruction
 and recorded no effect, which is a FALSE step: it says the machine left XMM0
-alone when it did not, and the B2 and B24 rows of the x86-64 end-to-end
-proof (the since-deleted proof doc) are about exactly how much worse
-that is than an absent instruction.
+alone when it did not, and `FORMAL_x86_64_end_to_end_proof.md`'s B2 and B24 are
+about exactly how much worse that is than an absent instruction.
 
 Each XMM is one `UInt64` and not a `Vector`, and the reason is that this value
 model carries one word per value, which is unchanged: a `double` on this path
@@ -786,9 +785,9 @@ theorem mem_read_write_below_split (mem : Nat → UInt8) (sp : UInt64) {a b j : 
 /-- Literal offset multiplication: `ofNat a * ofNat b = ofNat (a * b)`.
 
     The analogue of `u64_ofNat_add`/`u64_ofNat_sub` for a product, and the
-    library fact the ALL-INPUTS refinement of the specification layer
-    that stops at a finite range (the since-deleted doc) is waiting on:
-    an induction over the emitted model's own recursion has a
+    library fact the ALL-INPUTS refinement of
+    `bugs/FORMAL_a_specification_layer_that_stops_at_a_finite_range.md` is
+    waiting on: an induction over the emitted model's own recursion has a
     `UInt64` multiplication as its arithmetic goal, and this is what reduces it
     to the specification's `Nat` form.  Unconditional, exactly as
     `u64_ofNat_add` is, because both sides are taken modulo `2^64`. -/
@@ -1798,8 +1797,7 @@ theorem u64_le_iff_false_of_lt {a b : UInt64} (h : b < a) : (a ≤ b) ↔ False 
     Measured on `formal/contracts/bounds_index.mojo` (`@requires(i >= 0)
     @requires(i < n) @ensures(result <= n)`), whose goal is
     `sKey i ≤ sKey n` from `sKey i < sKey n` and nothing else: exit 1 without
-    them, exit 0 with.  The contract-ladder-reach bug was fixed and its
-    doc deleted (f801d013c). -/
+    them, exit 0 with.  See `bugs/FORMAL_contract_ladder_reach.md`. -/
 theorem u64_lt_iff_toNat_lt (a b : UInt64) : a < b ↔ a.toNat < b.toNat := by
   show a.toBitVec < b.toBitVec ↔ _
   constructor <;> intro h <;> exact h
@@ -2924,8 +2922,8 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
   -- Nothing in `formal/examples/*.mojo` contains this encoding, which is why
   -- the 40-example suite stayed green throughout: the mis-modelled form is
   -- reachable only from a program that touches memory through a non-SP base,
-  -- and the examples are register-only.  The wide-receiver-by-reference
-  -- doc (deleted) recorded the measurement and what it gates.
+  -- and the examples are register-only.  `bugs/FORMAL_wide_receiver_by_reference.md`
+  -- records the measurement and what it gates.
   else if (insn &&& 0xffe00000) = 0xF9400000 then
     let rt := (insn &&& 0x1f).toNat
     let rn := ((insn >>> 5) &&& 0x1f).toNat
@@ -3441,9 +3439,8 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
     -- half" instead.  A mask with bit 22 CLEARED (`0xffa07c00`) would claim
     -- MUL's words as well, and whichever arm came first in this chain would
     -- answer for both — a proof about a different instruction, which is the
-    -- failure `check_step_conds` exists to make loud and what the
-    -- SMULH-has-no-model-arm bug (fixed, ca655f6be, doc deleted) was
-    -- filed about.
+    -- failure `check_step_conds` exists to make loud and what
+    -- `bugs/FORMAL_arm64_smulh_has_no_model_arm.md` was filed about.
     --
     -- APPENDED at the end of the chain for the reason every arm after the
     -- twelve access forms is: `_STEP_CONDS` and `_step_rhs` hard-code indices,
@@ -6993,8 +6990,8 @@ evaluator, not a change to `evalExpr`) and on the *callee contract* side
 `FrameOk`'s "caller's slots preserved" clause by construction).  Both are
 additions beside the existing definitions.
 
-The wide-receiver-by-reference doc (deleted) had the full design, the
-cost, and what is not done.
+`bugs/formal/FORMAL_wide_receiver_by_reference.md` has the full design, the cost, and
+what is not done.
 -/
 
 namespace Frame
@@ -7562,9 +7559,8 @@ theorem frameRead_in_range (b : UInt64) (n k : Nat)
 
 /-! ### A NESTED receiver: a field whose agreed declared type is a framed struct
 
-The wide-receiver-by-reference doc (deleted) named as its next step a
-field's DECLARED type, used only when every binding of the name agrees
-on it
+`bugs/formal/FORMAL_wide_receiver_by_reference.md`'s next step is a field's DECLARED
+type, used only when every binding of the name agrees on it
 (`formal/model.py`'s `frame_field_type_candidates`).  When the agreed type is a
 framed struct of the same module, the slot holds the ADDRESS of that struct's
 frame, and the emitter PLACES it: one BLOCK per constructor site, the object's

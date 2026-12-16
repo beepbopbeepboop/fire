@@ -57,8 +57,7 @@ import mojo.backend_gimple.emit_calls as ggc
 from mojo.middle.loops_shared import *  # noqa: F401,F403
 from mojo.middle.loops_shared import (
     _as_str, _gfl_declare_target_name, _pair_key, _single_loop_target_name,
-    _try_const_fold_int, _tuple_elem_value, _tuple_slot_types_plain_int,
-    _tuple_unpack_slot_elems, _emit_boxed_slot_bind,
+    _try_const_fold_int, _tuple_elem_value, _tuple_unpack_slot_elems,
     _emit_starred_slot_from_cstr, _emit_starred_slot_from_value,
     _emit_starred_slot_list, starred_slot_index, starred_slot_name,
     loop_elem_needs_kinded_read, enumerate_start_nodes,
@@ -2540,10 +2539,8 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str,
         _nested_names = _zip_target_slots(gen, vn[1:-1].strip())
         _nested_elems = _tuple_unpack_slot_elems(gen, list_ptr, len(_nested_names))
         # A comprehension appending a nested slot needs the slot's KIND
-        # preserved, and a list of tuples records none of it compile-time
-        # for the shapes this arm was built for: a mixed-kind tuple's row
-        # drops the record at the literal's append (`_ev_mixed`), and a
-        # parameter / call result carries neither
+        # preserved, and a list of tuples records none of it compile-time:
+        # probed literal AND variable forms alike carry neither
         # `_tuple_slot_types[list_ptr]` nor `_nested_elem_types[list_ptr]`
         # (the inner tuples carry their own runtime kinds rows, which no
         # table here keys by the outer name), so `_nested_elems` is the
@@ -2552,29 +2549,18 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str,
         # read the slot BOXED and mark the target boxed, so the append
         # stores it by word (`mojo_list_append_word` classifies the str
         # pointer under 'p' at runtime) instead of `append_int` printing
-        # the pointer as a decimal. The statement loop used to pass
-        # `boxed_slots=False` and keep its typed reads (its prints recover
-        # a str slot through `_actual_types` / the cstr-or-int helper) --
-        # but a typed read of an int slot is the bare word, and `is None`
-        # on it compared the integer 0 with the None word (the same defect
-        # as the comprehension's, bugs/CODEGEN_tuple_slot_is_none_nested),
-        # so the statement zip now passes `boxed_context` too: a str slot
-        # still takes the `suf == 'str'` arm above (dispatch comes first),
-        # and a TOP-level slot never reaches this arm at all.
+        # the pointer as a decimal. The statement loop passes
+        # `boxed_slots=False` and keeps its typed reads (its prints recover
+        # a str slot through `_actual_types` / the cstr-or-int helper).
         # `boxed_context`, not `boxed_slots`, gates this: a TOP-level
         # comprehension slot with a recorded int64_t element must keep its
         # plain read so the proven-integer mark can fold `a is None`
         # (shape 1) -- only a slot reached THROUGH a nested tuple target,
         # whose apparent int64_t is the no-evidence fallback, is boxed.
-        # The all-int record shape (`_tuple_slot_types_plain_int`) is the
-        # third case the boxed read answers: the static 'int' slot type is
-        # the literal's storage, int 0 is the one ambiguous word, and the
-        # tagged read boxes it as the shared 'v' VALUE box.
         _nested_boxed = bool(boxed_context) and (
             gen._word_has_slot_kinds(list_ptr)
             or (_as_str(list_ptr) not in gen._tuple_slot_types
-                and _as_str(list_ptr) not in gen._nested_elem_types)
-            or _tuple_slot_types_plain_int(gen, list_ptr))
+                and _as_str(list_ptr) not in gen._nested_elem_types))
         for j, nn in enumerate(_nested_names):
             # `j` is a Python int, and `idx_t` reaches `_rt_call` as a C
             # EXPRESSION. `_as_str` is deliberately identity (see its
@@ -2642,20 +2628,17 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str,
         return
     if boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
         # The nested-tuple apparent int64_t above is a fallback, not
-        # evidence: the ONE shared unknown-kind slot bind
-        # (`loops_shared._emit_boxed_slot_bind`, see its docstring) -- the
-        # tagged read (`mojo_list_get_boxed_tagged` answers an 'i' slot with
-        # its identical bare word, zero excepted as the shared 'v' VALUE box,
-        # and a str/container slot with its box/pointer) and the
-        # boxed/boxed_container/maybe-none marks, exactly as
-        # `_compr_list_loop`'s `_emit_slot_assign` boxed arm binds its slots.
-        # The maybe-none mark is what makes `a is None` on a nested tuple
-        # slot ask the box instead of comparing the word with 0 -- the
-        # integer 0 answered True there. Only a slot reached through a
-        # nested tuple target gets `boxed_slots` (see `boxed_context`
-        # above); a recorded str/double element kept its typed read in the
-        # arms above regardless.
-        _emit_boxed_slot_bind(gen, cvn, list_ptr, idx_t)
+        # evidence: read the slot BOXED (`mojo_list_get_boxed` answers an
+        # 'i' slot with its identical bare word and a str/container slot
+        # with its box/pointer) and mark the target boxed, exactly as
+        # `_compr_list_loop`'s `_emit_slot_assign` boxed arm binds its
+        # slots. Only a slot reached through a nested tuple target gets
+        # `boxed_slots` (see `boxed_context` above); a recorded str/double
+        # element kept its typed read in the arms above regardless.
+        _raw_b = gen._rt_call('int64_t', 'mojo_list_get_boxed', [list_ptr, idx_t])
+        gen._word_mark_boxed(cvn)
+        gen._word_mark_boxed_container(cvn)
+        gen._copy(f"{cvn}", _raw_b)
         return
     raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [list_ptr, idx_t])
     if gimple_ctypes.TypeLattice.is_word(vt):
@@ -2858,16 +2841,8 @@ def _gen_for_zip(gen, node):
         _zip_synthesize_tuple(gen, bare_target, seq_ptrs, seq_elems, seq_kinded, idx_t)
     else:
         for _bi in range(len(tgt_names)):
-            # `boxed_context=True`, as `_compr_zip_loop` passes: a slot
-            # reached THROUGH a nested tuple target whose kind nothing
-            # recorded is a runtime fact, and the typed read made `is None`
-            # on it compare the integer 0 with the None word (the statement
-            # twin of the comprehension defect,
-            # bugs/CODEGEN_tuple_slot_is_none_nested). A TOP-level slot
-            # never consults `boxed_context` (see `_zip_bind_slot`'s nested
-            # arm), so the proven-int marks below still fold shape 1.
             _zip_bind_slot(gen, tgt_names[_bi], seq_ptrs[_bi], seq_elems[_bi], idx_t,
-                           seq_kinded[_bi], boxed_context=True)
+                           seq_kinded[_bi])
     # A proven-int slot is a plain integer by construction at the top of
     # every iteration (its sequence's recorded element type, no kinds row):
     # carry the proven-integer mark across the body so `a is None` folds
@@ -3358,20 +3333,10 @@ def _gen_for_enumerate(gen, node):
                     gen._copy(f"{cv}", f"{ip}")
                     gen._actual_types[vname] = 'char *'
             else:
+                ti = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [tuple_ptr, f"{vi}"])
                 if gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, vname, pair_elem)):
-                    # The ONE shared unknown-kind slot bind
-                    # (`loops_shared._emit_boxed_slot_bind`, see its
-                    # docstring): the inner tuple's kinds row is the runtime
-                    # truth and int 0 is the one ambiguous word, so the
-                    # tagged read boxes the zero as the shared 'v' VALUE box
-                    # and the marks make `is None` ask the box -- the bare
-                    # word compared 0 with the None word and answered True
-                    # for the integer 0 (the same defect
-                    # bugs/CODEGEN_tuple_slot_is_none_nested fixes for the
-                    # list/zip loops; this is the enumerate twin).
-                    _emit_boxed_slot_bind(gen, cv, tuple_ptr, f"{vi}")
+                    gen._copy(f"{cv}", ti)
                 else:
-                    ti = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [tuple_ptr, f"{vi}"])
                     gen._safe_coerce_emit('int64_t', _elem_name(gen.var_types.get(vname, pair_elem)), ti, cv)
     elif val_is_star:
         # `rest = [<element>]` — the pair's second half, as a one-element
@@ -3852,18 +3817,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                               # [("a", 1), ("b", None), ("c", "")] read the
                               # None as 0 and the "" as its address
                               # (`containers/20_dict_of_lists`).
-                              or _fl_no_slot_record
-                              # The iterable IS a list of tuple literals, and
-                              # the record it carries is the all-int shape
-                              # (`_tuple_slot_types_plain_int`): the static
-                              # 'int' slot type is the literal's storage, not
-                              # proof the word is never a box -- int 0 is the
-                              # one ambiguous word, and the bare-word bind
-                              # answered `a is None` True for it. The boxed
-                              # reader boxes the zero as the shared 'v' VALUE
-                              # box and the marks make every consumer ask the
-                              # kind (bugs/CODEGEN_tuple_slot_is_none_nested).
-                              or _tuple_slot_types_plain_int(gen, it_val))
+                              or _fl_no_slot_record)
 
         # An element whose shape nothing recorded may be a STRING, not the
         # pair the reads below assume: `for a, b in {"xy": 1}.keys()` read
@@ -4075,19 +4029,22 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     gen._actual_types[vn] = 'char *'
             elif boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
                 # The tuples of this list record their own per-slot kinds (what a call through
-                # a function value yielded: a None, a string, a float beside an int): the ONE
-                # shared unknown-kind slot bind (`loops_shared._emit_boxed_slot_bind`, see its
-                # docstring for the read and the three marks) -- the tagged read answers an 'i'
-                # slot with its identical bare word (zero excepted, as the shared 'v' VALUE
-                # box), a str/container slot with its box/pointer, and the maybe-none mark is
-                # what makes `a is None` on this target ask the box instead of comparing the
-                # word with 0 (the integer 0 answered True there). The boxed_container mark is
-                # the container-kind dispatch renderer that knows a dict from an int -- a
-                # nested container slot comes back as its bare POINTER, and
-                # `mojo_cstr_or_int_str`'s only container arm is a LIST, so without it a dict
-                # value in `sorted(kwargs.items())` printed as its address
+                # a function value yielded: a None, a string, a float beside an int): read the
+                # slot BOXED so the target is spelled by its kind.
+                raw = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_as_str(ptr), f"{i}"])
+                gen._word_mark_boxed(cvn)
+                # ...and a nested CONTAINER slot comes back from
+                # `mojo_list_get_boxed` as its bare POINTER (the runtime
+                # returns 'l' slots unboxed), so a `print(v)` of a dict value
+                # in `sorted(kwargs.items())` fell through to
+                # `mojo_cstr_or_int_str`, whose only container arm is a LIST —
+                # `nested 4310705712` where CPython prints `nested {'k': 0}`.
+                # The container-kind dispatch is the one renderer that asks the
+                # three registries, and its scalar fallback is the ordinary
+                # decimal/kind spelling, so it is right for an int slot too
                 # (`funcs/26_kwargs_sorted_items`).
-                _emit_boxed_slot_bind(gen, cvn, ptr, f"{i}")
+                gen._word_mark_boxed_container(cvn)
+                gen._copy(f"{cvn}", raw)
             else:
                 raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_as_str(ptr), f"{i}"])
                 if gimple_ctypes.TypeLattice.is_word(vt):

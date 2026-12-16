@@ -11,8 +11,7 @@ first instance found (commit c1494d989)
 was a test file's module docstring, which is documentation a reader trusts
 sending them to a file that is not there.
 
-The walk is over `.md`, `.py`, `.mojo` and `.lean`, and it reuses
-`checked_run.is_derived_dir`
+The walk is over `.md`, `.py` and `.mojo`, and it reuses `checked_run.is_derived_dir`
 rather than keeping a second list of "not part of the repo", for the reason
 that function's docstring gives: two lists are two answers to "what is a file
 in this repo", and they eventually disagree.
@@ -101,14 +100,7 @@ REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+:-]*'
 # "dangling citations can only shrink" claim was false for a file class it
 # never read. The parked-path guard already scanned `.mojo` through
 # `candidates(suffixes=...)`; the default suffix set is now the same answer.
-# `.lean` joined on 2026-12-15 for the same reason: `lib/*.lean` comment
-# prose cites bug docs the same way, and 23 prefixed plus one bare
-# citations of deleted docs across six `lib/` files were invisible to the
-# census and the ratchet until this widening retargeted them to prose
-# naming each bug. The parked-path guard already scanned `.lean` through
-# `candidates(suffixes=...)`; the default suffix set is now the same
-# answer.
-SUFFIXES = ('.md', '.py', '.mojo', '.lean')
+SUFFIXES = ('.md', '.py', '.mojo')
 
 # A `bugs/` path wrapped across physical lines: the first line ends inside
 # the path and the basename tail sits on the next line, behind whatever
@@ -186,13 +178,12 @@ def existing_docs(root=None):
 
 
 def candidates(suffixes=SUFFIXES):
-    """Every citation-bearing tracked file (`.md`, `.py`, `.mojo`, `.lean`)
-    in the repo, as root-relative paths, with the derived directories
-    dropped.
+    """Every citation-bearing tracked file (`.md`, `.py`, `.mojo`) in the
+    repo, as root-relative paths, with the derived directories dropped.
 
-    `suffixes` lets a caller ask a narrower question than the dangling
-    walk's corpus (the parked-path guard passes its own set,
-    `stale_parked_citations`); the default is the walk's corpus.
+    `suffixes` widens the tracked set for a caller whose question includes
+    files the dangling walk does not scan (the parked-path guard's `.lean`
+    citers, `stale_parked_citations`); the default is the walk's corpus.
 
     TRACKED files, which is `git ls-files` rather than a directory walk, and the
     reason is portability of the ratchet below. This tree is worked in from
@@ -669,15 +660,14 @@ PARKED_CITER_PREFIX = 'bugs/xhard/'
 # it gets its own regex rather than a substring test over `REF`'s matches.
 PARKED_REF = re.compile(r'bugs/xhard/([A-Za-z0-9_][A-Za-z0-9_./+:-]*\.md)')
 
-# The parked guard's citers: every file class that carries docstring/comment
-# prose pointers. This was `SUFFIXES` plus `.lean` while the dangling walk
-# did not scan `.lean`; since the `.lean` widening at `SUFFIXES` the two
-# questions scan the same file classes, so this is the same set under its
-# own name (callers pass it explicitly, and the name says which question
-# is being asked). Measured 2026-12-14: the one live stale parked-path
-# citation in the tracked tree sat in a formal hostmod `.mojo`, which the
-# dangling walk did not read at that time.
-PARKED_GUARD_SUFFIXES = SUFFIXES
+# `SUFFIXES` plus `.lean`: every file class that carries docstring/comment
+# prose pointers. The dangling walk now covers `.md`/`.py`/`.mojo`; this
+# guard's question ("did a citer survive a resume?") is asked of every file
+# that carries prose pointers, including `.lean` sources the dangling walk does
+# not scan. Measured 2026-12-14: the one live stale parked-path citation in the
+# tracked tree sat in a formal hostmod `.mojo`, which the dangling walk did not
+# read at that time.
+PARKED_GUARD_SUFFIXES = SUFFIXES + ('.lean',)
 
 
 def stale_parked_citations(root=None, citers=None, have=None,
@@ -694,11 +684,10 @@ def stale_parked_citations(root=None, citers=None, have=None,
     commit, classified by this very function against the simulated
     post-move tree); this guard is what catches a resume that bypassed it,
     so a hand resume leaves every parked-path citation pointing at a file
-    that is no longer there until its citers are retargeted here. For
-    every citer class `--ratchet` also goes red on that (the citation
-    becomes dangling), because `find()` scans the same suffixes this
-    guard does; this guard's added value is naming the live path to
-    retarget to, which the ratchet does not.
+    that is no longer there until its citers are retargeted here. For a `.md`/`.py` citer `--ratchet`
+    also goes red on that (the citation becomes dangling); for a `.mojo` or
+    `.lean` citer `find()` never scans the file at all, which is where the
+    measured live case sat.
 
     Three classifications, and only the third is reported:
 

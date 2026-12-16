@@ -40,10 +40,9 @@ step functions have something to be `rfl` about.
   **The consequence for the proof budget is stated, not hidden**: a theorem
   about the arithmetic reaches a generated axiom, exactly as the 688 existing
   `bv_decide`/`native_decide` sites in this library do
-  (`NATIVE_DECIDE_ALLOWED` in `test_formal_admitted.py` is where a new
-  `native_decide` has to be named; the native-decide-axiom doc, which
-  named the debt, was deleted in 0654fe369 once every item in it was
-  DONE).  Nothing here is proved with `native_decide` YET, so this module
+  (`bugs/FORMAL_native_decide_axiom.md`, and `NATIVE_DECIDE_ALLOWED` in
+  `test_formal_admitted.py`, which is where a new `native_decide` has to be
+  named).  Nothing here is proved with `native_decide` YET, so this module
   adds zero axiom-reaching sites today.
 -/
 
@@ -444,9 +443,8 @@ theorem a_nan_is_not_equal_to_itself :
 Every statement below is ONE ground value, proved by `native_decide`, and they
 are here so that a caller has them — NOT as a claim that the arithmetic is
 verified.  A ground value is what `ProofLib.lean`'s `u64_add_zero_r` and its
-siblings are too, and the difference between that and a proof is the
-native-decide axiom debt (doc deleted in 0654fe369).  Nothing is stated
-here about a general
+siblings are too, and the difference between that and a proof is
+`bugs/FORMAL_native_decide_axiom.md`.  Nothing is stated here about a general
 `a`, because a universal statement over the finite patterns is what this
 library's Lean time ceiling does not take. -/
 

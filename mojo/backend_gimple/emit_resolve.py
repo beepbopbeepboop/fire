@@ -76,7 +76,7 @@ from mojo.middle.resolve_shared import (
 )
 # The enumerate-loop element-read rule, shared with the `for` statement and
 # `_gen_for_enumerate` (see its docstring in loops_shared).
-from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_slot_elems, _emit_boxed_slot_bind
+from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_slot_elems
 # gimple_gen_coro is reached via `gimple_codegen.gimple_gen_coro` below,
 # not a separate import of its own here -- see gimple_codegen.py's own
 # module-level `import gimple_gen_coro` and its comment on why a
@@ -6983,18 +6983,10 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                     gen._copy(f"{_vc}", f"{_bv}")
                     gen._actual_types[_vn] = 'char *'
             else:
+                _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
                 if gimple_ctypes.TypeLattice.is_word(_vt):
-                    # The ONE shared unknown-kind slot bind
-                    # (`loops_shared._emit_boxed_slot_bind`), exactly as
-                    # `_gen_for_enumerate`'s tuple arm: the tagged read
-                    # boxes the ambiguous zero as the shared 'v' VALUE box
-                    # and the marks make `is None` ask the box instead of
-                    # comparing the integer 0 with the None word (the
-                    # comprehension twin of
-                    # bugs/CODEGEN_tuple_slot_is_none_nested).
-                    _emit_boxed_slot_bind(gen, _vc, _pair_ptr, f"{_vi}")
+                    gen._copy(f"{_vc}", _iv)
                 else:
-                    _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
                     gen._safe_coerce_emit('int64_t', _vt, _iv, _vc)
     # The index slot holds this loop's plain int64 counter (plus `start`),
     # never None and never a pointer: carry the proven-integer mark across

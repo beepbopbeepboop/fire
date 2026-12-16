@@ -106,9 +106,9 @@ from mojo.middle.stmts_shared import _annotation_container_elem_type, _iter_ast
 # for-loop lowering that has the same per-slot walk — see
 # `_compr_list_loop`'s own comment and `starred_slot_index`'s docstring.
 from mojo.middle.loops_shared import (
-    _emit_boxed_slot_bind, _emit_starred_slot_list, _single_loop_target_name,
-    starred_slot_index, starred_slot_name, loop_elem_needs_kinded_read,
-    _tuple_slot_types_plain_int, _tuple_unpack_slot_elems,
+    _emit_starred_slot_list, _single_loop_target_name, starred_slot_index,
+    starred_slot_name, loop_elem_needs_kinded_read,
+    _tuple_unpack_slot_elems,
 )
 
 # Separator for `function_calls`' `name<sep>index` composite strings — see
@@ -11763,18 +11763,12 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         # be a tuple whose slots' kinds are a RUNTIME fact (its kinds row
         # travels with the value). `mojo_list_get_boxed` is the accessor that
         # is right for both an int slot (identical word) and a None/str one.
-        # ...and the all-int record shape (`_tuple_slot_types_plain_int`):
-        # the static 'int' slot type is the literal's storage, not proof the
-        # word is never a box -- int 0 is the one ambiguous word, and the
-        # bare-word bind answered `a is None` True for it (the same widening
-        # `_gen_for_list` applies, bugs/CODEGEN_tuple_slot_is_none_nested).
         _compr_boxed_slots = (gen._word_has_slot_kinds(_iv)
                               or gen._word_has_slot_kinds(_as_str(_iv))
                               or is_dict_items
                               or _as_str(_iv) in gen._dict_items_val_elems
                               or (slot_types is None
-                                  and _iv not in gen._nested_elem_types)
-                              or _tuple_slot_types_plain_int(gen, _iv))
+                                  and _iv not in gen._nested_elem_types))
         # The per-slot C types, from the ONE shared rule `_gen_for_list` uses
         # (`loops_shared._tuple_unpack_slot_elems`) rather than a copy of it:
         # this arm had its own hand-rolled version, and it drifted the moment
@@ -11863,19 +11857,20 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     gen._actual_types[vn] = 'char *'
             else:
                 if boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
-                    # The pair records its own per-slot kinds: the ONE shared
-                    # unknown-kind slot bind (`loops_shared._emit_boxed_slot_bind`,
-                    # see its docstring for the read and the three marks),
-                    # exactly as `_gen_for_list`'s `_emit_target_assign` does.
-                    # The element expression lowers in `_gen_compr_append`
-                    # (called from the loop body AFTER these assignments), so
-                    # the marks are live when its f-string/str() read takes the
-                    # `mojo_repr_boxed` arm and its `is None` asks the box
-                    # instead of comparing the word with 0. The boxed_container
-                    # mark is the registry dispatch that knows a dict from an
-                    # int -- a nested container slot is its bare pointer, not a
-                    # box (see `_gen_for_list`'s identical mark).
-                    _emit_boxed_slot_bind(gen, cv, _p, f"{i}")
+                    # The pair records its own per-slot kinds: read the slot
+                    # BOXED so the target is spelled by its kind, exactly as
+                    # `_gen_for_list`'s `_emit_target_assign` does. The element
+                    # expression lowers in `_gen_compr_append` (called from the
+                    # loop body AFTER these assignments), so the `_boxed_vals`
+                    # mark is live when its f-string/str() read takes the
+                    # `mojo_repr_boxed` arm.
+                    raw = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_p, f"{i}"])
+                    gen._word_mark_boxed(cv)
+                    # A nested container slot is its bare pointer, not a box;
+                    # the registry dispatch is the renderer that knows a dict
+                    # from an int (see `_gen_for_list`'s identical mark).
+                    gen._word_mark_boxed_container(cv)
+                    build.assign(gen, f'{cv}', f'{raw}')
                 else:
                     raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
                     if gimple_ctypes.TypeLattice.is_word(vt):
