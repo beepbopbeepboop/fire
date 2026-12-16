@@ -19235,6 +19235,12 @@ main()
     _run_isolated(test_mutator_none_convention_beyond_list,
                   'mutator_none_convention_beyond_list')
 
+    # `f.flush()` on an open() handle: AttributeError from the unknown-
+    # receiver stub before the flush arms + `mojo_flush` runtime helper
+    # landed (CODEGEN_file_flush_missing).
+    _run_isolated(test_file_flush_returns_none_and_pushes_bytes,
+                  'file_flush_returns_none_and_pushes_bytes')
+
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.
     if isinstance(_isolate(lambda: 1 / 0), ZeroDivisionError) and _isolate(lambda: None) is None:
@@ -22422,6 +22428,80 @@ def test_mutator_none_convention_beyond_list():
             return
         c_file = os.path.join(td, 'mutnone2.c')
         exe = os.path.join(td, 'mutnone2.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_file_flush_returns_none_and_pushes_bytes():
+    """`f.flush()` on an `open()` handle works in compiled mode.
+
+    There was no `flush` arm in either file-handle lowering
+    (`_lmc_file_handle` for the int64_t word an `open()` answers, and
+    `_lower_file_method` for a typed `void *` handle) and no runtime
+    helper, so the call fell through to the unknown-receiver dispatch
+    stub and the compiled program raised `AttributeError: flush`
+    (CODEGEN_file_flush_missing). CPython's `flush` returns `None`, so
+    both arms answer the marked mutator-None value; and the bytes must
+    really reach the file — the read-back through a second handle
+    BEFORE `f` is closed only sees "hello" if the flush pushed the
+    buffered `FILE *` contents out. Single-TU linked run vs CPython,
+    exact stdout."""
+    global _PASS, _FAIL
+    name = "file_flush_returns_none_and_pushes_bytes"
+    src = (
+        'def main():\n'
+        '    f = open("flush_out.txt", "w")\n'
+        '    f.write("hello")\n'
+        '    print(f.flush() is None)\n'
+        '    print(f.flush())\n'
+        '    g = open("flush_out.txt", "r")\n'
+        '    print(g.read())\n'
+        '    print(g.close())\n'
+        '    print(f.flush() is None)\n'
+        '    print(f.close())\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'flushnone.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'flushnone.c')
+        exe = os.path.join(td, 'flushnone.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
