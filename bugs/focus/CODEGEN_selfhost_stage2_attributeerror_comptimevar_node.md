@@ -6336,3 +6336,67 @@ runs `make bootstrap` past `bootstrap-stage2-dumps` +
 this doc in the same commit, fix the then-live citers
 above, and run `python3 tools/dangling_doc_refs.py
 --ratchet` to zero-NEW.
+
+## Census 2026-12-15 (a20n689): ancestry FIRST, read-only git on sibling
+
+Resume lane `a20n689-codegen-selfhost-stage2-attrib`, branch
+`work/a20n689-codegen-selfhost-stage2-attrib`, base HEAD
+`53ac6adb6adb53cd98284de5dfec961e292aef8d` (parent landing;
+`master` at `73c93b4ca5302ae0bd6b6b63caf53f2135bfed2e` at this
+census). No production code is changed in this lane
+(bugs/focus only). Sibling lane a20n683 was checked
+read-only via git only — its worktree, files and processes
+were not touched, read as proof, or waited on (its module_gen
+locus is uncommitted in its tree per the lane brief; not
+inspected here).
+
+- n542 erased-None stack **LANDED**: `7489e4820` is an
+  ancestor of both `master` and HEAD, and so are
+  `dc2381982` (emit_loops pin), `1d3fba2a5` (erased-None
+  decline tests) and `6a561f16a` (`_funcptr_target` async-api
+  guard). Cleared forms verified at HEAD/`master`:
+  `_eci` presence test `if node.name in bindings:`
+  (`comptime.py:2245`, def `:2222`); coro refuse truthiness
+  `if callee:` (`coro.py:1744`, `:1754`); tsolve `if rep:`
+  (`solve.py:359`, `:363`, zero `rep is not None` hits);
+  subscript `_aapi` truthiness `if _aapi:` (`module_gen.py:8604`,
+  assignment `:8594`). The a20n682 standing forms for
+  `_eci`/coro-refuse/tsolve/`_aapi` are gone.
+- a20n683 11-error fix **NOT landed**: branch tip is still
+  exactly `c34dd3259709b940674f4a9837ae9c68321090e7`
+  (census-only, +38 doc lines, 1 file), **not** an ancestor
+  of `master` or HEAD: 1 unique vs `master`, 23 behind it.
+- `7489e4820..master` is 33 commits. Over
+  `gimple_codegen.py`/`myinterpreter.py`/`module_gen.py`/
+  `coro.py`/`emit_loops.py` the only touches are the zip
+  binds (`712d0b7d6`/`d841ae488`), the mutator-None extension
+  (`ed63114a4`/`90eaf54bb`, `module_gen.py` only) and
+  `f.flush()` (`ca2e38bf7`/`73c93b4ca`); the combined diff
+  over `gimple_codegen.py`+`myinterpreter.py`+
+  `module_gen.py`+`coro.py` greps **ZERO** for
+  `ParamFlow_use_ok|Interpreter_invoke|_bind_bracket_comptime|_invoke|ParamFlow`,
+  and `myinterpreter.py`/`coro.py` have zero diff lines in
+  the range (diffstat is exactly `gimple_codegen.py`,
+  `emit_loops.py`, `module_gen.py`). Wall forms stand
+  verbatim, `master` == HEAD: `myinterpreter.py:4443`
+  `return self.interpreter.invoke(f, *_merged, **kwargs)`,
+  `:8788` `bound = self.invoke(decorator, bound)`, `:12073`
+  and `:12081` `self.invoke(func, *args, **kwargs)`, `:12201`
+  `_bound = self._bind_bracket_comptime(obj, _attrs)`, and
+  `coro.py:1970` `def use_ok(self, fd: N.FunctionDef, pname:
+  str, visiting: set) -> bool:`.
+- HEAD build wall verbatim (n685, `ab015d7f3`): 11 gcc
+  errors — `ParamFlow_use_ok` conflicting types x2 plus
+  pointer-from-int x9 at the `Interpreter_invoke`/
+  `_bind_bracket_comptime` sites above, sole gb30 exit 1,
+  peak 17.0 GB, no binary. No locus addressing them has
+  landed since `7489e4820` by the grep above.
+- Gate clause: `bootstrap-stage2-dumps` still
+  `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+  `tools/suite.py:3618` (fanout `:3608`) on both HEAD and
+  `master`. Ratchet pre-edit rc=0 (539 `bugs/`-prefixed
+  across 130 files, 73 bare across 38 files, at/below
+  baseline).
+
+Pin + reference dump + pre-decision re-check follow in the
+Status below; no gb30 decision is taken on this census alone.
