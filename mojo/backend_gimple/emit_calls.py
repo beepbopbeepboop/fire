@@ -7753,6 +7753,37 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                     and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
                     and node.func.obj.name in _sib) \
         or (_bare is not None and _bare in _sib and not _bare_self)
+    if (_gen and _bare == 'next' and 1 <= len(node.args) <= 2
+            and not gen._locally_binds_name('next')
+            and _bare not in gen.imported_symbols
+            and isinstance(node.args[0], gimple_ctypes.IdentExpr)):
+        # A bare-name receiver whose resolved type is an in-TU struct with
+        # `__next__` is driven by the struct protocol below (see
+        # `_lc_next_struct_protocol`). Generic `next` elaboration infers its
+        # type parameter from the receiver's C argument ctype, which for a
+        # module-global wrapper read is the boxed `int64_t` word (the
+        # pointer lives only in `_actual_types`), so it would emit a call to
+        # an undefined `next_..._Int64` symbol instead of the wrapper's
+        # `__next__`. Decline elaboration here so the protocol arm reaches
+        # the same answer a function-local wrapper pointer already takes.
+        _nx_name = node.args[0].name
+        _nx_gl_t = _elem_name(
+            gen.var_types.get(_nx_name)
+            or getattr(gen, '_global_var_types', {}).get(_nx_name) or '')
+        _nx_cands = (
+            _elem_name(gen.var_types.get(_nx_name) or ''),
+            _elem_name((getattr(gen, '_actual_types', {}) or {}).get(_nx_name)
+                       or ''),
+            _elem_name(gen._get_actual_type(_nx_gl_t, _nx_name) or ''),
+            _elem_name(getattr(gen, '_global_var_types', {}).get(_nx_name) or ''),
+        )
+        for _nx_t in _nx_cands:
+            _nx_b = _struct_ptr_name(gen, _nx_t)
+            if (_nx_b
+                    and gen._struct_method_csym(_nx_b, '__next__', '')
+                    in gen.func_return_types):
+                _gen = False
+                break
     if _gen:
         # Elaboration runs first: it is where an instance's own diagnostics
         # (a failing `comptime assert` in its body) are raised. When it

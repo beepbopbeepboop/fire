@@ -6255,6 +6255,73 @@ def _gen_for_enumerate_generator(gen, node, gen_val: str, api: dict,
         gen._rt_void(f"{base}_destroy", [gen_val])
 
 
+def _struct_iter_factory_record(gen, node, base: str):
+    """The dependent-return factory record describing this struct-iter loop's
+    wrapper: the iterable CALL node's own record when there is one, otherwise
+    a record whose wrapper is the resolved struct type (a variable holding the
+    wrapper has no call node to key), with the hand-built bytes-enumerate pair
+    (`_SIterEnumPair`, whose record carries no spliced wrapper name) matched by
+    its fixed struct name."""
+    _recs = getattr(gen, '_intu_factory_records', {}) or {}
+    _iter_node = getattr(node, 'iterable', None) if node is not None else None
+    if (isinstance(_iter_node, gimple_ctypes.CallExpr)
+            and isinstance(getattr(_iter_node, 'func', None),
+                           gimple_ctypes.IdentExpr)):
+        _frec = _recs.get(iter_factory.factory_call_key(
+            _iter_node.func.name, _iter_node))
+        if _frec is not None:
+            return _frec
+    if isinstance(base, str) and base:
+        for _frec in _recs.values():
+            if _frec.get('wrapper_mangled') == base:
+                return _frec
+        if base == '_SIterEnumPair':
+            for _frec in _recs.values():
+                if _frec.get('kind') == 'siter_enum':
+                    return _frec
+    return None
+
+
+def _struct_iter_multi_slots(gen, frec, nslots: int):
+    """`(slot_ctypes, ainfos)` for a multi-target struct-iter loop over the
+    wrapper `frec`, or `(None, None)` when the record does not describe a
+    tuple element with `nslots` slots.
+
+    The `multi_args` records (product, the hand-built bytes-enumerate pair)
+    carry one entry per slot.  `enumerate`'s SPLICED wrapper is
+    single-container, so its record has only the element's `elem_ctype`; its
+    `__next__` append order is the fixed (count, element) pair, whose slot
+    ctypes are synthesized here — the same struct-slot pointer hoist the
+    `multi_args` loop applies (a local struct element is held as its pointer
+    word, so the target must be declared that pointer type for the body's
+    static field reads)."""
+    if frec is None or nslots < 2:
+        return None, None
+    _mas = frec.get('multi_args')
+    _ainfs = []
+    _slot_ctypes = []
+    if _mas and len(_mas) == nslots:
+        for _ainf in _mas:
+            _ainfs.append(_ainf)
+            _tc = _ainf.get('elem_ctype') or 'int64_t'
+            _el = _ainf.get('elem')
+            if (gimple_ctypes.TypeLattice.is_word(_tc) and isinstance(_el, str)
+                    and _el in (gen.struct_field_types or {})):
+                _tc = _el + ' *'
+            _slot_ctypes.append(_tc)
+        return _slot_ctypes, _ainfs
+    if frec.get('name') == 'enumerate' and nslots == 2:
+        _ec = frec.get('elem_ctype') or 'int64_t'
+        _el = frec.get('elem')
+        if (gimple_ctypes.TypeLattice.is_word(_ec) and isinstance(_el, str)
+                and _el in (gen.struct_field_types or {})):
+            _ec = _el + ' *'
+        _ainfs = [{'elem_ctype': 'int64_t', 'elem': None},
+                  {'elem_ctype': _ec, 'elem': _el}]
+        return ['int64_t', _ec], _ainfs
+    return None, None
+
+
 def _gen_for_struct_iter(gen, var: str, struct_type: str,
                           obj_val: str, body: list, shadow_name: str | None = None,
                           node=None):
@@ -6273,51 +6340,35 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     RECORD of the iterable call (`gen._intu_factory_records` keyed by
     `factory_call_key` — the multi record's per-argument `elem_ctype`, which
     IS the tuple's slot order), not from the return type (a list-backed
-    tuple return is a bare `MojoList *` with no slot signal). A non-factory
-    iterable with a multi target keeps the old single-var declaration: its
-    element is the whole item, exactly the pre-extension behaviour."""
+    tuple return is a bare `MojoList *` with no slot signal). A variable
+    holding the wrapper has no call node, so `_struct_iter_factory_record`
+    falls back to the record whose `wrapper_mangled` is the resolved struct
+    type (or the fixed `_SIterEnumPair` record) and `_struct_iter_multi_slots`
+    answers its (count, element) pair slots. A non-factory iterable with a
+    multi target keeps the old single-var declaration: its element is the
+    whole item, exactly the pre-extension behaviour."""
     base = gimple_exprtypes._struct_name_of(struct_type)
+    # A module-global wrapper read back from its boxed `int64_t` globals field
+    # arrives as a word temp whose real pointer type lives only in
+    # `_actual_types` (the loop dispatch resolved it to `struct_type`). Coerce
+    # the word to the struct pointer before any `__iter__`/`__next__` call
+    # passes it to the wrapper's `Struct *` parameter — the same recovery
+    # `_lc_next_struct_protocol` applies to a `next(<global>)` receiver.
+    _obj_static_t = (_elem_name(gen.var_types.get(obj_val))
+                     if isinstance(obj_val, str) else None)
+    if (isinstance(_obj_static_t, str)
+            and _obj_static_t != struct_type
+            and gimple_ctypes.TypeLattice.is_word(_obj_static_t)
+            and gimple_ctypes.TypeLattice.ends_in_star(struct_type)):
+        obj_val = gen._coerce_to_type(_obj_static_t, struct_type, obj_val)
 
     _tnames = for_target_names(var)
     _slot_ctypes = None
+    _ainfs = None
     if for_target_is_tuple(var) and len(_tnames) > 1:
-        _iter_node = getattr(node, 'iterable', None) if node is not None else None
-        if (isinstance(_iter_node, gimple_ctypes.CallExpr)
-                and isinstance(getattr(_iter_node, 'func', None),
-                               gimple_ctypes.IdentExpr)):
-            _frec = getattr(gen, '_intu_factory_records', {}).get(
-                iter_factory.factory_call_key(
-                    _iter_node.func.name, _iter_node))
-            if (_frec is not None and _frec.get('multi_args')
-                    and len(_frec['multi_args']) == len(_tnames)):
-                _slot_ctypes = []
-                # `_ainfs` mirrors `_slot_ctypes`: the loop below reads the
-                # per-slot factory-record dict by SUBSCRIPT (`_ainfs[_i]`),
-                # NOT through the `zip(...)` tuple unpack — see that loop's
-                # comment. Subscript reads cast to the target's declared kind;
-                # the unpack's typed getters did not.
-                _ainfs = []
-                for _ainf in _frec['multi_args']:
-                    _ainfs.append(_ainf)
-                    _tc = _ainf['elem_ctype']
-                    # PART 6 (2026-10-23, family D piece 2): a STRUCT slot
-                    # (a bare-ctor list literal feeding the product —
-                    # element_copies): the tuple slot's word IS the
-                    # element's struct pointer, and declaring the target as
-                    # that pointer type is what lets the loop body's
-                    # `a.copy_count` read the field statically — the
-                    # int64_t spelling fell to the runtime getattr
-                    # dispatch (AttributeError: copy_count at run time).
-                    # The seed-side elem is the mangled in-TU name; at loop
-                    # emission the struct is preregistered in
-                    # struct_field_types, so the membership test is the
-                    # discriminator (a scalar slot's elem, 'Int'/'String',
-                    # never is).
-                    _el = _ainf.get('elem')
-                    if (gimple_ctypes.TypeLattice.is_word(_tc) and isinstance(_el, str)
-                            and _el in (gen.struct_field_types or {})):
-                        _tc = _el + ' *'
-                    _slot_ctypes.append(_tc)
+        _frec = _struct_iter_factory_record(gen, node, base)
+        _slot_ctypes, _ainfs = _struct_iter_multi_slots(gen, _frec,
+                                                       len(_tnames))
 
     # Determine iterator type (may be the same struct or a separate iter type).
     # Every symbol here goes through `gen._struct_method_csym`, the tree's ONE
