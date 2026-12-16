@@ -2321,6 +2321,21 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # With f85e8dbe7 present the full listed corpus re-runs green (296/296,
 # measured on the integrated tree); on a tree without f85e8dbe7 classes/12
 # still crashes, which is that change's pin, not this one's.
+# Re-enabled 2026-12-16 (bug-gate-pydiff-ratchet): the red at e14037b1ad was
+# flow/19_int_floor_mod_negative -- its loop binds the pair targets through
+# the tagged list reads, so `//`/`%` route to mojo_floordiv_word/
+# mojo_mod_word, whose plain-int arms carried the guard
+# `x >= 0 || y < 0 || x % y == 0`: the floor correction was SKIPPED for a
+# positive dividend over a negative divisor (7 // -2 answered -3, CPython
+# -4). The guard is now the sign-differ test __mojo_floordiv already uses
+# (`(x ^ y) < 0`); the same pass fixed _bi_divmod's bignum arm double-
+# counting the divisor sign onto the remainder ((2**200) % -7 answered
+# -11, CPython -3 -- found by the new pin, not by this job's red). Both
+# arms are pinned by test_regress_int64_native_arith.py's
+# word_floordiv_mod_plain_arm_sign_rule /
+# word_floordiv_bignum_mixed_sign_remainders cases; the full listed corpus
+# re-runs green (296/296, measured on this tree), and the doc is deleted in
+# this commit, per its own switch.
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
@@ -2328,8 +2343,7 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
-     disabled='bugs/gate-pydiff-ratchet.md')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
