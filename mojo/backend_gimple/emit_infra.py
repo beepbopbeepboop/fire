@@ -11795,19 +11795,6 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         # exactly how that happens, so there is one now.
         slot_elems = _tuple_unpack_slot_elems(gen, _iv, len(var_names))
 
-        def _declare_target_name(vn, se):
-            # A parenthesized slot is not itself a variable — recurse so
-            # only its INNER names get declared, as boxed int64_t (the
-            # assignment recursion below reads the slot as an opaque
-            # boxed pair; mirrors _gen_for_list's identical convention).
-            # Declares only: it appends to nothing, because a nested closure
-            # that mutates a captured list is the shape that has broken this
-            # compiler's own self-host before (see `replace_multiline_strings`
-            # in fire_compiler.py for the instance and the reason). The caller
-            # below owns the shadow bookkeeping.
-            for _bn in _compr_target_leaf_names(vn):
-                gen._declare_var(_bn, se)
-
         # index walk + `_as_str` — NOT `for vn, se in zip(var_names,
         # slot_elems)`: the zip 2-tuple unpack boxes both slots on the
         # self-hosted path, so `_declare_var(vn, se)` got a boxed ctype
@@ -11824,11 +11811,20 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                 # the row's own slot types — see `_emit_starred_slot_list`.
                 _cvn = starred_slot_name(_cvn)
                 _cse = 'MojoList *'
-            _declare_target_name(_cvn, _cse)
             # Own binding per bound name, exactly as the single-target branch
             # below: `[(a, b) for a, b in pairs]` shadows BOTH names, and each
             # one's token is kept so the enclosing function's `a`/`b` come
-            # back when the comprehension ends.
+            # back when the comprehension ends. `_compr_bind_target` owns the
+            # DECLARATION as well as the shadow decision: a bare
+            # `_declare_var` here first (the old `_declare_target_name`) saw
+            # no `var_types` entry for a MODULE global at top level and
+            # minted an unwritten local that the post-comprehension read then
+            # resolved instead of the global (`a = 99` / `[a for a, b in
+            # [(0, 10)]]` / `print(a)` printed garbage). A parenthesized slot
+            # recurses through `_compr_target_leaf_names` here, so only its
+            # INNER names are declared, as boxed int64_t (the assignment
+            # recursion below reads the slot as an opaque boxed pair; mirrors
+            # _gen_for_list's identical convention).
             for _bn in _compr_target_leaf_names(_cvn):
                 saved_slots.append((_bn, _compr_bind_target(gen, _bn, _cse)))
             if _czi == star_idx:
