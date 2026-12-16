@@ -6,7 +6,7 @@
 | 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15). Round 12 (locus iii) measured the bounded slice: the instantiated clone cannot live in the defining library (the concrete receiver type exists only in the consumer image) -- consumer-image publication for trait-bound instantiations is the named programme, pinned as a refusal-hold |  |
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1). Round 12 (locus iii): with a concrete witness the existential method NOW clones cross-module and its defining library builds symbol-less instead of `no function definitions` (divert landed, pinned); the remaining wall is FormatStruct's effectful `__init__` (`writer.write_string(name)` + store) vs straight-line-store inlining -- shared with rows 39-next/30. Standalone `alloc.mojo` has no witness in-file, so the row's first construct is unchanged |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): the row-37 decision is OPAQUE origin tokens (not MLIR-attribute lowering) -- `ImmStaticOrigin`/`OriginSet` admitted as tokens with no word, reads refuse (pinned); parametric templates exempt since round 7. `origin/__init__.mojo` builds on both architectures, which also unblocks row 40's alias |  |
-| 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fstat` exports (both archs, round 10) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status round 10 | f62e67127 |
+| 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | path.mojo imports 'std.sys.info', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 14 census) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status rounds 10/14 | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | argv returns a frame address, and the returned-frame convention needs a caller to reserve a block ... argv is this image's ENTRY (both archs, round 11; advanced PAST Span construction) | ADVANCED (round 11 locus (ii), 2026-12-15): `Span[StaticString, ImmStaticOrigin]` now BINDS -- opaque tokens (row 37) + `instantiate` completion for Span's deduced `mut` prefix and defaulted `address_space` (measured: EVERY Span[...] construction demand failed exact-arity before, MutOrigin included) + `Self._PointerType` expansion in the inlined `__init__`. The standalone file build now stops at the returned-frame convention for `argv` (multiword Span return from this image's entry; as an imported library that wall is unmeasured). Classification (round 4, 25fc064bc) stands, gap clause narrowed -- see Status round 11 | 25fc064bc |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208). Round 12 (locus iii) measured both forwarding shapes (imported bracketed: refused at the call site; same-module: refused inside the forwarder at the forwarded bracket) and pinned them as refusal-holds with the closing sequence (admit a bracketed demand whose function-valued element names a declared concrete function) | d37f7d208 |
@@ -1075,3 +1075,47 @@ for trait-bound generic instantiations (row 35, then row 38's
 `stat` behind its generic caller); (iii-3) function-valued
 bracketed demand admission (row 41); row 40's entry-frame return
 as a standalone build (unmeasured as a library import).
+
+## 2026-12-15 (round 14): census at `ca1272479` -- a20n496 stack ancestry verified, rows 34-41 re-measured both architectures verbatim, row 38 moved (census commit, before any code)
+
+Lane `a20n545-step-22-verdicts-d` (branch
+`work/a20n545-step-22-verdicts-d`, base `ca1272479`). Ancestry
+(`git merge-base --is-ancestor` against HEAD, all YES):
+`f9c49bf7c` (a20n496 locus (i)), `30285ef28` (a20n496 locus (ii)),
+`f79e50989` (a20n496 locus (iii) bounded slice), `9eff2cf5a`
+(a20n496 close-out). Loaded machine note: during this census the
+memslot ledger showed 64-80 GB reserved by sibling lanes and
+~74-77 GB system used; the first combined arm64+x86_64 sweep hit
+the memcap 20-minute wall after row 35 x86_64 (peak 0.2 GB, a TIME
+failure not a verdict), so rows 36-41 x86_64 were re-run in two
+further gb8 reservations and completed.
+
+**All eight rows re-measured fresh** with `fire.py build --formal
+--no-prove --backend=arm64` and `--backend=x86_64` (memslot gb8,
+peak 0.2 GB). Within each row the arm64 and x86_64 openings are
+byte-identical. Rows 34/37 BUILD (rc=0) both architectures;
+35/36/39/40/41 unchanged from round 13; **row 38 MOVED**:
+
+| row | both-arch first construct (verbatim opening) |
+|---|---|
+| 34 | BUILDS rc=0 (unchanged) |
+| 35 | `value.write_repr_to() is a method call on a value ... its receiver is the trait-bound generic parameter \`T\`, bounded by \`Writable\`` (unchanged) |
+| 36 | `ThinAllocation_1_T_1_T.write_to: \`FormatStruct\` is called, and it is imported from \`std.format._utils\` ... That module does not export it` (unchanged) |
+| 37 | BUILDS rc=0 (unchanged) |
+| 38 | MOVED: `path.mojo imports 'std.sys.info', which cannot be built either: Slice.write_to: \`FormatStruct\` is called, and it is imported from \`std.format._utils\` ...` -- no longer round 13's `getsize`/`stat` stop as the FIRST construct; the build now stops in a dependency (`std.sys.info` -> `Slice.write_to`) at locus (iii-1)'s FormatStruct wall before its own `stat` construct is reached. Whether `stat` itself now binds is NOT established by this measurement (the dependency wall fires first) and is re-measured under (iii-2)/(iii-1) below |
+| 39 | `_rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: \`FormatStruct\` is called ...` (unchanged) |
+| 40 | `argv returns a frame address ... argv is this image's ENTRY` (unchanged; library-import shape unmeasured -- measured under locus (iii-2) order item 4 below) |
+| 41 | `_serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic ... element 1 \`serialize_fn\` is a function-valued comptime parameter` (unchanged) |
+
+**Scope for this lane, in recorded order (round 13 remainder):**
+(iii-1) effectful `__init__` inlining (rows 36/39-next/38-dependency);
+(iii-2) consumer-image publication for trait-bound generics (row 35;
+also gates row 38's `stat`); (iii-3) function-valued bracketed
+admission (row 41); row 40 entry-frame return as a library import
+(measure first). Baselines given for this lane's deltas:
+`test_formal_run` 1480/0 (a20n496 in-lane; own fresh counts owed),
+monomorph 92/2, imports 90/12 (11 identical + bounded-time delta
+under load -- load noted when measuring), specialization 23/0,
+taxonomy 366/366, gimple 531/1 identical-on-base (the 1 is the
+callable-carrier window regression owned by lane a20n542 -- report
+delta only, do not chase). No code touched this census commit.

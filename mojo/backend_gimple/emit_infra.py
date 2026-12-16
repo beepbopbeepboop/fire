@@ -1843,30 +1843,12 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
         import module_loader as _mlmod0
         if not _mlmod0.can_resolve_module_path(mod):
             continue
-        
-        # H2: Try to get the signature from cross-module signatures first
-        # (published by _publish_cross_module_signatures with full C types).
-        # This ensures imported functions use the DEFINING module's signature
-        # for extern declarations, avoiding overload suffix mismatches.
-        _xm_sig = None
-        try:
-            import mojo.middle.cross_module as _xm
-            _mod_sigs = _xm.signatures(mod)
-            if _mod_sigs:
-                for _fip9 in (getattr(stmt, 'name_alias_strs', None) or []):
-                    _name = gimple_ctypes._fi_name(_fip9)
-                    if _name in _mod_sigs:
-                        _xm_sig = _mod_sigs[_name]
-                        break
-        except Exception:
-            pass
-        
         try:
             exports = gimple_ctypes.load_module(mod)
         except Exception as e:
             gimple_ctypes._debug_note(f'load_module({mod!r}) failed; skipping import', e)
             continue
-        if not exports and not _xm_sig:
+        if not exports:
             continue
         for _fip9 in (getattr(stmt, 'name_alias_strs', None) or []):
             name = gimple_ctypes._fi_name(_fip9)
@@ -1938,22 +1920,14 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
                     sym in gen._LIBC_DECLARED
                     and sym not in gen._NEEDS_SELF_EXTERN):
                 continue
-            
-            # Use cross-module signature if available (from defining module's codegen)
-            if _xm_sig:
-                ret = _xm_sig.get('ret', 'int64_t')
-                c_params = _xm_sig.get('params', [])
-                # Build signature string from cross-module signature
-                sig = f"{ret} {name} ({', '.join(c_params)})"
-            else:
-                info = exports.get(name)
-                if not info:
-                    continue
-                sig = info.get('signature')
-                if not sig:
-                    continue
-                ret = info.get('c_return_type', 'int64_t')
-                c_params = info.get('c_parameters') or []
+            info = exports.get(name)
+            if not info:
+                continue
+            sig = info.get('signature')
+            if not sig:
+                continue
+            ret = info.get('c_return_type', 'int64_t')
+            c_params = info.get('c_parameters') or []
             # A callable-valued parameter is `std::function<...>` in the
             # exported signature (the cpp coroutine unit's own typing), but a
             # C translation unit / extern prototype can only spell that slot as
@@ -2638,32 +2612,6 @@ def carry_callable_ret_types(gen, src: str, dst: str) -> None:
             _tbl[dst] = _tbl[src]
 
 
-def factory_bound_method_ret(gen, value_node) -> str:
-    """The bound-method return type a factory CALL's result carries, read
-    off the callee's own `return` record (`_return_bound_method_ret_types`),
-    or '' when the value is not a call to such a factory.
-
-    This is the evidence `carry_callable_ret_from_call` copies onto the
-    bound NAME after the store; the declaration sites need it BEFORE
-    `_declare_var`, while the name's slot type is still being chosen,
-    because a factory result's lowered temp (`_tN`) is a plain int64_t
-    word that carries no `_bound_method_ret_types` entry of its own --
-    measured on the merged tree (`g = mk_str("<")` with a module-global
-    `g = lambda x: x > 1`): at the declare site the temp was absent from
-    that table (keys empty) while `_return_bound_method_ret_types` held
-    `{'mk_str': 'char *'}`, so the existing pin keyed on the temp never
-    fired, the local stayed `int64_t`, and `g(">")` took the fnptr arm
-    whose return lookup answered the stale same-name global record
-    (`_Bool`) and printed `True` for the str result."""
-    if not isinstance(value_node, gimple_ctypes.CallExpr):
-        return ''
-    _f = getattr(value_node, 'func', None)
-    if not isinstance(_f, gimple_ctypes.IdentExpr):
-        return ''
-    return _as_str(gen._return_ret_for(
-        _as_str(_f.name), (gen._return_bound_method_ret_types,)) or '')
-
-
 def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
     """The `_return_callable_ret_types` hop: a name bound to the RESULT of a
     call to a function that returns a CALLABLE inherits that callable's return
@@ -2713,7 +2661,7 @@ def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
     _frt = gen._return_ret_for(_fname, (gen._return_callable_ret_types,))
     if _frt:
         gen._callable_ret_types[dst] = _frt
-    _brt = factory_bound_method_ret(gen, value_node)
+    _brt = gen._return_ret_for(_fname, (gen._return_bound_method_ret_types,))
     if _brt:
         gen._bound_method_ret_types[dst] = _brt
     # Stage 5c: the same hop for the tagged-word flag. A factory that returns a

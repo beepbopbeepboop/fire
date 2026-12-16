@@ -9339,30 +9339,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             _stat_t = gen._rt_call('gs_stat_result *', 'stat_8_PathLike_6_String', [_stat_rv])
             return 'gs_stat_result *', _stat_t
 
-    # A callee NAME carrying a bound-method VALUE under a slot whose
-    # declared type is not `MojoBoundMethod *` (the actual-type guard
-    # above already took the declared ones): a factory result bound to a
-    # local whose slot collapsed to the word, recorded by name in
-    # `_bound_method_ret_types`, or a name `_quick_type` -- which emits
-    # nothing -- types as a bound method. The probe must not lower the
-    # callee speculatively: for a known function/builtin name (`int(v)`)
-    # lowering the Ident materializes its funcptr (`_t1 =
-    # _funcptr_mojo_make_int;`, measured dead in `f`'s body) and, when the
-    # value is not a bound method, those statements stayed emitted on the
-    # way to `_lower_named_call` -- the generated C carried a spurious
-    # `mojo_make_int` the dispatch itself never used (the
-    # `int_dispatch_on_struct_ordinary_path` regression). `self.m()(args)`
-    # shapes are CallExpr callees and take `_lc_non_ident_callee` above,
-    # never reach here.
-    _bm_ret = gen._bound_method_ret_types.get(fname_raw)
-    if _bm_ret or gimple_ctypes.TypeLattice.is_bound_method(
-            gen._quick_type(node.func)):
-        _callee_t, _callee_v = gen.lower_expr(node.func)
-        if gimple_ctypes.TypeLattice.is_bound_method(_callee_t) or _bm_ret:
-            _ret_type = _bm_ret or gen._bound_method_ret_types.get(
-                _callee_v, 'int64_t')
-            return gen._lower_bound_method_call_value(
-                _callee_v, node, _ret_type)
+    # Check if the callee expression evaluates to a bound method value.
+    # This handles cases like `self.method(...)(args)` where the callee
+    # is a call that returns a bound method value.
+    _callee_t, _callee_v = gen.lower_expr(node.func)
+    if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
+        _ret_type = gen._bound_method_ret_types.get(_callee_v, 'int64_t')
+        return gen._lower_bound_method_call_value(_callee_v, node, _ret_type)
 
     return gen._lower_named_call(fname_raw, node)
 
