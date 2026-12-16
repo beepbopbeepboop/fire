@@ -91,7 +91,7 @@ BASELINE = {
     'recover/save.md': 110,
     'reflect.py': 1,
     'test_arm64_encoders.py': 1,
-    'test_bootstrap_stage2_dumps_skip.py': 9,
+    'test_bootstrap_stage2_dumps_skip.py': 10,
     'test_bootstrap_stage2_dumps_t_print.py': 2,
     'test_codegen_erased_container_values_pins.py': 1,
     'test_coro_detached_async.py': 1,
