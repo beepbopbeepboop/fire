@@ -812,7 +812,14 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1132),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1133),   # --fix writes the live figure
+    # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
+    # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
+    # `MojoList *` parameter), the box-shaped sibling of the int/str/double
+    # pair renderers that routes a bytes second slot through `mojo_bytes_repr`
+    # instead of the int fallback reading the pointer word. Word stays 617,
+    # box 635 -> 636, total 1252 -> 1253 and the word share 49.3% -> 49.2%;
+    # `runtime/fire_runtime.c` grew to 1420 KB.
     # 1131 -> 1132 (2026-12-15, landing the file-flush fix): ONE name, read
     # off the call on the live header: `mojo_flush` (`void`, one
     # `MojoFileHandle` parameter) -- the runtime half of `f.flush()` on an
