@@ -1599,22 +1599,21 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
 
 
 def test_an_existential_method_constructing_a_format_struct(tmpdir):
-    """Step-22-d locus (iii), row 36/39-next shape: an existential
+    """Step-22-d locus (iii-1), row 36/39-next shape: an existential
     method (`write_to(mut writer: Some[WriterLike])`) whose body
     CONSTRUCTS a FormatStruct-shaped generic struct, called with a
-    concrete witness across the module boundary. Measured this round
-    (both architectures): the witness clone publishes in the caller
-    image, the defining library -- emptied of its sole method by the
-    witness drop -- now builds as a symbol-less library (the divert
-    in `compile_formal_dylib`), and the build then stops at the
-    FormatStruct CONSTRUCTION INLINE: its `__init__` body is a call
-    (`writer.write_string(name)`) plus a store, not a straight line
-    of stores, so `init_body_stores` refuses it by name. That refusal
-    is the pin: the empty-library wall (`no function definitions to
-    compile`) must not come back, and the inline wall must name the
-    call. Closing sequence: effectful statements in inlined
-    `__init__` bodies (both backends' construction emit), recorded
-    in the chunk-d doc."""
+    concrete witness across the module boundary.  Round 12 measured
+    the witness clone publishing and the defining library building
+    symbol-less, with the build then stopping at the FormatStruct
+    CONSTRUCTION INLINE -- its `__init__` body is a call
+    (`writer.write_string(name)`) plus a store.  That wall is landed
+    here (locus iii-1): effectful statements inline as ordered steps
+    (`CONSTRUCTION_INIT_STEPS`, `_init_effect_value`), so the shape
+    BUILDS AND RUNS both architectures and prints 11 (the witness
+    counted once).  Neighbours in this test pin the refusal shapes
+    that remain: an unstable parameter binding, an effect after a
+    one-field struct's final store, and a framed (multi-field)
+    effectful body running in body order."""
     lib = ("trait WriterLike:\n"
            "    def write_string(mut self, s: String):\n"
            "        ...\n"
@@ -1646,19 +1645,163 @@ def test_an_existential_method_constructing_a_format_struct(tmpdir):
             "    var h = Holder(0)\n"
             "    h.write_to(w)\n"
             "    print(w.total())\n")
+    prog_py = ("class W:\n"
+               "    def __init__(self, a, b):\n"
+               "        self.a = a\n"
+               "        self.b = b\n"
+               "    def write_string(self, s):\n"
+               "        self.a += 1\n"
+               "    def total(self):\n"
+               "        return self.a + self.b\n"
+               "\n"
+               "class FormatStruct:\n"
+               "    def __init__(self, writer, name):\n"
+               "        writer.write_string(name)\n"
+               "        self._dummy = 0\n"
+               "\n"
+               "class Holder:\n"
+               "    def __init__(self, z):\n"
+               "        self.z = z\n"
+               "    def write_to(self, writer):\n"
+               "        fs = FormatStruct(writer, 'Holder')\n"
+               "        self.z = fs._dummy\n"
+               "\n"
+               "def main():\n"
+               "    w = W(10, 0)\n"
+               "    h = Holder(0)\n"
+               "    h.write_to(w)\n"
+               "    print(w.total())\n")
+    # A FRAMED (two-field) effectful body: the effect sits between the
+    # stores and reads a field the first store wrote, so body order is
+    # observable in the printed sum (b = a + 1 = 11 only if the effect
+    # ran after `self.a = 10` and the second store read it back).
+    framed = ("struct Counter:\n"
+              "    var n: Int\n"
+              "    var m: Int\n"
+              "    def bump(mut self):\n"
+              "        self.n += 1\n"
+              "\n"
+              "struct Pair:\n"
+              "    var a: Int\n"
+              "    var b: Int\n"
+              "    def __init__(out self, mut c: Counter):\n"
+              "        self.a = 10\n"
+              "        c.bump()\n"
+              "        self.b = self.a + 1\n"
+              "\n"
+              "def main():\n"
+              "    var c = Counter(0, 0)\n"
+              "    var p = Pair(c)\n"
+              "    var x: Int = p.b\n"
+              "    var y: Int = c.n\n"
+              "    print(x + y)\n")
+    framed_py = ("class Counter:\n"
+                 "    def __init__(self, n, m):\n"
+                 "        self.n = n\n"
+                 "        self.m = m\n"
+                 "    def bump(self):\n"
+                 "        self.n += 1\n"
+                 "\n"
+                 "class Pair:\n"
+                 "    def __init__(self, c):\n"
+                 "        self.a = 10\n"
+                 "        c.bump()\n"
+                 "        self.b = self.a + 1\n"
+                 "\n"
+                 "def main():\n"
+                 "    c = Counter(0, 0)\n"
+                 "    p = Pair(c)\n"
+                 "    print(p.b + c.n)\n")
+    # An UNSTABLE parameter binding: the effect's receiver parameter is
+    # bound to a call at the construction site, so substituting it would
+    # evaluate the caller's expression at the effect's position.
+    unstable = ("struct Counter:\n"
+                "    var n: Int\n"
+                "    def bump(mut self):\n"
+                "        self.n += 1\n"
+                "\n"
+                "struct Wrap:\n"
+                "    var a: Int\n"
+                "    def __init__(out self, mut c: Counter):\n"
+                "        c.bump()\n"
+                "        self.a = 1\n"
+                "\n"
+                "def mk() -> Counter:\n"
+                "    return Counter(0)\n"
+                "\n"
+                "def main():\n"
+                "    var w = Wrap(mk())\n"
+                "    print(w.a)\n")
+    # An effect AFTER a one-field struct's final (only) store.  The
+    # counter is two-field so no receiver-writeback refusal pre-empts
+    # the late-effect one this case pins.
+    late = ("struct Counter:\n"
+            "    var n: Int\n"
+            "    var m: Int\n"
+            "    def bump(mut self):\n"
+            "        self.n += 1\n"
+            "\n"
+            "struct Wrap:\n"
+            "    var a: Int\n"
+            "    def __init__(out self, mut c: Counter):\n"
+            "        self.a = 1\n"
+            "        c.bump()\n"
+            "\n"
+            "def main():\n"
+            "    var c = Counter(0, 0)\n"
+            "    var w = Wrap(c)\n"
+            "    print(w.a + c.n)\n")
+    # A receiver-WRITEBACK mutator effect (one-field counter, no
+    # declared return): planned per call site in a spelled body, and an
+    # inlined effect is in none.
+    writeback = ("struct Counter:\n"
+                 "    var n: Int\n"
+                 "    def bump(mut self):\n"
+                 "        self.n += 1\n"
+                 "\n"
+                 "struct Wrap:\n"
+                 "    var a: Int\n"
+                 "    var b: Int\n"
+                 "    def __init__(out self, mut c: Counter):\n"
+                 "        c.bump()\n"
+                 "        self.a = 1\n"
+                 "        self.b = 2\n"
+                 "\n"
+                 "def main():\n"
+                 "    var c = Counter(0)\n"
+                 "    var w = Wrap(c)\n"
+                 "    print(w.a + c.n)\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_exist_formatstruct", lib,
-                             prog, "", expect_ok=False,
-                             libname="holderlib.mojo")
-        check("no function definitions to compile" not in text,
-              f"[{arch}] the demand-emptied library refuses empty "
-              f"again: {text.strip()[-400:]}")
-        check("whose body this path does not inline" in text
-              and "write_string" in text,
-              f"[{arch}] the FormatStruct construction no longer "
-              f"refuses at the __init__ inline wall: "
-              f"{text.strip()[-400:]}")
+        got = run_pair_case(tmpdir, arch, "mm_exist_formatstruct", lib,
+                            prog, prog_py, libname="holderlib.mojo")
+        check(got == "11\n",
+              f"[{arch}] printed {got!r}, expected '11\\n' "
+              f"(FormatStruct effectful __init__ inlined)")
+        fresh_cas()
+        got = run_pair_case(tmpdir, arch, "mm_exist_framed_effect", None,
+                            framed, framed_py)
+        check(got == "12\n",
+              f"[{arch}] printed {got!r}, expected '12\\n' "
+              f"(framed effect between stores, read back)")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_unstable_param", None,
+                             unstable, "", expect_ok=False)
+        check("not a plain name or a literal" in text and "`c`" in text,
+              f"[{arch}] the unstable-parameter effect no longer refuses "
+              f"by name: {text.strip()[-400:]}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_late_effect", None,
+                             late, "", expect_ok=False)
+        check("after the final store" in text,
+              f"[{arch}] the post-store one-word effect no longer refuses "
+              f"by name: {text.strip()[-400:]}")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_exist_writeback_effect", None,
+                             writeback, "", expect_ok=False)
+        check("receiver writeback is planned per call site" in text,
+              f"[{arch}] the writeback-mutator effect no longer refuses "
+              f"by name: {text.strip()[-400:]}")
 
 
 def test_a_trait_bound_generic_receiver_refuses_in_the_defining_library(tmpdir):
@@ -7069,7 +7212,7 @@ TESTS = [
      test_a_by_reference_receiver_and_same_module_existential_writer),
     ("existential-witness demands and instantiation (step-22-c locus 5)",
      test_existential_witness_demands_and_instantiation),
-    ("existential method constructing a FormatStruct (step-22-d locus iii)",
+    ("existential method constructing a FormatStruct, effectful __init__ inlined (step-22-d locus iii-1)",
      test_an_existential_method_constructing_a_format_struct),
     ("trait-bound generic receiver in defining library (step-22-d locus iii)",
      test_a_trait_bound_generic_receiver_refuses_in_the_defining_library),

@@ -4,7 +4,7 @@
 |---|------|---------|---------------------------|-------------|--------|
 | 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'Never' is initialized from an MLIR type template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): `Never`/`EllipsisType` admitted as OPAQUE compile-time tokens (`OPAQUE_MLIR_TOKEN_BINDINGS`, `formal/model/layout.py`) -- no folded word, usable in type/bracket positions, refused at every read that needs a word (pinned). `type_aliases.mojo` builds on both architectures |  |
 | 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15). Round 12 (locus iii) measured the bounded slice: the instantiated clone cannot live in the defining library (the concrete receiver type exists only in the consumer image) -- consumer-image publication for trait-bound instantiations is the named programme, pinned as a refusal-hold |  |
-| 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1). Round 12 (locus iii): with a concrete witness the existential method NOW clones cross-module and its defining library builds symbol-less instead of `no function definitions` (divert landed, pinned); the remaining wall is FormatStruct's effectful `__init__` (`writer.write_string(name)` + store) vs straight-line-store inlining -- shared with rows 39-next/30. Standalone `alloc.mojo` has no witness in-file, so the row's first construct is unchanged |  |
+| 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1). Round 12 (locus iii): with a concrete witness the existential method NOW clones cross-module and its defining library builds symbol-less instead of `no function definitions` (divert landed, pinned); the effectful-`__init__` inline wall is LANDED (round 15, locus iii-1: `CONSTRUCTION_INIT_STEPS`, pin shape builds and runs both archs) -- shared with rows 39-next/30. Standalone `alloc.mojo` has no witness in-file, so the row's first construct is unchanged and the row now waits on a concrete witness only |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): the row-37 decision is OPAQUE origin tokens (not MLIR-attribute lowering) -- `ImmStaticOrigin`/`OriginSet` admitted as tokens with no word, reads refuse (pinned); parametric templates exempt since round 7. `origin/__init__.mojo` builds on both architectures, which also unblocks row 40's alias |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | path.mojo imports 'std.sys.info', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 14 census) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status rounds 10/14 | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
@@ -1119,3 +1119,55 @@ under load -- load noted when measuring), specialization 23/0,
 taxonomy 366/366, gimple 531/1 identical-on-base (the 1 is the
 callable-carrier window regression owned by lane a20n542 -- report
 delta only, do not chase). No code touched this census commit.
+
+## 2026-12-15 (round 15): locus (iii-1) landed -- effectful `__init__` statements inline as ordered steps (pin shape builds and runs both archs); rows 36/38/39 first constructs unchanged (no witness in-file)
+
+**Landed: `CONSTRUCTION_INIT_STEPS`.** An `__init__` body of stores plus
+discarded-result CALL statements now inlines at the construction site
+in body order. `formal/model/init.py`: `init_body_steps` (the walk
+`init_body_stores` now filters -- its contract unchanged for
+`struct_ctor_field_value` and every other store reader) emits
+`("effect", expr)` steps; `struct_construction_plan` returns the new
+`CONSTRUCTION_INIT_STEPS` shape ONLY when an effect step exists, so
+every straight-line body keeps its exact `CONSTRUCTION_INIT` payload.
+The effect transform (`_init_effect_value`) is the store rules asked of
+a statement: `Self.<alias>` expansion, framed-construction refusal,
+receiver rewrite against the block (`self.m(…)` lifts, `self.f`
+loads), parameter substitution ONLY for a stable binding (a bare name
+or a literal -- anything else would evaluate the caller's expression at
+the effect's position, once per read, and refuses by name), the
+dead-blob check, and the method lift `_rewrite_method_calls` performs
+on every spelled body (unique owner by name, bare-name receiver;
+type-rooted callees left to the emitters as stores leave them).  A
+receiver-writeback mutator effect (one-field mutator, no declared
+return) refuses by name in the model: its writeback is planned per
+call site in a spelled body, and an inlined effect is in none.
+`one_word_construction` now returns `(effects, value, refusal)`:
+effects before the final store emit before the value (the
+`FormatStruct` shape); an effect after the final store refuses by
+name (the word is already in the result register).  A nested-frame
+bring-up refuses an effectful nested constructor by name rather than
+dropping it.  Both backends emit steps in `_emit_frame_constructor`
+and effects in the one-word path; no other plan consumer changed
+(the build pass asks only for the refusal).
+
+**Tests (round 15, memslot gb8).** The round-12 pin
+`test_an_existential_method_constructing_a_format_struct` FLIPPED to
+build-and-run: prints `11` both architectures (witness counted once
+by the inlined `writer.write_string(name)`), plus in the same test:
+a framed two-field effect between stores reading back an earlier
+store (`12`), an unstable-parameter-binding refusal, a
+post-final-store one-word effect refusal, and a writeback-mutator
+effect refusal -- all PASS both architectures.  Neighbours PASS:
+`test_a_by_reference_receiver_and_same_module_existential_writer`,
+`test_existential_witness_demands_and_instantiation`.  Live
+spot-checks (arm64): rows 36 and 39 refuse at the SAME first
+constructs as the census -- standalone `alloc.mojo` has no witness
+in-file and row 39's dependency (`std.os.os` -> `Slice.write_to`)
+refuses at its OWN FormatStruct construction demand before any
+inline is reached, so (iii-1) is measured on the pin shape and is
+not claimed on the real files.  Touched files are formal-path only
+(`formal/model/init.py`, both formal backends, the pin, this doc);
+the compiled-path (gimple) slices were NOT touched, so the stdlib
+sweep is not owed for this locus -- full formal counts are re-run
+once at lane close.
