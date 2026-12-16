@@ -7368,6 +7368,10 @@ class GimpleGen:
     def _compr_enumerate_loop(self, node, gen0, res: str, res_type: str, it_val: str,
                               start_val: str | None):
         return grsl._compr_enumerate_loop(self, node, gen0, res, res_type, it_val, start_val)
+    def _compr_zip_loop(self, node, gen0, res: str, res_type: str, seq_ptrs: list):
+        return glo._compr_zip_loop(self, node, gen0, res, res_type, seq_ptrs)
+    def _zip_carry_seq_types(self, src: str, dst: str):
+        return glo._zip_carry_seq_types(self, src, dst)
     def _compr_str_loop(self, node, gen0, res: str, res_type: str, it_val: str):
         return grsl._compr_str_loop(self, node, gen0, res, res_type, it_val)
     def _compr_cstr_loop(self, node, gen0, res: str, res_type: str, it_val: str):
