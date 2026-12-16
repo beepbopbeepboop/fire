@@ -564,6 +564,53 @@ def test_infer_struct_type_args_prefers_proven_mojo_over_c_shape():
     assert elaborate.infer_struct_type_args(src, 'S', ['Int']) == ['Int']
 
 
+def test_infer_struct_type_args_binds_scalar_c_spellings():
+    # The scalar half of the same two conventions: codegen constructor
+    # inference also passes bare C scalar spellings ('int64_t', 'double')
+    # for value arguments. They must map to their Mojo type names through
+    # the `_unify_param_ann` C-type path, never bind verbatim: before the
+    # `_is_c_shape_type_spelling` guard, `CopyCounter(10)` bound T to the
+    # string 'int64_t', `Self.T()` then lowered to a call to `int64_t`
+    # colliding with stdint's typedef, and gcc failed the whole TU (gate
+    # job linked-list-copycounter-element, red at 3ab1f88319).
+    box = (
+        'struct Box[T: AnyType]:\n'
+        '    var v: T\n'
+        '    def __init__(out self, v: T):\n'
+        '        self.v = v\n'
+    )
+    assert elaborate.infer_struct_type_args(box, 'Box', ['int64_t']) == ['Int64']
+    assert elaborate.infer_struct_type_args(box, 'Box', ['double']) == ['Float64']
+    # The gate bug's exact shape: test_utils.CopyCounter's structure (a
+    # defaulted type parameter plus a `trivial_copy: Bool = False` default),
+    # where the value ctor's C type must bind T and the defaults fill the
+    # rest. Measured pre-fix: ['int64_t', 'False'].
+    cc = (
+        'struct CopyCounter[\n'
+        '    T: ImplicitlyCopyable & Deinitable & Writable & Defaultable = NoneType,\n'
+        '    *,\n'
+        '    trivial_copy: Bool = False,\n'
+        ']:\n'
+        '    var value: Self.T\n'
+        '    var copy_count: Int\n'
+        '\n'
+        '    def __init__(out self):\n'
+        '        self.value = Self.T()\n'
+        '        self.copy_count = 0\n'
+        '\n'
+        '    def __init__(out self, s: Self.T):\n'
+        '        self.value = s\n'
+        '        self.copy_count = 0\n'
+        '\n'
+        '    def __init__(out self, *, copy: Self):\n'
+        '        self.value = copy.value\n'
+        '        self.copy_count = copy.copy_count + 1\n'
+    )
+    assert elaborate.infer_struct_type_args(
+        cc, 'CopyCounter', ['int64_t'], fill_defaults=True
+    ) == ['Int64', 'False']
+
+
 def test_builtin_iteration_positive_payload():
     # Same shape with the payload declaring the traits the conditions
     # name: the synthesized check passes and the program compiles.
