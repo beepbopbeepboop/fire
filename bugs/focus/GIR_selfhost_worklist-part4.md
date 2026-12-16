@@ -3315,3 +3315,119 @@ Disposition: doc STAYS, citers untouched; no
 `tools/suite.py` registration names this doc (grep count
 0 this round). This doc must not be deleted on
 reference-path results alone.
+
+## Status (2026-12-15, a20n623: emit_loops x13 CLEARED on master (`dc2381982` via `abf8ed030`); binary BinOp/q4 walls stand at pre-decision re-check against master `ff9cc4057` — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n623-gir-selfhost-worklist-part4`, branch
+`work/a20n623-gir-selfhost-worklist-part4`, HEAD `7438bc0b3`
+(the a20n619 land; == master at round start). Master moved
+during the round to `ff9cc4057` (the a20n620 land; the
+`HEAD..master` diff names only
+`GIR_selfhost_worklist-part7-part1-part1.md`, no compiled
+path), and the walls were re-checked against that tree
+immediately before the build decision; they stand there too.
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because the briefed binary walls
+stand).
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall:
+  CLEARED. Fix `dc2381982` ("pin `_gen_for_list` return ->
+  int") IS an ancestor of HEAD and of master (landed via
+  parent interim `abf8ed030`); it is the sole commit in
+  `b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  (count 1, vs count 0 in every prior round). a20n619's
+  sole gb30 build from a master tree linked rc0 (peak
+  19.0 GB) with the trivial `print(1)` ladder rc0 — the
+  gcc/link half is closed; do not duplicate the fix here.
+- Binary probe wall STANDS (a20n542 scope): a20n619's
+  probes on that master-tree binary are still RED —
+  corpus 10/18 identical (`PROBE_RC=1`), verbatim
+  `m1/m2/m4/m5/q1/t5/tc` rc0 DIFFERENT (the BinOp
+  LEFT-operand-drop class, same diff-line counts as
+  fixed5) plus `q4 rc=139` tsolve SIGSEGV. No successor
+  verdict commit exists: `work/a20n542-gir-selfhost-compiled-output-d`
+  resolves to `dc2381982b5ebe3d5723e47668a71eb24facee3c`
+  exactly (1 commit beyond `0eb929bdb`, 0 commits beyond
+  `dc2381982`, 0 unique commits vs master — `master..a20n542`
+  empty), and `git log ca1272479..master` on the
+  compiled-output doc is empty (count 0). The BinOp
+  presence fix itself (`mojo/middle/comptime.py` `_eci`
+  `IdentExpr` arm, ~2237: `node.name in bindings` presence
+  test instead of `.get()` miss + `isinstance`) is present
+  ONLY as an uncommitted change in the a20n542 worktree
+  (read-only `git status`/`diff` there: M
+  `mojo/middle/comptime.py`, M `mojo/middle/coro.py`) — it
+  is on neither that branch's tip nor master (`git log
+  dc2381982..master -- mojo/middle/comptime.py
+  mojo/middle/coro.py mojo/backend_gimple/emit_loops.py`
+  is empty; `git diff dc2381982 HEAD` on those two files
+  is empty). An uncommitted sibling-tree change plus a
+  build3 measure is not a master-tree verdict. Not cleared.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round, and at the
+  pre-decision re-check).
+- `_fwg_children` landed, as briefed: `1bc63a1c6` is an
+  ancestor of master (verified this round, and at the
+  pre-decision re-check).
+
+Per the brief, no gb30 build was burned: the binary walls
+stand by ancestry + a20n619's master-tree probe measure,
+re-checked immediately before the build decision. No
+`--no-cache` used anywhere this round (no cas.py bug is
+proven or claimed). The last recorded master-tree probe
+verdict is a20n619's above (build GREEN rc0, corpus 10/18
+RED verbatim); no `identical` claim is made here for
+strings/17, 19, 20 on a master-tree binary, and ancestry
+alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n623-*`, at `7438bc0b3`):
+`tools/pydiff.py` over strings/17, 19, 20 `3 programs: OK 3`
+against CPython (peak 0.8 GB, exit 0);
+`test_gimple_list_repr_precedence.py` PASS (peak 0.0 GB);
+`test_rowless_list_repr.py` PASS (peak 0.2 GB);
+`test_ptr_registry.py --group kinds_table` 4/4 PASS
+(peak 0.6 GB); and
+`test_gir_selfhost_worklist_part4.py` with `SELFHOST_OUT`
+unset FAILS (exit 1, peak 0.0 GB) by design. Ratchet before
+this edit: `python3 tools/dangling_doc_refs.py --ratchet`
+rc=0 (539 `bugs/`-prefixed across 130 files, 90 bare across
+46 files, all at or below baseline); re-run after. No
+production code touched; no stdlib/test_gimple delta owed.
+
+Exact closing sequence once the binary wall clears
+(re-check ancestry against the then-master first; a20n542
+owns the BinOp/q4 remainders): (1) a20n542 lands its
+BinOp presence fix (and any q4 fix) on master AND records
+the corpus successor verdict on a master tree — the
+emit_loops half of step (1) in prior rounds is done
+(`dc2381982`); (2) one sole gb30 fleet-form build from
+that tree, absolute out dir, no nested memcap / sibling /
+CAS binary, no `--no-cache`: `python3 tools/memslot.py
+--gb 30 --minutes 240 -- python3 tools/selfhost_probe.py
+build <abs-out>`; (3) trivial `print(1)` probe `identical`
+first, then probes strings/17, 19, 20 all `identical`
+(required, not merely build-green) with
+`mojo_repr_list_kinds (` counts 1/2/4, plus
+`SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4.py` PASS; (4) only then
+delete this doc in the same commit, drop its
+`bugs/hard/README.md:18` row and its token in the parent
+`GIR_selfhost_worklist.md:1` SPLIT line, rewrite inbound
+citations (incl.
+`CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:465`,
+`:1092`, `:1215`, `:1348`, `:1474`, `:1598`, `:1725`, `:1854`,
+`:1995`, `:2132`, `:2271`, `:2421`, `:2579`, `:2735`,
+`:2890`, `:3053`, `:3218`, `:3381`, `:3544`, `:3711`,
+`:3877`, `:4048`, `:4235` and `:4387`, verified live on
+this tree) to name the bug and the closing commit, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+Disposition: doc STAYS, citers untouched; no
+`tools/suite.py` registration names this doc (grep count
+0 this round). This doc must not be deleted on
+reference-path results alone.
