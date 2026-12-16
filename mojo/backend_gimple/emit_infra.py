@@ -10476,8 +10476,18 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
                 # form -- so the repr reads each slot by its true kind at
                 # any arity. Int and container-pointer fields keep the raw
                 # word append (the pointer survives it unchanged).
-                _kb = gimple_ctypes.TypeLattice.slot_kind_byte(_ftypes.get(_f))
-                if _kb == 'd':
+                _ft = _ftypes.get(_f)
+                _kb = gimple_ctypes.TypeLattice.slot_kind_byte(_ft)
+                if gimple_ctypes.TypeLattice.is_bool(_ft):
+                    # A `_Bool` tuple field is the shared 0/1 word; the
+                    # kinded bool append records 'b' so the pair renders
+                    # True/False instead of 1/0 (the literal-elab half of
+                    # CODEGEN_zip_bool_none_element_kind, matching what
+                    # mojo_zip1_kinds/mojo_zip2_kinds do for static bools).
+                    gen._void_call('mojo_list_append_kinded_bool', [
+                        ('MojoList *', _pair),
+                        ('int64_t', f'(int64_t){tup}.{_f}')])
+                elif _kb == 'd':
                     gen._void_call('mojo_list_append_double_kinded', [
                         ('MojoList *', _pair),
                         ('double', f'(double){tup}.{_f}'), ('char', "'i'")])

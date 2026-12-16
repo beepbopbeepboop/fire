@@ -11748,8 +11748,14 @@ def _zip_elem_kind(gen, arg_node, arg_val: str):
     covers a list literal and a comprehension; a runtime row would be exact
     too, but the per-slot kind the pair needs at index i is per ELEMENT, and a
     uniform static element type is the shape every zip input in practice has.
-    None (unknown) keeps `mojo_zip`'s kind-less behaviour."""
+    A loaded global/propagated temp (`arg_val`) may not carry the element type
+    its source ident has, so an IdentExpr falls back to its name's entry.
+    None (unknown) keeps `mojo_zip`'s kind-less behaviour; a ONE-input zip
+    spells that as the `'?'` sentinel so `mojo_zip1_kinds` reads each slot's
+    own runtime kind instead of hardcoding 'i'."""
     _et = gen._elem_types.get(_as_str(arg_val))
+    if not _et and isinstance(arg_node, gimple_ctypes.IdentExpr):
+        _et = gen._elem_types.get(_as_str(arg_node.name))
     if not _et:
         return None
     # A list that carries its OWN per-slot kinds row (`[None, False]`, a mixed
@@ -11759,14 +11765,26 @@ def _zip_elem_kind(gen, arg_node, arg_val: str):
     # False])` printed `[('a', 0), ('b', 0)]` (funcs/37).
     if gen._word_has_slot_kinds(_as_str(arg_val)):
         return None
+    # A Python bool's C type is `_Bool`/`int`, which slot_kind_byte maps to
+    # 'i' (shared with integers by design); only the type says it is a bool,
+    # and the runtime alphabet already has the 'b' byte for it.
+    if gimple_ctypes.TypeLattice.is_bool(_as_str(_et)):
+        return 'b'
     _b = gimple_ctypes.TypeLattice.slot_kind_byte(_as_str(_et))
     return _b if _b in ('i', 'd', 'p', 's', 'b', 'l') else None
 
 
 def _lower_builtin_zip_n(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    """zip(a, b, ...) as a value — chain as mojo_zip(mojo_zip(a, b), c, ...).
-    Every argument is materialized to a MojoList first (see the loop body),
-    so a generator or any other non-list iterable zips correctly."""
+    """zip(a, b, ...) as a value — builds flat n-tuples under each input's
+    element kind. Every argument is materialized to a MojoList first (see the
+    loop body), so a generator or any other non-list iterable zips correctly.
+
+    Element kind protocol with the runtime (`mojo_zip1_kinds`/`mojo_zip2_kinds`):
+    a known kind letter (`i`/`d`/`p`/`s`/`b`/`l`) appends with that kind, `'?'`
+    means "read each source slot's own runtime kind", and as the first kind of
+    a chained `mojo_zip2_kinds` call `'z'` means the first input is a previous
+    zip result whose pair tuples this step extends (so >2 inputs yield flat
+    n-tuples, not nested pairs)."""
     arg_pairs = []
     for a in node.args:
         at, av = gen.lower_expr(a)
@@ -11783,24 +11801,35 @@ def _lower_builtin_zip_n(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if len(node.args) == 1:
         _k1 = _zip_elem_kind(gen, node.args[0], arg_pairs[0][1])
         return 'void *', gen._call_expr('void *', 'mojo_zip1_kinds', [
-            arg_pairs[0], ('char', "'" + (_k1 or 'i') + "'")])
+            arg_pairs[0], ('char', "'" + (_k1 or '?') + "'")])
     # A TWO-input zip whose element kinds are statically known builds each
     # pair under its own per-slot kinds, so an integer 0 slot renders `0`
     # rather than the generic walker's None (`containers/31_zip_range_negstep`).
-    # An unknown kind keeps `mojo_zip` (today's generic behaviour).
+    # An unknown kind keeps `mojo_zip` (which reads the sources' own runtime
+    # per-slot kinds).
+    _ka = _zip_elem_kind(gen, node.args[0], arg_pairs[0][1])
+    _kb = _zip_elem_kind(gen, node.args[1], arg_pairs[1][1])
+    if _ka is not None and _kb is not None:
+        acc_v = gen._call_expr('void *', 'mojo_zip2_kinds', [
+            arg_pairs[0], arg_pairs[1],
+            ('char', "'" + _ka + "'"),
+            ('char', "'" + _kb + "'")])
+    else:
+        acc_v = gen._call_expr('void *', 'mojo_zip',
+                               [arg_pairs[0], arg_pairs[1]])
     if len(node.args) == 2:
-        _ka = _zip_elem_kind(gen, node.args[0], arg_pairs[0][1])
-        _kb = _zip_elem_kind(gen, node.args[1], arg_pairs[1][1])
-        if _ka is not None and _kb is not None:
-            acc_v = gen._call_expr('void *', 'mojo_zip2_kinds', [
-                arg_pairs[0], arg_pairs[1],
-                ('char', "'" + (_ka or 'i') + "'"),
-                ('char', "'" + (_kb or 'i') + "'")])
-            return 'void *', acc_v
-    # Fold left: mojo_zip(mojo_zip(a,b), c)
-    acc_v = gen._call_expr('void *', 'mojo_zip', [arg_pairs[0], arg_pairs[1]])
-    for ap in arg_pairs[2:]:
-        acc_v = gen._call_expr('void *', 'mojo_zip', [('void *', acc_v), ap])
+        return 'void *', acc_v
+    # Fold left, extending each accumulated tuple IN PLACE with the next
+    # input's slot (the 'z' protocol above): mojo_zip(mojo_zip(a,b), c) used
+    # to nest `((a,b),c)` instead of yielding flat `(a,b,c)` triples. Each
+    # later input's statically unknown kind is '?', so its own per-slot runtime
+    # kinds (bool/None/mixed) survive too.
+    for _an, ap in zip(node.args[2:], arg_pairs[2:]):
+        _kc = _zip_elem_kind(gen, _an, ap[1])
+        acc_v = gen._call_expr('void *', 'mojo_zip2_kinds', [
+            ('void *', acc_v), ap,
+            ('char', "'z'"),
+            ('char', "'" + (_kc or '?') + "'")])
     # Deliberately the SAME `void *` result type the BUILTIN_VALUE_MAP path
     # returned, with no nested-element typing attached. Typing it as a
     # MojoList* of 2-slot pairs looks like an improvement (`len(z)`/`print(z)`

@@ -3495,6 +3495,31 @@ def _rewrite_inner_bodies(work, base, concrete):
                             f'({concrete.count(old)} hit(s)) for {old[:40]!r}...')
                 return None
             concrete = concrete.replace(old, new)
+        if base == '_ListIter' and re.search(r'\bPointer\[Bool\s*,', concrete):
+            # A MojoList stores int64_t word slots, but the template's
+            # `_data: Pointer[Bool]` gives the generated `_Bool *` pointer a
+            # ONE-BYTE stride, so slot 1+ read inside slot 0: a literal
+            # `[False, True]` iterated as `(False, False)` (masking the
+            # bool/None zip kind bug's second element). Type the pointer as
+            # the word slots it really addresses, and convert each loaded
+            # word back to Bool at the return.
+            _data_ptr = re.compile(r'(var _data:\s*Pointer\[)Bool(\s*,)')
+            if not _data_ptr.search(concrete):
+                work.refuse('_ListIter[Bool]: _data Pointer[Bool] field '
+                            'anchor missing')
+                return None
+            concrete = _data_ptr.sub(r'\1Int\2', concrete, count=1)
+            for old, new in (
+                    ('return self._data[self._index - 1]',
+                     'return self._data[self._index - 1] != 0'),
+                    ('return self._data[self._index]',
+                     'return self._data[self._index] != 0')):
+                if concrete.count(old) != 1:
+                    work.refuse('_ListIter[Bool]: element read anchor missing '
+                                f'or ambiguous ({concrete.count(old)}) for '
+                                f'{old[:40]!r}')
+                    return None
+                concrete = concrete.replace(old, new)
         return concrete
     elif base == '_TakeIterator':
         # Try multiple patterns - be flexible about formatting

@@ -27978,31 +27978,65 @@ double mojo_sum_double(void *args) {
  * 0 as an integer instead of the generic walker's None-for-a-zero-word
  * (`containers/31_zip_range_negstep`). `mojo_zip` stays the kind-less entry
  * point (an unknown element kind keeps today's generic behaviour). */
+/* Append one zip input's slot `i` into `pair` under the kind byte `kind`.
+ * `kind == '?'` is the codegen's static-kind-unknown marker: the source's own
+ * per-slot kinds row (or the box `mojo_list_get_boxed` builds from it) names
+ * the slot, exactly as the kind-less `mojo_zip` reads it -- so bool 'b', None
+ * 'n', and mixed rows survive. A known letter appends under that kind, with
+ * prior 'i' describing any earlier all-int slots the pair row does not cover. */
+static void _zip_pair_slot(MojoList *pair, MojoList *src, int64_t i, char kind) {
+    if (kind == '?')
+        mojo_list_append_word(pair, mojo_list_get_boxed(src, i));
+    else
+        mojo_list_append_kinded(pair, mojo_list_get_int(src, i), kind, 'i');
+}
+
 /* `zip(a)` with the input's element kind known: one-slot tuples, each under
- * that kind (`list(zip(names))` -> `[('a',), ...]`). */
+ * that kind (`list(zip(names))` -> `[('a',), ...]`). `ka == '?'` takes each
+ * source slot's runtime kind instead (bool/None/mixed lists whose static
+ * element type does not carry it). */
 void *mojo_zip1_kinds(void *a, char ka) {
     MojoList *la = (MojoList *)a;
     MojoList *out = mojo_list_new();
     if (!la) return out;
     for (int64_t i = 0; i < la->len; i++) {
         MojoList *pair = mojo_list_new();
-        mojo_list_append_kinded(pair, mojo_list_get_int(la, i), ka, ka);
+        _zip_pair_slot(pair, la, i, ka);
         mojo_mark_as_tuple(pair);
         mojo_list_append_int(out, (int64_t)(intptr_t)pair);
     }
     return out;
 }
 
+/* `mojo_zip2_kinds(a, b, ka, kb)` builds 2-tuples under the two inputs' kinds
+ * (`ka`/`kb` letters, or '?' for each source's own runtime row). `ka == 'z'`
+ * is the >2-input chain protocol: `a` is the previous zip step's list of
+ * pairs, and this step EXTENDS each pair in place with `b`'s slot, yielding
+ * flat n-tuples instead of nesting `((a, b), c)`. */
 void *mojo_zip2_kinds(void *a, void *b, char ka, char kb) {
     MojoList *la = (MojoList *)a;
     MojoList *lb = (MojoList *)b;
     MojoList *out = mojo_list_new();
     if (!la || !lb) return out;
     int64_t n = la->len < lb->len ? la->len : lb->len;
+    if (ka == 'z') {
+        for (int64_t i = 0; i < n; i++) {
+            MojoList *pair = (MojoList *)(intptr_t)mojo_list_get_int(la, i);
+            if (!pair) continue;
+            /* A marked tuple refuses appends; the pair is our own previous
+             * chain step's tuple, so lift the marker for the extend and put
+             * it back before publishing the same tuple to the new result. */
+            mojo_list_unmark_tuple(pair);
+            _zip_pair_slot(pair, lb, i, kb);
+            mojo_mark_as_tuple(pair);
+            mojo_list_append_int(out, (int64_t)(intptr_t)pair);
+        }
+        return out;
+    }
     for (int64_t i = 0; i < n; i++) {
         MojoList *pair = mojo_list_new();
-        mojo_list_append_kinded(pair, mojo_list_get_int(la, i), ka, ka);
-        mojo_list_append_kinded(pair, mojo_list_get_int(lb, i), kb, kb);
+        _zip_pair_slot(pair, la, i, ka);
+        _zip_pair_slot(pair, lb, i, kb);
         mojo_mark_as_tuple(pair);
         mojo_list_append_int(out, (int64_t)(intptr_t)pair);
     }
