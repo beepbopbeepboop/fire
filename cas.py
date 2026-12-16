@@ -499,7 +499,8 @@ def toolchain_fingerprint(gcc: str, flags: tuple = ()) -> str:
 
 
 def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
-               dep_fingerprint: str = '', emit_registration_functions: bool = True) -> str:
+               dep_fingerprint: str = '', emit_registration_functions: bool = True,
+               publish_signatures: bool = False) -> str:
     """The content key for compiling one module to an object artifact.
 
     The returned key is `module/<hash>` — the `module/` segment domain-separates
@@ -517,7 +518,10 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
 
     `emit_registration_functions` controls whether registration functions
     (__mojo_register_classes, etc.) are emitted. This affects the generated C
-    and must be part of the cache key."""
+    and must be part of the cache key.
+
+    `publish_signatures` controls whether cross-module signatures are published.
+    This affects the generated C and must be part of the cache key."""
     sigs = '\n'.join(sorted(imported_sigs or ()))
     parts = [
         'mojo-cas-v1-module',
@@ -527,6 +531,7 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
         source,
         sigs,
         'emit_reg_funcs=1' if emit_registration_functions else 'emit_reg_funcs=0',
+        'publish_sigs=1' if publish_signatures else 'publish_sigs=0',
     ]
     # Only extend the key material when there actually is a local-dep
     # fingerprint: a module with no local (non-stdlib) imports — every stdlib

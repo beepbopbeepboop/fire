@@ -1364,11 +1364,15 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("theorem main_call_or_return", text)
             self.assertIn("none => True", text)
             # Round 25 (Slice G): the weakened stop is NAMED in the
-            # artifact (the recorded unique pre-BL trap stop), and
-            # no reachability-of-trap theorem is claimed.
+            # artifact (the recorded unique pre-BL trap stop).
+            # Round 30 (locus 3): the source-crossed shape now also
+            # carries the standalone reachability-of-trap theorem —
+            # both edges forced (`hsel` guard + `hsel2` selecting
+            # source edge) beside the weakened disjunction.
             self.assertIn("trap-stop terminal", text)
             self.assertIn("bounded stop at 0x", text)
-            self.assertNotIn("reaches_trap_at", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("hsel2", text)
 
         # ── 12. Template-parameter arrival: entry-state generic readbacks ──
         # `Template` is a visible declared kind now, so the emitters
@@ -2286,11 +2290,12 @@ class TestGeneratorSource(unittest.TestCase):
         # The two-arm div shape generates beside its unique pre-BL
         # bounded stop NAMED (round 26 extends Slice G's recording
         # from the single-arm shape to this one, via the one
-        # `_unique_pre_bl_trap_pc` computation), with no
-        # reachability-of-trap theorem claimed; the straight-line
-        # div now closes weakened too (round 28 flip below — no
-        # forced branch needed: the statement builder's own trap
-        # weakening, spent by `halt_trap_weaken`).
+        # `_unique_pre_bl_trap_pc` computation); round 30 (locus 3)
+        # flips its no-reachability pin too — the source-crossed
+        # theorem (both edges forced) now stands beside the weakened
+        # disjunction for the two-arm shape as well.  The straight-
+        # line div closes weakened (round 28) with its standalone
+        # trap theorem (round 29, below).
         _src_ta = ('def main(n) -> Int:\n    if n > 0:\n'
                    '        printf("%d", 10 // n)\n    else:\n'
                    '        printf("x")\n    return 0\n')
@@ -2301,7 +2306,8 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("theorem main_reaches_some_call", text)
             self.assertIn("trap-stop terminal", text)
             self.assertIn("bounded stop at 0x", text)
-            self.assertNotIn("reaches_trap_at", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("hsel2", text)
         _src_sd = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
@@ -2995,6 +3001,318 @@ class TestGeneratorSource(unittest.TestCase):
             ok, detail, n = got
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
+
+    def test_a_tstring_supplies_companion_discharge_from_heap_range(self):
+        """Round 30, locus 1: the constructor contracts carry a
+        HEAP-RANGE field (`TemplateNewBody.heap_range` /
+        `InterpolationNewBody.heap_range` over the arch-neutral
+        `CallView.sp` — the malloc model: pinned bytes in one heap
+        interval below the call's stack pointer), with consequence
+        and discharge theorems on both architectures
+        (`template_new_heap_range`, `template_new_heapFresh` +
+        X86 twins).  Every `_freshens_*` gains a `_supplies_*`
+        companion whose `TemplateHeapFresh` hypothesis is supplied
+        from that field shape (`hHeap` + `hsp`) via
+        `templateHeapFresh_of_heapRange_disjoint` into the fold,
+        then `_carries_*` — proved, no `sorry`.  Segment identity
+        (`hEntry`/`hFrame`) stays the walk's named hypothesis."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("def TemplateHeapRange",
+                       "def InterpolationHeapRange",
+                       "theorem templateHeapFresh_of_heapRange_disjoint",
+                       "theorem interpolationHeapFresh_of_heapRange_disjoint",
+                       "  sp : σ → Nat",
+                       "heap_range : ∃ lo hi, InterpolationHeapRange",
+                       "heap_range : ∃ lo hi, TemplateHeapRange",
+                       "theorem interpolation_new_heap_range ",
+                       "theorem template_new_heap_range ",
+                       "theorem template_new_heapFresh "):
+            self.assertIn(_lemma, _extern_src)
+        _x86_src = open(os.path.join(HERE, "lib", "X86.lean")).read()
+        for _lemma in ("sp s := s.rsp.toNat",
+                       "theorem interpolation_new_heap_range_x86",
+                       "theorem template_new_heap_range_x86",
+                       "theorem template_new_heapFresh_x86"):
+            self.assertIn(_lemma, _x86_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_supplies_f_t_0"),
+                ("ret", _src_ret, "theorem main_supplies_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_supplies_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_supplies_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_supplies_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateHeapRange mem w.toNat", _seg)
+                    self.assertIn(
+                        "templateHeapFresh_of_heapRange_disjoint", _seg)
+                    self.assertIn(
+                        "templatePinned_mem_write_u64_list_of_heapFresh",
+                        _seg)
+                    # No `TemplateHeapFresh` HYPOTHESIS in the supplies
+                    # signature: freshness is supplied in the proof from
+                    # `hHeap` (the segment before `:= by` is the signature).
+                    self.assertNotIn("TemplateHeapFresh",
+                                     _seg.split(":= by")[0])
+                    _carry = _thm.replace("_supplies_", "_carries_")
+                    self.assertIn(f"exact {_carry}", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library (which now
+        # carries the heap-range fields both contracts demand).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_supplies_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the supplies text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_a_tstring_chains_companion_instantiates_hheap_at_chain_return(self):
+        """Round 31, locus 1: every `_supplies_*` gains a `_chains_*`
+        companion whose `hHeap` hypothesis is INSTANTIATED at a
+        concrete chain return: the signature carries the chain's own
+        `TemplateNewBody` hypothesis (over an abstract `CallView`),
+        freshness discharged inside by the contract's `heap_range`
+        field through `templateNewBody_templateAt_entry`
+        (lib/Extern.lean, with arm64/x86 wrappers
+        `template_new_templateAt_entry`(+`_x86`)), then the
+        `_discharges_*` companion — proved, no `sorry`.  No `hHeap` /
+        `TemplateHeapRange` hypothesis remains in the chains
+        signature; segment identity (`hEntry`/`hFrame`/`hsp`) stays
+        the walk's named hypothesis."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("theorem templateNewBody_templateAt_entry",
+                       "theorem template_new_templateAt_entry ",
+                       "templateAt_mem_write_u64_list_of_heapFresh h.res"):
+            self.assertIn(_lemma, _extern_src)
+        _x86_src = open(os.path.join(HERE, "lib", "X86.lean")).read()
+        self.assertIn("theorem template_new_templateAt_entry_x86",
+                      _x86_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_chains_f_t_0"),
+                ("ret", _src_ret, "theorem main_chains_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_chains_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_chains_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_chains_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateNewBody V sChain sChainRet",
+                                  _seg)
+                    self.assertIn(
+                        "templateNewBody_templateAt_entry", _seg)
+                    _disch = _thm.replace("_chains_", "_discharges_")
+                    self.assertIn(f"exact {_disch}", _seg)
+                    # No hHeap / heap-range HYPOTHESIS in the chains
+                    # signature: freshness is supplied in the proof
+                    # from the chain hypothesis's own field (the
+                    # segment before `:= by` is the signature).
+                    self.assertNotIn("hHeap", _seg.split(":= by")[0])
+                    self.assertNotIn("TemplateHeapRange",
+                                     _seg.split(":= by")[0])
+                    # Segment identity stays named, by design.
+                    self.assertIn("mem_write_u64_list", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_chains_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the chains text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
+        """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
+        10 // n)`) carries, beside the weakened `main_call_or_return`
+        disjunction, a standalone `main_reaches_trap_at_<stop>`:
+        reachability OF the bounded stop under BOTH selecting
+        hypotheses (`hsel` the div guard's `¬(n ≠ 0)`, `hsel2` the
+        source edge's selection) — the forced walk takes the source
+        edge and the guard edge (`forced_branch["also"]`).  The
+        premises are jointly unsatisfiable on this shape (the arm
+        condition excludes the guard), so the theorem is vacuous
+        here; where the selecting condition does not imply the
+        divisor nonzero it is substantive.  Arm64 file Lean-checks."""
+        src = ('def main(n: Int) -> Int:\n'
+               '    if n > 0:\n'
+               '        printf("%d", 10 // n)\n'
+               '    return 0\n')
+        with tempfile.TemporaryDirectory(
+                dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_crossed_trap_lean")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("(hsel : ¬(n ≠ 0))", text)
+            self.assertIn("(hsel2 :", text)
+            self.assertIn("| none => False", text)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the crossed-trap text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_twice_entered_conditional_callee_keys_its_hprior_facts(self):
+        """Round 30, locus 2: a callee carrying a SOURCE CONDITIONAL,
+        entered twice (`f(n) + f(n)` with `if n > 0: printf(...)` in
+        `f`), generates on arm64 with the repeat entry's `hprior`
+        facts keyed by the visit suffix (`hprior_<pb>_r<ret>_n` over
+        `s_<pb>_r<ret>`).  Before this round the repeat entry cited
+        the PLAIN `hprior_<pb>_n`/`s_<pb>` names — the first entry's
+        locals (recorded r29).
+
+        Measured boundary (round 30, gb16): the generated file was
+        Lean-REJECTED at proof SIZE, not naming — `maximum recursion
+        depth` in a `hprior_18_n` unfold inside
+        `main_returns_on_other_arm`, and `(kernel) excessive memory
+        consumption` on `main_returns_on_other_arm` /
+        `main_call_or_return`.
+
+        Round 31 re-measure (a20n548, gb16): two generator fixes —
+        prior facts are occurrence-keyed (`visit_suffixes` lists
+        every visit per block on the path, so the PLAIN
+        `hprior_11_n` is emitted at the first entry's flow position
+        and the continuation facts that reduce to it
+        (`hprior_14_n`/`hprior_18_n`) close), and a prior block whose
+        run LOADS the tracked register (b18's epilogue restore)
+        unfolds the whole predecessor chain like an intra-image
+        entry block.  The file now elaborates CLEAN at `-M 8192`
+        (1 standard walk-terminal sorry, peak 7.4 GB tree); at the
+        default `-M 6144` ceiling the two kernel errors remain —
+        cumulative environment memory over the ceiling, the proof
+        SIZE programme (factoring the nested continuation), not a
+        correctness defect.  This test therefore pins generation +
+        keying + the plain-fact emission and deliberately makes NO
+        Lean claim at the default ceiling for this shape (its
+        suite job is `tiny`; a lean check here would peak over it).
+        The raised-ceiling verdict is recorded in the bug doc."""
+        src = ('def f(n: Int) -> Int:\n'
+               '    if n > 0:\n'
+               '        printf("%d", n)\n'
+               '    return n + 1\n'
+               'def main(n: Int) -> Int:\n'
+               '    return f(n) + f(n)\n')
+        with tempfile.TemporaryDirectory(
+                dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_dup_cond_hprior")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertRegex(text, r"hprior_\d+_r[0-9a-f]+_n")
+            self.assertRegex(text, r"\(s_\d+_r[0-9a-f]+\)\.x\d+ = n")
+            self.assertRegex(text, r"rw \[hsid_\d+_r[0-9a-f]+\]")
+            self.assertIn("theorem main_call_or_return", text)
+            # Round 31: the PLAIN first-visit facts emit at their
+            # flow positions in the nested block (occurrence-keyed
+            # suffixes) — `hprior_11_n` over `s_11` before the
+            # continuation facts that reduce to it, and the repeat
+            # entry's fact last (its caller-chain predecessor
+            # `hprior_3_n` precedes it).
+            _nested = text.split("theorem main_returns_on_other_arm",
+                                 1)[1]
+            for _fact in ("have hprior_11_n : (s_11).x19 = n",
+                          "have hprior_14_n : (s_14).x19 = n",
+                          "have hprior_18_n : (s_18).x19 = n"):
+                self.assertIn(_fact, _nested)
+            self.assertLess(_nested.index("have hprior_11_n"),
+                            _nested.index("have hprior_14_n"))
+            self.assertLess(_nested.index("have hprior_18_n"),
+                            _nested.index("have hprior_3_n"))
+            self.assertLess(
+                _nested.index("have hprior_3_n"),
+                _nested.index("have hprior_9_r"))
+
+    def test_range_loop_in_a_followed_callee_refuses_by_name(self):
+        """Round 30, locus 2 boundary: a `for`-range loop in a callee
+        the walk FOLLOWS refuses on arm64 with "unsupported cbz taken
+        continuation" — for a SINGLE entry too (control), so the
+        boundary is loop-contract discovery for followed callees
+        (the contract is computed once, for the entry function, in
+        `_gen_universal_e2e_cfg`), not repeat-entry keying.  The
+        range tail/contract names are visit-keyed structurally this
+        round; a callee loop model is the named remainder.  The
+        entry-function range shape still generates (regression)."""
+        src_once = ('def f(n: Int) -> Int:\n'
+                    '    total = 0\n'
+                    '    for i in range(n):\n'
+                    '        total += i\n'
+                    '    return total\n'
+                    'def main(n: Int) -> Int:\n'
+                    '    return f(n)\n')
+        src_twice = src_once.replace("return f(n)\n",
+                                     "return f(n) + f(n)\n")
+        for _tag, _src in (("once", src_once), ("twice", src_twice)):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src,
+                                   f"tstring_range_callee_{_tag}")
+                self.assertIsNone(p, _tag)
+                self.assertIn("unsupported cbz taken continuation", err,
+                              _tag)
+        src_main = ('def main(n: Int) -> Int:\n'
+                    '    total = 0\n'
+                    '    for i in range(n):\n'
+                    '        total += i\n'
+                    '    return total\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_main, "tstring_range_main_r30")
+            self.assertIsNone(err, err)
 
     def test_a_halt_behind_a_conditional_inside_a_followed_callee(self):
         """Round 29, locus 2b: `f` prints only under `if n > 0:` and

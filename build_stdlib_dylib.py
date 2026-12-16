@@ -1877,7 +1877,8 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
+                         arch: str = None, emit_registration_functions: bool = True,
+                         publish_signatures: bool = False) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1897,7 +1898,8 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     _emit_registration_functions = emit_registration_functions
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions)
+                                 emit_registration_functions=_emit_registration_functions,
+                                 publish_signatures=publish_signatures)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -2031,11 +2033,13 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
                                  dep_fingerprint=dep_fingerprint,
-                                 emit_registration_functions=_emit_registration_functions)
+                                 emit_registration_functions=_emit_registration_functions,
+                                 publish_signatures=True)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
                                                        objflags, no_mangle, arch,
-                                                       emit_registration_functions=_emit_registration_functions))
+                                                       emit_registration_functions=_emit_registration_functions,
+                                                       publish_signatures=True))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2056,7 +2060,8 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
                         src, path, name, workdir, gcc, objflags, no_mangle, arch,
-                        emit_registration_functions=_emit_registration_functions))
+                        emit_registration_functions=_emit_registration_functions,
+                        publish_signatures=True))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2067,7 +2072,8 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
                                             objflags, no_mangle, arch,
-                                            emit_registration_functions=_emit_registration_functions))
+                                            emit_registration_functions=_emit_registration_functions,
+                                            publish_signatures=True))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -3283,6 +3289,8 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
     definition that is not there. SYM_TYPE entries are layout descriptors with
     no runtime symbol, so they are always kept (the table stores a NULL for
     them and never forward-declares them — see reflect.emit_table_c)."""
+    import platform
+    is_darwin = platform.system() == 'Darwin'
     kept, misresolved, undefined = [], [], []
     # defined-symbol -> its stem (everything before the overload suffix), so a
     # miss on the exact symbol can be re-checked against the same function's
@@ -3297,7 +3305,11 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
             kept.append(e)
             continue
         sym = reflect.export_csym(e)
-        expect = '_' + sym
+        # On Darwin (Mach-O), nm reports symbols with a leading underscore.
+        # On Linux (ELF), nm reports symbols without a leading underscore.
+        # The `defined` set contains symbols as nm reports them, so we must
+        # match the platform's convention.
+        expect = ('_' + sym) if is_darwin else sym
         if expect in defined:
             kept.append(e)
             continue
@@ -3307,8 +3319,8 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                               if d != expect)
             if siblings:
                 # `sym` is spelled without the arch's leading underscore;
-                # `defined` carries it — strip it so both halves of the line
-                # read as the same kind of name.
+                # `defined` carries it on Darwin — strip it so both halves of
+                # the line read as the same kind of name.
                 spelled = [s[1:] if s.startswith('_') else s for s in siblings]
                 # Pre-joined, not nested inside the f-string: this module
                 # compiles into mojoc, and the self-hosted backend's f-string
@@ -3316,7 +3328,9 @@ def classify_export_entries(entries: list, defined: set) -> tuple:
                 joined = ', '.join(spelled)
                 misresolved.append(f"{e['name']} -> {sym} (defined as {joined})")
                 continue
-        if ('_' + e['name']) in defined:
+        # Check for raw name match (for C-prototype entries without overload suffix)
+        raw_expect = ('_' + e['name']) if is_darwin else e['name']
+        if raw_expect in defined:
             misresolved.append(f"{e['name']} -> {sym}")
         else:
             undefined.append(e['name'])

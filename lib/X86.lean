@@ -3847,6 +3847,7 @@ def x86CallView : CallView X86State where
   arg s i := match i with
     | 0 => s.rdi | 1 => s.rsi | 2 => s.rdx | 3 => s.rcx | _ => 0
   ret s := s.rax
+  sp s := s.rsp.toNat
 
 /-- What returning from an ALLOCATING constructor means for the caller's state on
     x86-64.  `s` is the state the callee is entered in (the return address is at
@@ -3886,6 +3887,57 @@ theorem template_new_returns_x86 (s s' : X86State)
     (strs : List String) (interps : List Interpolation)
     (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps) :
     TemplateAt s'.mem s'.rax.toNat (mojo_template_new strs interps) := h.res
+
+/-- The heap-range field's consequence on x86-64 (round 30, the shared
+Body field over `x86CallView`): the returned record's pinned bytes lie
+in one heap interval below the call's stack pointer. -/
+theorem interpolation_new_heap_range_x86 (s s' : X86State) (value : UInt64)
+    (expr_addr spec_addr : Nat) (i : Interpolation)
+    (h : InterpolationNewReturnsX86 s s' value expr_addr spec_addr i) :
+    ∃ lo hi, InterpolationHeapRange s'.mem s'.rax.toNat i lo hi ∧
+      hi ≤ s.rsp.toNat :=
+  h.heap_range
+
+/-- The heap-range field's consequence on x86-64 (round 30): the
+returned Template's pinned bytes lie in one heap interval below the
+call's stack pointer. -/
+theorem template_new_heap_range_x86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps) :
+    ∃ lo hi, TemplateHeapRange s'.mem s'.rax.toNat
+      (mojo_template_new strs interps) lo hi ∧ hi ≤ s.rsp.toNat :=
+  h.heap_range
+
+/-- THE DISCHARGE on x86-64 (round 30): freshness from the contract
+field, the arm64 `template_new_heapFresh` twin — a frame interval at
+or above the call's `rsp` misses the heap interval below it. -/
+theorem template_new_heapFresh_x86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
+    {lo hi : Nat} (hlo : s.rsp.toNat ≤ lo) :
+    TemplateHeapFresh s'.mem s'.rax.toNat
+      (mojo_template_new strs interps) lo hi := by
+  obtain ⟨loH, hiH, hR, hbelow⟩ := h.heap_range
+  have hbelow' : hiH ≤ s.rsp.toNat := hbelow
+  exact templateHeapFresh_of_heapRange_disjoint hR (Or.inl (by omega))
+
+/-- The chain discharge on x86-64 (round 31):
+`templateNewBody_templateAt_entry` (lib/Extern.lean) at `x86CallView`,
+taking the chain hypothesis itself (`TemplateNewReturnsX86`) — no
+`hHeap` premise; segment identity (`hEntry`/`hFrame`) remains named. -/
+theorem template_new_templateAt_entry_x86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
+    {memEntry : Nat → UInt8} {lo hi : Nat} {ws : List (Nat × UInt64)}
+    (hEntry : memEntry = mem_write_u64_list s'.mem ws)
+    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi)
+    (hsp : s.rsp.toNat ≤ lo) :
+    TemplateAt memEntry s'.rax.toNat (mojo_template_new strs interps) :=
+  templateNewBody_templateAt_entry x86CallView s s' strs_addr interps_addr
+    strs interps h.toTemplateNewBody hEntry hFrame hsp
 
 /-- The `mojo_interpolation_conversion_str` contract on x86-64:
     `ConversionStrBody` over the System V view (`rdi` carries the record

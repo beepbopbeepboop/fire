@@ -363,3 +363,146 @@ def test_bytes_percent_c_dyn_word_and_bytearray_match_cpython():
     want = _cpython_stdout_bytes(_BYTES_PERCENT_C_DYN_SRC)
     got = _gimple_stdout_bytes(_BYTES_PERCENT_C_DYN_SRC)
     assert got == want, f"compiled {got!r} != CPython {want!r}"
+
+
+# ---------------------------------------------------------------------------
+# Dict-keyed BYTES templates: `b"%(x)s" % {b"x": b"a"}`. `_lower_percent`
+# used to dispatch a dict RHS to the STR runtime formatter
+# (`mojo_str_format_dict`, returning `char *`) before the bytes-literal
+# branch, so every consumer read the char* result as a `MojoBytes *` and
+# printed pointer garbage (bugs/CODEGEN_bytes_percent_dict_template_garbage).
+# The bytes spelling now has its own runtime formatter
+# (`mojo_bytes_format_dict`): bytes-key lookup in the bytes key domain,
+# length-aware `%s` splicing, the bytes `%c` contract, and CPython's
+# keyed error messages (`format argument b'x': ...`).
+# ---------------------------------------------------------------------------
+
+_BYTES_PERCENT_DICT_SRC = """\
+def main():
+    print(b"%(x)c" % {b"x": b"a"})
+    print(b"%(x)c" % {b"x": 65})
+    print(b"%(x)s" % {b"x": b"a"})
+    print(b"%(x)d" % {b"x": 65})
+    print(b"[%(x)5c]" % {b"x": 65})
+    print(b"%(x)5s" % {b"x": b"a"})
+    print(b"%(x)-5s" % {b"x": b"a"})
+    print(b"%(x).2s" % {b"x": b"abcd"})
+    print(b"%(x)r" % {b"x": b"a"})
+    print(b"%(x)r" % {b"x": "a"})
+    print(b"%(x)s" % {b"x": b"a\\x00b"})
+    print(b"%%%(x)s" % {b"x": b"a"})
+    print(b"%(x)x" % {b"x": 255})
+    print(b"%(x)f" % {b"x": 1.5})
+    print(b"%(x).1f" % {b"x": 65})
+    print(b"%(x)r" % {b"x": 1.5})
+    print(b"%(x)r" % {b"x": True})
+    print(b"%(x)r" % {b"x": None})
+    print(b"%(x)r" % {b"x": b"a'b"})
+    print(b"%(x)r" % {b"x": b'a"b'})
+    print(b"%(x)d" % {b"x": True})
+    print(b"%(x)s" % {b"x": bytearray(b"ab")})
+    print(b"%(x)c" % {b"x": bytearray(b"a")})
+    d = {b"x": b"a", b"n": 65}
+    print(b"%(x)s-%(n)d" % d)
+    tmpl = b"%(x)s"
+    print(tmpl % {b"x": b"a"})
+    print(b"%r" % {b"x": 1})
+    try:
+        b"%(y)s" % {b"x": b"a"}
+    except KeyError as e:
+        print("KeyError: " + str(e))
+    try:
+        b"%(x)s" % {"x": b"a"}
+    except KeyError as e:
+        print("KeyError: " + str(e))
+    try:
+        b"%(x)s" % dict(x=b"a")
+    except KeyError as e:
+        print("KeyError: " + str(e))
+"""
+
+
+def test_bytes_percent_dict_template_matches_cpython():
+    want = _cpython_stdout_bytes(_BYTES_PERCENT_DICT_SRC)
+    got = _gimple_stdout_bytes(_BYTES_PERCENT_DICT_SRC)
+    assert got == want, f"compiled {got!r} != CPython {want!r}"
+
+
+_BYTES_PERCENT_DICT_ERRORS_SRC = """\
+def main():
+    try:
+        b"%(x)c" % {b"x": b"ab"}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)c" % {b"x": 256}
+    except OverflowError as e:
+        print("OverflowError: " + str(e))
+    try:
+        b"%(x)c" % {b"x": "a"}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)c" % {b"x": 1.5}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)s" % {b"x": "a"}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)s" % {b"x": 65}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)s" % {b"x": None}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)d" % {b"x": b"a"}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)d" % {b"x": "a"}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)x" % {b"x": 1.5}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)e" % {b"x": b"a"}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%s" % {b"x": 1}
+    except TypeError as e:
+        print("TypeError: " + str(e))
+    try:
+        b"%(x)s %r" % {b"x": b"a"}
+    except ValueError as e:
+        print("ValueError: " + str(e))
+"""
+
+
+def test_bytes_percent_dict_error_contract_matches_cpython():
+    want = _cpython_stdout_bytes(_BYTES_PERCENT_DICT_ERRORS_SRC)
+    got = _gimple_stdout_bytes(_BYTES_PERCENT_DICT_ERRORS_SRC)
+    assert got == want, f"compiled {got!r} != CPython {want!r}"
+
+
+def test_bytes_percent_dict_does_not_route_through_str_formatter():
+    # The shape assertion behind the garbage: a bytes template with a dict
+    # RHS must reach the bytes formatter, never `mojo_str_format_dict`
+    # (whose char* result every bytes consumer misreads), and the str
+    # spelling must keep reaching the str one.
+    lines = _lines(_compile(
+        'def f() -> bytes:\n'
+        '    return b"%(x)s" % {b"x": b"a"}\n'))
+    assert any("mojo_bytes_format_dict" in line for line in lines), "\n".join(lines)
+    assert not any("mojo_str_format_dict" in line for line in lines), "\n".join(lines)
+    lines = _lines(_compile(
+        'def f() -> str:\n'
+        '    return "%(x)s" % {"x": "a"}\n'))
+    assert any("mojo_str_format_dict" in line for line in lines), "\n".join(lines)
+    assert not any("mojo_bytes_format_dict" in line for line in lines), "\n".join(lines)

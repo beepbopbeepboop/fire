@@ -245,6 +245,53 @@ def template_names(src: str) -> list:
                                      lambda: _template_names_of(src)))
 
 
+def _fn_template_defs_of(src: str) -> tuple:
+    """Top-level `def name[...]` names in `src`, read off the AST — the
+    private FUNCTION templates the export rule files as `private`
+    (which outranks `generic-template`, so `template_names` never
+    returns them: measured on `std/builtin/_format_float.mojo`, only
+    `FP` — `_write_float` is `private`).  One parse per source text
+    through the same memo as every other derived answer."""
+    from formal.build import parse_module
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
+        return ()
+    return tuple(sorted({st.name for st in stmts
+                         if isinstance(st, F.FunctionDef)
+                         and getattr(st, "comptime_params", None)}))
+
+
+def demandable_template_names(src: str) -> list:
+    """`template_names(src)` plus the private FUNCTION templates the
+    export rule excludes as `private` — the population an IMPORTER can
+    ask for by name (step-22-c round 11, row 31).
+
+    `template_names` stays the export rule's exact answer and every
+    reader that asks the export question keeps asking it
+    (`collect_exports_src`'s filter, the template-body drops, the
+    existential-def exclusions).  But a demand is not an export: an
+    importer that names `_write_float` — as `std/simd.mojo` does —
+    asks for an instantiation of a declaration this source makes, and
+    the demand readers keyed on `template_names` alone formed no
+    demand for it at any level (measured: the concrete
+    `_write_float` chain refused in the DEFINING module's build at its
+    inner bare `probe_nan` call, because no `(W, dtype)` instantiation
+    was ever demanded of `fmtlib` — bound, body and writer shape all
+    irrelevant, the name itself invisible).  This is that union, for
+    the demand readers only: `instantiation_demands`' closure walk,
+    `own_demands`, the bare-inferred walk's own-template filter, the
+    library-free edge rule and the dylib's own-name filters.  Struct
+    templates are not widened: `template_names`' struct half is the
+    export rule's and struct demands have their own AST readers."""
+    extra = {n for n in _derived_from_source(
+        "fn_template_defs", src, lambda: _fn_template_defs_of(src))
+        if n not in set(template_names(src))}
+    if not extra:
+        return template_names(src)
+    return sorted(set(template_names(src)) | extra)
+
+
 def _template_names_of(src: str) -> tuple:
     """The body of `template_names`, computed once per source text: the export
     rule's generic names plus the variadic functions (`*args`), which are
@@ -627,66 +674,184 @@ def _layout_independent_struct(src: str, name: str) -> bool:
     return not any(re.search(rf"\b{re.escape(p)}\b", code) for p in params)
 
 
-def _dead_fn_template_names(stmts: list, src: str) -> set:
-    """The FUNCTION-template names declared in `src` that no statement in
-    `stmts` binds — the dead originals of step-22-c round 10 (the
-    executable half of round 5 locus 3(ii)'s uninstantiated-body decision).
+def _instantiation_dependent_shape(fn) -> bool:
+    """True when `fn`'s own node says no single concrete body exists for it
+    in an image: it declares bracket (comptime) parameters, a variadic
+    runtime parameter, or a `Some[…]` existential parameter.
+
+    Read off the NODE, for the population round 10's drop could not see
+    (step-22-c round 11): `template_names` is the EXPORT rule's answer,
+    and the export rule files a private generic (`_write_float[...]`) as
+    `private` — which outranks `generic-template` — and a generic METHOD
+    (`QuickBench.run[...]`) not at all.  Measured on
+    `std/builtin/_format_float.mojo`, `template_names` returns only
+    `FP`; on `quick_bench.mojo`, nothing.  The node's
+    `comptime_params`/`params` spellings are the declaration itself, so
+    they need no export rule to be read.  A witness-cloned existential
+    and an instantiated generic clone carry neither spelling (their
+    parameters were substituted), so clones appended to the image are
+    never candidates — they are concrete roots here, as they must be.
+    """
+    if getattr(fn, "comptime_params", None):
+        return True
+    for pentry in getattr(fn, "params", None) or []:
+        if not (isinstance(pentry, (list, tuple)) and pentry
+                and isinstance(pentry[0], str)):
+            continue
+        pname = pentry[0]
+        if pname.startswith("*") and not pname.startswith("**"):
+            return True
+        ann = pentry[1] if len(pentry) > 1 else None
+        if isinstance(ann, str) and ann.strip().startswith("Some["):
+            return True
+    return False
+
+
+def _dead_instantiation_dependent_defs(stmts: list, src: str):
+    """`(dead_fn_names, dead_method_keys)` — the instantiation-dependent
+    originals in `stmts` that no statement left in the image binds: the
+    dead originals of step-22-c round 10, generalised in round 11 to the
+    populations its population reader could not see (see
+    `_instantiation_dependent_shape`): private FUNCTION templates and
+    generic/existential METHODS of a concrete struct.  The executable
+    half of round 5 locus 3(ii)'s uninstantiated-body decision.
 
     `stmts` is the POST-REWRITE statement list of the image being compiled
     (the call sites a demand rewrote now name the mangled clones; the
     clones themselves were appended to the same list), so the question is
-    read off what is LEFT: a name a remaining `IdentExpr` still spells is
-    bound by something in the image and its original stays; a name nobody
+    read off what is LEFT: a definition a remaining statement still spells
+    is bound by something in the image and its original stays; one nobody
     spells is compiled by no call site, and analysing its body is the
     refusal the W1 pin measured — the same-module spelling refused at
     `comptime n = len(sizes)` though its clone (the only definition any
     call reached) folded, and standalone `tile.mojo` refused at
     `'primary_tile_size_list' has no home` in a body no caller in the
-    file reached.
+    file reached.  Rows 29/31/33 are the same shape at the populations
+    above: `_write_float`'s bare `isnan`, `QuickBench.run`'s bare `keep`,
+    `NoneType.write_to`'s existential writer — each body refused for want
+    of an instantiation no call in its own file states.
 
-    Liveness is a reachability fixpoint over NAMES, not a one-pass scan:
-    a template called only from another template that is itself unbound
+    Liveness is a reachability fixpoint over UNITS (a top-level function,
+    one struct method, one module statement), not a one-pass scan: a
+    template called only from another template that is itself unbound
     is dead too (the imported-callee check on the OUTER generic body was
-    locus 3(ii)'s second half), so edges are collected per top-level
-    definition and only names reachable from a ROOT — a non-template
-    function, a struct's methods, or a module-level statement — stay
-    live.  Any `IdentExpr` spelling counts as a binding (a call callee,
-    a bracket base, a function passed as a value), which over-keeps
-    rather than under-keeps: a shadowed local of the same spelling keeps
-    its template alive, and that costs a wasted body, never a stranded
-    call.  Overloads share a name and share its verdict: the name is
-    what a call site binds.
+    locus 3(ii)'s second half), so edges are collected per unit and only
+    definitions reachable from a ROOT unit — a concrete (non-dependent)
+    function or method, or a module-level statement — stay live.
+    Spellings counted: an `IdentExpr` name (a free-function callee, a
+    bracket base, a function passed as a value) and a `MemberExpr`
+    member (a method call, bracketed or not).  Overloads share a name
+    and share its verdict: the name is what a call site binds.
+
+    **A method has one spelling channel a free function does not:**
+    trait dispatch the backends perform without a `MemberExpr` in the
+    user's source (`print(obj)` reaching `write_to`).  So a struct's
+    NAME spelt in a live unit — a constructor call (`IdentExpr`) or an
+    annotation (`type_ann`, a parameter annotation) — keeps every
+    candidate method of that struct alive.  That over-keeps (a struct
+    used only as a field type keeps its generic methods), and
+    over-keeping costs a wasted body, never a stranded dispatch; the
+    alternative, reading the value flow into every print-like sink, is
+    the dispatch programme itself and not a liveness walk.
     """
     import fire_compiler as F                        # lazy — the AST classes
     from formal import model as M                    # lazy — cycle
-    candidates = set()
+    fn_cands: set = set()
     for name in template_names(src):
         try:
             if template_kind(src, name) == KIND_FN:
-                candidates.add(name)
+                fn_cands.add(name)
         except MonomorphError:
             continue
-    if not candidates:
-        return set()
-    edges: dict = {}
-    roots: set = set()
+    meth_cands: set = set()          # (struct, method)
+    structs_with_cands: set = set()
+    units: list = []                 # (key | None, node); None = root unit
     for s in stmts or ():
-        hits = {n.name for n in M.iter_nodes(s)
-                if isinstance(n, F.IdentExpr) and n.name in candidates}
-        if not hits:
-            continue
-        if isinstance(s, F.FunctionDef) and s.name in candidates:
-            edges.setdefault(s.name, set()).update(hits)
+        if isinstance(s, F.FunctionDef):
+            if s.name in fn_cands or _instantiation_dependent_shape(s):
+                fn_cands.add(s.name)
+                units.append((("fn", s.name), s))
+            else:
+                units.append((None, s))
+        elif isinstance(s, F.StructDef):
+            for m in (getattr(s, "methods", None) or []):
+                if isinstance(m, F.FunctionDef) \
+                        and _instantiation_dependent_shape(m):
+                    meth_cands.add((s.name, m.name))
+                    structs_with_cands.add(s.name)
+                    units.append((("meth", s.name, m.name), m))
+                else:
+                    units.append((None, m))
         else:
-            roots |= hits
-    live = roots & candidates
-    frontier = list(live)
-    while frontier:
-        for nxt in edges.get(frontier.pop(), ()):
-            if nxt in candidates and nxt not in live:
-                live.add(nxt)
-                frontier.append(nxt)
-    return candidates - live
+            units.append((None, s))
+    if not fn_cands and not meth_cands:
+        return set(), set()
+    meth_names = {m for _sn, m in meth_cands}
+
+    def _struct_named(text) -> set:
+        if not isinstance(text, str) or not structs_with_cands:
+            return set()
+        return {sn for sn in structs_with_cands
+                if re.search(rf"\b{re.escape(sn)}\b", text)}
+
+    hits: list = []                  # per unit: (fn names, meth names, structs)
+    for _key, node in units:
+        fns: set = set()
+        meths: set = set()
+        structs: set = set()
+        for n in M.iter_nodes(node):
+            if isinstance(n, F.IdentExpr):
+                if n.name in fn_cands:
+                    fns.add(n.name)
+                if n.name in structs_with_cands:
+                    structs.add(n.name)
+            elif isinstance(n, F.MemberExpr) \
+                    and getattr(n, "member", None) in meth_names:
+                meths.add(n.member)
+            structs |= _struct_named(getattr(n, "type_ann", None))
+        if isinstance(node, F.FunctionDef):
+            for pentry in (getattr(node, "params", None) or []):
+                if isinstance(pentry, (list, tuple)) and len(pentry) > 1:
+                    structs |= _struct_named(pentry[1])
+            ret = getattr(node, "return_type", None)
+            if isinstance(ret, str):
+                structs |= _struct_named(ret)
+        hits.append((fns, meths, structs))
+    live_fn: set = set()
+    live_meth: set = set()
+
+    def _seed(unit_hits) -> bool:
+        fns, meths, structs = unit_hits
+        before = (len(live_fn), len(live_meth))
+        live_fn.update(fns)
+        for sn, mn in meth_cands:
+            if mn in meths or sn in structs:
+                live_meth.add((sn, mn))
+        return (len(live_fn), len(live_meth)) != before
+
+    for (key, _node), unit_hits in zip(units, hits):
+        if key is None:
+            _seed(unit_hits)
+    changed = True
+    while changed:
+        changed = False
+        for (key, _node), unit_hits in zip(units, hits):
+            if key is None:
+                continue
+            if key[0] == "fn" and key[1] in live_fn \
+                    or key[0] == "meth" and (key[1], key[2]) in live_meth:
+                if _seed(unit_hits):
+                    changed = True
+    return fn_cands - live_fn, meth_cands - live_meth
+
+
+def _dead_fn_template_names(stmts: list, src: str) -> set:
+    """The FUNCTION-template names declared in `src` that no statement in
+    `stmts` binds — round 10's dead originals, now the fn half of
+    `_dead_instantiation_dependent_defs` (round 11: the same liveness
+    walk, whose root/edge rules are stated there).  Kept as the name
+    `without_template_bodies` and its pins already read."""
+    return _dead_instantiation_dependent_defs(stmts, src)[0]
 
 
 def without_template_bodies(stmts: list, src: str, keep=(),
@@ -740,6 +905,19 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     unconditionally because no backend emits a struct template's body
     under its own name; a function template has no such blanket answer.
 
+    **Round 11 extends the dead population, same seam, same flag:** the
+    liveness walk (`_dead_instantiation_dependent_defs`) also names
+    private function templates the export rule files as `private`
+    rather than `generic-template`, and generic/existential METHODS of
+    a concrete struct — neither of which `template_names` returns.
+    A dead method leaves its struct with the method filtered out (on a
+    shallow COPY of the struct node: the caller's nodes are shared with
+    the memoised parse, per the fresh-list rule above, so filtering in
+    place like the library path's own `_drop_meth` would poison every
+    later reader in the process).  Only the instantiation-dependent
+    overloads are filtered: a concrete overload sharing the dead name
+    stays, since the verdict is name-level but the shape is per-method.
+
     **A struct template whose type parameters are all PHANTOM need not be
     dropped, and an executable keeps it** — via `keep=concrete_struct_templates(
     src)`. Its body mentions none of the parameters, so dropping the `[…]` from
@@ -775,15 +953,31 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     # and its demanded originals already drop by name in
     # `build_module_dylib` (round 8's W1); an undemanded original there
     # is a later importer's question, not this source's silence.
-    fn_drop = (_dead_fn_template_names(stmts, src) - set(keep or ())
-               if drop_dead_fn_templates else set())
-    if not drop and not fn_drop:
+    if drop_dead_fn_templates:
+        _fn_dead, meth_dead = _dead_instantiation_dependent_defs(stmts, src)
+        fn_drop = _fn_dead - set(keep or ())
+    else:
+        meth_dead = set()
+        fn_drop = set()
+    if not drop and not fn_drop and not meth_dead:
         return stmts
-    return [s for s in stmts
-            if not ((isinstance(s, F.StructDef)
-                     and getattr(s, "name", None) in drop)
-                    or (isinstance(s, F.FunctionDef)
-                        and getattr(s, "name", None) in fn_drop))]
+    out = []
+    for s in stmts:
+        if isinstance(s, F.StructDef) and getattr(s, "name", None) in drop:
+            continue
+        if isinstance(s, F.FunctionDef) \
+                and getattr(s, "name", None) in fn_drop:
+            continue
+        if isinstance(s, F.StructDef) and meth_dead:
+            kept_methods = [
+                m for m in (getattr(s, "methods", None) or [])
+                if not ((s.name, getattr(m, "name", None)) in meth_dead
+                        and _instantiation_dependent_shape(m))]
+            if len(kept_methods) != len(getattr(s, "methods", None) or []):
+                s = copy.copy(s)
+                s.methods = kept_methods
+        out.append(s)
+    return out
 
 
 def concrete_struct_templates(src: str) -> set:
@@ -1735,7 +1929,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
         typed: dict = {}
         permissive: dict = {}
         bare_inferred: dict = {}
-        tnames = set(template_names(consumer_src))    # once, not per call node
+        tnames = set(demandable_template_names(consumer_src))    # once, not per call node
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
             values = _names_bound_in(enclosing) \
                 if in_fn else module_level
@@ -1929,6 +2123,16 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
 
     # Pass 2: collect VarDecl annotations; a call-initialised local with no
     # explicit annotation resolves through the callee's declared return type.
+    # A constructor-initialised local (`var w = W(…))` resolves to the
+    # STRUCT it constructs when no declared return answers (round 11,
+    # row 31: the concrete `_write_float(w, v)` call inferred nothing for
+    # its writer from an unannotated `var w = W(10)` — the existential
+    # reader's ctor-var rule (`_existential_ctor_vars`), now the shared
+    # table's.  Bare constructor names only: a bracketed `Pair[Int]()`
+    # spells its type arguments and goes through the call rules).
+    _ctor_structs = {getattr(n, "name", None)
+                     for n in M.iter_nodes(stmts or ())
+                     if isinstance(n, F.StructDef)} - {None}
     for n in M.iter_nodes(scope):
         if not isinstance(n, F.VarDecl) or not getattr(n, "name", None):
             continue
@@ -1942,6 +2146,8 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
                 )
                 if callee_name:
                     ann = declared.get(_return_type_key(callee_name))
+                    if ann is None and callee_name in _ctor_structs:
+                        ann = callee_name
             elif isinstance(value, (F.BinaryOp, F.UnaryOp)):
                 ann = _declared_type_of_expr(value, declared)
         if isinstance(ann, str) and ann.strip():
@@ -2855,7 +3061,7 @@ def own_demands(module_src: str) -> dict:
     rewrite of this module's own call sites — which is why it is a function and
     not a line in one of them.
     """
-    names = template_names(module_src)
+    names = demandable_template_names(module_src)
     want = demands(module_src, names, own=())
     for name, args in value_demands_for(module_src, module_src, names).items():
         want.setdefault(name, [])
@@ -2924,7 +3130,7 @@ def _dynamic_display_fn_templates(module_src: str) -> set:
     import elaborate                                # lazy — module docstring
     from formal import model as M                   # lazy — cycle
     names = set()
-    for name in template_names(module_src):
+    for name in demandable_template_names(module_src):
         try:
             if template_kind(module_src, name) == KIND_FN:
                 names.add(name)

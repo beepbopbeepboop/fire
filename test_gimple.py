@@ -58,7 +58,7 @@ _FAIL = 0
 # function is reported by the check below, so the table cannot rot
 # silently — it is an inventory, not a suppressions file.
 #
-# Three shapes cover every entry:
+# Four shapes cover every entry:
 #   * the written object is NOT an AST node — it is one of this
 #     compiler's own dataclasses, which happen to use field names
 #     (`name`, `value`, `items`, `fields`, `kind`, `params`, `methods`,
@@ -70,7 +70,13 @@ _FAIL = 0
 #     rewritten inside `ast_rewriter.rewrite` / `gimple_gen_coro.lower`
 #     in `_run_pipeline`, or freshly synthesized, or is reached during
 #     `gen_module` only through `hoist_awaits_from_call_args`, which
-#     invalidates the enclosing `fn` once the rewrite is done.
+#     invalidates the enclosing `fn` once the rewrite is done;
+#   * the written attribute is not a field of the node's dataclass AT
+#     ALL — the writer adds it at runtime (`lower_expr` caches the
+#     lowered return type as `CallExpr.ctype`), and the walk descends
+#     only `dataclasses.fields()`, so the memo answer is byte-identical
+#     with or without the write (measured, node and ancestor: the
+#     pre-write answer equals a fresh post-write walk).
 _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/cpp_core.py::_cpp_boxed_list_literal_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_brace_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
@@ -118,6 +124,7 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/elab_intu.py::_Work.enqueue": "ditto",
     "mojo/backend_gimple/elab_intu.py::run": "ditto",
     "mojo/backend_gimple/emit_exprs.py::_lower_comprehension": "`Comprehension.target` is a str and `for_target_single_name` returns a str — a scalar write",
+    "mojo/backend_gimple/emit_exprs.py::lower_expr": "`ctype` is not a field of `CallExpr` (its dataclass fields are `func`/`args`/`kwargs`/`line`/`col`): the write caches the lowered return type as an attribute THIS function adds at runtime (8a12586d3), and the walk descends only `dataclasses.fields()`, so the memo answer is byte-identical with or without it — measured: the pre-write answer equals a fresh post-write walk, for the node and for an enclosing statement. Invalidating here would charge every lowered CallExpr on the hottest codegen path for a staleness that cannot arise",
     "mojo/backend_gimple/emit_exprs.py::_PercentPart.__init__": "the %-template parser's own dataclass (`kind`/`text`/`conv`/`dyn`), not an AST node",
     "mojo/backend_gimple/emit_metal.py::MetalEmitter.__init__": "the MSL emitter's own dataclass",
     "mojo/backend_gimple/emit_nvidia.py::NvidiaEmitter.__init__": "the PTX emitter's own value object (`name`/`params` are its attributes), not an AST node",
@@ -19118,6 +19125,8 @@ main()
                   'bound_method_stored_in_list_keeps_callable_word')
     _run_isolated(test_local_copy_of_dispatch_read_keeps_none_evidence,
                   'local_copy_of_dispatch_read_keeps_none_evidence')
+    _run_isolated(test_refs_field_bare_zero_is_none_keeps_word_compare,
+                  'refs_field_bare_zero_is_none_keeps_word_compare')
     _run_isolated(test_generator_yield_free_function_struct_result_tags_obj,
                   'generator_yield_free_function_struct_result_tags_obj')
     _run_isolated(test_generator_for_over_list_returning_method_call_indexes,
@@ -21403,6 +21412,133 @@ def test_local_copy_of_dispatch_read_keeps_none_evidence():
             return
         c_file = os.path.join(td, 'nargs2.c')
         exe = os.path.join(td, 'nargs2.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_refs_field_bare_zero_is_none_keeps_word_compare():
+    """A refs-only field's bare 0 IS None: `is None` keeps the word compare.
+
+    `tools/pydiff_corpus/classes/12_linked_list_nodes.py` (the program this
+    shape is taken from verbatim -- the analysis is shape-sensitive, a
+    reduced shape measured a DIFFERENT verdict both ways).
+    `LinkedList.head` is a refs-only word field (stage 5c rule 1: its
+    non-None stores are `Node(...)` references), so `self.head = None`
+    stores the bare 0 and the read side marks it refs-none. Two consumers
+    got that backwards:
+
+    - `_lbt_boxed_none_compare`'s kind-read gate fired for the read anyway
+      (the member-name evidence arm, and the local-binding arm through the
+      `cur = cur.next` rebinding, set a compare-site maybe-none for a
+      DIFFERENT binding), so `ll.head is None` printed False for the None
+      head and `cur is not None` walked the NULL head into
+      `dispatch_getattr` (AttributeError: value, exit 1).
+    - the dispatch read of `cur.next` (a `=None`-parameter field whose call
+      sites pass refs-only words -- `Node(value, self.head)`) took the box
+      kind alone, answering "not None" for the bare 0 that terminates the
+      list, and `last_value`'s walk dereferenced it.
+
+    The compare-site arms now respect the refs-none fact instead of
+    overriding it: the member-name evidence arm no longer fires when the
+    receiver-known arm DECIDED the field (a literal `self.f = None` store
+    beside reference stores is a refs-only word, and the survey would
+    override that decision for any struct storing None under the same
+    name), the local-binding arm yields to a refs-none-marked word (its
+    qualification can come from a DIFFERENT binding of the name), and a
+    word carrying BOTH conventions -- refs-none AND maybe-none, what a
+    `=None`-parameter field marked by `member_word_none_param_obs` (the
+    dispatch read) or `_lme_struct_field` (the typed read, for the padded
+    default's box) carries -- takes the both-conventions union test.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "refs_field_bare_zero_is_none_keeps_word_compare"
+    src = (
+        'class Node:\n'
+        '    def __init__(self, value, next_node=None):\n'
+        '        self.value = value\n'
+        '        self.next = next_node\n'
+        '\n'
+        '\n'
+        'class LinkedList:\n'
+        '    def __init__(self):\n'
+        '        self.head = None\n'
+        '\n'
+        '    def push_front(self, value):\n'
+        '        self.head = Node(value, self.head)\n'
+        '\n'
+        '    def to_list(self):\n'
+        '        out = []\n'
+        '        cur = self.head\n'
+        '        while cur is not None:\n'
+        '            out.append(cur.value)\n'
+        '            cur = cur.next\n'
+        '        return out\n'
+        '\n'
+        '    def last_value(self):\n'
+        '        if self.head is None:\n'
+        '            return None\n'
+        '        cur = self.head\n'
+        '        while cur.next is not None:\n'
+        '            cur = cur.next\n'
+        '        return cur.value\n'
+        '\n'
+        '\n'
+        'def main():\n'
+        '    ll = LinkedList()\n'
+        '    print(ll.head is None)\n'
+        '    print(ll.to_list())\n'
+        '    print(ll.last_value())\n'
+        '    ll.push_front(3)\n'
+        '    ll.push_front("two")\n'
+        '    ll.push_front(0)\n'
+        '    print(ll.to_list())\n'
+        '    print(ll.last_value())\n'
+        '    print(ll.head.next.value)\n'
+        '    print(ll.head.next.next.next is None)\n'
+        '\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'llnodes.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'llnodes.c')
+        exe = os.path.join(td, 'llnodes.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
