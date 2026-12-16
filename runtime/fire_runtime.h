@@ -2802,6 +2802,9 @@ char       *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs);
 void        mojo_format_words_extend(MojoList *dst, MojoList *src);
 char       *mojo_str_format_dict(char *fmt, MojoDict *vals,
                                     char *(*dict_str)(MojoDict *));
+/* The BYTES twin of `mojo_str_format_dict` is declared after `MojoSet`
+ * below (`mojo_bytes_format_dict`): its `set_str` walker parameter needs
+ * the type, and this dict section precedes the set section. */
 /* `dict_str` is how an UNKEYED spec renders the mapping. CPython's rule is
  * that a non-tuple right operand is consumed by ONE spec, so `'%s' % d` is
  * `str(d)` -- measured on CPython 3.14.7, which prints the dict and does NOT
@@ -2940,6 +2943,27 @@ typedef struct {
     _SetSlot  inl[MOJO_SET_INLINE];
 } MojoSet;
 
+/* The BYTES twin of `mojo_str_format_dict`: `b"%(x)s..." % {b"x": b"a"}`.
+ * The template is length-aware (`MojoBytes *`, embedded NULs included), keys
+ * are looked up in the BYTES key domain (`b'x'` and `'x'` stay distinct, as
+ * CPython's `KeyError: b'x'` requires), `%s`/`%b` splice a bytes-like value
+ * raw by length, `%c` is the single-raw-byte conversion of
+ * `mojo_percent_c_bytes{,_word}`, and every other conversion renders ASCII
+ * then wraps. The result is a fresh `MojoBytes *` -- returning the str
+ * formatter's `char *` here was the garbage bug
+ * (CODEGEN_bytes_percent_dict_template_garbage): every bytes consumer
+ * reinterpreted the char* as a MojoBytes header. `dict_str`/`list_str`/
+ * `set_str` are the generated per-TU repr walkers, for `%r`/`%a` of a
+ * container value and for an unkeyed `%r` of the mapping itself; any of
+ * them may be NULL, degrading that render to the lenient copy-through the
+ * str formatter has always had. Both formatters share one parsing/rendering
+ * core in fire_runtime.c (`_dict_format_core`), parameterised by mode.
+ * Declared here, after `MojoSet`, because the `set_str` parameter needs
+ * the type and the dict section above precedes the set section. */
+MojoBytes  *mojo_bytes_format_dict(MojoBytes *fmt, MojoDict *vals,
+                                    char *(*dict_str)(MojoDict *),
+                                    char *(*list_str)(MojoList *),
+                                    char *(*set_str)(MojoSet *));
 MojoSet *mojo_set_new(void);
 /* The shared instance of a parameter's MUTABLE default (`def f(x=[], ...)`):
  * one per function+parameter, created on first use — see its definition for
