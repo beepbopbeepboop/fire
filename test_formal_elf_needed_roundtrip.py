@@ -21,8 +21,9 @@ Mach-O emitter writes that search path as `LC_RPATH`
 (`macho_linker.rpath_entries`); the ELF emitter wrote nothing, so a Linux
 image naming the runtime built, audited clean, carried the right `DT_NEEDED`
 — and died in `ld.so` at launch with "cannot open shared object file".
-`build_elf`/`build_elf_dylib` now take `runpaths` and write one `DT_RUNPATH`
-per directory, read back here with `elf.dt_runpath_names`, and
+`build_elf`/`build_elf_dylib` now take `runpaths` and write the search path
+as ONE colon-separated `DT_RUNPATH` string (the single dynamic entry a loader
+reads), decoded back to directories here with `elf.dt_runpath_names`, and
 `compute_got_addrs` takes the same list so the patched call sites and the
 written image agree on the layout.
 
@@ -221,7 +222,7 @@ def test_shared_object_runpath_roundtrip():
         soname="libmodule.so", external_syms=["mojo_strlen"], deps=[RUNTIME],
         runpaths=[CAS_DIR, OTHER_DIR])
     expect_runpath_roundtrip("ET_DYN: both dependency directories read back "
-                             "as DT_RUNPATH entries, in order",
+                             "from the colon-separated DT_RUNPATH, in order",
                              image, [CAS_DIR, OTHER_DIR])
 
 
@@ -244,6 +245,56 @@ def test_duplicate_runpath_dirs_collapse():
     expect_runpath_roundtrip("duplicate and empty runpath dirs collapse to "
                              "one entry each, in order",
                              image, [CAS_DIR, OTHER_DIR])
+
+
+def test_runpath_is_one_colon_separated_dynamic_entry():
+    """Every search directory lives in the ONE DT_RUNPATH the loader reads.
+
+    The ELF gABI gives DT_RUNPATH a single string value with colon-separated
+    directories, which is what `ld` emits for `-rpath a -rpath b`. A loader
+    keeps the dynamic entry it saw last for a tag (`glibc`'s
+    `elf/get-dynamic-info.h` does `info[i] = dyn` for each entry, then
+    `dl-load.c`'s `decompose_rpath` splits the ONE string on ':'), so the
+    writer emitting one DT_RUNPATH entry per directory handed glibc only the
+    LAST directory: every DT_NEEDED living in an earlier one was "cannot open
+    shared object file" even though `dt_runpath_names` reported it present.
+    Read the loader's own view back from the FILE: one DT_RUNPATH tag, whose
+    colon-split string is the normalized directory list, for both containers.
+    """
+    want = [CAS_DIR, OTHER_DIR, "/third/cas/dir"]
+    entry = elf.DYLIB_BASE + 0x1000
+    images = [
+        ("ET_EXEC", elf.build_elf(
+            CODE, external_syms=["mojo_strlen"], deps=[RUNTIME],
+            runpaths=want + [CAS_DIR, ""])),
+        ("ET_DYN", elf.build_elf_dylib(
+            CODE, base_addr=elf.DYLIB_BASE,
+            exports=[{"symbol": "mojo_api", "entry": entry}],
+            soname="libmodule.so", external_syms=["mojo_strlen"],
+            deps=[RUNTIME], runpaths=want + [CAS_DIR, ""])),
+    ]
+    for what, image in images:
+        head = elf._read_header(image)
+        dyn = elf._dyn_entries(image, head)
+        tags = [v for t, v in dyn if t == elf.DT_RUNPATH]
+        check(len(tags) == 1,
+              f"{what}: carries exactly one DT_RUNPATH entry, the entry the "
+              f"loader's single l_info[DT_RUNPATH] can see",
+              repr(tags))
+        strings = elf._at_vaddr(
+            image, head, elf.dyn_tag(dyn, elf.DT_STRTAB),
+            elf.dyn_tag(dyn, elf.DT_STRSZ))
+        loader_value = elf._st_name(strings, tags[-1]) if tags else ""
+        searched = ([p for p in loader_value.split(":") if p]
+                    if loader_value else [])
+        check(searched == want,
+              f"{what}: the loader's last-wins DT_RUNPATH resolves to every "
+              f"search directory, colon-separated in order",
+              f"loader reads {loader_value!r}, want {want!r}")
+        check(elf.dt_runpath_names(image) == want,
+              f"{what}: dt_runpath_names decodes the single colon-separated "
+              f"DT_RUNPATH back to the directory list",
+              repr(elf.dt_runpath_names(image)))
 
 
 def test_executable_dynamic_carries_interp():
@@ -1145,6 +1196,7 @@ def main():
                  test_shared_object_runpath_roundtrip,
                  test_no_runpaths_reads_back_empty,
                  test_duplicate_runpath_dirs_collapse,
+                 test_runpath_is_one_colon_separated_dynamic_entry,
                  test_got_addrs_agree_when_runpaths_present,
                  test_executable_dynamic_carries_interp,
                  test_static_executable_and_shared_object_have_no_interp,

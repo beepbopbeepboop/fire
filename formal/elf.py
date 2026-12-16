@@ -445,11 +445,15 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
 
     exports = list(exports or [])
     # `.dynstr` order: the undefined symbols, then the `DT_NEEDED` names, then
-    # the `DT_RUNPATH` directories, then the SONAME, then the exported names.
+    # the `DT_RUNPATH` search path, then the SONAME, then the exported names.
     # Every string the image references is in it exactly once and in that
     # order, which is what makes `str_offsets` a function of this list rather
-    # than of four call sites.
-    names = list(external_syms) + list(needed) + runpaths
+    # than of four call sites. The search path is ONE colon-separated string
+    # (see `_dynamic_tags`), not one string per directory, so it is one entry
+    # in this list too.
+    runpath_value = ":".join(runpaths)
+    names = (list(external_syms) + list(needed)
+             + ([runpath_value] if runpath_value else []))
     if soname:
         names.append(soname)
     names.extend(e["symbol"] for e in exports)
@@ -655,18 +659,25 @@ def _dynamic_tags(needed: list[str], soname: str = None,
     is libc is a program that builds, passes every symbol audit, and dies at load
     with an unresolved symbol for a function its own source imports.
 
-    One `DT_RUNPATH` per search directory, right after the `DT_NEEDED`s and
-    where `ld` writes `-rpath` output: a `DT_NEEDED` naming a bare soname is
-    only half an instruction — the loader also has to be told WHERE that file
-    lives when it is not in a system directory, which for this tree's libraries
-    it never is (the runtime lives in the CAS, a module in the imports cache).
+    ONE `DT_RUNPATH`, right after the `DT_NEEDED`s and where `ld` writes
+    `-rpath` output: a `DT_NEEDED` naming a bare soname is only half an
+    instruction — the loader also has to be told WHERE that file lives when it
+    is not in a system directory, which for this tree's libraries it never is
+    (the runtime lives in the CAS, a module in the imports cache).
     `DT_RUNPATH` rather than the older `DT_RPATH` because the search applies to
     this object's direct dependencies, which is exactly the set `deps` names;
-    a transitive dependency carries its own. This is the ELF counterpart of
-    the Mach-O emitter's `LC_RPATH` entries (`macho_linker.rpath_entries`),
-    and the two are written from the same link-line facts for the same reason:
-    an image that names a library it gives the loader no way to find builds,
-    audits clean, and dies at launch with "cannot open shared object file".
+    a transitive dependency carries its own. Its VALUE is the ONE string with
+    the search directories separated by colons, which is what `ld` emits for
+    multiple `-rpath` options and what the loader actually parses: glibc's
+    `elf/get-dynamic-info.h` stores a single `l_info[DT_RUNPATH]` pointer (the
+    last entry for that tag wins) and `dl-load.c`'s `decompose_rpath` splits
+    that one string on `:`; musl decodes a tag into one slot the same way. A
+    writer emitting one `DT_RUNPATH` entry PER directory therefore made every
+    loader see only the LAST directory, and every `DT_NEEDED` in an earlier
+    one failed with "cannot open shared object file". This is the ELF
+    counterpart of the Mach-O emitter's `LC_RPATH` entries
+    (`macho_linker.rpath_entries`), and the two are written from the same
+    link-line facts for the same reason.
 
     The hash table comes FIRST among a shared object's own tags, before
     `DT_SONAME`, because that is the order `ld` writes and a loader is entitled
@@ -685,10 +696,12 @@ def _dynamic_tags(needed: list[str], soname: str = None,
         # knows the answer passes it explicitly.
         dynamic = bool(needed) or bool(runpaths) or soname is not None
     tags = [DT_NEEDED] * len(needed)
-    # `_norm_runpaths` again so this list's length is the count `_layout`
-    # sized from even for a caller that hands `_dynamic_for` a layout built
-    # elsewhere: the tag count and the `.dynstr` must name the same strings.
-    tags += [DT_RUNPATH] * len(_norm_runpaths(runpaths))
+    # One DT_RUNPATH whose string is the colon-joined directory list (see the
+    # docstring): `ld` writes one tag for any number of `-rpath` options and
+    # the loaders hold only one l_info slot per tag, so a second tag would be
+    # silently discarded rather than searched.
+    if _norm_runpaths(runpaths):
+        tags += [DT_RUNPATH]
     # `DT_SYMENT` and `DT_RELAENT` are not optional companions in the gABI:
     # they state the strides of `.dynsym` and `.rela.dyn`. glibc's
     # `elf_get_dynamic_info` asserts `DT_RELAENT == sizeof(ElfW(Rela))`
@@ -724,6 +737,8 @@ def _dynamic_for(lay: dict, str_offsets: dict, vaddr: int, needed: list[str],
     different values, and the list is `_dynamic_tags` — the one `_layout` sized
     the array from.
     """
+    runpaths = _norm_runpaths(lay.get("runpaths"))
+    runpath_value = ":".join(runpaths)
     values = {DT_SYMTAB: vaddr + lay["dynsym_off"],
               DT_SYMENT: _SYMSZ,
               DT_STRTAB: vaddr + lay["dynstr_off"],
@@ -733,30 +748,27 @@ def _dynamic_for(lay: dict, str_offsets: dict, vaddr: int, needed: list[str],
               DT_RELAENT: _RELASZ,
               DT_HASH: vaddr + lay["hash_off"],
               DT_SONAME: str_offsets[soname] if soname else 0,
+              DT_RUNPATH: (str_offsets[runpath_value]
+                           if runpath_value else 0),
               DT_INIT_ARRAY: vaddr + lay["init_array_off"],
               DT_INIT_ARRAYSZ: lay["init_array_size"]}
-    runpaths = _norm_runpaths(lay.get("runpaths"))
     tags = _dynamic_tags(needed, soname, bool(lay["init_array_size"]),
                          runpaths, bool(lay["dynamic_size"]),
                          bool(lay["rela_size"]))
     if tags.count(DT_NEEDED) != len(needed):
         raise ValueError("the DT_NEEDED count and the dependency list "
                          "disagree, so one of them would be written twice")
-    if tags.count(DT_RUNPATH) != len(runpaths):
+    if tags.count(DT_RUNPATH) != (1 if runpaths else 0):
         raise ValueError("the DT_RUNPATH count and the search-path list "
                          "disagree, so one of them would be written twice")
     entries = []
     it = iter(needed)
-    rp_it = iter(runpaths)
     for tag in tags:
         # One DT_NEEDED per dependency, in `needed`'s order, each naming its OWN
         # `.dynstr` entry — the tag is the same for all of them, so the value is
         # what distinguishes them and it cannot come from `values`.
-        # DT_RUNPATH is the same shape: one entry per directory, in order.
         if tag == DT_NEEDED:
             entries.append((tag, str_offsets[next(it)]))
-        elif tag == DT_RUNPATH:
-            entries.append((tag, str_offsets[next(rp_it)]))
         else:
             entries.append((tag, values[tag]))
     return _build_dynamic(entries)
@@ -1319,18 +1331,28 @@ def dt_needed_names(data: bytes, path: str = "<image>") -> list:
 
 
 def dt_runpath_names(data: bytes, path: str = "<image>") -> list:
-    """The `DT_RUNPATH` directories of the ELF image `data`, read back likewise.
+    """The `DT_RUNPATH` directories of the ELF image `data`, read back.
 
     The reader half of the `runpaths` argument to `build_elf` /
     `build_elf_dylib`: the directories the loader searches for this image's
-    direct `DT_NEEDED`s, in file order. The ELF counterpart of a Mach-O
-    image's `LC_RPATH` commands (`macho_linker.load_rpaths`), and the read
-    that tells a caller whether the loader can find a library the image
-    names — a `DT_NEEDED` whose file is in none of these directories and no
-    system directory is a launch-time "cannot open shared object file".
-    Returns `[]` for an image with no `PT_DYNAMIC` or no search path.
+    direct `DT_NEEDED`s, in order. The ELF counterpart of a Mach-O image's
+    `LC_RPATH` commands (`macho_linker.load_rpaths`), and the read that tells
+    a caller whether the loader can find a library the image names — a
+    `DT_NEEDED` whose file is in none of these directories and no system
+    directory is a launch-time "cannot open shared object file".
+
+    Each dynamic tag's value is a COLON-SEPARATED list (the gABI string `ld`
+    writes for `-rpath a -rpath b`), so it is split on ':' here. A writer that
+    put one directory per tag instead would leave the loader seeing only the
+    last tag (glibc keeps one `l_info[DT_RUNPATH]` slot), which is why the
+    split belongs on the READ side too and the list is not assumed to be one
+    directory per entry. Returns `[]` for an image with no `PT_DYNAMIC` or no
+    search path.
     """
-    return _dt_string_names(data, path, DT_RUNPATH)
+    out = []
+    for value in _dt_string_names(data, path, DT_RUNPATH):
+        out.extend(p for p in value.split(":") if p)
+    return out
 
 
 def elf_interp_name(data: bytes, path: str = "<image>") -> str:

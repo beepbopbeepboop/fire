@@ -891,3 +891,43 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     Status; green (no SKIP, `computed:` checks passing) voids/deletes this
     doc per the cascade above. The loader-visible file now additionally
     has every dynamic table at its natural ABI alignment.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par-2`;
+  root-cause fix in the produced FILE's `DT_RUNPATH` dynamic entry landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `formal/elf.py` wrote ONE `DT_RUNPATH` dynamic tag per search
+    directory, each carrying a single directory string. The ELF gABI tag's
+    value is one colon-separated path list (what `ld` emits for multiple
+    `-rpath` options), and the loaders keep only ONE slot per tag: glibc's
+    `elf/get-dynamic-info.h` loops the dynamic array doing `info[i] = dyn` so
+    the LAST `DT_RUNPATH` overwrites the earlier ones, then
+    `dl-load.c::decompose_rpath` splits that single string on `:`. Every
+    earlier directory was therefore invisible to `ld.so` while the image
+    carried several tags: a `DT_NEEDED` library in the CAS/imports directory
+    that was not the last path died at launch with "cannot open shared object
+    file" (the exact loader-refusal class this part exists for). It was
+    masked in the computed-case harness only because that image has one
+    library directory; any executable or module dylib depending on libraries
+    in two directories (e.g. CAS runtime + imports cache) is refused.
+  * Fix, all in `formal/elf.py`: `_layout` now puts the ONE joined search
+    string `":".join(_norm_runpaths(runpaths))` in `.dynstr`;
+    `_dynamic_tags` emits a single `DT_RUNPATH` tag when the normalized list
+    is non-empty; `_dynamic_for` resolves that tag's value through the same
+    `str_offsets` and validates the tag count is 1-or-0; `dt_runpath_names`
+    now splits each tag's colon-separated value back into the directory list
+    (so it also reads a normal GNU-ld image correctly). Comments/docstrings
+    that described "one DT_RUNPATH per directory" were corrected.
+  * Pin, beside the runpath cases in `test_formal_elf_needed_roundtrip.py`:
+    `test_runpath_is_one_colon_separated_dynamic_entry`. Over both an ET_EXEC
+    and an ET_DYN built with `runpaths=[CAS, OTHER, third, CAS, ""]`, it
+    reads the loader's own view from the FILE: exactly one `DT_RUNPATH` entry,
+    its colon-split value equals the deduped directory list in order, and
+    `dt_runpath_names` round-trips that list. Pre-fix on this tree under
+    `tools/memslot.py --gb 8`: `test_formal_elf_needed_roundtrip.py`
+    `292/296` with exactly the four new failures (per container: 3 tags
+    instead of 1, and the last-wins loader view read only
+    `'/third/cas/dir'`); post-fix `296/296`, exit 0.
+  * Neighbour re-run post-fix under `tools/memslot.py --gb 8`, exit 0:
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when). Sole remainder unchanged: a
+    Linux x86_64 runner executing the computed-case image.
