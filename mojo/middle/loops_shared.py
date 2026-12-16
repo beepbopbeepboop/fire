@@ -270,12 +270,60 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
                           else 'char *') if i == 0
                          else _as_str(value_elem or 'int64_t'))
         elif slot_types is not None and i < len(slot_types):
-            elems.append(_as_str(slot_types[i]))
+            # The recorded slot type of a small-int literal is `int` -- the
+            # 32-bit C spelling `_lower_IntLiteral` answers -- and a list of
+            # tuple literals records those static ctypes on the OUTER list
+            # (`_lower_list_literal`'s tuple-slot inheritance). A tuple-
+            # UNPACK binding needs the 64-bit WORD, not the literal's
+            # storage: the slot's kind is a runtime fact (the inner tuple's
+            # kinds row -- the list can be mutated after the record), int 0
+            # is the one ambiguous word (it is also the None word of an
+            # absent optional), and a box cannot be held in 32 bits. The
+            # accessor dispatch (`list_suffix`) reads both spellings
+            # identically; the boxed-slot bind's `is_word` gate
+            # (`_emit_boxed_slot_bind`'s callers) and the declaration do
+            # not. The test is the lattice predicate, not `== 'int'`: on the
+            # self-hosted path the table hands back a word, and `==` there
+            # is an ADDRESS compare (the `_str_eq` reasoning).
+            # bugs/CODEGEN_tuple_slot_is_none_nested.
+            _st = _as_str(slot_types[i])
+            elems.append('int64_t' if gimple_ctypes.TypeLattice.is_int_word(_st) else _st)
         elif _pair_spec:
             elems.append(_as_str(_pair_spec[i]) if i < len(_pair_spec) else 'int64_t')
         else:
             elems.append(_as_str(pair_elem))
     return elems
+
+def _tuple_slot_types_plain_int(gen, it_val) -> bool:
+    """True when the iterable's recorded tuple-slot types are ALL plain-int
+    words (`TypeLattice.is_int_word`: `int` / `int64_t`) -- the one recorded
+    shape a list of tuples can carry: every other kind's row marks the inner
+    tuple mixed, and the record is dropped at the literal's append
+    (`_lower_list_literal`'s `_ev_mixed`), leaving the no-slot-record case
+    the boxed arms already cover.
+
+    Such a slot's STATIC type says int, but the bind still cannot trust it
+    for the kind question: the inner tuple's runtime kinds row is the truth
+    (the list can be mutated after the record), and int 0 is the one
+    ambiguous word -- it is also the None word of an absent optional, so a
+    bare-word bind made `a is None` answer True for the integer 0. The
+    boxed-slot bind (`_emit_boxed_slot_bind`) answers exactly this: the
+    tagged read boxes the zero as the shared 'v' VALUE box, so `is None`
+    asks the box (`mojo_word_is_none`) and the integer 0 answers False.
+    Presence test then indexed read, never `.get()` plus `is None` on a
+    default (the compiled compiler's miss is the truthy None box) -- the
+    bare `.get()` + `is None` shape `_fl_no_slot_record` already uses. The
+    spelling test is the lattice predicate, NOT a `==` on the entry: on the
+    self-hosted path the table hands back a word, and `==` there is an
+    ADDRESS compare that never matches (the `_str_eq` reasoning).
+    """
+    _sts = gen._tuple_slot_types.get(_as_str(it_val))
+    if _sts is None or len(_sts) == 0:
+        return False
+    for _i in range(len(_sts)):
+        if not gimple_ctypes.TypeLattice.is_int_word(_as_str(_sts[_i])):
+            return False
+    return True
 
 def starred_slot_index(slots: list) -> int:
     """Which slot of an unpacking target is `*`-starred, or -1 for none.
@@ -373,6 +421,54 @@ def starred_slot_name(slot: str) -> str:
     if _s.startswith('*'):
         return _s[1:].strip()
     return _s
+
+
+def _emit_boxed_slot_bind(gen, cvn: str, ptr: str, idx: str) -> None:
+    """Bind ONE unknown-kind tuple slot to its target C name `cvn`.
+
+    The ONE rule the tuple-slot binders share -- `_gen_for_list`'s
+    `_emit_target_assign`, `_compr_list_loop`'s `_emit_slot_assign`,
+    `_zip_bind_slot`'s nested arm, and the two enumerate twins -- for the
+    slot whose compile-time kind nothing recorded: a list of tuples carries
+    no per-slot types the bind can TRUST on the outer list. The record a
+    tuple-literal list does inherit (`_tuple_slot_types_plain_int`) is the
+    literal's static storage, not proof the word is never a box -- int 0 is
+    the one ambiguous word -- and every other kind's row drops the record
+    at the literal's append (`_ev_mixed`), or nothing recorded it at all (a
+    parameter, a call result). The inner tuples carry runtime kinds rows no
+    table here keys by the outer name. The slot's kind is therefore a
+    RUNTIME fact, and the read is the single-target kinds arm's
+    (`mojo_list_get_boxed_tagged`, see `_gen_for_list`'s `_mkv` arm and
+    `_compr_list_loop`'s kinds arm): an int slot answers with its bare word
+    EXCEPT zero -- the one ambiguous value, it is also the NULL/None word of
+    an absent optional -- which comes back as the shared 'v' VALUE box.
+
+    The marks are the single-target arm's three: boxed (the name represents
+    its word as a box), boxed_container (the container-kind dispatch
+    renderer that knows a dict from an int -- a nested container slot comes
+    back as its bare POINTER, and `mojo_cstr_or_int_str`'s only container
+    arm is a LIST, so without it a dict value printed as its address), and
+    -- the half this helper exists for -- maybe-none: an `is None` on the
+    target must ask the box (`mojo_word_is_none`), and a boxed-but-unmarked
+    target fell back to the bare-word compare against 0, which answered
+    True for the integer 0 (bugs/CODEGEN_tuple_slot_is_none_nested).
+    Deliberately NOT `_word_mark_tagged`: a str slot's read is the bare
+    `char *`, and a tagged mark made print/f-string spell it via
+    `mojo_repr_boxed`, which prints a heap string's ADDRESS (the same
+    exclusion the single-target kinds arm documents).
+
+    `idx` is the slot index as an already-spelled C expression (a literal
+    index or an emitted temp name): `_rt_args` joins its args as text and
+    `_as_str` is deliberately identity, so a Python int here would raise
+    inside `_rt_call` (see `_zip_bind_slot`'s nested-arm note). Callers
+    spell it `f"{i}"` / `str(j)` / the index temp, as they always did.
+    """
+    _raw = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
+                        [_as_str(ptr), _as_str(idx)])
+    gen._word_mark_boxed(cvn)
+    gen._word_mark_boxed_container(cvn)
+    gen._word_mark_maybe_none(cvn)
+    gen._copy(f"{cvn}", f"{_raw}")
 
 
 def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
