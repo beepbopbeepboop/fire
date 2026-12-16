@@ -430,6 +430,24 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
     # iterator, and restarting its cursor at 0 would rewind it.
     _rebind = name in gen.var_types
     if _rebind and itc.has_cursor(gen, gen._cname(name)):
+        # `it = iter(it)` over the cursor itself is the iterator, and the
+        # identity lowering of `iter()` leaves the record untouched
+        # (restarting its cursor at 0 would rewind it). Every other
+        # `it = iter(<expr>)` is a rebind to a fresh container, which the
+        # record cannot describe: its 'src', 'full', 'cursor' and element
+        # kind still name the first container, so a later or branch-merged
+        # `next(it)` reads the wrong storage and kind. Refuse honestly so
+        # the module falls back to source (where the program is right)
+        # instead of emitting a silent wrong answer.
+        _arg0 = value.args[0]
+        if not (isinstance(_arg0, IdentExpr)
+                and _as_str(_arg0.name) == _as_str(name)):
+            raise RuntimeError(
+                f"cannot compile module: iterator `{name}` is rebound to a "
+                "different iterable while it already has a cursor; a cursor "
+                "cannot be rebound to a new container (the element kind and "
+                "cursor position belong to the first one) -- falling back to "
+                "interpreting this module from source instead")
         return False
     at, av = gen.lower_expr(value.args[0])
     at = gen._get_actual_type(at, av)
