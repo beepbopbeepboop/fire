@@ -20,7 +20,6 @@ import re
 # switch the iota+xorshift64 stream on for a directed divergence hunt.
 import determinism_trace as _dtrace
 
-from fire_compiler import for_target_is_tuple, for_target_single_name
 from fire_compiler import (
     IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral,
     EllipsisLiteral, NoneLiteral,
@@ -77,7 +76,7 @@ from mojo.middle.resolve_shared import (
 )
 # The enumerate-loop element-read rule, shared with the `for` statement and
 # `_gen_for_enumerate` (see its docstring in loops_shared).
-from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_slot_elems, _emit_boxed_slot_bind, _register_bare_tuple_target, _emit_enumerate_pair
+from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_slot_elems, _emit_boxed_slot_bind
 # gimple_gen_coro is reached via `gimple_codegen.gimple_gen_coro` below,
 # not a separate import of its own here -- see gimple_codegen.py's own
 # module-level `import gimple_gen_coro` and its comment on why a
@@ -6861,33 +6860,20 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     second. See `_lower_comprehension`'s call site for why this needs
     its own path rather than falling through to `_compr_list_loop`."""
     target_str = gen0.target.strip()
-    # A SINGLE target (`[x for x in enumerate(seq)]`) binds the whole
-    # (index, element) PAIR, exactly as CPython and the statement loop do;
-    # the old split put the user's name in the index slot and dropped the
-    # value into an internal `_enum_val`, so the result was `[0, 1]`. The
-    # lowering reads the halves into fresh temps and builds the marked pair
-    # (`_emit_enumerate_pair`) the append stores.
-    single_target = None
-    if not for_target_is_tuple(target_str):
-        single_target = _as_str(for_target_single_name(target_str)).strip()
-    if single_target is not None:
-        idx_var = gen._new_temp('int64_t')
-        val_var = None
-    else:
-        inner_str = (target_str[1:-1].strip()
-                     if (target_str.startswith('(') and target_str.endswith(')'))
-                     else target_str)
-        # Bracket-AWARE split, matching every other loop path (_gen_for_list,
-        # _gen_for_enumerate, _gen_for_zip): a naive `inner_str.split(',')` tore
-        # the nested slot of `for i, (pn, _pt) in enumerate(params)` into the
-        # fragments `(pn` / `_pt)`, and `(pn` was then handed straight to
-        # `_declare_var` — emitting the hard C syntax error `int64_t (pn;`.
-        # (Real: this compiler's own `_struct_method_overload_ids` param scan,
-        # only reachable once `zip()` got a lowering and the enclosing pass
-        # stopped running zero times.)
-        parts = [p.strip() for p in gen._split_top_level_comma(inner_str)]
-        idx_var = parts[0] if len(parts) >= 1 and parts[0] else '_enum_i'
-        val_var = parts[1] if len(parts) >= 2 and parts[1] else '_enum_val'
+    inner_str = (target_str[1:-1].strip()
+                 if (target_str.startswith('(') and target_str.endswith(')'))
+                 else target_str)
+    # Bracket-AWARE split, matching every other loop path (_gen_for_list,
+    # _gen_for_enumerate, _gen_for_zip): a naive `inner_str.split(',')` tore
+    # the nested slot of `for i, (pn, _pt) in enumerate(params)` into the
+    # fragments `(pn` / `_pt)`, and `(pn` was then handed straight to
+    # `_declare_var` — emitting the hard C syntax error `int64_t (pn;`.
+    # (Real: this compiler's own `_struct_method_overload_ids` param scan,
+    # only reachable once `zip()` got a lowering and the enclosing pass
+    # stopped running zero times.)
+    parts = [p.strip() for p in gen._split_top_level_comma(inner_str)]
+    idx_var = parts[0] if len(parts) >= 1 and parts[0] else '_enum_i'
+    val_var = parts[1] if len(parts) >= 2 and parts[1] else '_enum_val'
 
     elem = gen._elem_of(it_val)
     # The list's per-slot kinds when only the RUNTIME knows them: the value
@@ -6906,46 +6892,31 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     # and the failure it describes was real: a comprehension target named like
     # a module global rebound that global for the rest of the function).
     gi = []
+    gi.append((idx_var, ginf._compr_bind_target(gen, _as_str(idx_var), 'int64_t')))
+    # A nested tuple value slot (`for i, (a, b) in enumerate(pairs)`) is not
+    # itself a variable: bind the element into a fresh temp and unpack its
+    # own slots from that below, mirroring _gen_for_enumerate's val_is_tuple
+    # path. `_nested_elem_types` supplies the inner slot accessor.
     val_names = None
-    _val_ctype = ('int64_t' if _kinded_elem
-                  else (elem if elem else 'int64_t'))
-    _single_had_tst = False
-    _single_old_tst = None
-    if single_target is not None:
-        idx_c = _as_str(idx_var)
-        val_var = gen._new_temp(_val_ctype)
-        val_c = _as_str(val_var)
-        _single_had_tst = single_target in gen._tuple_slot_types
-        _single_old_tst = gen._tuple_slot_types.get(single_target)
-        gi.append((single_target, ginf._compr_bind_target(
-            gen, single_target, 'MojoList *')))
-        _register_bare_tuple_target(gen, single_target,
-                                    ['int64_t', _val_ctype])
+    if val_var.startswith('(') and val_var.endswith(')'):
+        val_names = [v.strip() for v
+                     in gen._split_top_level_comma(val_var[1:-1].strip())]
+        val_var = gen._new_temp('int64_t')
+        _var_put(gen, val_var, 'int64_t')
     else:
-        gi.append((idx_var, ginf._compr_bind_target(gen, _as_str(idx_var), 'int64_t')))
-        # A nested tuple value slot (`for i, (a, b) in enumerate(pairs)`) is not
-        # itself a variable: bind the element into a fresh temp and unpack its
-        # own slots from that below, mirroring _gen_for_enumerate's val_is_tuple
-        # path. `_nested_elem_types` supplies the inner slot accessor.
-        if val_var.startswith('(') and val_var.endswith(')'):
-            val_names = [v.strip() for v
-                         in gen._split_top_level_comma(val_var[1:-1].strip())]
-            val_var = gen._new_temp('int64_t')
-            _var_put(gen, val_var, 'int64_t')
-        else:
-            gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
-                                                   'int64_t' if _kinded_elem
-                                                   else (elem if elem else 'int64_t'))))
-        # Emitted references go through _cname: _declare_var renames targets
-        # colliding with C reserved identifiers (`index` is a POSIX function →
-        # `_var_index`), and emitting the raw Python name wrote an UNDECLARED
-        # identifier while body reads resolved through _c_names to the declared
-        # but never-assigned mangled name (GCC: "lvalue required as left
-        # operand of assignment"; real repro: Tools/scripts/summarize_stats.py's
-        # `{kind_to_text(index, opcode): value for (index, value) in
-        # enumerate(failure_kinds) if value}`).
-        idx_c = gen._cname(idx_var)
-        val_c = gen._cname(val_var)
+        gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
+                                               'int64_t' if _kinded_elem
+                                               else (elem if elem else 'int64_t'))))
+    # Emitted references go through _cname: _declare_var renames targets
+    # colliding with C reserved identifiers (`index` is a POSIX function →
+    # `_var_index`), and emitting the raw Python name wrote an UNDECLARED
+    # identifier while body reads resolved through _c_names to the declared
+    # but never-assigned mangled name (GCC: "lvalue required as left
+    # operand of assignment"; real repro: Tools/scripts/summarize_stats.py's
+    # `{kind_to_text(index, opcode): value for (index, value) in
+    # enumerate(failure_kinds) if value}`).
+    idx_c = gen._cname(idx_var)
+    val_c = gen._cname(val_var)
 
     len64 = gen._rt_call('int64_t', 'mojo_list_len', [it_val])
     idx64 = gen._new_val('int64_t', '(int64_t)0')
@@ -7025,33 +6996,21 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                 else:
                     _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
                     gen._safe_coerce_emit('int64_t', _vt, _iv, _vc)
-    if single_target is not None:
-        _pair = _emit_enumerate_pair(gen, idx_c, val_c, _val_ctype,
-                                     kinded_value=_kinded_elem)
-        gen._copy(f"{gen._cname(single_target)}", _pair)
     # The index slot holds this loop's plain int64 counter (plus `start`),
     # never None and never a pointer: carry the proven-integer mark across
     # the append so `i is None` folds instead of comparing the integer 0
     # with the bare-0 None word. Scoped to the append, like
     # `_compr_range_loop`'s target mark (emit_infra.py).
-    if single_target is None:
-        _idx_was_int = gen._word_is_int_word(idx_c)
-        gen._word_mark_int_word(idx_c)
-        gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-        if not _idx_was_int:
-            gen._word_unmark_int_word(idx_c)
-    else:
-        gen._gen_compr_append(node, gen0, res, res_type, bb_post)
+    _idx_was_int = gen._word_is_int_word(idx_c)
+    gen._word_mark_int_word(idx_c)
+    gen._gen_compr_append(node, gen0, res, res_type, bb_post)
+    if not _idx_was_int:
+        gen._word_unmark_int_word(idx_c)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     # The comprehension is over: every name it bound is the enclosing
     # function's own binding again (see `ginf._restore_binding`).
     for _gn in gi:
         ginf._restore_binding(gen, _gn[0], _gn[1])
-    if single_target is not None:
-        if _single_had_tst:
-            gen._tuple_slot_types[single_target] = _single_old_tst
-        elif single_target in gen._tuple_slot_types:
-            del gen._tuple_slot_types[single_target]
 
 
 def _compr_str_loop(gen, node, gen0, res: str, res_type: str, it_val: str):

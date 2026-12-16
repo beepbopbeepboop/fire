@@ -62,7 +62,6 @@ from mojo.middle.loops_shared import (
     _emit_starred_slot_from_cstr, _emit_starred_slot_from_value,
     _emit_starred_slot_list, starred_slot_index, starred_slot_name,
     loop_elem_needs_kinded_read, enumerate_start_nodes,
-    _register_bare_tuple_target, _emit_enumerate_pair,
     ZipLongestFillRefusal,
 )
 
@@ -2449,6 +2448,28 @@ def _zip_slot_proven_int(gen, list_ptr: str, raw_elem) -> bool:
     return not loop_elem_needs_kinded_read(gen, list_ptr, list_ptr)
 
 
+def _zip_register_bare_tuple(gen, vn: str, seq_elems: list) -> None:
+    """Record the element facts of the tuple a BARE zip target binds
+    (`for p in zip(xs, ys)` / `[p for p in zip(xs)]`): `_elem_types[vn]` is
+    the joined slot type (the homogeneous one when every slot agrees, else
+    the int64_t word the mixed row's slots share) and `_tuple_slot_types`
+    the per-slot list, exactly the pair a tuple LITERAL records on its
+    temp (emit_exprs `_lower_tuple_literal`). The comprehension append
+    propagates both onto its result, which is what routes the result's
+    repr to the tuple-aware helpers; a subscript on the bare name reads
+    its slot accessor from `_tuple_slot_types`."""
+    _joined = _as_str(seq_elems[0]) if seq_elems else 'int64_t'
+    for _e in seq_elems:
+        if _as_str(_e) != _joined:
+            _joined = 'int64_t'
+    if seq_elems and _joined:
+        _elem_put(gen, vn, _joined)
+    _sts = []
+    for _e in seq_elems:
+        _sts.append(_as_str(_e) if _e else 'int64_t')
+    gen._tuple_slot_types[vn] = _sts
+
+
 def _zip_synthesize_tuple(gen, vn: str, seq_ptrs: list, seq_elems: list,
                           seq_kinded: list, idx_t: str) -> None:
     """Bind a BARE zip target `vn` to the tuple this iteration yields:
@@ -2809,7 +2830,7 @@ def _gen_for_zip(gen, node):
         # The bare target holds the synthesized tuple itself.
         _bare_force = gimple_ctypes._declared_as_other(gen, bare_target, 'MojoList *')
         gen._declare_var(bare_target, 'MojoList *', force=_bare_force)
-        _register_bare_tuple_target(gen, bare_target, seq_elems)
+        _zip_register_bare_tuple(gen, bare_target, seq_elems)
     else:
         for _di in range(len(tgt_names)):
             _declare_zip_slot(tgt_names[_di], seq_ptrs[_di], seq_elems[_di], seq_kinded[_di])
@@ -2983,13 +3004,13 @@ def _compr_zip_loop(gen, node, gen0, res: str, res_type: str, seq_ptrs: list):
         _bind_zip_leaf(vn, 'int64_t' if kinded_row else (elem if elem else 'int64_t'))
 
     # The bare name's `_tuple_slot_types` entry is this loop's own fact
-    # (recorded by `_register_bare_tuple_target` for the append's propagation);
+    # (recorded by `_zip_register_bare_tuple` for the append's propagation);
     # snapshot it so the enclosing binding of the same name keeps its own.
     _bare_had_tst = bare_target in gen._tuple_slot_types if bare_target else False
     _bare_old_tst = gen._tuple_slot_types.get(bare_target) if bare_target else None
     if bare_target is not None:
         _bind_zip_leaf(bare_target, 'MojoList *')
-        _register_bare_tuple_target(gen, bare_target, seq_elems)
+        _zip_register_bare_tuple(gen, bare_target, seq_elems)
     else:
         for _di in range(len(tgt_names)):
             _declare_compr_zip_slot(tgt_names[_di], seq_ptrs[_di], seq_elems[_di],
@@ -3050,22 +3071,10 @@ def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None
     with mojo_char_at_str_cp (mirrors _gen_for_cstr), NOT the list accessors _gen_for_enumerate otherwise uses (which
     reinterpret the char* as a MojoList* and segfault). Value slot is `char`."""
     target = node.target
-    # A SINGLE target (`for x in enumerate(s)`) binds the whole (index, char)
-    # pair to x, as CPython does; only a tuple target names the pair's slots.
-    # The lowering below reads the index and the character into internal
-    # temps and builds the marked pair for `single_target` (see
-    # `_emit_enumerate_pair`). Placing the bare name in the index slot was the
-    # `for x in enumerate(...)` defect — x got the counter and the value was
-    # dropped into an internal temp the user never saw.
-    single_target = None
     if isinstance(target, str) and target.startswith('(') and target.endswith(')'):
         parts = [p.strip() for p in gen._split_top_level_comma(target[1:-1])]
     elif isinstance(target, str):
-        if not for_target_is_tuple(target):
-            single_target = _as_str(for_target_single_name(target)).strip()
-            parts = ['_enum_i', '_enum_val']
-        else:
-            parts = [target, '_enum_val']
+        parts = [target, '_enum_val']
     else:
         build.comment(gen, "/* TODO: enumerate(str) non-string target */")
         return
@@ -3073,14 +3082,10 @@ def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None
     val_var = parts[1] if len(parts) >= 2 else '_enum_val'
 
     gen._declare_var(idx_var, 'int64_t')
-    if single_target is not None:
-        _st_force = gimple_ctypes._declared_as_other(gen, single_target, 'MojoList *')
-        gen._declare_var(single_target, 'MojoList *', force=_st_force)
-        _register_bare_tuple_target(gen, single_target, ['int64_t', 'char *'])
     # Same rule as _gen_for_cstr (see its comment): iterating a str yields
     # 1-char STRINGS, so the value slot is `char *` too. It was `char`,
     # which made `for i, c in enumerate(s)` hand out character codes.
-    if starred_slot_index([val_var]) >= 0 and single_target is None:
+    if starred_slot_index([val_var]) >= 0:
         # `for i, *rest in enumerate(s)`: the character's remainder is a
         # ONE-ELEMENT LIST (see `_gen_for_enumerate`'s identical arm).
         star_src = val_var
@@ -3111,17 +3116,13 @@ def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None
     # ask for is not requested any more: nothing here needs a pointer INTO the
     # string, and asking for it emitted a `static` definition no call site used.
     gen._rt_into(cval_var, 'mojo_char_at_str_cp', [s_val, idx_t])
-    if single_target is not None:
-        _pair = _emit_enumerate_pair(gen, cidx_var, cval_var, 'char *')
-        gen._copy(f"{gen._cname(single_target)}", _pair)
     if star_src:
         # Iterating a `str` yields 1-char STRINGS, so the starred list's
         # element type is `char *` (see the declaration above). Mirrors
         # `_gen_for_cstr`'s identical arm.
         _emit_starred_slot_from_value(gen, starred_slot_name(star_src),
                                       'char *', cval_var, 'char *')
-    _idx_marked = (False if single_target is not None else
-                   _mark_loop_idx_int(gen, idx_var, cidx_var, node.body))
+    _idx_marked = _mark_loop_idx_int(gen, idx_var, cidx_var, node.body)
     gen._gen_loop_body(node.body)
     if _idx_marked:
         gen._word_unmark_int_word(cidx_var)
@@ -3167,9 +3168,7 @@ def _gen_for_enumerate(gen, node):
     # pre-branch.
     if (gimple_ctypes.TypeLattice.is_siter_bytes(lst_type)
             and '_SIterBytes' in getattr(gen, '_intu_prereg_structs', ())
-            and (for_target_is_tuple(node.target)
-                 or (isinstance(node.target, str)
-                     and _as_str(for_target_single_name(node.target)).strip().isidentifier()))):
+            and for_target_is_tuple(node.target)):
         _start_v = start_val if start_val is not None else '0'
         _wp = gen._rt_call('_SIterEnumPair *', '_alloc__SIterEnumPair', [lst_val, f"{_start_v}"])
         _gen_for_struct_iter(gen, node.target, '_SIterEnumPair *', _wp,
@@ -3198,24 +3197,11 @@ def _gen_for_enumerate(gen, node):
         return
 
     target = node.target
-    # A SINGLE target (`for x in enumerate(lst)`) binds the whole (index,
-    # element) PAIR to x, as CPython and this tree's interpreter do; putting
-    # the user's name in the index slot and the value in an internal temp
-    # was the `for x in enumerate(lst)` defect (x got the counter, the value
-    # vanished). The lowering reads the pair's two halves into internal
-    # temps and, at the end of each iteration, copies the marked pair built
-    # by `_emit_enumerate_pair` into the user's target. Only a tuple target
-    # names the pair's slots.
-    single_target = None
     if isinstance(target, str) and target.startswith('(') and target.endswith(')'):
         # Use bracket-aware split to handle nested tuples like (i, (a, b, c))
         parts = gen._split_top_level_comma(target[1:-1])
     elif isinstance(target, str):
-        if not for_target_is_tuple(target):
-            single_target = _as_str(for_target_single_name(target)).strip()
-            parts = ['_enum_i', '_enum_val']
-        else:
-            parts = [target, '_enum_val']
+        parts = [target, '_enum_val']
     else:
         build.comment(gen, "/* TODO: enumerate non-string target */")
         return
@@ -3303,10 +3289,6 @@ def _gen_for_enumerate(gen, node):
         # whether `ct` is a string, or it renders the pointer's decimal.
         if (not elem or gimple_ctypes.TypeLattice.is_word(elem)) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, val_var)):
             gen._dyn_word_locals.add(_as_str(val_var))
-    if single_target is not None:
-        _st_force = gimple_ctypes._declared_as_other(gen, single_target, 'MojoList *')
-        gen._declare_var(single_target, 'MojoList *', force=_st_force)
-        _register_bare_tuple_target(gen, single_target, ['int64_t', val_ctype])
     # Writes go through _cname (a target named after a C keyword is
     # DECLARED renamed — see _gen_for_dict's identical note). `val_var` is
     # a fresh temp in the tuple case, so _cname is a no-op there.
@@ -3431,12 +3413,7 @@ def _gen_for_enumerate(gen, node):
         else:
             gen._copy(f"{cval_var}", elem64)
 
-    if single_target is not None:
-        _pair = _emit_enumerate_pair(gen, cidx_var, cval_var, val_ctype,
-                                     kinded_value=_kinded_elem)
-        gen._copy(f"{gen._cname(single_target)}", _pair)
-    _idx_marked = (False if single_target is not None else
-                   _mark_loop_idx_int(gen, idx_var, cidx_var, node.body))
+    _idx_marked = _mark_loop_idx_int(gen, idx_var, cidx_var, node.body)
     gen._gen_loop_body(node.body)
     if _idx_marked:
         gen._word_unmark_int_word(cidx_var)
@@ -6199,25 +6176,14 @@ def _gen_for_enumerate_generator(gen, node, gen_val: str, api: dict,
     loop when the garbage looked like an always-true condition)."""
     base, vct = api['base'], api['value_ctype']
     target = node.target
-    # A single target (`for x in enumerate(g())`) binds the whole (index,
-    # value) pair, exactly as the list and str arms do; see
-    # `_emit_enumerate_pair`.
-    single_target = None
     if isinstance(target, str) and target.startswith('(') and target.endswith(')'):
         parts = gen._split_top_level_comma(target[1:-1])
-    elif isinstance(target, str) and not for_target_is_tuple(target):
-        single_target = _as_str(for_target_single_name(target)).strip()
-        parts = ['_enum_i', '_enum_val']
     else:
         parts = [target, '_enum_val']
     idx_var = parts[0] if parts else '_enum_i'
     val_var = parts[1] if len(parts) >= 2 else '_enum_val'
     gen._declare_var(idx_var, 'int64_t')
     gen._declare_var(val_var, vct)
-    if single_target is not None:
-        _st_force = gimple_ctypes._declared_as_other(gen, single_target, 'MojoList *')
-        gen._declare_var(single_target, 'MojoList *', force=_st_force)
-        _register_bare_tuple_target(gen, single_target, ['int64_t', vct])
     cidx = gen._cname(idx_var); cval = gen._cname(val_var)
     ctr = gen._new_temp('int64_t')
     build.assign(gen, ctr,
@@ -6233,12 +6199,8 @@ def _gen_for_enumerate_generator(gen, node, gen_val: str, api: dict,
     val = gen._rt_call(vct, f"{base}_value", [gen_val])
     if api.get('boxed_container'):
         gen._word_mark_boxed_container(val)
-    if single_target is not None:
-        _pair = _emit_enumerate_pair(gen, ctr, val, vct)
-        gen._copy(f"{gen._cname(single_target)}", _pair)
-    else:
-        gen._copy(f"{cidx}", ctr)
-        gen._copy(f"{cval}", val)
+    gen._copy(f"{cidx}", ctr)
+    gen._copy(f"{cval}", val)
     gen.loop_stack.append((bb_post, bb_after))
     gen._gen_loop_body(node.body)
     gen.loop_stack.pop()
@@ -6494,13 +6456,6 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
                 _tn in gen.var_types and _elem_name(gen.var_types.get(_tn)) != _tc))
     else:
         gen._declare_var(var, elem_type, force=_force)
-    if (base == '_SIterEnumPair' and _slot_ctypes is None
-            and isinstance(var, str) and not for_target_is_tuple(var)):
-        # The hand-built bytes enumerate wrapper's `__next__` yields the
-        # same marked (count, element) pair list; a SINGLE loop target binds
-        # that whole pair, so record its slot facts for repr/subscript reads
-        # exactly as the list/str/generator enumerate arms do.
-        _register_bare_tuple_target(gen, _as_str(var), ['int64_t', 'int64_t'])
 
     bb_cond  = gen._new_bb(); bb_body  = gen._new_bb()
     bb_post  = gen._new_bb(); bb_after = gen._new_bb()

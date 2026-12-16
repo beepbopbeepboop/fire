@@ -602,17 +602,6 @@ def _quick_type_raw(gen, node) -> str:
         _nc = gen._generator_value_ctype_for_next(node.args[0])
         if _nc:
             return _nc
-        # The LIST-iterator cursor twin (`it = iter(<list>)`, or the direct
-        # `next(iter(<list>))` form): the lowering declares the result
-        # `itcursor.slot_ctype` of the list's element type, so without this
-        # row `def g(): it = iter([False, True]); return next(it)` inferred
-        # `int64_t g(void)` and the `_Bool` element was widened to 0/1
-        # through the return slot (the caller printed `0` for `False`).
-        # `''` -- a parameter's list, a call result, disagreeing rebindings
-        # -- keeps the box answer, same direction as the generator row.
-        _lc = gen._list_iter_next_value_ctype(node.args[0])
-        if _lc:
-            return _lc
     if isinstance(node, gimple_ctypes.BinaryOp):
         # 'in'/'not in' are missing from _CMP_OPS (generated_dispatch.py) —
         # real, pre-existing gap: falling through to

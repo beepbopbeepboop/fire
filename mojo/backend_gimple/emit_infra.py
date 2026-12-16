@@ -87,7 +87,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _closure_value_ctype_for_ident, _generator_value_ctype_for_next, _list_iter_next_value_ctype, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_global_callable_names, _fn_def_returns_closure, _build_fresh_returning, _build_str_field_table, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _closure_value_ctype_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_global_callable_names, _fn_def_returns_closure, _build_fresh_returning, _build_str_field_table, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of, annotated_local_names, _each_binding
@@ -872,6 +872,14 @@ def _reset_func(gen, body: list = None, params: list = None,
     # would mis-type a same-named temp in the next (e.g. an open() file handle
     # read as a leftover MojoSet*, emitting MojoSet_read).
     gen._actual_types:    dict[str, str]   = {}
+    # ...then re-seeded from the module-scope Phase-1.7 record for globals
+    # whose boxed field holds a known struct pointer (same shadow-exclusion and
+    # loop shape as the `_global_elem_types` seed above). Without it a function
+    # reading such a global before `_toplevel` ran the store saw a plain word.
+    for _gatk in gen._global_actual_types:
+        _gatk_s = _as_str(_gatk)
+        if _gatk_s not in _reset_locally_bound:
+            gen._actual_types[_gatk_s] = _as_str(gen._global_actual_types[_gatk])
     # Flow-sensitive `isinstance()` narrowing. Inside the then-branch of
     # `if isinstance(E, SomeStruct):` (and `and`-chains of such tests),
     # every read of E is known to be a `SomeStruct *` — the guard the

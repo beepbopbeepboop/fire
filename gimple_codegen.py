@@ -1960,6 +1960,17 @@ class GimpleGen:
         # type_inference.md.
         self._global_elem_types: dict[str, str] = {}
         self._global_dict_val_types: dict[str, str] = {}
+        # Module-level GLOBAL name -> the struct-pointer type its boxed
+        # `int64_t` field really holds (`it = iter([1, 2])` at module scope,
+        # where the initialiser is an in-TU iterator-factory call). Same
+        # module-scope rationale as the two tables above: the value means the
+        # same thing in every function that reads it, and every function body
+        # is lowered before `_toplevel` runs the store (which is what records
+        # `_actual_types[name]` for a module-level read). Populated by
+        # Phase 1.7 (`_phase17_note_factory_struct_global`) and consulted by
+        # `_reset_func` to re-seed the per-function `_actual_types` overlay,
+        # which is reset per function because temp names recycle.
+        self._global_actual_types: dict[str, str] = {}
         # Module-level GLOBAL name -> the return type of the CALLABLE stored
         # in it (`e = lambda: False` at module scope), and module-level name
         # -> the single callable return type stored in that dict (`d = {"k":
@@ -6960,8 +6971,6 @@ class GimpleGen:
         return ginf._closure_value_ctype_for_ident(self, name)
     def _generator_value_ctype_for_next(self, arg) -> str:
         return ginf._generator_value_ctype_for_next(self, arg)
-    def _list_iter_next_value_ctype(self, arg) -> str:
-        return ginf._list_iter_next_value_ctype(self, arg)
     def _collect_return_types(self, stmts: list, acc: list, arms: list = None):
         return ginf._collect_return_types(self, stmts, acc, arms)
     def _coerce_to_type(self, src_type: str, dst_type: str, value: str) -> str:
