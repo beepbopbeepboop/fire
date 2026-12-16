@@ -1474,15 +1474,7 @@ def _localize_symbols(obj: str, syms: set, workdir: str, name: str) -> str:
     nmedit = shutil.which('nmedit')
     if nmedit:
         # nmedit -s <keep> localizes every global NOT listed; keep = defs - syms.
-        # The defs here must INCLUDE weak definitions: they are not in `syms`
-        # (a weak definition is merged by the linker, never a clash), so they
-        # have to stay weak-external in the copy — with the default
-        # weak-excluding defs they fell off the keep list and nmedit demoted
-        # every weak definition in the copy to file-local, splitting their
-        # state from the copies every other object carries. (The objcopy path
-        # above localizes only the named symbols, weak ones included or not
-        # exactly as named.)
-        keep = _defined_symbols(find_gcc(), edited, include_weak=True) - set(syms)
+        keep = _defined_symbols(find_gcc(), edited) - set(syms)
         keepfile = os.path.join(workdir, name + '.keep')
         with open(keepfile, 'w') as f:
             f.write('\n'.join(sorted(keep)) + '\n')
@@ -2479,14 +2471,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        # Clash inputs only (Phase 2 below is a clash check), so weak
-        # definitions stay OUT (the default): the linker merges those rather
-        # than colliding, and counting them here put weak defs into
-        # `seen_syms`, where a later instance object carrying the same weak
-        # stubs "clashed" with an earlier one and was localized onto the link
-        # line as a copy instead of its own path. Surfacing questions (the
-        # export table) ask with include_weak=True; clash checks never do.
-        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
+        _inst_defs = _defined_symbols_by_object(_inst_objs, include_weak=True) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
         # The CPython companions (`CPYTHON_DYLIB_MODULES`) exist only so the
@@ -2627,15 +2612,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     subprocess.run([_driver, *_uflags, '-c', '-o', o, _src], check=True)
                     return open(o, 'rb').read()
                 _o, _ = cas.get_or_build(_key, '.o', _build_rt_obj)
-                # Deduplicate runtime objects against already-seen symbols.
-                # Strong definitions only (the default): a runtime unit's WEAK
-                # definition (e.g. the runtime's own `input`) is the documented
-                # override surface — a module's strong definition wins over it
-                # at link time, and everyone else still binds to it — so it is
-                # never a clash, and `seen_syms` stays strong-only. Counting
-                # weak defs here localized runtime objects onto the link line
-                # as copies for clashes the linker would have merged.
-                _defs = _defined_symbols(cc, _o)
+                # Deduplicate runtime objects against already-seen symbols
+                _defs = _defined_symbols(cc, _o, include_weak=True)
                 _clash = _defs & seen_syms
                 if _clash:
                     _iedit = _localize_symbols(
@@ -2643,7 +2621,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                         'rtobj_' + os.path.basename(_o))
                     if _iedit:
                         _o = _iedit
-                        _defs = _defined_symbols(cc, _o)
+                        _defs = _defined_symbols(cc, _o, include_weak=True)
                         _clash = _defs & seen_syms
                     if _clash:
                         # Still clashes after localization - skip this object
@@ -2770,14 +2748,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # Final global dedup: check all objects (module + instance + runtime + reflect)
             # for any remaining symbol clashes. This catches cases where an instance object
             # didn't clash during Phase 2 but ends up defining the same symbols as another object.
-            # STRONG definitions only (the default): a weak definition is merged by the
-            # linker rather than colliding (_defined_symbols' own rule), so it is never
-            # a clash here either. Counting weak defs localized every object carrying
-            # the shared weak stubs (the empty-GPU-sidecar counters are in ~every
-            # module/instance/runtime object) — including the caller's generic-instance
-            # object, which left the link line as a `global_*.local.o` copy instead of
-            # its own path, and split each copy's weak state from the merged original.
-            all_defs = _defined_symbols_by_object(objs)
+            all_defs = _defined_symbols_by_object(objs, include_weak=True)
             global_seen = set()
             final_objs = []
             final_localized = 0
@@ -2785,8 +2756,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 defs = all_defs.get(o, set())
                 # Drop objects that define C runtime reserved symbols (_init, _fini)
                 # These belong to crti.o/crtn.o and cause link-time multiple definition errors.
-                # `defs` is strong-only, so a merely WEAK _init/_fini (merged away by
-                # the linker against crt's strong one) does not drop the whole object.
                 if '_init' in defs or '_fini' in defs:
                     final_localized += 1
                     continue
@@ -2795,7 +2764,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     edited = _localize_symbols(o, clash, workdir, 'global_' + os.path.basename(o))
                     if edited:
                         o = edited
-                        defs = _defined_symbols(gcc, o)
+                        defs = _defined_symbols(gcc, o, include_weak=True)
                         clash = defs & global_seen
                         if clash:
                             final_localized += 1
@@ -3214,7 +3183,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1131
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1130
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

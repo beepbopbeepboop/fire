@@ -11588,16 +11588,7 @@ def _compr_range_loop(gen, node, gen0, res: str, res_type: str):
         cond_t = gen._binop('_Bool', f"{tgt_c}", cond_op, f"{stop_v}")
     gen._cond_goto(cond_t, bb_body, bb_after)
     gen._emit_label(bb_body)
-    # The target holds this loop's plain int64 counter for the whole append
-    # (this emitter has no bignum dispatch: the increment below is int64
-    # arithmetic), so it carries the proven-integer word mark across the
-    # body -- that mark is what lets `_lbt_boxed_none_compare` fold
-    # `i is None` to the constant False instead of comparing the integer 0
-    # with the bare-0 None word ([1 for i in range(3) if i is None]). The
-    # mark is scoped to the append and withdrawn on exit.
-    gen._word_mark_int_word(tgt_c)
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-    gen._word_unmark_int_word(tgt_c)
     gen._goto(bb_post)
     gen._emit_label(bb_post)
     # `gen0.target` is declared int64_t (line above); this increment

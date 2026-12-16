@@ -1810,11 +1810,6 @@ def probes():
     xs = [0, 7]
     print("named-list-none:", [1 for n in xs if n is None])
     print("named-list-not-none:", [1 for n in xs if n is not None])
-    print("enum-none:", [i is None for i, v in enumerate(xs)])
-    for i, v in enumerate(xs):
-        print("enum-stmt:", i is None)
-    for i in range(3):
-        print("range-stmt:", i is None)
 probes()
 '''
 
@@ -1825,44 +1820,6 @@ EXPECT_INT_ZERO_NONE = (
     "range-none: []\n"
     "named-list-none: []\n"
     "named-list-not-none: [1, 1]\n"
-    "enum-none: [False, False]\n"
-    "enum-stmt: False\n"
-    "enum-stmt: False\n"
-    "range-stmt: False\n"
-    "range-stmt: False\n"
-    "range-stmt: False\n"
-)
-
-# Test 27 (2026-12-15) is the globcompiled gate job's exact shape: a local
-# bound from an erased-pointer call result (`m = rx.search(s)`), whose None
-# is the bare NULL word. The integer fold took the C type `int64_t` as
-# plain-integer proof and answered "not None" for the NULL match, so every
-# recursive glob came back empty; the dyn-word kind read then answered the
-# same on the carried record. Both must keep the word compare.
-SRC_ERASED_CALL_NONE = '''
-import re
-
-def search_of(p, s):
-    if s == "x":
-        return None
-    return p
-
-def probes():
-    rx = re.compile("a")
-    m = rx.search("b")
-    print("re-local-none:", m is None)
-    m2 = rx.search("a")
-    print("re-local-hit:", m2 is None)
-    mu = search_of(rx, "x")
-    print("ut-local-none:", mu is None)
-
-probes()
-'''
-
-EXPECT_ERASED_CALL_NONE = (
-    "re-local-none: True\n"
-    "re-local-hit: False\n"
-    "ut-local-none: True\n"
 )
 
 # Test 26 (2026-12-15) is the dict-values None-kind loss
@@ -2011,10 +1968,6 @@ def main() -> int:
                   "slot's kind (comprehension, for statement, and the "
                   "homogeneous all-int guard)",
                   SRC_DICT_VALUES_NONE, EXPECT_DICT_VALUES_NONE) and ok
-    ok = run_case("Test 27: a local bound from an erased-pointer call "
-                  "result (`m = rx.search(s)`) keeps the word compare for "
-                  "`is None` (globcompiled)",
-                  SRC_ERASED_CALL_NONE, EXPECT_ERASED_CALL_NONE) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

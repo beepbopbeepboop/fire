@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gate-dylib-generic-instances land?
+# Land: should finished branch fix-gate-globcompiled land?
 
-**Branch:** `work/bug-gate-dylib-generic-instances` (task `bug-gate-dylib-generic-instances`; its tip is also saved as `refs/archive/work/bug-gate-dylib-generic-instances`, so dropping it loses nothing).
-**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 49 behind it; task started 2026-12-15 18:55:56
-**Original work:** Fix the bug in bugs/gate-dylib-generic-instances.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QU
-**Original claims:** bug:gate-dylib-generic-instances, gate:dylib-generic-instances
+**Branch:** `work/fix-gate-globcompiled` (task `fix-gate-globcompiled`; its tip is also saved as `refs/archive/work/fix-gate-globcompiled`, so dropping it loses nothing).
+**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 47 behind it; task started 2026-12-15 10:15:29
+**Original work:** The full gate (bec8246d) is red on master in job `globcompiled`. Last working commit: 1c0c4660ce. First not working: f6373a6080. Read the failing output in /Users/mrs/net/chatgpt/claude/work-verify/ve
+**Original claims:** gate:globcompiled
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-15 19:37:40: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 49 behind it; task started 2026-12-15 18:55:56)
-  Branch: work/bug-gate-dylib-generic-instances
-  Conflicting files: build_stdlib_dylib.py
+- 2026-12-15 12:09:30: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 47 behind it; task started 2026-12-15 10:15:29)
+  Branch: work/fix-gate-globcompiled
+  Conflicting files: mojo/backend_gimple/emit_exprs.py

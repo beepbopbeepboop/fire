@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-gate-linked-list-copycounter-element land?
+# Land: should finished branch bug-land-globcompiled-2 land?
 
-**Branch:** `work/fix-proof-fix-gate-linked-list-copycounter-element` (task `fix-proof-fix-gate-linked-list-copycounter-element`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-linked-list-copycounter-element`, so dropping it loses nothing).
-**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 148 behind it; task started 2026-12-15 17:01:23
-**Original work:** Branch work/fix-gate-linked-list-copycounter-element (a finished worker branch; original task: The full gate (3ab1f883) is red on master in job `linked-list-copycounter-element`. Last working commit: 
-**Original claims:** gate:linked-list-copycounter-element
+**Branch:** `work/bug-land-globcompiled-2` (task `bug-land-globcompiled-2`; its tip is also saved as `refs/archive/work/bug-land-globcompiled-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 26 behind it; task started 2026-12-15 13:00:34
+**Original work:** Fix the bug in bugs/LAND-globcompiled.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests o
+**Original claims:** bug:LAND-globcompiled
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-15 17:49:48: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 148 behind it; task started 2026-12-15 17:01:23)
-  Branch: work/fix-proof-fix-gate-linked-list-copycounter-element
-  Conflicting files: elaborate.py
+- 2026-12-15 13:56:12: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 26 behind it; task started 2026-12-15 13:00:34)
+  Branch: work/bug-land-globcompiled-2
+  Conflicting files: mojo/backend_gimple/emit_exprs.py

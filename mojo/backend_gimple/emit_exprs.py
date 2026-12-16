@@ -9668,21 +9668,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _pt = gen._binop('_Bool', _psum,
                          '!=' if op in ('==', 'is') else '==', '0')
         return '_Bool', _pt
-    # ...but only when the word is not itself recorded DYN. Membership in
-    # `_dyn_word_locals` has two provenances: an ELEMENT bind (a for /
-    # comprehension target, a container slot -- the name's own word record
-    # stays PLAIN and its None is the shared box, so the kind read below is
-    # right), and an assignment carry from a DYN temp (`match =
-    # rx.search(s)`: the temp's kind moves to the name, and that temp is the
-    # erased-pointer union above, whose None is the bare NULL word the kind
-    # read calls "not None"). Measured on the globcompiled job
-    # (2026-12-15): `match` in `glob.has_magic` carried kind DYN through the
-    # carry site, the kind read answered True for `match is not None` on a
-    # NULL search result, and recursive globs came back empty. A DYN-kind
-    # name keeps the word compare; a BOX-kind name still takes the kind arm
-    # through its tagged/may-be-box facts, which this does not touch.
-    if gen._word_is_dyn(_other):
-        _dyn_loc = False
     # Only an int word: a `char *` name keeps its NULL-pointer test above.
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
@@ -9696,40 +9681,18 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _t = gen._new_temp('_Bool')
         build.assign(gen, f'{_t}', f'{_is_none} {_cmp}')
         return '_Bool', _t
-    # An integer word PROVEN to be a plain integer is never None, 0 included:
-    # the generic identity arm below compares the word with
-    # `mojo_box_word(mojo_box_none())`, which is 0, so the integer 0 answered
-    # True for `x is None` (a range target, a loop-rebound int local). The
-    # C type alone is NOT that proof, and folding on it is what broke the
-    # globcompiled gate job (2026-12-15): `int64_t` is also the spelling of
-    # an ERASED POINTER word, whose None is the bare word 0 -- `m =
-    # rx.search(s)` bound to a local carried no dyn/refs fact, the fold
-    # answered "not None" for the NULL match word, and every recursive
-    # glob came back empty. So the fold needs POSITIVE plain-integer
-    # evidence about the value: the proven-integer word mark
-    # (`_word_is_int_word`: a literal/arithmetic temp, or a name carrying
-    # that mark through assignment, discarded on an unknown RHS) or the
-    # fixed-width provenance `_fw_evidenced_operand` already vets for
-    # native arithmetic (fw locals -- a proven-plain range loop target
-    # among them -- census-proven locals, fw temps and fw-returning
-    # calls), whose negative box/dyn facts disqualify first. Everything
-    # else keeps the word compare its representation spells None with:
-    # the refs-only bare 0 (`_word_is_refs_none`), the erased pointer's
-    # NULL (`_word_is_dyn`, or simply no positive evidence at all).
-    _plain_int_evidence = gen._word_is_int_word(_other)
-    if not _plain_int_evidence:
-        try:
-            _plain_int_evidence = _fw_evidenced_operand(
-                gen, _other_node, _other_t, _other)
-        except Exception:
-            _plain_int_evidence = False
+    # An integer word with none of the boxing/unknown facts above is a plain
+    # integer, and no integer -- 0 included -- is None. The generic identity
+    # arm below compares the word with `mojo_box_word(mojo_box_none())`, which
+    # is 0, so `x is None` answered True for the integer 0 (a range/enumerate
+    # target, an unmarked call result, a loop-rebound int local). The two word
+    # conventions that really do spell None as the bare 0 are excluded: a
+    # refs-only word (`_word_is_refs_none`) and a merely-DYN erased pointer
+    # (`_word_is_dyn`), both of which keep their NULL/zero compare.
     if (op in ('is', 'is not')
             and gimple_ctypes.TypeLattice.is_int_word(_other_t)
-            and _plain_int_evidence
             and not gen._word_is_dyn(_other)
-            and not gen._word_is_refs_none(_other)
-            and not gen._word_is_maybe_none(_other)
-            and not gen._word_is_struct_union(_other)):
+            and not gen._word_is_refs_none(_other)):
         _t = gen._new_temp('_Bool')
         gen._cast_into(_t, '_Bool', '0' if op == 'is' else '1')
         return '_Bool', _t

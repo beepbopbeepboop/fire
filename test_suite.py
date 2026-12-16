@@ -5856,6 +5856,38 @@ UNREGISTERED = {
     # built binary. Same disposition as its part2_part4 siblings above.
     'test_gir_selfhost_worklist_part2_part4_part1.py':
         _GIR_WORKLIST_PART_REASON,
+    # The unit pin for the `linked-list-copycounter-element` gate fix
+    # (9fb72bcf4, the `_is_c_shape_type_spelling` guard in
+    # `elaborate.infer_struct_type_args`): compiled-path C spellings
+    # translate (`int64_t` -> `Int64`, the `CopyCounter(10)` gate shape)
+    # and refuse when untranslatable, while declared Mojo annotations bind
+    # verbatim. Adapted from the superseded branch
+    # `work/fix-proof-fix-gate-linked-list-copycounter-element`, whose
+    # `arg_mojo_names` caller flag master's spelling guard replaced.
+    # Measured 2026-12-15 under `tools/memslot.py --gb 8`: 12 passed,
+    # 0 failed, sub-second, 0.0 GB reported peak; against the pre-fix
+    # `elaborate.py` (bd285f70b) the 5 compiled-path C-spelling cases
+    # fail (they bind the raw C string). Not registered in
+    # `tools/suite.py` (the session task that landed it forbids
+    # registering new tests there); the end-to-end gate job it complements,
+    # `linked-list-copycounter-element`
+    # (`test_linked_list_copycounter_element.py`), is registered and runs
+    # in `check`. Run directly (`python3
+    # test_elaborate_struct_type_args_ctype_binding.py`).
+    'test_elaborate_struct_type_args_ctype_binding.py': (
+        'A unit pin for the C-type/Mojo-name split in '
+        '`elaborate.infer_struct_type_args`: compiled-path C spellings '
+        'translate (`int64_t` -> `Int64`, the `CopyCounter(10)` gate '
+        'shape) and refuse when untranslatable, while declared Mojo '
+        'annotations bind verbatim (the 7e8293237 bare-construction '
+        'shape). Measured 2026-12-15: 12 passed, sub-second, 0.0 GB '
+        'reported peak under memslot gb8; 5 of the 12 fail against the '
+        'pre-fix `elaborate.py`. Not registered because the session task '
+        'that landed it forbids registering new tests in `tools/suite.py`; '
+        'the end-to-end gate job it complements '
+        '(`linked-list-copycounter-element`) is registered and runs in '
+        '`check`. Run directly (`python3 '
+        'test_elaborate_struct_type_args_ctype_binding.py`).'),
 }
 
 

@@ -5172,216 +5172,6 @@ def _existential_clone_fixpoint(texts: list, dep_paths: list,
     return made, demands
 
 
-def _trait_bound_demands_attributed(consumer_src: str,
-                                    dep_paths: list,
-                                    closure=None,
-                                    project_root: str = None) -> tuple:
-    """`({path: {name: [(arg, …)]}}, {path: {name: [(arg, …)]}})` — the
-    (all, bare-inferred) trait-bound demands `consumer_src` states on the
-    re-export closures of `dep_paths` (step-22-d locus iii-2).
-
-    Attribution is FIRST-OWNER per name along each dep's closure slice,
-    the existential table's rule, and for the same reason: one call site
-    must not publish two different bodies of one name.  There is no
-    consumer-struct filter: the clone publishes in the CONSUMER's image,
-    which can see the concrete receiver type -- the defining library
-    merely declines to publish that instantiation (the mine filter in
-    `build_module_dylib`)."""
-    from formal import monomorph as MM            # lazy — pulls the middle tier
-    if closure is None:
-        closure = template_closure(dep_paths, project_root=project_root)
-    edges = closure[1]
-    out: dict = {}
-    bare_out: dict = {}
-    attributed: dict = {}
-    for dep in dep_paths or ():
-        for p in _closure_path_slice(edges, dep):
-            module_src = module_source_text(p)
-            if not MM.trait_bound_definitions(module_src):
-                continue
-            got, got_bare = MM.trait_bound_demands(consumer_src, module_src)
-            for name, argss in got.items():
-                owner = attributed.get(name)
-                if owner is not None and owner != p:
-                    continue
-                attributed[name] = p
-                merged = out.setdefault(p, {}).setdefault(name, [])
-                for a in argss:
-                    if tuple(a) not in merged:
-                        merged.append(tuple(a))
-                merged_bare = bare_out.setdefault(p, {}).setdefault(name, [])
-                for a in got_bare.get(name, ()):
-                    if tuple(a) not in merged_bare:
-                        merged_bare.append(tuple(a))
-    return out, bare_out
-
-
-def _trait_bound_clone_fixpoint(texts: list, dep_paths: list,
-                                closure=None,
-                                project_root: str = None) -> tuple:
-    """`(made, demands)` — the trait-bound clones `texts` (and their
-    clones) demand, grown to a fixpoint over the clone bodies.
-
-    `_existential_clone_fixpoint`'s twin: a published clone is a consumer
-    too, and a concrete body inside it can state a trait-bound demand
-    its generic source could not.  `made` entries are
-    `(declaring path, name, args, mangled, clone path)` in discovery
-    order; `demands` is the attributed (all, bare) pair.  Bounded at the
-    same 32 rounds, refused by name past it."""
-    from formal import monomorph as MM            # lazy — pulls the middle tier
-    made: list = []
-    made_keys: set = set()
-    demands: dict = {}
-    bare_demands: dict = {}
-    pending = list(texts or [])
-    for _round in range(32):
-        if not pending:
-            break
-        round_demands: dict = {}
-        round_bare: dict = {}
-        for text in pending:
-            _got, _got_bare = _trait_bound_demands_attributed(
-                text, dep_paths, closure=closure,
-                project_root=project_root)
-            _merge_demand_tables(round_demands, _got)
-            _merge_demand_tables(round_bare, _got_bare)
-        _merge_demand_tables(demands, round_demands)
-        _merge_demand_tables(bare_demands, round_bare)
-        pending = []
-        for decl_path, wanted in sorted(round_demands.items()):
-            new_wanted = {}
-            for name, argss in wanted.items():
-                fresh = [tuple(a) for a in argss
-                         if (decl_path, name, tuple(a)) not in made_keys]
-                if fresh:
-                    new_wanted[name] = fresh
-            if not new_wanted:
-                continue
-            # The bare subset of THIS round's fresh demands, by the same
-            # tuples the round stated (provenance travels with the tuple).
-            bare_wanted = {}
-            for n, aa in (round_bare.get(decl_path) or {}).items():
-                keep = [tuple(a) for a in aa
-                        if tuple(a) in {tuple(x) for x in new_wanted.get(n, ())}]
-                if keep:
-                    bare_wanted[n] = keep
-            made_now, _failed = MM.trait_bound_instantiate_all(
-                module_source_text(decl_path), new_wanted,
-                bare_inferred=bare_wanted)
-            for name, mangled, args, clone_path in made_now:
-                key = (decl_path, name, tuple(args))
-                if key in made_keys:
-                    continue
-                made_keys.add(key)
-                made.append((decl_path, name, tuple(args), mangled,
-                             clone_path))
-                with open(clone_path) as f:
-                    pending.append(f.read())
-        if not pending:
-            break
-    else:
-        raise ImportBuildError(
-            "trait-bound instantiation demands did not reach a fixpoint "
-            "in 32 rounds — an instantiated body keeps demanding a new "
-            "trait-bound instantiation, growing the type arguments "
-            "without bound")
-    return made, (demands, bare_demands)
-
-
-def _function_valued_demands_attributed(scope_src: str,
-                                        dep_paths: list,
-                                        closure=None,
-                                        project_root: str = None) -> dict:
-    """`{path: {name: [(arg, …)]}}` — function-valued bracket demands the
-    scope text states (step-22-d locus iii-3), first-owner attribution
-    along each dep's closure slice, the dep itself included so a
-    same-module consumer (its own templates) attributes to itself."""
-    from formal import monomorph as MM            # lazy — pulls the middle tier
-    if closure is None:
-        closure = template_closure(dep_paths, project_root=project_root)
-    edges = closure[1]
-    out: dict = {}
-    attributed: dict = {}
-    for dep in dep_paths or ():
-        slice_paths = list(_closure_path_slice(edges, dep))
-        if dep not in slice_paths:
-            slice_paths.append(dep)
-        for p in slice_paths:
-            module_src = module_source_text(p)
-            if not MM.function_valued_definitions(module_src):
-                continue
-            got = MM.function_valued_demands(scope_src, module_src)
-            for name, argss in got.items():
-                owner = attributed.get(name)
-                if owner is not None and owner != p:
-                    continue
-                attributed[name] = p
-                merged = out.setdefault(p, {}).setdefault(name, [])
-                for a in argss:
-                    if tuple(a) not in merged:
-                        merged.append(tuple(a))
-    return out
-
-
-def _function_valued_clone_fixpoint(texts: list, dep_paths: list,
-                                    closure=None,
-                                    project_root: str = None) -> tuple:
-    """`(made, demands)` — the function-valued clones `texts` (and their
-    clones) demand, grown to a fixpoint over the clone bodies.
-
-    The nested half is why the scope GROWS: the concrete outer clone's
-    body (`inner[cb=sink, compact=True](v)`) states the inner demand
-    only with the original consumer in scope -- `sink` is declared
-    there, not in the clone text -- so each round reads demands over
-    the joined original-plus-clone texts, and a forwarded placeholder
-    element in a generic body still states nothing there.  Bounded at
-    32 rounds, refused by name past it."""
-    from formal import monomorph as MM            # lazy — pulls the middle tier
-    made: list = []
-    made_keys: set = set()
-    demands: dict = {}
-    seen_texts = list(texts or [])
-    grew = True
-    for _round in range(32):
-        if not grew:
-            break
-        grew = False
-        scope = "\n".join(seen_texts)
-        round_demands = _function_valued_demands_attributed(
-            scope, dep_paths, closure=closure,
-            project_root=project_root)
-        _merge_demand_tables(demands, round_demands)
-        for decl_path, wanted in sorted(round_demands.items()):
-            new_wanted = {}
-            for name, argss in wanted.items():
-                fresh = [tuple(a) for a in argss
-                         if (decl_path, name, tuple(a)) not in made_keys]
-                if fresh:
-                    new_wanted[name] = fresh
-            if not new_wanted:
-                continue
-            made_now, _failed = MM.instantiate_all(
-                module_source_text(decl_path), new_wanted,
-                bare_inferred=new_wanted)
-            for name, mangled, args, clone_path in made_now:
-                key = (decl_path, name, tuple(args))
-                if key in made_keys:
-                    continue
-                made_keys.add(key)
-                made.append((decl_path, name, tuple(args), mangled,
-                             clone_path))
-                with open(clone_path) as f:
-                    seen_texts.append(f.read())
-                grew = True
-    else:
-        raise ImportBuildError(
-            "function-valued instantiation demands did not reach a "
-            "fixpoint in 32 rounds — an instantiated body keeps "
-            "demanding a new function-valued instantiation, growing "
-            "the bracket arguments without bound")
-    return made, demands
-
-
 def _existential_rewrite_tables(made: list) -> tuple:
     """`(fn defs, fn demap, known structs, method defs, method demap)` for
     `rewrite_existential_uses`/`rewrite_existential_method_uses` from a
@@ -5691,46 +5481,6 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     for _tmpl, _args in MM.own_bare_inferred_demands(
             module_source_text(source_path)).items():
         mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
-    # Trait-bound dispatch demands whose concrete receiver type this
-    # module does NOT declare (step-22-d locus iii-2): the clone cannot
-    # compile here -- the witness type and its methods are not in this
-    # image -- so this library does not publish that instantiation; the
-    # demanding consumer publishes it in its own image
-    # (`_trait_bound_clone_fixpoint`, both paths).  A witness declared
-    # HERE keeps today's publication (the clone compiles where its type
-    # lives).  Asked before the nested fixpoint and before `dkey`, so
-    # the artifact identity is the filtered set either way.
-    _tb_here = MM.trait_bound_definitions(module_source_text(source_path))
-    _tb_dropped: set = set()
-    if _tb_here:
-        _declared_here = (set(MM.declared_struct_names(
-            module_source_text(source_path)))
-            | set(MM._EXISTENTIAL_BUILTIN_WITNESSES))
-
-        def _tb_foreign(args, _idx):
-            if _idx >= len(args):
-                return False
-            _a = str(args[_idx]).strip()
-            _m = re.match(r"[A-Za-z_]\w*", _a)
-            return (_m is not None and "." not in _a
-                    and _m.group(0) not in _declared_here)
-
-        for _tbl in (mine, mine_bare):
-            for _tmpl in list(_tbl):
-                if _tmpl in _tb_here:
-                    _idx = _tb_here[_tmpl][0]
-                    _kept = [a for a in _tbl[_tmpl]
-                             if not _tb_foreign(a, _idx)]
-                    if len(_kept) != len(_tbl[_tmpl]):
-                        # The original body drops with the filtered
-                        # demand (`_drop_fn` below): compiled
-                        # uninstantiated it refuses at the trait-bound
-                        # receiver, and the consumer's clone is the only
-                        # definition on the link line.
-                        _tb_dropped.add(_tmpl)
-                    _tbl[_tmpl] = _kept
-                    if not _tbl[_tmpl]:
-                        del _tbl[_tmpl]
     # Nested-instantiation fixpoint (step-22-c round 6, locus 3): grow `mine`
     # over the concrete bodies it publishes, BEFORE `dkey` is taken — a nested
     # own demand changes what this library publishes exactly as an importer's
@@ -5855,25 +5605,6 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
         [p for _m, p in depends], closure=closure,
         project_root=project_root or source_path)
     _merge_demand_tables(below_exist, _exist_demands)
-    # The trait-bound half of the same level merge (step-22-d locus
-    # iii-2): this module's concrete calls to a trait-bound template
-    # demand clones published in THIS library's compile (the consumer
-    # image), exactly as the existential clones above.  The defining
-    # libraries decline those instantiations under the mine filter, so
-    # no demand rides below -- the clone here is the only definition.
-    _tb_made, _tb_demands = _trait_bound_clone_fixpoint(
-        [module_source_text(source_path)] + list(_nested_texts),
-        [p for _m, p in depends], closure=closure,
-        project_root=project_root or source_path)
-    # The function-valued half (step-22-d locus iii-3): a bracketed call
-    # naming a concrete declared function for a function-valued
-    # parameter clones into THIS library's compile, the consumer-image
-    # rule again -- the callable is declared here, not in the defining
-    # module.
-    _fv_made, _fv_demands = _function_valued_clone_fixpoint(
-        [module_source_text(source_path)] + list(_nested_texts),
-        [p for _m, p in depends], closure=closure,
-        project_root=project_root or source_path)
     dep_dylibs = []
     # PER EDGE (`library_free_edges`): an import that binds nothing the
     # dependency could publish as one symbol needs no library, and asking for one
@@ -6162,26 +5893,15 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # so no call site in this compile still names the original.
             # Part of the artifact identity via `mine`/`dkey`, as `_drop_var`.
             _drop_fn = set()
-            if mine or _tb_here:
+            if mine:
                 _src_for_kind = module_source_text(source_path)
-                # A trait-bound dispatch template's original body drops
-                # UNCONDITIONALLY (locus iii-2): compiled uninstantiated
-                # it refuses at the bound receiver in every image, and a
-                # bare demand states no `mine` entry for the existing
-                # readers to drop it by (measured: `show(w, c)` over a
-                # ctor-var witness).  A local-witness instantiation in
-                # `mine` still publishes its clone below; dropping the
-                # original is the same rule `_drop_fn` already applies
-                # to every demanded FN template.
-                for _n in list(mine) + [n for n in _tb_here
-                                        if n not in mine]:
+                for _n in mine:
                     try:
                         if MM.template_kind(_src_for_kind, _n) == MM.KIND_FN:
                             _drop_fn.add(_n)
                     except MM.MonomorphError:
                         continue
-            if _exist_made or _tb_made or _fv_made or mine_exist \
-                    or _drop_var or _drop_fn:
+            if _exist_made or mine_exist or _drop_var or _drop_fn:
                 from formal.build import parse_module as _pm
                 _src_text_here = module_source_text(source_path)
                 _drop = {n for n in mine_exist
@@ -6256,64 +5976,6 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     _rewritten[_clone_path] = _cs
                     _exist_clone_paths.append(_clone_path)
                     _exist_prefixes[_clone_path] = prefix
-                # Trait-bound clones (locus iii-2): published in THIS
-                # library's compile as extra sources under this prefix,
-                # the consumer-image rule.  The uses rewrite by the same
-                # demap the defining library would have rewritten them
-                # by -- idempotent where `_combined_demap` already did.
-                if _tb_made:
-                    _tb_demap = {(nm, tuple(a)): mg
-                                 for _dp, nm, a, mg, _cp in _tb_made}
-                    MM.rewrite_instantiation_uses(_own_stmts, _tb_demap)
-                    _rewritten[source_path] = _own_stmts
-                    for _t, _m, _a, _extra_p in extra_sources:
-                        _es = _rewritten.get(_extra_p)
-                        if _es is not None:
-                            MM.rewrite_instantiation_uses(_es, _tb_demap)
-                    for _dp, _nm, _args_tb, _mg, _clone_path in _tb_made:
-                        with open(_clone_path) as _f:
-                            _clone_text = _f.read()
-                        _cs = _pm(_clone_text, filename=_clone_path)
-                        if _combined_demap:
-                            MM.rewrite_instantiation_uses(_cs, _combined_demap)
-                        MM.rewrite_instantiation_uses(_cs, _tb_demap)
-                        _rewritten[_clone_path] = _cs
-                        _exist_clone_paths.append(_clone_path)
-                        _exist_prefixes[_clone_path] = prefix
-                # Function-valued clones (locus iii-3): published in
-                # THIS library's compile like the trait-bound clones
-                # above, the callable being declared here.
-                if _fv_made:
-                    _fv_defs: dict = {}
-                    for _dp_fv, _nm_fv, _a_fv, _mg_fv, _cp_fv in _fv_made:
-                        _fv_defs.update(MM.function_valued_definitions(
-                            module_source_text(_dp_fv)))
-                    _fv_demap = {(nm, tuple(a)): mg
-                                 for _dp, nm, a, mg, _cp in _fv_made}
-                    _fv_fnames = MM._declared_function_names(
-                        module_source_text(source_path))
-                    MM.rewrite_function_valued_uses(
-                        _own_stmts, _fv_defs, _fv_demap, _fv_fnames)
-                    _rewritten[source_path] = _own_stmts
-                    for _t, _m, _a, _extra_p in extra_sources:
-                        _es = _rewritten.get(_extra_p)
-                        if _es is not None:
-                            MM.rewrite_function_valued_uses(
-                                _es, _fv_defs, _fv_demap, _fv_fnames)
-                    for _dp, _nm, _args_fv, _mg, _clone_path in _fv_made:
-                        with open(_clone_path) as _f:
-                            _clone_text = _f.read()
-                        _cs = _pm(_clone_text, filename=_clone_path)
-                        if _combined_demap:
-                            MM.rewrite_instantiation_uses(_cs, _combined_demap)
-                        MM.rewrite_function_valued_uses(
-                            _cs, _fv_defs, _fv_demap,
-                            MM._declared_function_names(
-                                module_source_text(source_path) + "\n"
-                                + _clone_text))
-                        _rewritten[_clone_path] = _cs
-                        _exist_clone_paths.append(_clone_path)
-                        _exist_prefixes[_clone_path] = prefix
             # Trailing-parameter kwargs past a variadic clone's extras
             # positionalize on this path too (the executable twin is in
             # `imported_instantiations`): the extern path drops kwargs for
@@ -6540,61 +6202,6 @@ def imported_instantiations(source_path: str, stmts: list,
                                         _edemap, _eknown)
             MM.rewrite_existential_method_uses(
                 stmts, _consumer_text, _emdefs, _emdemap, _eknown)
-        # Trait-bound dispatch clones (step-22-d locus iii-2): a template
-        # whose body dispatches on its trait-bound receiver parameter is
-        # instantiated in THIS image, the only one that can see the
-        # concrete receiver type -- the defining library declines the
-        # instantiation under its mine filter, so the clone appended
-        # here is the only definition.  The rewrite is the demap the
-        # template machinery already builds (applied below as well;
-        # idempotent on an already-rewritten call).
-        _tb_made, _tb_demands = _trait_bound_clone_fixpoint(
-            [_consumer_text] + list(_nested_texts), _exist_paths,
-            closure=_exist_closure,
-            project_root=project_root or source_path)
-        if _tb_made:
-            for _dp, _nm, _args_tb, _mg, _clone_path in _tb_made:
-                stmts.extend(module_statements(_clone_path))
-            _tb_demap = {(nm, tuple(a)): mg
-                         for _dp, nm, a, mg, _cp in _tb_made}
-            MM.rewrite_instantiation_uses(stmts, _tb_demap)
-            demap = {**demap, **_tb_demap}
-    # Function-valued bracket clones (step-22-d locus iii-3): the
-    # executable twin of the library-path publication above, asked
-    # whether or not the file imports anything -- a same-module
-    # forwarder's concrete call (`outer[cb=sink](1)` beside its own
-    # declarations) states the same demand, attributed to this file
-    # itself.  The clones append to THIS image (the callable lives
-    # here); the nested inner demand is stated by the outer clone's
-    # body with this file in scope, which the fixpoint grows.
-    _fv_paths = list(_exist_paths)
-    if os.path.abspath(source_path) not in _fv_paths:
-        _fv_paths.append(source_path)
-    _fv_texts = [module_source_text(source_path)]
-    try:
-        _fv_texts += list(_own_nested_instantiated_texts(source_path))
-    except Exception:
-        pass
-    _fv_closure = template_closure(
-        _fv_paths, project_root=project_root or source_path)
-    _fv_made, _fv_demands = _function_valued_clone_fixpoint(
-        _fv_texts, _fv_paths, closure=_fv_closure,
-        project_root=project_root or source_path)
-    if _fv_made:
-        from formal import monomorph as _MMfv
-        for _dp, _nm, _args_fv, _mg, _clone_path in _fv_made:
-            stmts.extend(module_statements(_clone_path))
-        _fv_defs = {}
-        for _dp_fv, _nm_fv, _a_fv, _mg_fv, _cp_fv in _fv_made:
-            _fv_defs.update(_MMfv.function_valued_definitions(
-                module_source_text(_dp_fv)))
-        _fv_demap = {(nm, tuple(a)): mg
-                     for _dp, nm, a, mg, _cp in _fv_made}
-        _fv_scope = "\n".join(_fv_texts)
-        MM.rewrite_function_valued_uses(
-            stmts, _fv_defs, _fv_demap,
-            _MMfv._declared_function_names(_fv_scope))
-        demap = {**demap, **_fv_demap}
     if demap:
         MM.rewrite_instantiation_uses(stmts, demap)
         # Trailing-parameter kwargs of a variadic clone (`wg=work_on` past
