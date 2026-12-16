@@ -1540,3 +1540,58 @@ funcs/39,42 + call_args/10 identical, Done-when both
 halves; deletion only when SPLIT children all deleted
 (they are — this doc is the last) + citer repair + ratchet
 zero-NEW in the same commit.
+
+## Status (2026-12-15, lane a20n667 addendum on HEAD `821e1e134`, re-checked vs master `f3224315a`): reference half fresh PASS (gb8: main 3 shapes peak 0.2 GB + both child pins), walls re-checked pre-decision and stand; NO gb30 burned; doc stays (partial)
+
+Fresh reference runs (memslot `--gb 8 --minutes 60` each):
+
+- `python3 test_gir_selfhost_worklist_part2_part2.py` (no
+  `SELFHOST_OUT`): `PASS: reference path matches CPython on
+  3 shapes`, then the designed `FAIL: SELFHOST_OUT is
+  unset` (child exit 1, peak 0.2 GB) — reference PASS,
+  binary half unrun by design.
+- `python3 test_gir_selfhost_worklist_part2_part2_part1.py`:
+  PASS (`print(*[1, 2, 3])` lowers without a list repr),
+  exit 0, peak 0.0 GB.
+- `python3 test_gir_selfhost_worklist_part2_part2_part2.py`:
+  PASS (reference dump calls `add3` with 3 arguments and
+  `fire.py run` matches CPython for 2 shapes), exit 0,
+  peak 0.1 GB.
+
+Pre-decision re-check (immediately before the build
+decision; master unchanged at `f3224315a`, HEAD =
+`821e1e134` census commit on top): n542 tip still exactly
+`dc2381982` (0 beyond, 0 unique vs master); `comptime.py:
+2237` still `v = bindings.get(node.name)` on master and
+n542 tip; `module_gen.py:8594-8595` `_async_value_api`
+site unchanged on both; DBG53 0 `*.py` hits on both;
+compiled-output doc 0 commits `dc2381982..master`;
+`comptime.py`/`coro.py`/`mojo/tsolve` diff
+`dc2381982..master` = 0 lines. Walls stand exactly as
+censused above.
+
+NO gb30 build burned, explicitly: emit_loops x13 is
+cleared, so a build would now link rc0 — but on the
+a20n619/a20n620 master-tree verdicts that binary is still
+RED for every remaining family (BinOp-left-drop rc0 corpus
+10/18 + q4 rc139, coro refuse-multi-slot rc1 funcs/26,
+print-sep/`_slit` rc0 funcs/41/43 DIFFERENT,
+subscriptable/unpack incl. the `module_gen` site). A sole
+gb30 build from this tree would only re-measure that RED
+(a20n620) and could not produce the required umbrella
+probes (funcs/39,42 + call_args/10 `identical`) or the
+Done-when both-halves pass, so it was not queued. No
+`--no-cache` used; no production code changed (no
+stdlib-compile/`test_gimple` delta owed). Read-only git
+only on the sibling tree; no sibling processes touched.
+
+Disposition: **doc STAYS (partial); citers untouched**
+(parent SPLIT `:1`, sibling part4 `:15`/`:949` ff.,
+`bugs/hard/README.md:39`, stage2 doc `:720,748` ff. —
+re-verified at census). Closing sequence unchanged from
+the census Status above: re-check ancestry of the n542
+successor fixes against the then-master first, then sole
+gb30 fleet-form build, ladder, probe trivial + s1/s2/s3 +
+umbrella funcs/39,42 + call_args/10, Done-when both
+halves; deletion + citer repair + ratchet zero-NEW only
+on all-`identical`.
