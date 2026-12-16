@@ -5018,7 +5018,16 @@ def _lc_next_struct_protocol(gen, node: gimple_ctypes.CallExpr) -> tuple[str, st
             and isinstance(getattr(_arg0, 'obj', None),
                            gimple_ctypes.IdentExpr)):
         _obj_t, _obj_v = gen.lower_expr(_arg0.obj)
+        _obj_static_t = _obj_t
         _obj_t = gen._get_actual_type(_obj_t, _obj_v)
+        if (_obj_t != _obj_static_t
+                and gimple_ctypes.TypeLattice.ends_in_star(_obj_t)
+                and gimple_ctypes.TypeLattice.is_word(_obj_static_t)):
+            # The same erased-pointer recovery as the plain receiver below:
+            # the C storage is an int64_t word (a module-global read, see
+            # _lie_global_window) and the resolved pointer type lives only
+            # in _actual_types, so cast it before the `->` dereference.
+            _obj_v = gen._coerce_to_type(_obj_static_t, _obj_t, _obj_v)
         if _obj_t is not None and gimple_ctypes.TypeLattice.ends_in_star(_obj_t):
             _osn = gimple_exprtypes._struct_name_of(_obj_t)
             _ofields = gen.struct_field_types.get(_osn, {})
@@ -5034,7 +5043,21 @@ def _lc_next_struct_protocol(gen, node: gimple_ctypes.CallExpr) -> tuple[str, st
                     return _nvct, gen._call_expr(
                         _nvct, _nfn, [(f'{_ftype} *', f'&{_lval}')])
     _recv_t, _recv_v = gen.lower_expr(node.args[0])
+    _recv_static_t = _recv_t
     _recv_t = gen._get_actual_type(_recv_t, _recv_v)
+    if (_recv_t != _recv_static_t
+            and gimple_ctypes.TypeLattice.ends_in_star(_recv_t)
+            and gimple_ctypes.TypeLattice.is_word(_recv_static_t)):
+        # A module-global iterator (`it = iter([1, 2])` at module scope) is
+        # stored in an `int64_t` globals field and read back as an int64_t
+        # temp whose real struct-pointer type is recorded only in
+        # `_actual_types` (see `_lie_global_window`'s `_actual_types[t]`
+        # copy). Passing that resolved type on as `recv_t` makes
+        # `_emit_call` see pointer == pointer and skip its int64_t-pointer
+        # coercion, leaving GCC with an int64_t argument for the
+        # `_ListIter... *` parameter. Cast the word to the resolved
+        # pointer first, through the shared coercion chokepoint.
+        _recv_v = gen._coerce_to_type(_recv_static_t, _recv_t, _recv_v)
     _rbase = _struct_ptr_name(gen, _recv_t)
     if _rbase:
         # `gen._struct_method_csym`, the tree's ONE composer for a struct
