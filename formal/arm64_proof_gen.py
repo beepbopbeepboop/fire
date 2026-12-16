@@ -3427,14 +3427,14 @@ def _template_supplies_text(inst_name, caller_params, sig_callee_params,
     above the constructor call's stack pointer).  Discharging is
     `templateHeapFresh_of_heapRange_disjoint` (heap interval below
     `lo` by omega through `hsp`) into the freshens fold lemma, then
-    the `_carries_*` companion — no `sorry`.  NOT claimed, precisely:
-    instantiating `hHeap`/`hsp`/`hEntry`/`hFrame` from a concrete
-    walked segment: `hHeap` is a chain hypothesis's own field at the
-    chain's returned state (`mem := s'.mem`, `w` the result word,
-    `sp` the call-site stack pointer), and segment identity
-    (`hEntry`/`hFrame`) is the walk's remaining half — the two named
-    hypotheses now isolated there, where `_freshens_*` carried
-    freshness as a third."""
+    the `_carries_*` companion — no `sorry`.  NOT claimed by THIS
+    theorem, precisely: instantiating `hHeap`/`hsp`/`hEntry`/`hFrame`
+    from a concrete walked segment — `hHeap` instantiation at a
+    concrete chain return is the `_chains_*` companion's work (round
+    31; `hHeap` is a chain hypothesis's own field at the chain's
+    returned state), and segment identity (`hEntry`/`hFrame`) is the
+    walk's remaining half in both — the hypotheses now isolated
+    there, where `_freshens_*` carried freshness as a third."""
     kind, i = read
     name = inst_name.replace("_instantiates_", "_supplies_", 1)
     carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
@@ -3521,6 +3521,141 @@ def _template_supplies_text(inst_name, caller_params, sig_callee_params,
         f"    exact templatePinned_mem_write_u64_list_of_heapFresh "
         f"{h_fresh} {h_frame}\n"
         f"  exact {carry_name} {' '.join(apply_args)}")
+
+
+def _template_chains_text(inst_name, caller_params, sig_callee_params,
+                          read, tmpl_app, callee_arg_mode, subject):
+    """One `<caller>_chains_*` companion to a `_supplies_*` theorem
+    (round 31, locus 1): the supplies companion with its `hHeap`
+    hypothesis INSTANTIATED at a concrete chain return.  The
+    signature carries the constructor chain's own hypothesis shape
+    over an abstract `CallView` (`TemplateNewBody V sChain sChainRet
+    strsAddr interpsAddr strs interps` — instantiate with the chain
+    theorem's `h_T.toTemplateNewBody` at its call/returned states,
+    `strs`/`interps` the chain's lists, and `hTerm` by `rfl` once the
+    concrete term's def unfolds to `mojo_template_new strs
+    interps`), and freshness is discharged INSIDE by the contract's
+    `heap_range` field through `templateNewBody_templateAt_entry`
+    (lib/Extern.lean: heap interval below `V.sp sChain`, frame
+    interval at-or-above it, segment fold) — no `hHeap`/`hFresh`
+    premise remains.  NOT claimed, precisely: segment identity
+    (`hEntry`/`hFrame`, and the frame interval's `hsp`) from a
+    concrete walked argument-setup segment — those three premises
+    are the walk's named hypotheses, isolated there where
+    `_supplies_*` carried `hHeap`/`hsp` beside them."""
+    kind, i = read
+    name = inst_name.replace("_instantiates_", "_chains_", 1)
+    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
+    taken = list(caller_params) + list(sig_callee_params)
+    sigma = _fresh_binder("σ", taken)
+    v = _fresh_binder("V", taken + [sigma])
+    s_chain = _fresh_binder("sChain", taken + [sigma, v])
+    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
+    strs_addr = _fresh_binder("strsAddr",
+                              taken + [sigma, v, s_chain, s_ret])
+    interps_addr = _fresh_binder("interpsAddr",
+                                 taken + [sigma, v, s_chain, s_ret,
+                                          strs_addr])
+    strs = _fresh_binder("strs",
+                         taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                  interps_addr])
+    interps = _fresh_binder("interps",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs])
+    h_chain = _fresh_binder("hChain",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps])
+    h_term = _fresh_binder("hTerm",
+                           taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                    interps_addr, strs, interps, h_chain])
+    mem_entry = _fresh_binder("memEntry",
+                              taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                       interps_addr, strs, interps, h_chain,
+                                       h_term])
+    lo = _fresh_binder("lo", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, mem_entry])
+    hi = _fresh_binder("hi", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, mem_entry,
+                                      lo])
+    ws = _fresh_binder("ws", taken + [sigma, v, s_chain, s_ret,
+                                      strs_addr, interps_addr, strs,
+                                      interps, h_chain, h_term, mem_entry,
+                                      lo, hi])
+    h_sp = _fresh_binder("hsp",
+                         taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                  interps_addr, strs, interps, h_chain,
+                                  h_term, mem_entry, lo, hi, ws])
+    h_entry = _fresh_binder("hEntry",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps, h_chain,
+                                     h_term, mem_entry, lo, hi, ws, h_sp])
+    h_frame = _fresh_binder("hFrame",
+                            taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                     interps_addr, strs, interps, h_chain,
+                                     h_term, mem_entry, lo, hi, ws, h_sp,
+                                     h_entry])
+    h_tentry = _fresh_binder("hTentry",
+                             taken + [sigma, v, s_chain, s_ret, strs_addr,
+                                      interps_addr, strs, interps, h_chain,
+                                      h_term, mem_entry, lo, hi, ws, h_sp,
+                                      h_entry, h_frame])
+    callee_binders = {}
+    parts = [f"({p} : UInt64)" for p in caller_params]
+    if callee_arg_mode == "return" and sig_callee_params:
+        callee_binders = _callee_binder_map(caller_params,
+                                            sig_callee_params)
+        parts += [f"({callee_binders[p]} : UInt64)"
+                  for p in sig_callee_params]
+    sig = (" " + " ".join(parts)) if parts else ""
+    ret_word = f"({v}.ret {s_ret})"
+    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
+                                         kind, i, mem=mem_entry)
+    apply_args = list(caller_params)
+    if callee_arg_mode == "return":
+        apply_args += [callee_binders[p] for p in sig_callee_params]
+    apply_args += [ret_word, mem_entry, h_tentry]
+    return (
+        f"/-- Concrete chain supply for {subject}: GIVEN the "
+        f"constructor chain's own return hypothesis at its returned "
+        f"state (`{h_chain}` over `{v}`/`{s_chain}`/`{s_ret}` — "
+        f"instantiate with the chain theorem's `h_T` body at the "
+        f"chain's lists, `{h_term}` by `rfl` for the concrete term), "
+        f"`{h_sp}` (the frame interval starts at-or-above the chain "
+        f"call's stack pointer), `{h_entry}` (the callee ENTRY "
+        f"memory is the argument-setup segment `ws` folded over the "
+        f"returned memory) and `{h_frame}` (every store of `ws` lies "
+        f"in the frame interval), THEN the readback's conclusion at "
+        f"the ENTRY memory — proved by "
+        f"`templateNewBody_templateAt_entry` (the contract's own "
+        f"`heap_range` field discharges freshness; no `hHeap` "
+        f"premise remains) feeding the `_discharges_*` companion, "
+        f"no `sorry`.  Supplying `{h_entry}`/`{h_frame}`/`{h_sp}` "
+        f"from a concrete walked segment is the call-step's "
+        f"remaining half (see the doc Status). -/\n"
+        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
+        f"({s_chain} {s_ret} : {sigma})\n"
+        f"    ({strs_addr} {interps_addr} : Nat)\n"
+        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
+        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps})\n"
+        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
+        f"{interps})\n"
+        f"    ({mem_entry} : Nat → UInt8) ({lo} {hi} : Nat)\n"
+        f"    ({ws} : List (Nat × UInt64))\n"
+        f"    ({h_sp} : {v}.sp {s_chain} ≤ {lo})\n"
+        f"    ({h_entry} : {mem_entry} = mem_write_u64_list "
+        f"({v}.mem {s_ret}) {ws})\n"
+        f"    ({h_frame} : ∀ p ∈ {ws}, {lo} ≤ p.1 ∧ p.1 + 8 ≤ {hi}) :\n"
+        f"    {concl} := by\n"
+        f"  have {h_tentry} : TemplateAt {mem_entry} "
+        f"{ret_word}.toNat (mojo_template_new {strs} {interps}) :=\n"
+        f"    templateNewBody_templateAt_entry {v} {s_chain} {s_ret} "
+        f"{strs_addr} {interps_addr} {strs} {interps} {h_chain} "
+        f"{h_entry} {h_frame} {h_sp}\n"
+        f"  rw [← {h_term}] at {h_tentry}\n"
+        f"  exact {disch_name} {' '.join(apply_args)}")
 
 
 def _call_nodes_in(fn):
@@ -3649,6 +3784,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 out.append(_template_supplies_text(
                     name, params, [], read,
                     term_app(fn.name, k, params), "param", _subj))
+                out.append(_template_chains_text(
+                    name, params, [], read,
+                    term_app(fn.name, k, params), "param", _subj))
     # (b) Helper-return supply: a gated binding from a call whose
     # unanimous return shape names a concrete term.
     callee_infos_cache = {}
@@ -3743,6 +3881,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
             out.append(_template_supplies_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_r))
+            out.append(_template_chains_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_r))
     # (c) Direct-base supply (round 26, locus 4): a gated read whose
     # base is the call itself — the same shape computation over THIS
     # call node, specialised from the direct call readback.
@@ -3782,6 +3923,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
             out.append(_template_supplies_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_c))
+            out.append(_template_chains_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_c))
     # (d) Call-arrived element supply (round 26, locus 6): the same
@@ -3825,6 +3969,9 @@ def _tstring_instantiation_chunks(fn, tc, scope, infos):
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
             out.append(_template_supplies_text(
+                name, params, sig_callee_params, read, tmpl_app,
+                "return", _subj_l))
+            out.append(_template_chains_text(
                 name, params, sig_callee_params, read, tmpl_app,
                 "return", _subj_l))
     return out
@@ -18324,6 +18471,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # entered.  Copied like the memo: a sibling branch's visit
         # is not this path's.
         ctx["visit_suffix"] = dict(ctx.get("visit_suffix") or {})
+        # Every visit's suffix per block on THIS path, in visit order
+        # (round 31, locus 2): `visit_suffix` above is overwritten by a
+        # repeat entry, so a later prior-fact emission asking for block
+        # 11's fact read only the `_r…` suffix — the PLAIN visit's fact
+        # (`hprior_11_n` over `s_11`) was never emitted, yet the
+        # continuation blocks' facts (`hprior_14_n`, whose entry state
+        # is `{s_11 with pc := …}`) reduce to exactly it and their
+        # proofs stalled at `⊢ s_11.x19 = n` (measured: maxRecDepth at
+        # the `assumption` in the nested `hprior_18_n`).  The prior
+        # loop below maps each flow occurrence to its own visit's
+        # suffix through this list.  Copied like the dict above.
+        ctx["visit_suffixes"] = {k: list(v) for k, v in
+                                  (ctx.get("visit_suffixes") or {}).items()}
         # The `simp` arguments that discharge a narrow typed parameter's
         # truncation: each proved lemma NAME plus the hypothesis that supplies
         # its side condition, read once here rather than rebuilt per site.
@@ -18364,6 +18524,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _vk = f"_r{_ret_to:x}"
             _visit_seen.add(bi)
         ctx["visit_suffix"][bi] = _vk
+        ctx.setdefault("visit_suffixes", {}).setdefault(bi, []).append(_vk)
         IND = "  " * (depth + 1)
         path = path | {(bi, _ret_to)}
         fuel_next = (_fuel_minus(fuel_n, m_run) if isinstance(fuel_n, str)
@@ -19293,7 +19454,27 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 and _rli[1] in _var_regs
                                 and _rli[1] not in _vars):
                             _ctr = (_rli[1], _rli[2])
-                        for _pb in _prior_blocks:
+                        # Occurrence -> that visit's suffix (round 31,
+                        # locus 2): `visit_suffix` holds only the LAST
+                        # visit per block, so the plain visit's fact
+                        # was lost on a repeat entry (see the
+                        # `visit_suffixes` recording at `emit_block`
+                        # entry).  Each flow occurrence maps to its
+                        # own visit here, in flow order, so a plain
+                        # prior emits before the continuation blocks
+                        # that reduce to it.
+                        _occ = {}
+                        _prior_visits = []
+                        for _pb0 in _prior_blocks:
+                            _k0 = _occ.get(_pb0, 0)
+                            _occ[_pb0] = _k0 + 1
+                            _sufs = (ctx.get("visit_suffixes")
+                                     or {}).get(_pb0) or []
+                            _prior_visits.append(
+                                (_pb0, _sufs[_k0] if _k0 < len(_sufs)
+                                 else (ctx.get("visit_suffix")
+                                       or {}).get(_pb0, "")))
+                        for _pb, _pvs in _prior_visits:
                             _pb_defs = list(run_info[_pb][4])
                             # ONE fact per (block, register, value) per PATH, and
                             # the name does not carry `bi`. The statement depends
@@ -19307,18 +19488,20 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             # cannot collide with it (which the old name allowed
                             # only because `bi` differed).
                             _memo = ctx["hprior_memo"]
-                            # Round 30, locus 2: the fact is stated over
-                            # THIS visit's `s_<pb>` local — on a repeat
-                            # entry that is `s_<pb>_r<ret>` (its suffix
-                            # recorded in `visit_suffix` when the block
-                            # was entered), so the name, the memo key
-                            # and the `hsid` rewrite all carry it.  The
+                            # Round 30, locus 2, occurrence-keyed
+                            # (round 31): the fact is stated over THIS
+                            # occurrence's `s_<pb>` local — on a repeat
+                            # entry that is `s_<pb>_r<ret>`, on the
+                            # first entry the plain `s_<pb>` — so the
+                            # name, the memo key and the `hsid` rewrite
+                            # all carry that visit's suffix.  The
                             # plain name on a repeat entry cited the
                             # FIRST entry's local (out of scope / the
                             # wrong state), which is the recorded
-                            # "fails Lean rather than stating falsely".
-                            _pvs = (ctx.get("visit_suffix") or {}).get(
-                                _pb, "")
+                            # "fails Lean rather than stating falsely";
+                            # reading only the last visit's suffix
+                            # (the pre-r31 behaviour) lost the plain
+                            # fact the continuation blocks reduce to.
                             # `_hpriors` is appended AFTER the fact's own
                             # `simp only`, never before: a `have`'s own name is
                             # not in scope inside its proof, and `simp only`
@@ -19341,7 +19524,36 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 # caller's argument register with no fact
                                 # in scope to close it.
                                 _punfold = list(_pb_defs)
-                                if blocks[_pb]["start"] in _intra_target_starts:
+                                # A block whose run LOADS the tracked
+                                # register (round 31, locus 2: an
+                                # epilogue restore `ldr x19, [sp, …]`)
+                                # leaves a `mem_read_u64 s_<pred>.mem …`
+                                # goal the block's own defs cannot
+                                # resolve — the slot's value was
+                                # written blocks earlier.  Same
+                                # treatment as the intra-image entry
+                                # above: unfold the whole predecessor
+                                # chain to the initial state, where
+                                # the `simp (disch := decide)` mem
+                                # lemmas resolve the write.
+                                _loads_v = False
+                                for _lpc in run_info[_pb][7]:
+                                    _lw = words.get(_lpc)
+                                    if _lw is None:
+                                        continue
+                                    _lidx = _step_branch_index(_lw)
+                                    if _lidx in (18, 62) \
+                                            and (_lw & 0x1f) == _entry_regs[_v]:
+                                        _loads_v = True
+                                        break
+                                    if _lidx in (22, 32) \
+                                            and _entry_regs[_v] in (
+                                                _lw & 0x1f,
+                                                (_lw >> 10) & 0x1f):
+                                        _loads_v = True
+                                        break
+                                if blocks[_pb]["start"] in _intra_target_starts \
+                                        or _loads_v:
                                     _punfold = (list(reversed(ctx["flow_hsid"]))
                                                 + list(ctx["flow_defs"])
                                                 + _pb_defs)

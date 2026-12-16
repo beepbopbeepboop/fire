@@ -3923,6 +3923,22 @@ theorem template_new_heapFresh_x86 (s s' : X86State)
   have hbelow' : hiH ≤ s.rsp.toNat := hbelow
   exact templateHeapFresh_of_heapRange_disjoint hR (Or.inl (by omega))
 
+/-- The chain discharge on x86-64 (round 31):
+`templateNewBody_templateAt_entry` (lib/Extern.lean) at `x86CallView`,
+taking the chain hypothesis itself (`TemplateNewReturnsX86`) — no
+`hHeap` premise; segment identity (`hEntry`/`hFrame`) remains named. -/
+theorem template_new_templateAt_entry_x86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps)
+    {memEntry : Nat → UInt8} {lo hi : Nat} {ws : List (Nat × UInt64)}
+    (hEntry : memEntry = mem_write_u64_list s'.mem ws)
+    (hFrame : ∀ p ∈ ws, lo ≤ p.1 ∧ p.1 + 8 ≤ hi)
+    (hsp : s.rsp.toNat ≤ lo) :
+    TemplateAt memEntry s'.rax.toNat (mojo_template_new strs interps) :=
+  templateNewBody_templateAt_entry x86CallView s s' strs_addr interps_addr
+    strs interps h.toTemplateNewBody hEntry hFrame hsp
+
 /-- The `mojo_interpolation_conversion_str` contract on x86-64:
     `ConversionStrBody` over the System V view (`rdi` carries the record
     pointer, `rax` the result). -/

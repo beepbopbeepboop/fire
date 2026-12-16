@@ -3093,6 +3093,87 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+    def test_a_tstring_chains_companion_instantiates_hheap_at_chain_return(self):
+        """Round 31, locus 1: every `_supplies_*` gains a `_chains_*`
+        companion whose `hHeap` hypothesis is INSTANTIATED at a
+        concrete chain return: the signature carries the chain's own
+        `TemplateNewBody` hypothesis (over an abstract `CallView`),
+        freshness discharged inside by the contract's `heap_range`
+        field through `templateNewBody_templateAt_entry`
+        (lib/Extern.lean, with arm64/x86 wrappers
+        `template_new_templateAt_entry`(+`_x86`)), then the
+        `_discharges_*` companion — proved, no `sorry`.  No `hHeap` /
+        `TemplateHeapRange` hypothesis remains in the chains
+        signature; segment identity (`hEntry`/`hFrame`/`hsp`) stays
+        the walk's named hypothesis."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("theorem templateNewBody_templateAt_entry",
+                       "theorem template_new_templateAt_entry ",
+                       "templateAt_mem_write_u64_list_of_heapFresh h.res"):
+            self.assertIn(_lemma, _extern_src)
+        _x86_src = open(os.path.join(HERE, "lib", "X86.lean")).read()
+        self.assertIn("theorem template_new_templateAt_entry_x86",
+                      _x86_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_chains_f_t_0"),
+                ("ret", _src_ret, "theorem main_chains_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_chains_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_chains_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_chains_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateNewBody V sChain sChainRet",
+                                  _seg)
+                    self.assertIn(
+                        "templateNewBody_templateAt_entry", _seg)
+                    _disch = _thm.replace("_chains_", "_discharges_")
+                    self.assertIn(f"exact {_disch}", _seg)
+                    # No hHeap / heap-range HYPOTHESIS in the chains
+                    # signature: freshness is supplied in the proof
+                    # from the chain hypothesis's own field (the
+                    # segment before `:= by` is the signature).
+                    self.assertNotIn("hHeap", _seg.split(":= by")[0])
+                    self.assertNotIn("TemplateHeapRange",
+                                     _seg.split(":= by")[0])
+                    # Segment identity stays named, by design.
+                    self.assertIn("mem_write_u64_list", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_chains_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the chains text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
     def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
         """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
         10 // n)`) carries, beside the weakened `main_call_or_return`
@@ -3137,17 +3218,31 @@ class TestGeneratorSource(unittest.TestCase):
         the PLAIN `hprior_<pb>_n`/`s_<pb>` names — the first entry's
         locals (recorded r29).
 
-        Measured boundary (this round, gb16): the generated file is
-        still Lean-REJECTED, now at proof SIZE, not naming — three
-        errors: `maximum recursion depth has been reached` in a
-        `hprior_18_n` simp unfold inside `main_returns_on_other_arm`,
-        and `(kernel) excessive memory consumption` checking
-        `main_returns_on_other_arm` and `main_call_or_return`.  The
-        keying is correct (the suffixed facts are stated and cited
-        under their visit's names); closing the kernel-size failure
-        is the walk's proof-term-size programme, recorded in the
-        bug doc.  This test therefore pins generation + keying and
-        deliberately makes NO Lean claim for this shape."""
+        Measured boundary (round 30, gb16): the generated file was
+        Lean-REJECTED at proof SIZE, not naming — `maximum recursion
+        depth` in a `hprior_18_n` unfold inside
+        `main_returns_on_other_arm`, and `(kernel) excessive memory
+        consumption` on `main_returns_on_other_arm` /
+        `main_call_or_return`.
+
+        Round 31 re-measure (a20n548, gb16): two generator fixes —
+        prior facts are occurrence-keyed (`visit_suffixes` lists
+        every visit per block on the path, so the PLAIN
+        `hprior_11_n` is emitted at the first entry's flow position
+        and the continuation facts that reduce to it
+        (`hprior_14_n`/`hprior_18_n`) close), and a prior block whose
+        run LOADS the tracked register (b18's epilogue restore)
+        unfolds the whole predecessor chain like an intra-image
+        entry block.  The file now elaborates CLEAN at `-M 8192`
+        (1 standard walk-terminal sorry, peak 7.4 GB tree); at the
+        default `-M 6144` ceiling the two kernel errors remain —
+        cumulative environment memory over the ceiling, the proof
+        SIZE programme (factoring the nested continuation), not a
+        correctness defect.  This test therefore pins generation +
+        keying + the plain-fact emission and deliberately makes NO
+        Lean claim at the default ceiling for this shape (its
+        suite job is `tiny`; a lean check here would peak over it).
+        The raised-ceiling verdict is recorded in the bug doc."""
         src = ('def f(n: Int) -> Int:\n'
                '    if n > 0:\n'
                '        printf("%d", n)\n'
@@ -3163,6 +3258,25 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertRegex(text, r"\(s_\d+_r[0-9a-f]+\)\.x\d+ = n")
             self.assertRegex(text, r"rw \[hsid_\d+_r[0-9a-f]+\]")
             self.assertIn("theorem main_call_or_return", text)
+            # Round 31: the PLAIN first-visit facts emit at their
+            # flow positions in the nested block (occurrence-keyed
+            # suffixes) — `hprior_11_n` over `s_11` before the
+            # continuation facts that reduce to it, and the repeat
+            # entry's fact last (its caller-chain predecessor
+            # `hprior_3_n` precedes it).
+            _nested = text.split("theorem main_returns_on_other_arm",
+                                 1)[1]
+            for _fact in ("have hprior_11_n : (s_11).x19 = n",
+                          "have hprior_14_n : (s_14).x19 = n",
+                          "have hprior_18_n : (s_18).x19 = n"):
+                self.assertIn(_fact, _nested)
+            self.assertLess(_nested.index("have hprior_11_n"),
+                            _nested.index("have hprior_14_n"))
+            self.assertLess(_nested.index("have hprior_18_n"),
+                            _nested.index("have hprior_3_n"))
+            self.assertLess(
+                _nested.index("have hprior_3_n"),
+                _nested.index("have hprior_9_r"))
 
     def test_range_loop_in_a_followed_callee_refuses_by_name(self):
         """Round 30, locus 2 boundary: a `for`-range loop in a callee
