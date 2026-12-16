@@ -640,6 +640,34 @@ def debug_assert_callee(func) -> bool:
     return False
 
 
+def unsafe_dangling_is_call(call) -> bool:
+    """Whether `call` is `Pointer[…].unsafe_dangling()` (step-22-d row 40).
+
+    `Pointer.unsafe_dangling()` is a `@staticmethod` whose contract is a
+    dangling but well-aligned pointer word, never to be dereferenced and
+    never usable as a sentinel (`std/memory/pointer.mojo:1222`) -- the
+    value is underspecified by design, which is why this path can
+    materialize it: the fresh-word convention's 0 is well-aligned and
+    has no pointee, exactly the two facts the contract asserts.  A
+    dereference of it faults at address 0, loudly, where a fabricated
+    address would fault nowhere in particular.  Narrow on purpose: the
+    callee must be a member call named `unsafe_dangling` rooted at the
+    TYPE name `Pointer` (bare or under one subscript), with no
+    arguments -- a receiver that is a value named Pointer-shaped is a
+    different question this predicate does not answer.  Asked by both
+    backends at the top of `_emit_call`, beside `debug_assert`, so the
+    architectures cannot disagree about the construct."""
+    func = getattr(call, "func", None)
+    if not isinstance(func, F.MemberExpr) or func.member != "unsafe_dangling":
+        return False
+    if getattr(call, "args", None) or getattr(call, "kwargs", None):
+        return False
+    root = func.obj
+    if isinstance(root, F.SubscriptExpr):
+        root = root.obj
+    return isinstance(root, F.IdentExpr) and root.name == "Pointer"
+
+
 def debug_assert_is_call(call) -> bool:
     """Whether `call` is a call to `debug_assert`, in EITHER spelling.
 

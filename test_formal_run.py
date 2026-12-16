@@ -14150,16 +14150,20 @@ CONSTRUCTION_REFUSALS = [
      "    var a = Pair2(10, z=20)\n"
      "    return a.x\n",
      "refuse:is not a parameter of any of them", None),
-    # ── a no-field struct WITH a constructor: the message that denied it ──
+    # ── a no-field struct WITH a constructor whose body is an effect ──
     # `construction_arity_refusal` used to answer this one with "with no
     # user-defined constructor … and Rng declares no `__init__` for it to call
     # instead", which is false twice over: `Rng` declares one, and the arity
-    # check was reached before the constructor branch.  It is still a refusal —
-    # the body makes a CALL, which is not a `self.<field> = …` store — and the
-    # needle is the offending STATEMENT, which is the fact the reader can act
-    # on.
-    ("constr_refuse_a_no_field_struct_with_an_init_whose_body_is_not_stores",
+    # check was reached before the constructor branch.  It was then a
+    # refusal because the body makes a CALL, which is not a
+    # `self.<field> = …` store.  Step-22-d locus (iii-1) inlines effectful
+    # statements as ordered steps, so the construction BUILDS and the
+    # effect runs: the `printf` is the oracle (s=7 can only arrive by
+    # `sink(seed)` executing at the construction site with the caller's
+    # argument bound).
+    ("constr_no_field_struct_init_effect_inlines",
      "def sink(v: Int) -> Int:\n"
+     "    printf(\"s=%d\", v)\n"
      "    return v\n\n"
      "struct Rng4:\n"
      "    def __init__(out self, seed: Int):\n"
@@ -14167,7 +14171,7 @@ CONSTRUCTION_REFUSALS = [
      "def main(k: Int) -> Int:\n"
      "    var r = Rng4(7)\n"
      "    return 0\n",
-     "refuse:whose body this path does not inline: `sink(...)`", None),
+     0, "s=7"),
     # ── a COPY of the wrong thing ──
     # A copy of a DIFFERENT struct. A copy here is a slot-for-slot copy, so it
     # is only defined between two objects of the SAME layout, and `B` is a
