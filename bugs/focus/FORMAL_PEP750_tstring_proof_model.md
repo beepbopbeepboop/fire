@@ -3858,6 +3858,57 @@ Lean-checked 0 sorries) PASS with the walks + chains pins
 (gb16, peak 4.0 GB; param segment file also Lean-checked
 directly, 0 sorries uncached).
 
+Locus (2) returns-theorem factoring, attempted boundedly and
+NOT landed (a20n670 r33): cross-walk cert aliasing — the two
+two-path terminals emit per-block certificates identical
+modulo name prefix (measured on the dup-cond file: every cert
+kind but exit-specific `_adv` byte-identical after prefix
+normalisation).  The attempt registered the first terminal's
+per-block decls (same start/run/svc shape) and aliased them in
+the ret terminal by constant reference.  Measured rejection,
+in order: bare `theorem X := Y` is a parse error (Lean requires
+the type), and the signature-carrying alias form then
+elaborates but the RETURNS theorem times out deterministically
+(`maximum heartbeats` at tactic execution / `whnf` inside its
+nested continuation, cascading to `unknown constant
+main_returns_on_other_arm` in the disjunction) — the alias
+layers degrade the flow proofs' defeq/simp unfolding past the
+heartbeat cap, where the unaliased file checks clean at
+`-M 8192`.  Experiment reverted (tree clean of it); the
+recorded programme is unchanged: factor the returns theorem's
+nested continuation (the twice-entered callee segment emitted
+twice inline) into a shared per-entry lemma.  No cert text
+changed by this attempt.
+
+Locus (3) followed-callee range loops: generalization (1)
+model-name parameterization landed as structure (a20n670
+r33); (2)+(3) remain.  `_gen_range_loop` gains
+`model_name=None` → `_lm = model_name or name`, and its
+obligations cite `{_lm}_loop_model`/`_loop_go_unfold`/
+`_loop_go_zero` (the loop-OWNING fn's model lemmas, callee-owned
+in the followed shape) while the contract name stays
+`{name}_ltb_loop` on the walk's namespace.  No caller passes a
+different model name: discovery is still entry-only
+(`_range_loop_pattern(fn)` over the entry fn at both call
+sites), so generation is byte-identical (measured: the entry
+range-loop file SHA-256 `3f199a3cf645e4c6…` unchanged vs the
+pre-parameterization tree in a disposable worktree, removed
+after; that exact source's Lean failure in
+`main_loop_body_flag` obligations is pre-existing on both
+trees, not this change — its pin is generation-only, as
+before).  Still missing for a closable followed-callee loop,
+in order: (2) a per-visit exit predicate over the call site's
+`ret_to` (two contracts for a twice-entered callee), (3) the
+flow-order-generalized back-edge tail.  The refusal pin stands
+("unsupported cbz taken continuation", single and
+twice-entered, green this round).
+
+Locus (4) `f"{t}"` measured only (a20n670 r33, scope not
+expanded per the lane brief): re-measured in the census on both
+archs at the emitter — refuses with the identical general
+f-string word (census entry above).  No f-string code changed.
+ELF remains its own doc, untouched.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

@@ -3342,6 +3342,32 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+    def test_range_loop_model_names_are_parameterized_by_loop_owner(self):
+        """Round 33, locus 3 (generalization 1 of 3, structure):
+        `_gen_range_loop` takes `model_name` (default None →
+        `_lm = name`, the walk's entry) and cites
+        `{_lm}_loop_model`/`_loop_go_unfold`/`_loop_go_zero` in its
+        obligations, while the contract name stays
+        `{name}_ltb_loop` on the walk's namespace.  No caller
+        passes a different model name yet: loop-contract discovery
+        is still entry-only (`_range_loop_pattern(fn)` over the
+        entry fn at both call sites), so every generated file is
+        byte-identical (measured: entry range-loop file SHA
+        unchanged vs the pre-parameterization tree) and the
+        followed-callee refusal pin below stands.  Generalizations
+        (2) per-visit Pf/ret_to and (3) the flow-order back-edge
+        tail remain before a callee-owned loop can close."""
+        _src = open(PROOF_GEN).read()
+        self.assertIn("cbz_bi: int, model_name: str = None", _src)
+        self.assertIn(
+            "_lm = model_name if model_name is not None else name", _src)
+        self.assertIn("{_lm}_loop_model", _src)
+        self.assertIn("{_lm}_loop_go_unfold", _src)
+        self.assertIn("{_lm}_loop_go_zero", _src)
+        # The contract name is NOT parameterized: the walk cites
+        # `{name}_ltb_loop` from its loop-contract dict.
+        self.assertIn("theorem {name}_ltb_loop", _src)
+
     def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
         """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
         10 // n)`) carries, beside the weakened `main_call_or_return`

@@ -14449,7 +14449,7 @@ def _gen_countdown_loop(name: str, code: bytes, base: int, func_entry: int,
 
 def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
                     exit_pc: int, blocks: list, fn, vregs: dict,
-                    cbz_bi: int):
+                    cbz_bi: int, model_name: str = None):
     """Generate state definitions and a loop contract for
     `for i in range(n)` accumulator loops, in the shape the emitter produces.
 
@@ -14490,6 +14490,21 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     pat = _range_loop_pattern(fn)
     if pat is None:
         return None
+    # MODEL-NAME PARAMETERIZATION (round 33, locus 3, generalization
+    # 1 of 3): the model lemmas this contract cites
+    # (`{_lm}_loop_model`, `{_lm}_loop_go_unfold`, `{_lm}_loop_go_zero`)
+    # belong to the function that OWNS the loop pattern (`fn` here),
+    # which for a followed callee's loop is the callee, not the
+    # walk's entry (`name`).  The contract's own name stays on the
+    # walk's namespace (`{name}_ltb_loop`, cited by the walk's
+    # loop-contract dict).  Default None = entry-owned loop, the
+    # only discovery today, so every existing file is
+    # byte-identical; the callee-owned discovery that would pass a
+    # different `model_name` still needs generalizations (2)
+    # per-visit Pf/ret_to and (3) the flow-order back-edge tail
+    # before it can close (r32 measured: discovery alone generates
+    # and Lean rejects at the model name first).
+    _lm = model_name if model_name is not None else name
     words = {base + i: int.from_bytes(code[i:i + 4], "little")
              for i in range(0, len(code) - len(code) % 4, 4)}
     C = f"{name}_code"
@@ -14685,7 +14700,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
          (f"\n    (hr : arm64_reg {rr} s < {_SIGN_MASK})\n    (hb : arm64_reg {rb} s < {_SIGN_MASK})" if _is_signed else "") +
          f"\n    (hlt : " +
          (f"{_slt(rr)} < {_slt(rb)}" if _is_signed else f"arm64_reg {rr} s < arm64_reg {rb} s") +
-         f") :\n    {name}_loop_model {bbody} = {name}_loop_model s",
+         f") :\n    {_lm}_loop_model {bbody} = {_lm}_loop_model s",
          None),
         # The exit path is more than one block, so the frame fact the epilogue
         # needs is a fact about the state REACHED by the earlier segments.
@@ -14711,7 +14726,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
          (f"\n    (hr : arm64_reg {rr} s < {_SIGN_MASK})\n    (hb : arm64_reg {rb} s < {_SIGN_MASK})" if _is_signed else "") +
          f"\n    (hlt : ¬ (" +
          (f"{_slt(rr)} < {_slt(rb)}" if _is_signed else f"arm64_reg {rr} s < arm64_reg {rb} s") +
-         f")) :\n    {ex_expr}.x0 = {name}_loop_model s",
+         f")) :\n    {ex_expr}.x0 = {_lm}_loop_model s",
          None),
         # The composed exit run, and its avoidance.  One helper for each
         # because `while_lt_exit_contract_bottom` asks for both as separate
@@ -14935,7 +14950,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
             # the spill is folded back and the +0 terms are dropped, the goal is
             # exactly (loop_go_unfold A acc i).symm once two Nat facts hold
             # from i < bound.
-            A(f"  simp only [{_bdefs}, arm64_reg, arm64_set_reg, {name}_loop_model]")
+            A(f"  simp only [{_bdefs}, arm64_reg, arm64_set_reg, {_lm}_loop_model]")
             A(f"  rw [mem_read_push_low s.mem s.sp]")
             A(f"  simp [u64_add_zero_r]")
             if _is_signed:
@@ -14953,7 +14968,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
             A(f"  have hsub : s.x{rb}.toNat - s.x{rr}.toNat = "
               f"(s.x{rb}.toNat - (s.x{rr}.toNat + 1)) + 1 := by omega")
             A(f"  rw [hmod, hsub]")
-            A(f"  exact ({name}_loop_go_unfold "
+            A(f"  exact ({_lm}_loop_go_unfold "
               f"(s.x{rb}.toNat - (s.x{rr}.toNat + 1)) s.x{ra} s.x{rr}).symm")
         elif hname in (f"{name}_loop_exit_x30", f"{name}_loop_exit_pc"):
             # The RET return address is the x30 loaded from the frame slot; the
@@ -14974,7 +14989,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
             # At the exit the counter is not below the bound, so the model's
             # remaining-iteration count rem = n-i is 0 and the model collapses
             # to the accumulator (loop_go_zero), which is exactly x0.
-            A(f"  simp only [{_edefs}, arm64_reg, arm64_set_reg, {name}_loop_model]")
+            A(f"  simp only [{_edefs}, arm64_reg, arm64_set_reg, {_lm}_loop_model]")
             A(f"  simp [u64_add_zero_r]")
             if _is_signed:
                 A(f"  have hlt_u : ¬ (arm64_reg {rr} s < arm64_reg {rb} s) := "
@@ -14985,7 +15000,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
                 A(f"  have hnat : ¬ (s.x{rr}.toNat < s.x{rb}.toNat) := by "
                   f"intro h; exact hlt (UInt64.lt_iff_toNat_lt.mpr h)")
             A(f"  have hsub : s.x{rb}.toNat - s.x{rr}.toNat = 0 := by omega")
-            A(f"  rw [hsub, {name}_loop_go_zero]")
+            A(f"  rw [hsub, {_lm}_loop_go_zero]")
             A(f"  try rfl")
         else:
             raise ValueError(f"unsupported range helper theorem: {hname}")
@@ -15006,7 +15021,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     A(f"      {C3} * ((arm64_reg {rb} st).toNat - (arm64_reg {rr} st).toNat) + "
       f"{C3} ≤ fuel →")
     A(f"      ∃ s, arm64_go_exit st {C} {exit_pc} fuel = some s ∧ "
-      f"s.x0 = {name}_loop_model st := by")
+      f"s.x0 = {_lm}_loop_model st := by")
     A(f"  intro fuel hfuel")
     if _is_signed:
         A(f"  refine while_lt_exit_contract_bottom_s {C} {exit_pc} {cbz_start} "
@@ -15014,7 +15029,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     else:
         A(f"  refine while_lt_exit_contract_bottom {C} {exit_pc} {cbz_start} "
           f"{cbz_pc} {exit_pc_val} {_qsym} {rr} {rb}")
-    A(f"    {name}_loop_model")
+    A(f"    {_lm}_loop_model")
     A(f"    (fun s => {bmid})")
     A(f"    (fun s => {ex_expr})")
     A(f"    {mc} {me}")
@@ -15034,7 +15049,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     A(f"    (by intro s hs; exact {name}_loop_exit_mid s hs)")
     A(f"    (by intro s hs h; exact {name}_loop_exit_pc s hs h)")
     A(f"    (by intro s hs h; exact {name}_loop_exit_x0 s hs h)")
-    A(f"    (by intro s pc; simp [{name}_loop_model, arm64_reg])")
+    A(f"    (by intro s pc; simp [{_lm}_loop_model, arm64_reg])")
     A(f"    (by decide) (by decide) (by decide)")
     if _is_signed:
         A(f"    st fuel hfuel hpc hr hb hlt hframe")
