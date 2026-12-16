@@ -15185,6 +15185,15 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
                 _elem_put(gen, it_val, gen._elem_types[_old_it_val])
             if _old_it_val in gen._nested_elem_types:
                 gen._nested_elem_types[it_val] = gen._nested_elem_types[_old_it_val]
+            # ...and the per-slot tuple types: a list of tuple literals
+            # records them on the RHS temp, the assign carries them onto
+            # the variable name, and WITHOUT this hop the cast temp loses
+            # them -- `[a is None for a, b in pairs]` then found no record
+            # for its iterable and bound the int slots bare (the same
+            # defect bugs/CODEGEN_tuple_slot_is_none_nested fixes for the
+            # statement form, whose flag reads the ORIGINAL name).
+            if _old_it_val in gen._tuple_slot_types:
+                gen._tuple_slot_types[it_val] = gen._tuple_slot_types[_old_it_val]
             if _old_it_val in gen._generator_var_api:
                 gen._generator_var_api[it_val] = gen._generator_var_api[_old_it_val]
                 # Ownership follows the value onto the cast temp: the drain
