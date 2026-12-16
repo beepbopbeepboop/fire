@@ -5613,8 +5613,7 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
-     disabled='bugs/gate-linked-list-bracketed-iter.md')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
