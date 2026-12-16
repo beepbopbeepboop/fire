@@ -5587,8 +5587,7 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
 test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
      extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds',
-     disabled='bugs/gate-linked-list-check-bounds.md')
+     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
 # reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
 # `__iter__`, silently forward), the `forward=False` iterator materialized
 # from a direct annotation mention, and brace-init return lowering.
