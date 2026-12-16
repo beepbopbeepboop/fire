@@ -981,3 +981,78 @@ tools/selfhost_probe.py build <abs-dir>`), binary at
 EXPECTED; (5) only on exit 0: DELETE this doc, fix the two
 live citers above (re-check then),
 `tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, lane a20n671 census vs HEAD c22d601e8: emit_loops CLEARED; ONE new n542 follow-on committed but unlanded, print-sep + subscriptable walls stand on master — doc stays)
+
+Branch `work/a20n671-gir-selfhost-worklist-part2-pa`, base
+`c22d601e8` (= fetched master `FETCH_HEAD` at census;
+`HEAD..FETCH` and `FETCH..HEAD` both 0). No production code
+changed. Census committed first, before any test run, per
+brief. Read-only git only on the sibling tree/branch.
+
+- **SPLIT children vs HEAD:** this doc (part2-part4-part3)
+  PRESENT; part3-part1 and part3-part2 child docs ABSENT.
+  Closings are ancestors of HEAD: `f78847ec6` (part3-part1,
+  probe-identical) and `a1de23823` (a20n413 part3-part2,
+  28 shapes probe identical, doc deleted). Live citers of
+  this doc: parent `GIR_selfhost_worklist-part2-part4.md`
+  line 1 SPLIT (still names part3 open) and
+  `bugs/hard/README.md:41` row; `tools/suite.py` grep 0 (no
+  `disabled=` switch names this doc). Ratchet pre-check:
+  rc0, zero-NEW.
+- **n542 ancestry checked FIRST — tip MOVED during this
+  session:** first check tip was exactly `dc2381982`
+  (0 beyond); the sibling lane then committed
+  `29375ac8e` and recreated it tree-identical as
+  `1d3fba2a5` ("erased-None decline tests at three loci
+  (BinOp fold, refuse pass, tsolve mul_of)", parent
+  `dc2381982`, 0-line tree diff between the two hashes).
+  At census: exactly 1 commit beyond `dc2381982`, 1 unique
+  vs HEAD and vs FETCH, ancestor of NEITHER — committed on
+  the sibling branch only, NOT landed on master. Its
+  message claims build6-binary verification (q1/t5/q4 and
+  the minimal refuse repro IDENTICAL); that is
+  sibling-tree evidence, not a master verdict.
+- **emit_loops ×13: CLEARED.** `dc2381982` (pin
+  `_gen_for_list` return -> int, the sole ×13 fix) is an
+  ancestor of HEAD/FETCH via `abf8ed030`. Master's later
+  emit_loops touch `b78cb6562` is discriminated unrelated:
+  a proven-int `is-None` fold in `_gen_for_range` (86-line
+  emit_loops diff, 0 `_gen_for_list` hits), not a
+  remaining-family fix. emit_loops commits in
+  `b44d5772e..FETCH` are `dc2381982`, `b78cb6562`, and
+  merge `3a4250f47` only.
+- **Remaining walls on HEAD/master (= FETCH):**
+  - BinOp-left-drop rc0 diffs: `_eci` presence site
+    `mojo/middle/comptime.py:2237` still reads
+    `v = bindings.get(node.name)` at HEAD/FETCH (presence
+    form only in unlanded `1d3fba2a5`).
+  - refuse-multi-slot coro misfire (funcs/26+g rc1):
+    `mojo/middle/coro.py:1736,1744` still
+    `if callee is not None:` at HEAD/FETCH (truthiness
+    only in unlanded `1d3fba2a5`); DBG53 traces 0 hits in
+    committed `.py` at HEAD/FETCH/tip.
+  - print-separator/`_slit` rc0 family (funcs/41/43,
+    a20n620 DIFFERENT): `dc2381982..FETCH` diff over
+    emit_calls/emit_exprs/module_gen has 0 `_slit` hits;
+    no locus fix in range.
+  - q4 tsolve segv: `mojo/tsolve/solve.py:352,356` still
+    `if rep is not None:` at HEAD/FETCH (truthiness only
+    in unlanded `1d3fba2a5`).
+  - subscriptable/unpack remainders incl.
+    `_async_value_api` truthiness site
+    `mojo/backend_gimple/module_gen.py:8594-8595`
+    (`if _aapi is not None:`) unchanged at
+    HEAD/FETCH/tip — the queued fix is still only the
+    sibling tree's uncommitted `module_gen.py` edit
+    (sole dirty path in its read-only status at census).
+  - Corroboration: diff `dc2381982..FETCH` over
+    comptime/coro/tsolve is 0 lines; compiled-output doc
+    (`GIR_selfhost_compiled_output_diverges.md`) has 0
+    commits in `dc2381982..FETCH`.
+
+Disposition at census: doc STAYS; walls stand on this
+base. Fresh reference-half measurements and the final
+build decision follow in the next Status entry (sole gb30
+burned only if a pre-decision re-check shows every wall
+landed on master).
