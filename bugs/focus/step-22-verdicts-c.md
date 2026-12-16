@@ -1208,3 +1208,491 @@ No compiled-path (gimple) file was touched — `formal/monomorph.py`,
 `formal/imports.py`, `formal/build.py` are formal-path tooling — so no
 stdlib compile and no `test_gimple` delta are owed.  No
 gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 8): census on base `16d55f176` — a20n492 loci ancestry verified, row-27 overloads 1–4 re-measured both architectures verbatim, overload-3 wall confirmed at both loci
+
+Lane `a20n497-step-22-verdicts-c` (branch
+`work/a20n497-step-22-verdicts-c`, base `16d55f176`, parent's landing of
+a20n492's final Status). Census before code. Ancestry
+(`git merge-base --is-ancestor` against HEAD, all True): locus 1
+existential-witness `0552e3785`; locus 2 executable-path half
+`6f273e44e`; locus 3 variadic slice `66edaddfe`; round-7 final
+verification `955d96a91`. Siblings censused, not edited/duplicated: a is
+DONE (its doc is gone from `bugs/focus/`), b and d docs are present and
+their lanes running (b/d census only this round).
+
+Row 27 overloads re-measured (minimal imported shapes, both
+architectures identical, `memslot --gb 8`):
+
+- **Overload 1** (`tile[[3, 1]]` List comptime param + bracketed
+  existential wg call): builds, prints `300\n303\n` — unchanged from
+  a20n492.
+- **Overload 2** (variadic `*sizes` + trailing existential wg):
+  builds, prints `300\n303\n` — unchanged from a20n492.
+- **Overload 3 minimal** (`tile3[[4, 2], 1](10)`, mixed List-display +
+  Int-literal bracket on an imported FN template, prints 17 when
+  built): REFUSED both architectures, verbatim first refusal:
+  `tile3[ListExpr, 1] is a subscript whose index is a tuple. A value
+  here is one 64-bit word and a list is a flat blob of words, so a
+  tuple index has no representation on this path. …` Unit level:
+  `all_bracketed_calls` reads `{'tile3': [('[4, 2]', '1')]}` correctly;
+  `instantiate` (default provenance) refuses with the KIND_FN
+  bracketed-value sentence; `instantiate(..., bare_inferred=True)`
+  admits and substitutes correctly (`comptime for s in [4, 2]`,
+  `return acc + 1`).
+- **Overload 3 real shape** (List+Int bracket, variadic `*primary`,
+  trailing runtime param, bracketed existential wg call): REFUSED
+  both architectures with the same tuple-index first refusal (the
+  demand never reaches the body walls behind it).
+- **Overload 4 minimal** (`tile2d[[1, 2], [3, 4]](10)`, twin List
+  displays, nested comptime fors): BUILDS both architectures, prints
+  `84\n` — twin displays carry no bare literal, so the KIND_FN rule
+  never fires and the demand already publishes; round 7's "same wall
+  twice" narrows to: overload 4's remaining walls are the real shape's
+  (bracketed existential wg call inside nested fors), measured after
+  the overload-3 loci land.
+- **Standalone `tile.mojo`** (x86_64 sweep, classified family, no
+  other-refusal shape): `tile: 'primary_tile_size_list' has no home:
+  this module declares no module-level name by that spelling, and the
+  reading function declares no local or parameter by it either. …` —
+  unchanged. The arm64 sweep this census was refused by the sweep lock
+  (`~/.gmojo/cas/formal-sweep-arm64.lock`, a sibling lane's live sweep;
+  not overridden, not killed — identify-first says report, not race
+  the shared dylib dir); arm64 is covered by the probes above and the
+  sweep is re-asked at close.
+
+Owned this round, locus-by-locus: (A) mixed-bracket demand admission —
+a bracketed FUNCTION demand carrying at least one list-DISPLAY element
+is not the local specialization machinery's call (`widen[3]` stays a
+non-demand; bare literals still bind only VALUE parameters); (B) the
+multi-index predicate classifying an imported generic callee (today:
+`callee_defs` holds only this image's defs, so the unrewritten bracket
+reads as a tuple index — a false diagnosis of a comptime parameter
+list). Baselines (given; fresh counts owed at close, deltas only):
+`test_formal_run` 1475/0, `test_formal_monomorph` 85/3 same three
+names, `test_formal_imports` 87/14 identical names. No code touched
+this census commit.
+
+## 2026-12-15 (round 8, loci A/B/W1/W3a): mixed-bracket demand admitted, imported-generic multi-index classification fixed, demanded fn-template dropped in defining lib, comptime-for target folds — overloads 3-minimal and 4-real build imported; overload 3-real stops at the joint bracket×variadic programme (W2)
+
+**Locus A — mixed-bracket demand admission (`8c232a986`).**
+`formal/monomorph.py::instantiate` lifts the KIND_FN bracketed-value
+refusal when any bracket argument is a list DISPLAY
+(`_arg_is_list_display`): a display-only bracket already publishes as
+a boundary demand today (overload 1), so the mixed bracket
+(`tile3[[4, 2], 1]`) is the same shape; its bare literal still binds
+only a VALUE parameter via the declaration-kind check, and an
+all-literal bracket (`widen[3]`, `tile[2, 3]`) carries no display and
+stays a non-demand. Pin
+`test_a_mixed_list_display_bracket_on_an_imported_function_builds`
+(unit admission + `widen`/`Pair`-type-position neighbours; imported
+and same-module print 17, both architectures).
+
+**Locus B — multi-index predicate display class (`0cdbac3bd`).**
+`formal/model/layout.py::subscript_index_is_a_comptime_parameter_list`
+gains a fourth class: a bare-name bracket carrying a list-display
+element is a comptime parameter list whatever the base — a display
+element cannot be a data-index word (dict tuple keys refuse container
+elements; a 2-D index element is a stride), so the parameter-list
+reading is the only one left, and an imported generic callee (absent
+from this image's `callee_defs`) no longer falls through to the false
+tuple-index sentence. Dotted bases keep the data reading (stated
+limit). Pin
+`test_a_mixed_bracket_on_an_imported_generic_is_not_a_tuple_index`
+(unit predicate incl. plain/dotted neighbours; an unrewritten mixed
+bracket refuses as an explicit-parameter list, never a tuple index,
+both architectures).
+
+**Locus W1 — defining-library drop for demanded FN templates
+(`6ac1a5f7e`).** The wall behind A's clone: the original generic body
+compiled UNINSTANTIATED in the defining image refused
+`comptime n = len(sec_list)` over a bracket parameter though the
+clone's `len([4, 2])` folds. `build_module_dylib` now drops a
+demanded FUNCTION template's original body (the `_drop_var` /
+existential twin; in `dkey` via `mine`); own-module calls are
+rewritten by the combined demap. Pin
+`test_a_demanded_function_template_drops_its_body_in_the_defining_library`
+(imported prints 18; own-module helper call prints 15; same-module
+executable spelling still refuses at the fold — the executable half
+is round 5 locus 3(ii)'s uninstantiated-body decision, still open).
+
+**Locus W3a — comptime-for target in the fold tables (`945020bca`).**
+A nested `comptime sec = sec_list[i]` refused because the unroll
+bound `i` as a runtime local only, never in `_comptime_vals`. Both
+backends' `_emit_comptime_target` now also record the target's folded
+value per iteration (pop-before-assign so iteration 2+ does not trip
+the comptime-store check; the unroll loop saves/restores both tables
+around the loop). Pin
+`test_a_nested_comptime_binding_reads_the_loop_target` (imported
+prints 18 both architectures; same-module held at the fold, as W1).
+
+**Overload 4 closed (`4623f44d3`).** The real `tile2d` shape (twin
+List brackets, nested comptime fors, bracketed existential
+`workgroup_function[tile_size_x, tile_size_y]`) builds imported and
+prints the six tile corners on both architectures — pinned. Census
+narrowed round 7's "same wall twice": twin displays carry no bare
+literal, so the demand axis already admitted overload 4's bracket;
+its remaining walls were W1/W3a-class, now landed.
+
+### Remaining: W2, the joint bracket×variadic demand (measured, exact)
+
+Overload 3's REAL shape (mixed bracket + `*primary_tile_size_list` +
+trailing params + bracketed existential wg) now stops at:
+`tlib.mojo: tile3_<mangled>: 'primary' has no home` (both
+architectures). Measured unit-level: the bracket clone publishes
+still-variadic (`*primary: Int` in its signature, body reading
+`primary[i]`); the variadic clone alone leaves bracket parameters
+free (renderer emits `pass` for the comptime-for, `cleanup` unbound);
+and `variadic_demands` reads no demand from a BRACKETED call at all
+(`{}` for the shape), so no joint demand exists at any level.
+Closing sequence: (i) a joint demand key — bracket args plus the
+variadic arity tag — formed in `instantiation_demands`/
+`variadic_demands` for bracketed calls to variadic templates;
+(ii) `instantiate` composes the axes (variadic-clone the original,
+then bracket-substitute the clone, reporting the PUBLIC bracket args
+in `instantiate_all`'s made tuples so the demap key stays the
+consumer's spelling); (iii) consumer rewrite + trailing-kwarg
+positionalization under the joint mangled name (the overload-2
+machinery, keyed jointly); (iv) defining-lib drop already covers
+both originals (W1 + `_drop_var`). Proving test: the o3-real shape
+above builds imported and prints its tile lines on both
+architectures; the bracket-only and variadic-only neighbours are
+unchanged. Also measured this round, recorded not attempted: an
+imported DYNAMIC display element (`tile3[[w, 2], 1]` from a generic
+wrapper, `w` the wrapper's value parameter) publishes a clone with
+free `w` (`'w' has no home` in tlib) — the demand reader admits a
+scope-bound display element where the same-module reader refuses it
+at the bracket; a scope guard for display elements is its own slice.
+
+### Round 8 final verification (memslot gb8/gb16 throughout)
+
+`test_formal_monomorph.py` PASS=91 FAIL=2 — clean census base
+`16d55f176` freshly measures 86/2 (a20n492's 85/3 was at its older
+base; upstream moved one case), so +5 pins and identical FAIL names
+(non-conforming-struct refusal wording, constants-only module).
+`test_formal_imports.py` PASS=89 FAIL=12 with identical names on the
+disposable clean worktree at `16d55f176` (removed after; one run
+there read 88/13 — the timing-flaky largest-swept case on both
+trees). `test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_run.py` PASS=1477
+FAIL=0 (gb16). Rows 27/29/31/33 re-swept both architectures
+(arm64 lock from census cleared): 4/4 CODEGEN with the census
+messages verbatim, no regression, no other-refusal shape; row 27's
+first refusal is unchanged standalone
+(`tile: 'primary_tile_size_list' has no home…` — the standalone
+image compiles overload 3's generic body, which is W2's axis plus
+W1's executable half, neither of which a standalone file exercises).
+`tools/dangling_doc_refs.py --ratchet` exit 0 (539 `bugs/`-prefixed
++ 90 bare, all at/below baseline; this doc stays: W2, W1's
+executable half, the dynamic-display scope guard, and rows
+23–25/28/30/32 true limits are open). No compiled-path (gimple)
+file was touched — `formal/monomorph.py`, `formal/imports.py`,
+`formal/model/layout.py` and the two formal backends are formal-path
+tooling — so no stdlib compile is owed, as in rounds 2–7. No
+gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 9): census on base `334ea6541` — A+B/W1/W3a stack ancestry verified, overloads 1–4 + o3-real + dynamic neighbour re-measured both architectures verbatim, W2 owned locus-by-locus
+
+Lane `a20n504-step-22-verdicts-c` (branch
+`work/a20n504-step-22-verdicts-c`, base `334ea6541`, parent's landing of
+a20n497 at `f753ddc71`). Census before code. Ancestry
+(`git merge-base --is-ancestor` against HEAD, all True): locus A
+`8c232a986`; locus B `0cdbac3bd`; locus W1 `6ac1a5f7e`; locus W3a
+`945020bca`; overload-4 pin `4623f44d3`; round-8 final Status
+`ce314d3d2` via land `f753ddc71`. Siblings censused, not edited/
+duplicated: a DONE (its doc is gone from `bugs/focus/`), b and d docs
+present and their lanes running (census only this round).
+
+Row 27 overloads re-measured (minimal imported shapes, both
+architectures identical, `memslot --gb 8`):
+
+- **Overload 1** (List comptime param + bracketed existential wg):
+  builds, prints `300\n303\n` — unchanged.
+- **Overload 2** (variadic `*sizes` + trailing existential wg):
+  builds, prints `300\n303\n` — unchanged.
+- **Overload 3 minimal** (`tile3[[4, 2], 1](10)`): builds, prints
+  `17\n` — unchanged (locus A).
+- **Overload 4 real** (`tile2d[[3, 1], [2, 4]]`, twin List brackets):
+  builds, prints the six corners `3200\n3230\n3202\n3232\n3204\n3234\n`
+  — unchanged.
+- **Overload 3 real, arithmetic miniature** (`tile3[[4, 2], 1](10, 99,
+  3, 5, 7)`: mixed bracket + `*primary` + trailing `primary_cleanup`,
+  body `comptime n = len(sec)` / `comptime for i in range(n)` /
+  `acc += primary[i] + sec[i] + cleanup`): REFUSED both architectures,
+  verbatim first refusal:
+  `tlib.mojo: tile3_<mangled>: 'primary' has no home…` (the bracket
+  clone publishes still-variadic). Unit level re-measured:
+  `all_bracketed_calls` reads `{'tile3': [('[4, 2]', '1')]}`;
+  `value_demands_for` admits `('[4, 2]', '1')`; `variadic_demands`
+  reads `{}` from the BRACKETED call; the bracket clone keeps
+  `*primary: Int` and `primary[i]`; the variadic clone alone renders
+  the two comptime statements as `pass` (bracket params free) — no
+  joint demand exists at any level, confirming round 8's W2 sequence.
+- **Overload 3 real, workgroup shape** (same axes plus bracketed
+  existential `wg[sec](…)` / `wg[cleanup](…)`, trailing `wg` by
+  keyword): REFUSED both architectures with the same
+  `'primary' has no home` first refusal in the bracket clone.
+- **Dynamic-display neighbour** (`tile3[[w, 2], 1]` from a generic
+  `wrap[w]`): REFUSED both architectures —
+  `tlib.mojo: tile3_<mangled>: 'w' has no home…` — the recorded
+  free-`w` clone; assess in-scope guard vs record below.
+- **Standalone `tile.mojo`** (`tools/formal_sweep.py -j1`, both
+  architectures, gb8): CODEGEN both, classified family (a name has no
+  home), no other-refusal shape, no sweep regression, first refusal
+  verbatim both archs: `tile: 'primary_tile_size_list' has no home:
+  this module declares no module-level name by that spelling, and the
+  reading function declares no local or parameter by it either. …` —
+  UNCHANGED. This is the generic-body axis: the standalone image
+  compiles overload 3's generic body uninstantiated (no concrete
+  caller in the file), which is W2's axis plus W1's executable half;
+  an imported concrete call exercises neither.
+
+Owned this round, in round 8's W2 order: (i) a joint demand key —
+bracket args plus the variadic arity tag — for bracketed calls to
+variadic templates; (ii) `instantiate` composing the axes, reporting
+the public bracket args in `instantiate_all`'s made tuples so the
+demap key stays the consumer's spelling; (iii) consumer rewrite +
+trailing-kwarg positionalization under the joint mangled name;
+(iv) defining-lib drop covering both originals (W1 + `_drop_var`).
+Baselines (given; fresh counts owed at close, deltas only):
+`test_formal_run` 1477/0 at `bbd64b213`, `test_formal_monomorph`
+91/2 same names, `test_formal_imports` 89/12 identical names. No
+code touched this census commit.
+
+## 2026-12-15 (round 9, loci W2-a–d): joint bracket×variadic demand landed — overload 3 real builds imported on both architectures; dynamic-display guard landed as refusal-hold; generic-body axis unchanged
+
+**Locus W2-a — variadic clone rendering (`63ac79dab`).** Measured:
+the variadic clone rendered `comptime n = len(...)` as `pass` (no
+`ComptimeVarStmt` renderer arm) and a `comptime for` as `pass` (the
+renderer's bare `getattr(stmt, 'else_body')` raises AttributeError
+on `ComptimeForStmt`, which carries no such attribute, into the
+blanket except) — silently dropping the binding the loop reads.
+Renderer gains the comptime-var arm and `getattr(..., None)`; a
+non-literal variadic subscript (`primary[i]`, `i` the loop target)
+now tuple-subscripts over the extras (`(primary_0, primary_1)[i]`,
+measured folding per iteration on both architectures). Pin
+`test_a_variadic_clone_renders_comptime_statements` (unit clone
+text + imported build prints 38).
+
+**Locus W2-b — composed instantiate (`80a0bab47`).** A joint demand
+`(bracket…, __variadic_<e>_<f>_<t>__)` composes the axes in
+`instantiate`: bracket clone first (existing admission), then the
+factored `_expand_variadic_fn` spells the extras out under the
+joint mangled name (bracket mangling + arity field), with the tag's
+fixed/trailing counts re-checked against the declaration read.
+`_variadic_tag_parts` is the one tag reader (all three spellings);
+the bare-call variadic rewrite arm reads through it too. Pin
+`test_a_joint_bracket_and_variadic_instantiation_composes` (unit
+half here; build half in W2-c).
+
+**Locus W2-c — joint demand formed and consumed (`1f6c8e654`,
+pin extension `276be919c`).** `joint_variadic_demands` pairs bracket
+and arity per call site (extras = positional args − fixed −
+trailing-not-by-kwarg; a keyword naming a non-trailing parameter
+states no joint demand), admitted by `instantiate` itself so an
+all-literal bracket stays the local machinery's non-demand. Formed
+in `instantiation_demands`, `own_demands` and the instantiated-body
+demands; the plain bracket demand for the same prefix is subsumed
+(`drop_plain_bracket_demands`) so the still-variadic clone never
+publishes in the defining library. Demap keys carry the joint tuple
+made by `instantiate_all` (deviation from round 8's "report public
+args", recorded: public-only keys would collide two arities of one
+bracket; the rewrite instead recovers the tag from the call's total
+supplied arguments, exact on the 3-count tag — measured: two
+arities of one bracket bind separately, 28/38). Trailing map and
+defining-lib variadic drop read the tag at tuple end. Measured:
+overload-3-real arithmetic miniature builds imported, prints 26;
+the real workgroup shape builds imported, prints `4300\n4303\n`;
+both architectures, CPython differential. Same-module neighbour
+HELD: refuses at the ORIGINAL generic body (`'primary' has no
+home`) — the generic-body axis below.
+
+**Locus W2-d — dynamic-display scope guard (`c58824cc7`).**
+Assessed IN SCOPE for the demand-reader half: a display element
+naming the reading scope's own template parameter spells nothing
+(`display_scope` threaded through the display readers, enclosing
+template params passed at the bracket derive and the joint reader;
+bare bracket args keep today's reading). Unit: generic-source
+`value_demands_for` is `{}` for `tile3[[w, 2], 1]` under `wrap[w]`,
+and the concrete body reads closed `[9, 2]`. Build is a
+REFUSAL-HOLD: the consumer refuses at the explicit-parameter-list
+sentence on both architectures — never a free-`w` clone in `tlib`,
+never a tuple index. Making it build is its own next slice: the
+concrete demand would have to arrive from the locally-specialized
+`wrap[9]` body the backends emit, which no demand walk reads (an
+all-literal own FN bracket is the local machinery's by design, so
+`wrap` is in no `own_demands` set whose texts are walked). Pin
+`test_a_dynamic_display_element_states_no_generic_source_demand`.
+
+**Generic-body axis — assessed, unchanged by design of W2.** The
+standalone file still compiles overload 3's generic body
+uninstantiated (no concrete caller in the file): first refusal
+verbatim both architectures (below). Fixing it is W1's executable
+half (round 5 locus 3(ii)'s uninstantiated-body decision,
+corpus-wide: drop or stop checking FN template originals in the
+executable image when clones exist) — not exercised by any concrete
+imported call, and not attempted here; the same-module joint
+neighbour above is its minimal pin. W2's imported axis is closed;
+the generic-body axis is recorded open with that pin as its start.
+
+### Round 9 final verification (memslot gb8/gb16 throughout)
+
+`test_formal_monomorph.py` PASS=100 FAIL=2 — disposable clean
+worktree at census base `334ea6541` measures 97/2, so +3 pins
+(W2-a, joint W2-b/c, W2-d) and identical FAIL names (bare call with
+a non-conforming struct is refused; constants-only module).
+`test_formal_imports.py` PASS=89 FAIL=13 with identical names on
+the same clean worktree (removed after) — zero delta (the given
+89/12 baseline was at an older base; at `334ea6541` it is already
+89/13, the largest-swept case among them).
+`test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_run.py`
+PASS=1481 FAIL=1 (gb16, `--minutes 90`) — the one FAIL
+(`sub_multi_index_comptime_params_names_the_culprit_when_a_builtin_type_is_spelled`,
+a refusal-wording pin) reproduces IDENTICALLY on the clean
+`334ea6541` worktree (subset run, removed after): pre-existing
+upstream of the `bbd64b213` 1477/0 baseline, zero delta from this
+lane. Rows 27/29/31/33 re-swept both architectures: 4/4 CODEGEN
+with census messages verbatim, no regression, no other-refusal
+shape; row 27's standalone first refusal unchanged
+(`tile: 'primary_tile_size_list' has no home…`).
+`tools/dangling_doc_refs.py --ratchet` exit 0 (this doc stays: the
+generic-body/W1-executable axis, the dynamic-display build slice,
+and rows 23–25/28/30/32 true limits are open; W2's imported axis —
+overload 3 real — is closed). No compiled-path (gimple) file was
+touched — `formal/monomorph.py` and `formal/imports.py` are
+formal-path tooling — so no stdlib compile is owed, as in rounds
+2–8. No gate/bootstrap/native/full-check run (lane rules).
+
+## 2026-12-15 (round 10): census on base `af53f0a5e` — W2 stack ancestry verified, tile standalone + same-module joint + dynamic neighbour re-measured both architectures verbatim, generic-body axis and dynamic-display build slice owned in doc order
+
+Lane `a20n508-step-22-verdicts-c` (branch
+`work/a20n508-step-22-verdicts-c`, base `af53f0a5e`). Census before code.
+Ancestry (`git merge-base --is-ancestor` against HEAD, all True):
+W2-a `63ac79dab`; W2-b `80a0bab47`; W2-c `1f6c8e654`; W2-d
+`c58824cc7`; W2-c pin extension `276be919c`; round-9 final Status
+`95e09ed90` via landing `af53f0a5e`. Siblings censused, not edited/
+duplicated: a DONE (doc gone), b and d docs present and their lanes
+running (census only this round).
+
+Re-measured (`memslot --gb 8` per arch/action, both architectures
+identical): standalone `tile.mojo` (`tools/formal_sweep.py -j1`, gb8):
+CODEGEN both archs, classified family (a name has no home), no
+other-refusal shape, no sweep regression, first refusal verbatim:
+`tile: 'primary_tile_size_list' has no home: this module declares
+no module-level name by that spelling, and the reading function
+declares no local or parameter by it either. …` — UNCHANGED.
+Same-module joint neighbour (round 9 arith miniature in ONE file,
+`tile3[[4, 2], 1](10, 99, 3, 5, 7)`, imported form prints 26):
+REFUSED both architectures at the ORIGINAL generic body:
+`build: tile3: 'primary' has no home: …` Dynamic-display neighbour
+(`wrap[w]` calling imported `tile3[[w, 2], 1]`, `wrap[9](10)` —
+W2-d pin): REFUSED both architectures in the CONSUMER at the
+explicit-parameter-list sentence (`tile3[ListExpr, 1] is a
+compile-time explicit-parameter list on a generic, not a
+subscript: … element 1 ListExpr is a bare name this image cannot
+resolve …`) — never a free-`w` clone in `tlib`, never a tuple
+index. No row moved since round 9.
+
+Owned this round, in doc order: (1) generic-body/W1-executable
+half (round-5 locus 3(ii) decision; W1 pin's same-module neighbour
+and W3a pin's same-module neighbour are its other minimal starts —
+the imported axis drops demanded FN-template originals in the
+defining library, the executable image still compiles the original
+beside its clone); (2) dynamic-display build slice (demands from
+backend-specialized own bodies — assess closable or record
+precisely); rows 23–25/28/30/32 true limits stay documented.
+Baselines (given; fresh counts owed at close, deltas only, zero-
+delta via disposable clean-wt compares removed after):
+`test_formal_run` 1481/1 (sole FAIL pre-existing on clean base),
+`test_formal_monomorph` 100/2 same names, `test_formal_imports`
+89/13 identical names. No code touched this census commit.
+
+## 2026-12-15 (round 10, loci 1–2): generic-body/W1-executable axis and dynamic-display build slice landed — standalone tile.mojo PASSes both architectures, same-module joint builds, dynamic-display builds
+
+**Locus 1 — the executable drops dead function-template originals
+(`3fd352266`).** Round 5 locus 3(ii)'s decision, taken: an
+uninstantiated FN template body is not checked when no call in the
+image binds it. `monomorph.without_template_bodies` gains
+`drop_dead_fn_templates`, backed by `_dead_fn_template_names`: a
+liveness fixpoint over the POST-REWRITE statement list (roots are
+non-template defs, struct methods and module statements; any
+`IdentExpr` spelling binds; overloads share a name's verdict), so a
+template every call rewrote to its clone — or none reaches — leaves
+unanalysed, while a template a remaining call still binds keeps its
+original. The build seam passes it EXECUTABLE-only: the executable's
+list is the whole image by then (clones appended, calls rewritten in
+`_imported_structs`), a library's per-source lists are not, and the
+library's demanded originals already drop by name (W1). Measured:
+same-module W1 (`len(sizes)` fold) builds 18, W3a nested builds 18,
+same-module joint builds 26 — pins flipped to build-and-run, both
+architectures, CPython differential; the local-machinery neighbour
+(`widen[3]`, all-literal bracket no demand rewrites) keeps its
+original and still prints 15 (probed direct, both archs); standalone
+`tile.mojo` PASSes the sweep on BOTH architectures (was CODEGEN
+`'primary_tile_size_list' has no home…`; sweep moved-other-way, 0
+sideways). Two consequent pin flips, both the decision and not a
+regression: the keep pin's generic neighbour (`run[T_out]` never
+called there) now builds prints 1 with inference unchanged (its
+unit pin still PASSes — generic caller still infers `None`), and
+`test_formal_run`'s trait-bound case now calls `show(5)` so the
+trait wording pin exercises the LIVE template (called shape probed
+refusing verbatim both archs; the uncalled shape builds via the
+dead-drop).
+
+**Locus 2 — dynamic-display build slice (`ae5e86846`).** Assessed
+closable with a narrow admission, landed. Unit probe first:
+`instantiate(wrap, ("9",), bare_inferred=True)` admits and
+substitutes the closed display (`tile3[[9, 2], 1]`) while default
+(bracketed) provenance still refuses, and `widen` admits under the
+flag too — so the gate is the BODY shape, not the flag alone.
+`_dynamic_display_fn_templates` names FN templates whose body
+brackets a call with a list-display element naming their own
+comptime parameter; `_dynamic_display_own_demands` admits their
+all-literal own bracket calls under bare-inferred provenance
+(`instantiate` still refuses a literal in a type position, stating
+no demand), merged into `own_demands` and carried in
+`own_bare_inferred_demands`. Measured: `wrap[w] -> tile3[[w, 2], 1]`
+called `wrap[9](10)` builds imported and prints 22 both
+architectures (was the W2-d refusal-hold at the explicit-parameter
+list); the generic-source guard is unchanged
+(`value_demands_for` from `wrap[w]` source still `{}`), a
+widen-shaped control states no demand (`own_demands {}` pinned),
+and bracketed provenance is untouched so `widen[3]`/`tile[2, 3]`
+cross-module non-demands hold. W2-d pin flipped to build-and-run
+with narrowness controls.
+
+Row 27's imported axis (W2, round 9) and now its generic-body axis
+are both closed; the dynamic-display neighbour is closed as a
+build, not a hold.
+
+### Round 10 final verification (memslot gb8/gb16 throughout)
+
+First full runs surfaced exactly the two consequent flips above
+(monomorph 99/3 = keep neighbour; formal_run 1480/2 = trait case +
+the pre-existing sole FAIL) — both flipped deliberately with
+reasons stated in their pins, then recounted. Final:
+`test_formal_monomorph.py` PASS=100 FAIL=2 — disposable clean
+worktree at census base `af53f0a5e` measures 100/2 with identical
+FAIL names (non-conforming-struct refusal wording, constants-only
+module; removed after), zero delta. `test_formal_imports.py`
+PASS=89 FAIL=13 — identical 13 names on the same clean worktree.
+`test_formal_specialization.py` PASS=23 FAIL=0;
+`test_refusal_taxonomy.py` 366/366; `test_formal_run.py`
+PASS=1481 FAIL=1 (gb16, `--minutes 90`) — the sole FAIL
+(`sub_multi_index_comptime_params_names_the_culprit_when_a_builtin_type_is_spelled`)
+reproduces IDENTICALLY on the clean worktree (subset run, removed
+after): pre-existing, zero delta. Rows 27/29/31/33 re-swept both
+architectures: row 27 PASS both (1 moved other way, 0 sideways);
+29/31/33 CODEGEN with census messages verbatim (`keep` imported
+template, `isnan` imported template, writer-method table), no
+other-refusal shape. `tools/dangling_doc_refs.py --ratchet` exit 0
+(no file gained a citation; 539 + 90 at/below baseline). This doc
+stays: rows 29/31/33 still refuse standalone (concrete-instantiation
+programmes and the existential chain, as recorded in rounds 5–7)
+and rows 23–25/28/30/32 are true limits, all documented above; the
+generic-body axis and the dynamic-display build slice are closed.
+No compiled-path (gimple) file was touched — `formal/monomorph.py`
+and `formal/build.py` are formal-path tooling — so no stdlib
+compile is owed, as in rounds 2–9. No gate/bootstrap/native/
+full-check run (lane rules).

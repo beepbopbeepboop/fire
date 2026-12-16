@@ -6695,6 +6695,26 @@ test('fresh-return-transitivity',
           'call (direct, local-bound and two-hop wrappers credited; '
           'identity/decorated/cyclic callees decline)')
 BUCKETS['check'].append('fresh-return-transitivity')
+test('mkrf-cache-presence',
+     [PY, 'test_mkrf_cache_presence.py'], mem='tiny',
+     desc="module_gen _mkrf_round reads its memo by presence, not "
+          ".get-is-None (compiled miss sentinel reached len())")
+BUCKETS['check'].append('mkrf-cache-presence')
+test('dict-get-none-compare',
+     [PY, 'test_dict_get_none_compare.py'], mem='tiny',
+     desc=".get()-bound is-None asks both miss conventions (typed NULL "
+          "and boxed None); plain int 0 still is not None")
+BUCKETS['check'].append('dict-get-none-compare')
+test('closure-value-ctype-miss',
+     [PY, 'test_closure_value_ctype_miss.py'], mem='tiny',
+     desc="closure value_ctype answers via the str helper ('' on miss), "
+          "never dispatching on the erased ClosureInfo word")
+BUCKETS['check'].append('closure-value-ctype-miss')
+test('infer-param-presence',
+     [PY, 'test_infer_param_presence.py'], mem='tiny',
+     desc="_infer_param_types reads _KNOWN_SIGS/_func_param_names by "
+          "presence, never by .get() truthiness/is-not-None")
+BUCKETS['check'].append('infer-param-presence')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
@@ -6707,6 +6727,13 @@ test('cpp-minted-field-presence-assign',
           'method carries its presence-set suffix (Instr.note form); '
           'the Instr+str form crashed asyncio.base_events standalone')
 BUCKETS['check'].append('cpp-minted-field-presence-assign')
+test('libc-dup-wrapper-mangling',
+     [PY, 'test_libc_dup_wrapper_mangling.py'], mem='tiny',
+     desc='a libc-named Mojo wrapper imported per-file (std.sys._libc dup/'
+          'dup2 into std.io/assert_aborts) is called under its mangled '
+          'home symbol at the definition types, never the orphan '
+          'mojo_dup spelling that aborted every dylib exe pre-main')
+BUCKETS['check'].append('libc-dup-wrapper-mangling')
 test('is-instance-arg-typing',
      [PY, 'test_is_instance_arg_typing.py'], mem='tiny',
      desc='an external <MojoClass>.interpreter._is_instance call passes '

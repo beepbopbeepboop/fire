@@ -1,5 +1,8 @@
 from . import *
 
+import copy as _copy
+import dataclasses as _dataclasses
+
 # ── `__init__`'s ASSIGNMENTS: a second source for a field's type ─────────
 #
 # `struct_field_declared_type` above reads a field's type out of the class
@@ -1957,6 +1960,50 @@ def init_receiver_rewrite(struct_def, value, call, decls):
             f"what is left is a shape with no address to compute from"))
 
 
+def _expand_self_comptime_aliases(struct_def, value, _depth: int = 0):
+    """`value` with every `Self.<comptime alias>` read replaced by the
+    alias's own expression from `struct_def.comptime_aliases`.
+
+    An inlined `__init__` body is emitted at the CONSTRUCTION SITE, in
+    the calling function, where `Self` names nothing -- `Span.__init__`'s
+    `self._data = Self._PointerType.unsafe_dangling()` (step-22 row 40:
+    `sys/arg.mojo`'s `Span[StaticString, ImmStaticOrigin]()`) read `Self`
+    as a free name and refused, although `_PointerType` is a comptime
+    alias the struct itself declares, so its expression needs no scope
+    the site lacks. Expansion is textual substitution of a DECLARED
+    alias (deep-copied per use, bounded recursion for alias-of-alias),
+    exactly as the monomorphizer substitutes a template parameter; a
+    `Self.<name>` that is no declared alias is left untouched and keeps
+    today's refusal. The alias expression's own names are type-position
+    names in every measured use (`Pointer[Self.T, ...]`), which
+    `_init_type_position_names` already exempts -- and in an
+    instantiated struct its parameters are already substituted."""
+    aliases = getattr(struct_def, "comptime_aliases", None) or {}
+    if not aliases or _depth > 8:
+        return value
+
+    def rec(node, depth):
+        if (isinstance(node, F.MemberExpr)
+                and isinstance(getattr(node, "obj", None), F.IdentExpr)
+                and node.obj.name == "Self"
+                and getattr(node, "member", None) in aliases):
+            return rec(_copy.deepcopy(aliases[node.member]), depth + 1)
+        if isinstance(node, list):
+            return [rec(x, depth) for x in node]
+        if isinstance(node, tuple):
+            return tuple(rec(x, depth) for x in node)
+        if _dataclasses.is_dataclass(node) and not isinstance(node, type):
+            for f in _dataclasses.fields(node):
+                try:
+                    setattr(node, f.name, rec(getattr(node, f.name), depth))
+                except Exception:
+                    pass
+            return node
+        return node
+
+    return rec(_copy.deepcopy(value), 0)
+
+
 def _init_store_value(struct_def, value, params, bindings, rets,
                       framed_names, call=None, decls=None):
     """`(value_node, refusal)` — what one `self.<f> = …` stores.
@@ -1966,6 +2013,7 @@ def _init_store_value(struct_def, value, params, bindings, rets,
     `init_body_stores` reads as the walk it is; each of the five is a fact
     about ONE right-hand side and none of them is about the walk.
     """
+    value = _expand_self_comptime_aliases(struct_def, value)
     if isinstance(value, F.IdentExpr) and value.name in _INIT_SINGLETON_NAMES:
         return (value, None)
     if isinstance(value, F.IdentExpr):
@@ -2005,7 +2053,9 @@ def _init_store_value(struct_def, value, params, bindings, rets,
         struct_def, value, call, decls or {})
     if receiver_refusal is not None:
         return (None, receiver_refusal)
-    # The free-name check is asked of the ORIGINAL right-hand side, not of the
+    # The free-name check is asked of the PRE-LIFT right-hand side (with
+    # `Self.<alias>` already expanded above -- a declared alias's own
+    # expression, whose names are type-position), not of the
     # lifted one, and the ordering is the whole of why: the lift's own output
     # contains names that are not the body's — the callee it named
     # (`S_scale`) and whatever caller's expressions the parameter substitution
@@ -2137,7 +2187,15 @@ def _init_type_position_names(value) -> set:
             continue
         callee = node.func
         base = callee
-        while isinstance(base, F.SubscriptExpr):
+        # A member chain rooted at a type constructor is the same
+        # type-position shape with a method tail:
+        # `Pointer[Self.T, Self.origin].unsafe_dangling()` (Span's
+        # `__init__`, step-22 row 40, once `Self._PointerType` has
+        # been expanded by `_expand_self_comptime_aliases`). A member
+        # chain rooted at anything else (`Self.make()`, a local's
+        # method) keeps today's answer -- its root name is no type
+        # constructor, so nothing here exempts it.
+        while isinstance(base, (F.SubscriptExpr, F.MemberExpr)):
             base = getattr(base, "obj", None)
         if not isinstance(base, F.IdentExpr):
             continue

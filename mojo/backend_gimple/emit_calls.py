@@ -8886,6 +8886,27 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             if gimple_ctypes.TypeLattice.is_cstr(_vt):
                 return 'char *', gen._call_expr('char *', 'mojo_fmt_str',
                     [('char *', _vv), ('char *', _sv)])
+            # An `int`-subclass instance (`class Count(int)`): the value
+            # is a struct pointer, so none of the scalar arms above
+            # matched and the call fell through to the weak
+            # "format: unavailable in compiled mode" stub (a20n467:
+            # `Count.markdown`'s `format(self, ",d")`). The synthesized
+            # `_int_value` field (module_gen's int-subclass block) is
+            # the stored int; format it.
+            _fmt_struct = gimple_exprtypes._struct_name_of(_vt)
+            # Keyed on the synthesized field's presence in the SHARED
+            # field table, not on `_int_subclass_structs`: that set is
+            # assigned on one gen instance during module_gen's pre-pass
+            # and a temp gen lowering a method body may not carry it
+            # (measured: the arm's conditions held in a probe pass and
+            # failed in the emitting pass, leaving the stub). The
+            # field table is the shared-by-identity table the typedef
+            # itself is emitted from, so presence there is the same
+            # fact by construction.
+            if '_int_value' in gen.struct_field_types.get(_fmt_struct, {}):
+                _fv = gen._new_val('int64_t', f"{_vv}->_int_value")
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
+                    [('int64_t', _fv), ('char *', _sv)])
     # Trivial builtins: lower_expr all args, call runtime fn
     _SIMPLE_BUILTINS = {
         'str':       ('char *',  'mojo_str'),
@@ -9000,6 +9021,22 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # fields), so this is a documented no-op that still compiles/links.
         pairs = [gen.lower_expr(a) for a in node.args[:2]]
         return gen._void_call('mojo_delattr', pairs)
+
+    # `date(y, m, d)` for the `datetime` module's date class (a20n467;
+    # see the `date.today()` arm in emit_methods._lower_method_call):
+    # no TU defines the class, so the struct-constructor dispatch below
+    # could only alloc-by-tag a missing home and raise. The runtime
+    # answers the ISO spelling, typed `char *`.
+    if (fname_raw in gen._struct_import_aliases
+            and _struct_import_alias(gen, _as_str(fname_raw)) == 'date'
+            and fname_raw not in gen.var_types
+            and fname_raw not in gen.func_param_types
+            and len(node.args) == 3 and not node.kwargs):
+        _dt_cargs = []
+        for _da in node.args:
+            _dat, _dav = gen.lower_expr(_da)
+            _dt_cargs.append(('int64_t', gen._to_int64(_dat, _dav)))
+        return 'char *', gen._call_expr('char *', 'mojo_date_new', _dt_cargs)
 
     # Struct constructors. Map a C-keyword struct name (`auto()`) to its
     # renamed registration (`_kw_auto`) so the constructor resolves.
@@ -9302,13 +9339,30 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             _stat_t = gen._rt_call('gs_stat_result *', 'stat_8_PathLike_6_String', [_stat_rv])
             return 'gs_stat_result *', _stat_t
 
-    # Check if the callee expression evaluates to a bound method value.
-    # This handles cases like `self.method(...)(args)` where the callee
-    # is a call that returns a bound method value.
-    _callee_t, _callee_v = gen.lower_expr(node.func)
-    if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
-        _ret_type = gen._bound_method_ret_types.get(_callee_v, 'int64_t')
-        return gen._lower_bound_method_call_value(_callee_v, node, _ret_type)
+    # A callee NAME carrying a bound-method VALUE under a slot whose
+    # declared type is not `MojoBoundMethod *` (the actual-type guard
+    # above already took the declared ones): a factory result bound to a
+    # local whose slot collapsed to the word, recorded by name in
+    # `_bound_method_ret_types`, or a name `_quick_type` -- which emits
+    # nothing -- types as a bound method. The probe must not lower the
+    # callee speculatively: for a known function/builtin name (`int(v)`)
+    # lowering the Ident materializes its funcptr (`_t1 =
+    # _funcptr_mojo_make_int;`, measured dead in `f`'s body) and, when the
+    # value is not a bound method, those statements stayed emitted on the
+    # way to `_lower_named_call` -- the generated C carried a spurious
+    # `mojo_make_int` the dispatch itself never used (the
+    # `int_dispatch_on_struct_ordinary_path` regression). `self.m()(args)`
+    # shapes are CallExpr callees and take `_lc_non_ident_callee` above,
+    # never reach here.
+    _bm_ret = gen._bound_method_ret_types.get(fname_raw)
+    if _bm_ret or gimple_ctypes.TypeLattice.is_bound_method(
+            gen._quick_type(node.func)):
+        _callee_t, _callee_v = gen.lower_expr(node.func)
+        if gimple_ctypes.TypeLattice.is_bound_method(_callee_t) or _bm_ret:
+            _ret_type = _bm_ret or gen._bound_method_ret_types.get(
+                _callee_v, 'int64_t')
+            return gen._lower_bound_method_call_value(
+                _callee_v, node, _ret_type)
 
     return gen._lower_named_call(fname_raw, node)
 

@@ -2,14 +2,14 @@
 
 | # | file | verdict | message (first 100 chars) | reason / fix | commit |
 |---|------|---------|---------------------------|-------------|--------|
-| 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | the module-level comptime binding 'Never' is initialized from an MLIR type template: __mlir_type.`!k | module-level `comptime Never = __mlir_type.`!kgen.never``: an MLIR type, not a value |  |
-| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15); lowering the trait's method set per concrete instantiation remains the programme |  |
-| 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1); the alloc row moved from `dealloc` to here after 16d |  |
-| 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template: __mlir | module-level concrete `comptime ImmStaticOrigin = Origin[_mlir_origin=__mlir_attr[...]]()`: an MLIR attribute template, no MLIR on this path. The parametric `AnyOrigin[*, mut]` template is exempt at the binding walk (round 7, 2026-12-15) -- it was never the blocker; opaque origin tokens vs MLIR-attribute lowering remains the row-37 decision gating row 40 |  |
+| 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'Never' is initialized from an MLIR type template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): `Never`/`EllipsisType` admitted as OPAQUE compile-time tokens (`OPAQUE_MLIR_TOKEN_BINDINGS`, `formal/model/layout.py`) -- no folded word, usable in type/bracket positions, refused at every read that needs a word (pinned). `type_aliases.mojo` builds on both architectures |  |
+| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15). Round 12 (locus iii) measured the bounded slice: the instantiated clone cannot live in the defining library (the concrete receiver type exists only in the consumer image) -- consumer-image publication for trait-bound instantiations is the named programme, pinned as a refusal-hold |  |
+| 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1). Round 12 (locus iii): with a concrete witness the existential method NOW clones cross-module and its defining library builds symbol-less instead of `no function definitions` (divert landed, pinned); the remaining wall is FormatStruct's effectful `__init__` (`writer.write_string(name)` + store) vs straight-line-store inlining -- shared with rows 39-next/30. Standalone `alloc.mojo` has no witness in-file, so the row's first construct is unchanged |  |
+| 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): the row-37 decision is OPAQUE origin tokens (not MLIR-attribute lowering) -- `ImmStaticOrigin`/`OriginSet` admitted as tokens with no word, reads refuse (pinned); parametric templates exempt since round 7. `origin/__init__.mojo` builds on both architectures, which also unblocks row 40's alias |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | getsize: `stat` is called, and it is imported from `..fstat`, so the call has to bind a symbol `..fstat` exports (both archs, round 10) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status round 10 | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
-| 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | Span[StaticString, ImmStaticOrigin] is a compile-time explicit-parameter list on a generic, not a su | `Span[StaticString, ImmStaticOrigin]`: `ImmStaticOrigin` is a builtin origin alias (`std/origin/__init__.mojo` binds it to `Origin[_mlir_origin=__mlir_attr[...]]()`), now NAMED as such with the builtin-origin gap (rows 37/40) instead of an undecidable bare name (round 4, 25fc064bc). The refusal itself is unchanged: making the file build needs builtin origin bindings (opaque origin tokens) or the row-37 MLIR-attribute lowering. Size M, gated on row 37 | 25fc064bc |
-| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208): element 1 is now NAMED as a function-valued comptime parameter of `_serialize_elements` instead of an unresolvable bare name with two shapes; the refusal itself is unchanged | d37f7d208 |
+| 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | argv returns a frame address, and the returned-frame convention needs a caller to reserve a block ... argv is this image's ENTRY (both archs, round 11; advanced PAST Span construction) | ADVANCED (round 11 locus (ii), 2026-12-15): `Span[StaticString, ImmStaticOrigin]` now BINDS -- opaque tokens (row 37) + `instantiate` completion for Span's deduced `mut` prefix and defaulted `address_space` (measured: EVERY Span[...] construction demand failed exact-arity before, MutOrigin included) + `Self._PointerType` expansion in the inlined `__init__`. The standalone file build now stops at the returned-frame convention for `argv` (multiword Span return from this image's entry; as an imported library that wall is unmeasured). Classification (round 4, 25fc064bc) stands, gap clause narrowed -- see Status round 11 | 25fc064bc |
+| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208). Round 12 (locus iii) measured both forwarding shapes (imported bracketed: refused at the call site; same-module: refused inside the forwarder at the forwarded bracket) and pinned them as refusal-holds with the closing sequence (admit a bracketed demand whose function-valued element names a declared concrete function) | d37f7d208 |
 
 T=5 M=1 S=0 C=2
 
@@ -832,3 +832,246 @@ Live spot-checks both architectures: `path.mojo` at `stat`
 `formal/monomorph.py` are formal-path tooling; elaborate's
 allow-list deliberately unchanged), so no stdlib-suite run is owed
 for this locus. Full-file counts are re-run once at lane close.
+
+## 2026-12-15 (round 11): locus (ii) landed -- opaque MLIR tokens (rows 34/37 files BUILD), instantiate completion for deduced/defaulted brackets (row 40 advances past Span construction)
+
+**The decision, taken: opaque tokens, not MLIR lowering.** The four
+builtin concrete MLIR bindings are admitted as opaque compile-time
+tokens in the closed `OPAQUE_MLIR_TOKEN_BINDINGS` table
+(`formal/model/layout.py`, name to template kind, measured
+provenance per entry): `Never`/`EllipsisType`
+(`type_aliases.mojo:18,22`), `ImmStaticOrigin`/`OriginSet`
+(`origin/__init__.mojo:123,132`). The binding walk exempts exactly
+those (name, kind) pairs; every other concrete MLIR binding still
+refuses at the binding (pinned with a non-builtin name). Safety is
+the parametric exemption's argument (round 7): a token is recorded
+as a `comptime` site with no literal, so no read can fabricate a
+word -- a bare read refuses "does not fold" (pinned), and the token
+is usable in the type/bracket positions the source spells it in.
+Measured live, both architectures: **`origin/__init__.mojo` and
+`builtin/type_aliases.mojo` BUILD (rc=0)** -- rows 37 and 34's
+files are resolved; their table verdicts stay T as the census
+classification, with the resolution recorded here.
+
+**Row 40's real wall was not the token.** Measured with minimal
+probes: EVERY `Span[...]` construction refused multi-index before
+this locus (`Span[Int, MutOrigin]` included, imported or not) --
+`instantiate` demanded exact arity (4 declared: deduced `mut`,
+`T`, `origin`, defaulted `address_space`) against 2 supplied, so
+no Span instantiation ever published. `instantiate` now completes
+a short bracket through elaborate's own readers
+(`_deduce_prefix_from_rest`, then `bind_type_args` for provable
+trailing defaults, asked `full_prefix`): a deduced prefix that
+cannot be read and has no default keeps today's arity refusal --
+never `bind_type_args`' as-written fallback, which would bind the
+wrong instantiation under the caller's name for a source bracket.
+The deduction reads the origin alias's fixed `mut` through
+`elaborate._ORIGIN_ALIAS_MUT`, extended with the measured builtin
+aliases (`ImmStaticOrigin` -> False from its `!lit.origin<false>`
+attribute, the `Any`/`Unsafe`/`Untracked` pairs: elaborate.py --
+compiled-path-shared, additive entries only; full `test_gimple`
+and stdlib counts are owed at lane close and recorded there).
+Unit-measured: `Span[StaticString, ImmStaticOrigin]` instantiates
+with `mut=False`, `Span[Int, MutOrigin]` with `mut=True`,
+`address_space` defaulted.
+
+**Span's `__init__` third wall.** With Span publishing, `arg.mojo`
+reached construction inlining: `Self._PointerType.unsafe_dangling()`
+read `Self` as a free name. `_init_store_value` now expands a
+DECLARED `Self.<comptime alias>` to the alias's own expression
+(deep-copied, bounded) before the receiver/free-name walks, and
+`_init_type_position_names` treats a member callee rooted at a type
+constructor as type position (the `Pointer[...].unsafe_dangling()`
+shape). Measured live, both architectures: `arg.mojo` advances
+past construction AND `external_call[...]` to
+`argv returns a frame address ... argv is this image's ENTRY`
+(the returned-frame convention: multiword Span return from the
+entry function of a standalone build; as an imported library that
+wall is unmeasured and is row 40's remainder). Recorded, not
+landed: the same-module shape of the Self-alias read still refuses
+at the class-constant read walk in the `__init__`'s own compile
+(measured with synthetic Holder shapes, both same-module and
+cross-module -- Span escapes it because its instantiated
+`__init__` inlining is what runs, not a standalone compile); a
+callee-position arm for that walk was built, measured to move the
+refusal to name placement, and reverted as unproven -- the
+constant-walk exemption for type-valued aliases in callee position
+is the named next locus if a same-module consumer needs it.
+
+**Probe artifact recorded (not landed):** an out-of-stdlib consumer
+spelling `from std.collections import Span` binds
+`formal/hostmods/collections.mojo` (the 1-line CPython host stub)
+through the resolver's leaf fallback, before module_loader's
+stdlib pass -- demands then read `{}`. Stdlib-internal consumers
+(arg.mojo) resolve correctly. A `std.*` leaf-capture guard in
+`first_source` is the follow-up; it is resolver-wide and not this
+locus.
+
+**Refusal text updated to the narrowed truth:**
+`_BUILTIN_ORIGIN_GAP` no longer claims the origin module does not
+build; the element sentence reads "an opaque compile-time origin
+token (admitted as a token; it binds no word)".
+
+**Tests run 2026-12-15 (round 11, memslot gb8/gb16).** New/updated
+pins PASS both architectures (formal-run selected run
+PASS=130 FAIL=1 before the pin replacement below; the FAIL was the
+same-module Self-alias construction shape, replaced by the unit
+pin): `limit_module_level_comptime_mlir_template` (spells the
+non-builtin `WidgetSet`), `..._nested_mlir_template`,
+parametric-template trio, NEW
+`opaque_mlir_token_type_binding_builds_as_a_token`,
+`opaque_mlir_token_attribute_binding_builds_as_a_token`,
+`opaque_mlir_token_read_bare_still_refuses`,
+`sub_multi_index_comptime_params_names_a_builtin_origin_alias` +
+`..._with_nothing_resolvable_says_so` (needles updated to the
+narrowed gap). `test_formal_monomorph.py` NEW
+`test_instantiate_completes_a_deduced_prefix_and_trailing_defaults`
+(deduced `mut` per alias, trailing defaults, unreadable-prefix
+refusal) and `test_self_comptime_alias_expands_in_an_init_right_hand_side`
+(expansion + free-name control): PASS. Live spot-checks both
+architectures: `origin/__init__.mojo` rc=0,
+`type_aliases.mojo` rc=0, `arg.mojo` at the entry-frame wall
+(above). `elaborate.py` is compiled-path-shared (additive table
+entries only): lane-close verification owes the full `test_gimple`
+count and the stdlib-compile verdicts; see this lane's final entry.
+
+## 2026-12-15 (round 12): locus (iii) landed the bounded slice -- demand-emptied libraries build symbol-less; rows 35/36/41 remaining walls measured to their exact loci and pinned
+
+**(iii-a) Landed: the empty-library divert.** An existential
+method demanded per witness is dropped from its defining library
+(chunk-c round 7) and cloned in the consumer image. When that drop
+emptied the library entirely, the backend refused
+`no function definitions to compile` -- c locus 1's recorded next
+shape. `compile_formal_dylib` now diverts a post-drop empty
+`ordered` to the existing `_namespace_library` symbol-less path
+(empty trie, publishable constants, slot split, declared traits):
+the module's remaining API is its declared types, whose layout
+consumers read from source, and the clone in the consumer is the
+only definition. Measured minimal shape (both architectures): an
+existential `write_to` constructing a FormatStruct-shaped struct,
+called with a concrete witness cross-module -- holderlib now
+builds, the clone publishes, the call rewrites, and the build
+advances to the FormatStruct construction inline (below). A
+direct dylib build with NO demand keeps its body and its refusal
+(the divert asks post-drop emptiness, not source shape).
+
+**The three remaining walls, each measured minimal-shape-first
+(both architectures, identical):**
+
+1. *Effectful `__init__` inlining (rows 36, 39-next, c-row-30).*
+   `FormatStruct.__init__` is `writer.write_string(name)` plus a
+   store -- not a straight line of stores -- so
+   `init_body_stores` refuses by name at the construction site in
+   the witness clone. Closing sequence: effectful statements in
+   inlined constructor bodies (the stores contract both backends'
+   construction emitters consume), or an out-of-line `__init__`
+   call fallback when the body is not straight-line. Standalone
+   `alloc.mojo`/`builtin_slice.mojo` additionally have no witness
+   in-file, so their rows' first constructs (round 9/10) stand
+   until a concrete caller exists in the build.
+2. *Trait-bound generic receiver (row 35).* A bare or bracketed
+   call to an imported `show[T: ReprLike]` whose body dispatches
+   `value.bump_repr(...)` refuses in the DEFINING library at the
+   generic body, naming the trait-bound parameter. Dropping the
+   original under demand was built and measured to move nothing:
+   the clone compiles in the defining library, where the concrete
+   receiver type (consumer-defined) does not exist -- the same
+   reason existential clones publish in the CALLER's image.
+   Closing sequence: consumer-image publication for FN-template
+   instantiations whose bodies dispatch on a bound receiver (the
+   witness machinery generalized from `Some[Trait]` parameters to
+   trait-bound template parameters).
+3. *Function-valued forwarding (row 41).* Imported bracketed
+   `outer[cb=sink](v)` refuses at the call site ("calls a name this
+   unit does not compile"); same-module forwarding refuses inside
+   the forwarder at `inner[cb=cb, compact=True]`, correctly
+   classifying `cb`. Closing sequence: admit a bracketed demand
+   whose function-valued element names a declared concrete
+   function (provenance by that declaration, never by name list),
+   substitute it through the clone, and flip both pins.
+
+**Tests run 2026-12-15 (round 12, memslot gb8).** NEW pins in
+`test_formal_monomorph.py` (all registered, both architectures):
+`test_an_existential_method_constructing_a_format_struct`
+(empty-lib wall absent, inline wall named),
+`test_a_trait_bound_generic_receiver_refuses_in_the_defining_library`
+(bare + bracketed needles),
+`test_a_function_valued_forwarding_bracket_still_refuses` (both
+shapes' needles): PASS. Neighbours direct, all PASS:
+`test_a_by_reference_receiver_and_same_module_existential_writer`,
+`test_existential_witness_demands_and_instantiation`. No
+compiled-path (gimple) file was touched this locus
+(`formal/build.py` symbol-less divert + pins); the elaborate
+table extension from round 11 remains the lane's only
+compiled-path-adjacent change, owed its full counts at close.
+
+## 2026-12-15 (round 13): lane close-out -- full verification tallies on this tree, final row states, doc disposition
+
+**Final row states (re-measured this round, both architectures,
+byte-identical refusal lines within each row):** 34 BUILDS rc=0;
+37 BUILDS rc=0; 35 unchanged trait-bound refusal; 36 unchanged at
+`ThinAllocation.write_to`'s `FormatStruct` (no witness in-file);
+38 at `getsize`'s generic `stat` bare call; 39 past `isnan` at
+`std.os.os` -> `Slice.write_to`'s `FormatStruct`; 40 past Span
+construction at the standalone-entry frame-return wall; 41
+unchanged at the function-valued bracket. Rows 34/37-40 advanced
+or resolved this lane; 35/36/41 stand at their round-12 loci.
+
+**Verification (2026-12-15, memslot gb8/gb16 throughout; own-tree
+counts, parent re-verifying at HEAD concurrently):**
+
+- `test_formal_run.py` full: **PASS=1480 FAIL=0** (given baseline
+  1459/0 at `27deb359c`; delta is intervening landings plus this
+  lane's 3 opaque-token pins; the one needle this lane's gap-text
+  change invalidated was updated and the full file re-run green).
+- `test_formal_monomorph.py` full: **PASS=92 FAIL=2** -- the 2 are
+  pre-existing by name (`a bare call with a non-conforming struct
+  is refused`, `a constants-only module builds and its constants
+  read back`; the third pre-existing name flipped upstream in
+  a20n492). No new failure.
+- `test_formal_specialization.py` PASS=23 FAIL=0;
+  `test_refusal_taxonomy.py` PASS (366/366).
+- `test_gimple.py` full: **531 passed, 1 failed** -- the failure
+  (`callable_return_type_survives_its_carrier`) reproduced
+  IDENTICALLY on a disposable worktree at lane base `210a16edb`
+  (531/1, same case, same output): zero delta from this lane,
+  including the round-11 `elaborate.py` origin-alias table
+  extension (the lane's only compiled-path-adjacent change).
+- `compile_stdlib.py` (stdlib-syntax): **PASSED 610, FAILED 0
+  (0 expected, 0 unexpected)** -- the elaborate extension is clean
+  on the stdlib-syntax sweep. `stdlib-dylib` was not run: the
+  suite registers it `disabled='bugs/gate-stdlib-dylib.md'`
+  (gate-wide known state, not this lane's to move).
+- `test_formal_imports.py` full: **PASS=90 FAIL=12** (102 tests).
+  Eleven of the 12 FAILs reproduce byte-identically (same names,
+  same messages) on the lane-base worktree. The twelfth,
+  `the largest swept file is classified in a bounded time`, PASSES
+  on base and FAILs here on the 600 s bound: cause measured --
+  base refuses bindings.mojo at 96 s on the same
+  relative-re-export composition bug locus (i-a) fixes
+  (`..conversions`); with the fix the build proceeds into the
+  legitimate deep dep chain (840 s to refusal under the machine's
+  current full load; `std/utils/variant.mojo` alone exceeds
+  600 s on BOTH trees under this load, and Span instantiations
+  now actually publish/compile post-completion). No functional
+  delta; the bound wants a re-run at the gate under normal load.
+- No gate/bootstrap/native/full-check was run (lane rules).
+  `tools/dangling_doc_refs.py --ratchet` exit 0 (checked at
+  census; this doc stays, no citation changes since).
+
+**Doc disposition: STAYS OPEN.** Rows 34/37 are resolved for
+their files (opaque tokens, builds pinned). Rows 38/39/40
+advanced to their next named walls. Rows 35/36/41 stand at the
+round-12 loci with refusal-hold pins and closing sequences.
+This lane (a20n496) landed, in order: census (round 9); locus
+(i) relative-reexport composition + method-scope bare demands +
+SIMDLength admission (round 10); locus (ii) opaque MLIR tokens +
+instantiate completion + Self-alias init expansion + origin-mut
+table (round 11); locus (iii) symbol-less divert for
+demand-emptied libraries + three measured programme pins
+(round 12). Remaining, in order: (iii-1) effectful `__init__`
+inlining (rows 36/39-next); (iii-2) consumer-image publication
+for trait-bound generic instantiations (row 35, then row 38's
+`stat` behind its generic caller); (iii-3) function-valued
+bracketed demand admission (row 41); row 40's entry-frame return
+as a standalone build (unmeasured as a library import).

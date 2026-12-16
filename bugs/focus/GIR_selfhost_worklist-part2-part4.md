@@ -951,3 +951,214 @@ Exact closing sequence (re-check ancestry first):
    then; no `tools/suite.py` registration names this doc,
    checked this round), and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status (2026-12-15, lane a20n502 quick-close: briefed walls ancestry-checked on master; census refresh + reference PASS fresh, compiler blocked by the external _mojo_dup dylib-load wall — doc stays, no gb30 burned)
+
+Branch `work/a20n502-gir-selfhost-worklist-part2-pa`, base
+`e18876da8`. No production code changed. Ancestry was checked at
+spawn, again mid-round, and again immediately before the build
+decision, against master as it moved (`1cf9c3fa6` -> `39536758b`
+-> `f753ddc71` at the final check, after fetching
+`../mojo-swe` master each time).
+
+**Compiled-binary walls, ancestry-checked on master:**
+
+- `_fwg_children` fix `1bc63a1c6` (land `2e0a3be96`): ancestor of
+  HEAD and of current master — LANDED, as briefed.
+- gen_module int-len loci 2-3: locus2 `38352a9bb` and locus3
+  `576045936` are ancestors of master, landed via `1cf9c3fa6`
+  ("lane continues, fixed3 rebuild in flight"). The a20n493
+  follow-on check owed by the brief: worktree
+  `a20-a20n493-gir-selfhost-compiled-output-d` is clean and its
+  branch tip is still `576045936`, 0 commits ahead of master —
+  NO follow-on/fixed3 rebuild commit exists, so the binary
+  verdict on int-len is still owed by that lane, not cleared here.
+- emit_loops char* int-conversion x13 wall (a20n499 measured at
+  `b44d5772e`, sole gb30 build exit 1 at C-compile): `emit_loops.py`
+  has ZERO commits in `b44d5772e..master` and ZERO in
+  `9569ee8ce..master` (`f753ddc71`). The wall STANDS unaddressed.
+- NEW `_mojo_dup` undefined dylib-load wall (a20n500 measured at
+  `9569ee8ce`, CAS cleared there by its one sanctioned genuine
+  `--no-cache` rebuild reproducing identically): no fix exists on
+  current master — `git grep mojo_dup` over py/c/h on master is
+  empty and the `9569ee8ce..master` py/c/h diff contains no
+  `mojo_dup` change. Directly re-measured on this tree below.
+
+Per the brief, no gb30 build was burned: the emit_loops and
+`_mojo_dup` walls stand by ancestry measured immediately before
+the build decision, and any binary would meet the load abort.
+
+**Descendant census (fresh, this worktree and on master):**
+
+- `GIR_selfhost_worklist-part2-part4-part1.md` **ABSENT** —
+  closed by a20n439, deletion `ccde47e27`, ancestor TRUE.
+- `GIR_selfhost_worklist-part2-part4-part2.md` **ABSENT** —
+  closed by a20n438, deletion `51467edc4`, ancestor TRUE.
+- `GIR_selfhost_worklist-part2-part4-part3.md` **PRESENT** —
+  partial-blocked per its a20n500 Status (read here, not edited
+  by this lane): same emit_loops + `_mojo_dup` walls.
+- This umbrella `GIR_selfhost_worklist-part2-part4.md` **PRESENT**.
+- Citers re-verified (brief said README:44 -> ~41 and
+  part2-part2 :15/949): `bugs/hard/README.md:42` is this doc's
+  row (part4-part3 row is :41, same on HEAD and master);
+  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites this
+  doc (its closing sequence near :950 still cites the stale
+  `...-part2-part4.md:15` / `README:41` numbers — drift recorded,
+  not edited here). No `tools/suite.py` registration names this
+  doc (checked this round).
+
+**Fresh gb8 measurements on this tree (base `e18876da8`):**
+
+- Named test, `SELFHOST_OUT` unset, under
+  `tools/memslot.py --gb 8 --minutes 60 --label a20n502-ref-half`:
+  `PASS: reference, 6 shapes match CPython`; then compiler half
+  FAIL — all 49 shapes (6 + 43 family) compiled exes give blank
+  stdout, rc=-6 (SIGABRT) where CPython prints its value rc=0;
+  peak 1.1 GB, ceiling 8.0 GB, child exit 1. The test returns at
+  the compiler half, so the self-hosted half was not reached.
+  This corrects the a20n479-era expectation (compiler 49/49 at
+  its base): the whole compiled engine now aborts at load,
+  spread or no spread (the family includes no-spread generator
+  shapes, all rc=-6).
+- Written-kwarg control `label(name="x")` (the a20n500 control),
+  `fire.py build` under gb8: build rc=0, peak 0.1 GB; the exe
+  dies before any program code: `dyld: symbol not found in flat
+  namespace '_mojo_dup'`, rc=134 (CPython prints `x`).
+  `nm -u build/libmojostdlib.arm64.dylib` on this tree shows
+  `_mojo_dup` undefined. No `--no-cache` was used this round
+  (a20n500 already cleared CAS suspicion with its sanctioned
+  genuine rebuild at its base; the normal builds here reproduce
+  the identical undefined symbol and abort).
+- Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+  before this edit (no file gained a citation); re-run after.
+
+Disposition: **doc STAYS; citers untouched.** No shape is claimed
+`identical` on a binary from this base; no per-shape
+bound-by-name vs declined reading and no `_kwp` value are claimed
+(static reading still: all six bind by name in
+`_try_lower_call_with_dict_spreads`).
+
+Exact closing sequence (re-check ancestry of all three fixes
+against the then-master first): (1) a20n493's emit_loops x13 fix
+landed AND its int-len fixed-rebuild binary verdict recorded,
+AND the `_mojo_dup` dylib-load wall fixed at its locus;
+(2) written-kwarg control prints `x` and the compiler half
+passes; (3) sole gb30 fleet-form build (absolute out dir, no
+nested memcap, no `--no-cache`, no sibling/CAS binary probed),
+binary at `<abs-dir>/mojo_selfhost`; (4) six-shape probes +
+`funcs/28` with `tools/selfhost_probe.py probe -v` (record
+bound-by-name vs declined per shape and `_kwp[0]` on any
+decline); (5) part4-part3 closes FIRST on its own Done-when
+(`SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4_part3.py` exit 0, its doc
+deleted by its lane — its a20n500 Status records the same
+sequence); (6) `SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference 6/6,
+compiler 49/49, self-hosted six shapes `identical` rc=0). Only
+then DELETE this doc in the same commit, fix the then-live
+citers (at this writing `bugs/hard/README.md:42`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` — re-check
+then), and run `python3 tools/dangling_doc_refs.py --ratchet`
+to zero-NEW.
+
+## Status (2026-12-15, lane a20n506 quick-close: briefed walls ancestry-checked on master; census refresh + reference/compiler halves PASS fresh gb8, control prints x; emit_loops x13 + int-len fixed4 verdict still stand — doc stays, no gb30 burned)
+
+Branch `work/a20n506-gir-selfhost-worklist-part2-pa`, base
+`903f543ae` (= master at spawn, after `git fetch mainrepo master`,
+and again at the pre-build-decision re-check: FETCH_HEAD ==
+`903f543ae`). No production code changed. Ancestry was checked at
+spawn, mid-round, and again immediately before the build decision.
+
+**Compiled-binary walls, ancestry-checked on master:**
+
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d`, landed
+  `a7e7ae49a`, ancestor of HEAD/FETCH_HEAD (`git merge-base
+  --is-ancestor` TRUE). Fresh proof below (control prints `x`).
+- emit_loops char* int-conversion x13 wall (a20n499 measured at
+  `b44d5772e`): `mojo/backend_gimple/emit_loops.py` has ZERO
+  commits in `b44d5772e..master` and in `b44d5772e..FETCH_HEAD`.
+  The wall STANDS unaddressed; lane a20n493 owns it.
+- int-len fixed-rebuild binary verdict: lane a20n493's branch
+  tip is still `85bff83a3` (locus4) — `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty (NO follow-on commits beyond `85bff83a3`), the tip is
+  an ancestor of master (0 ahead, 118 behind), and its worktree
+  is clean at `85bff83a3`. The fixed4 rebuild verdict is still
+  OWED: `build/selfhost-a20n493-fixed4/` in that worktree is
+  empty and its build log is 2 lines (memslot wait + memcap
+  header only, no binary, no verdict); nothing is recorded past
+  `dee12e47b`'s "fixed4 building" (also an ancestor). The
+  fixed3 binary there is pre-locus4 (its log: built, peak
+  17.1 GB, child exit 0, no probe verdict recorded) — not a
+  master-tree verdict. Not cleared.
+
+Per the brief, no gb30 build was burned: the emit_loops and
+int-len walls stand by ancestry measured immediately before
+the build decision.
+
+**Descendant census (fresh, this worktree):**
+
+- `GIR_selfhost_worklist-part2-part4-part1.md` **ABSENT** —
+  closed by a20n439, deletion `ccde47e27`, ancestor TRUE.
+- `GIR_selfhost_worklist-part2-part4-part2.md` **ABSENT** —
+  closed by a20n438, deletion `51467edc4`, ancestor TRUE.
+- `GIR_selfhost_worklist-part2-part4-part3.md` **PRESENT** —
+  partial-blocked per its a20n505 Status (read here, not edited
+  by this lane): `_mojo_dup` cleared there, emit_loops x13 +
+  int-len fixed4 verdict still stand, no gb30 burned.
+- This umbrella `GIR_selfhost_worklist-part2-part4.md` **PRESENT**.
+- Citers re-verified (brief said README:41-ish and
+  part2-part2 :15/949): `bugs/hard/README.md:41` is the
+  part4-part3 row and `:42` is this umbrella's row;
+  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  this doc (its closing sequence near :949 still cites the
+  stale `...-part2-part4.md:15` / `README:41` numbers — drift
+  recorded, not edited here). No `tools/suite.py` registration
+  names this doc (checked this round).
+
+**Fresh gb8 measurements on this tree (base `903f543ae`):**
+
+- Named test, `SELFHOST_OUT` unset, under
+  `tools/memslot.py --gb 8 --minutes 60 --label a20n506-ref-half`:
+  `PASS: reference, 6 shapes match CPython`,
+  `PASS: compiler, 49 shapes match CPython`; exit 1 only at the
+  by-design `SELFHOST_OUT` unset self-hosted half; peak 1.1 GB,
+  ceiling 8.0 GB, child exit 1.
+- Written-kwarg control `label(name="x")`
+  (`def label(name, sep="", tail=""): return name + sep + tail`),
+  `fire.py build` under gb8 (`--label a20n506-control`): build
+  rc=0; the compiled exe prints `x` rc=0, exactly CPython;
+  `nm -u build/libmojostdlib.arm64.dylib` shows no `_mojo_dup`
+  undefined.
+- Ratchet before this edit: `python3
+  tools/dangling_doc_refs.py --ratchet` rc=0 (539 `bugs/`-prefixed
+  across 130 files, 90 bare across 46 files, all at or below
+  baseline); re-run after.
+
+Disposition: **doc STAYS; citers untouched.** No shape is claimed
+`identical` on a binary from this base; no per-shape
+bound-by-name vs declined reading and no `_kwp` value are claimed
+(static reading still: all six bind by name in
+`_try_lower_call_with_dict_spreads`).
+
+Exact closing sequence (re-check ancestry of both fixes against
+the then-master first): (1) an emit_loops x13 fix landed AND
+the int-len fixed-rebuild (fixed4 or successor) binary verdict
+recorded on a master tree; (2) written-kwarg control prints `x`
+(green on `903f543ae`, re-run then); (3) sole gb30 fleet-form
+build (`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-dir>`), binary at
+`<abs-dir>/mojo_selfhost`; (4) six-shape probes + `funcs/28`
+with `tools/selfhost_probe.py probe -v` (record bound-by-name
+vs declined per shape and `_kwp[0]` on any decline);
+(5) part4-part3 closes FIRST on its own Done-when
+(`SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4_part3.py` exit 0, its doc
+deleted by its lane); (6) `SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference 6/6,
+compiler 49/49, self-hosted six shapes `identical` rc=0). Only
+then DELETE this doc in the same commit, fix the then-live
+citers (at this writing `bugs/hard/README.md:42`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` — re-check
+then), and run `python3 tools/dangling_doc_refs.py --ratchet`
+to zero-NEW.

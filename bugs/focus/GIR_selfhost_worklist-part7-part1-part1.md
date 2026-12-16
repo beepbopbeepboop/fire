@@ -224,3 +224,853 @@ Exact closing sequence (re-check ancestry first):
 5. Only on all-`identical`: `git rm` this doc in the same commit,
    re-check citers (none found at census), and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+## Status — 2026-12-15 (a20n511: walls ancestry-checked on master `55f199392` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n511-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n511-gir-selfhost-worklist-part7-pa`, HEAD `55f199392`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because both briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  `git log b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` is EMPTY (count 0), and
+  the same range on lane a20n493's branch is empty. Lane
+  a20n493's tip beyond `85bff83a3`: `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `85bff83a3` exactly, an ancestor of
+  master with 0 unique commits vs master. The wall STANDS
+  unaddressed; a master gb30 build on this base would be
+  expected to die at the same gcc stage before any probe,
+  exactly as a20n499's did.
+- int-len fixed4 binary verdict: loci 1-4 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`; also `126e6bd29` `_is_instance`
+  and `ac0b60267` ctor), but the fixed4 REBUILD verdict is
+  still OWED, measured by reading only (sibling tree and
+  processes untouched beyond ps/log identification, never
+  killed or waited on): the build is still LIVE in memslot
+  (label `a20n493-build-fixed4`; ps tree bash 35565 /
+  memslot 35578 / memcap 48282 / `selfhost_probe.py build`
+  48284, with gcc 69376 / `cc1` 69377 still compiling
+  `fire.ci` at the re-check, etime 9:33), its out dir
+  `build/selfhost-a20n493-fixed4/` is still empty, and its
+  build log is still 2 lines (memslot wait + memcap header,
+  no binary, no verdict). Not cleared.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n511-*`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.3 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear (re-check
+ancestry against the then-master first; this updates the
+a20n480 sequence above): (1) an emit_loops x13 fix landed
+on master AND the int-len fixed-rebuild (fixed4 or
+successor) binary verdict recorded on a master tree; (2)
+re-run the reference half (part1 test 14/14; part2
+structural PASS; pydiff funcs/26,41,42,43 + params/30,31
+6/6) to confirm it is unchanged; (3) one sole gb30
+fleet-form build from that tree, absolute out dir, no
+nested memcap / sibling / CAS binary, no `--no-cache`:
+`python3 tools/memslot.py --gb 30 --minutes 240 --
+python3 tools/selfhost_probe.py build <abs-out>`; the
+binary must appear at `<abs-out>/mojo_selfhost`; (4)
+probes per Acceptance, each requiring `identical` from
+that same binary: `SELFHOST_OUT=<abs-out> python3
+tools/memcap.py --limit-gb 8 -- python3
+test_gir_selfhost_worklist_part7.py` (funcs/26 and
+funcs/41, the regression pair), the part1_part2 probe
+(funcs/43), and the extended shapes named under Acceptance
+(lifted closure with out-of-order keywords plus a `**kw`
+extra; generator binding `step=`/`start=` by name;
+`cfg(name, retries=3, *extra, verbose=False, **opts)` by
+keyword out of order and by spread; `*a, **k` lambda
+through a variable; the three binding-error shapes caught
+as `TypeError`); (5) only on all-`identical`: `git rm`
+this doc in the same commit, re-check citers (none outside
+this doc itself found this round; the umbrella prose in
+`GIR_selfhost_worklist.md:511,523,533,609,628` names the
+part7-part1-part1 family generically, not this leaf's
+path), and run `python3 tools/dangling_doc_refs.py
+--ratchet` to zero-NEW.
+Disposition: doc STAYS, citers untouched; no
+`tools/suite.py` registration names this doc (checked this
+round). This doc must not be deleted on reference-path
+results alone.
+
+## Status — 2026-12-15 (a20n516: walls ancestry-checked on master `af738407c` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n516-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n516-gir-selfhost-worklist-part7-pa`, HEAD `af738407c`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because both briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  `git log b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` is EMPTY (count 0), and
+  the same range on lane a20n493's branch is empty. Lane
+  a20n493's tip beyond `85bff83a3`: `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty — the tip IS `85bff83a3` exactly, an ancestor of
+  master with 0 unique commits vs master. The wall STANDS
+  unaddressed; a master gb30 build on this base would be
+  expected to die at the same gcc stage before any probe,
+  exactly as a20n499's did.
+- int-len fixed4 binary verdict: loci 1-4 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`; also `126e6bd29` `_is_instance`
+  and `ac0b60267` ctor), but the fixed4 REBUILD verdict is
+  still OWED, measured by reading only (sibling tree and
+  processes untouched beyond ps/log identification, never
+  killed or waited on): the build is still LIVE in memslot
+  (label `a20n493-build-fixed4`; ps tree bash 35565 /
+  memslot 35578 / memcap 48282 / `selfhost_probe.py build`
+  48284, with gcc 69376 / `cc1` 69377 still compiling
+  `fire.ci` at 99.6% CPU, etime 22:31 at the re-check), its
+  out dir `build/selfhost-a20n493-fixed4/` is still empty,
+  and its build log is still 2 lines (memslot wait + memcap
+  header, no binary, no verdict). Not cleared.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n516-*`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.1 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n511 sequence above (re-check ancestry against
+the then-master first; (1) emit_loops x13 fix landed on
+master AND the int-len fixed-rebuild binary verdict
+recorded on a master tree; (2) re-run the reference half
+unchanged; (3) one sole gb30 fleet-form build, absolute
+out dir, no nested memcap/sibling/CAS binary, no
+`--no-cache`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round;
+the umbrella prose names the part7-part1-part1 family
+generically, not this leaf's path). This doc must not be
+deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n521: walls ancestry-checked on master `c330d0727` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n521-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n521-gir-selfhost-worklist-part7-pa`, HEAD `c330d0727`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because the briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  `git log b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` is EMPTY (count 0), and
+  the same range on lane a20n493's branch is empty. Lane
+  a20n493's tip beyond `85bff83a3`: `git log
+  85bff83a3..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty (count 0) — the tip IS `85bff83a3` exactly, an
+  ancestor of master with 0 unique commits vs master, so
+  there are no verdict Status commits on that branch beyond
+  locus4. The wall STANDS unaddressed; a master gb30 build
+  on this base would be expected to die at the same gcc
+  stage before any probe, exactly as a20n499's did.
+- int-len fixed4 binary verdict: loci 1-4 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`; also `126e6bd29` `_is_instance`
+  and `ac0b60267` ctor). Since a20n516 the fixed4 BUILD
+  itself finished rc0 in the sibling lane (sibling-measured
+  in a20n519 on master: peak 17.3 GB, `mojo_selfhost`
+  present there, corpus probe then live read-only), but
+  the corpus PROBE verdict is still owed/recorded by the
+  a20n493 owner lane and no such verdict Status commit
+  exists on its branch tip beyond `85bff83a3` (git reads
+  only this round; sibling tree and processes untouched,
+  never waited on or killed). A sibling build rc0 is not a
+  master-tree probe verdict. Not cleared; and the standing
+  emit_loops wall above keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n521-*`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.3 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n511 sequence above, with step (1) sharpened —
+an emit_loops x13 fix landed on master AND the int-len
+fixed-rebuild corpus-probe verdict (fixed4 or successor)
+recorded on a master tree (the fixed4 build rc0 alone does
+not satisfy it); then (2) re-run the reference half
+unchanged; (3) one sole gb30 fleet-form build, absolute
+out dir, no nested memcap/sibling/CAS binary, no
+`--no-cache`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round;
+`grep -rn GIR_selfhost_worklist-part7-part1-part1
+--include='*.md'` hits only this file, and no
+`tools/suite.py` registration names this doc). This doc
+must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n527: walls ancestry-checked on master `84fee9201` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n527-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n527-gir-selfhost-worklist-part7-pa`, HEAD `84fee9201`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because the briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  `git log b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` is EMPTY (count 0), and
+  the same range on lane a20n493's branch is empty (count 0).
+  Lane a20n493's tip beyond `f33b2f55b`: `git log
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty (count 0) — the tip IS `f33b2f55b` exactly (locus5,
+  landed on master via the `2f5f7fa28` interim), an ancestor
+  of master with 0 unique commits vs master, so there are no
+  verdict Status commits on that branch beyond locus5 and
+  no emit_loops touch. The wall STANDS unaddressed; a master
+  gb30 build on this base would be expected to die at the
+  same gcc stage before any probe, exactly as a20n499's did.
+- int-len/fixed5 corpus verdict: loci 1-5 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`, `f33b2f55b`; also `126e6bd29`
+  `_is_instance` and `ac0b60267` ctor), but the fixed5
+  REBUILD corpus verdict is still OWED by the a20n493 owner
+  lane: read-only git shows no verdict commit beyond
+  `f33b2f55b` (the `2f5f7fa28` interim records "fixed5
+  building"; the only later `fixed5` grep hits are sibling
+  Status prose citing it as still owed), and no corpus-probe
+  verdict Status commit exists on that branch tip. Sibling
+  tree/processes were not touched this round (git reads
+  only). A locus landing is not a master-tree probe verdict.
+  Not cleared; and the standing emit_loops wall above keeps
+  this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n527-*`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.2 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n521 sequence above, with step (1) sharpened —
+an emit_loops x13 fix landed on master AND the int-len
+fixed-rebuild corpus-probe verdict (fixed5 or successor)
+recorded on a master tree (locus5 / fixed4 build rc0 alone
+do not satisfy it); then (2) re-run the reference half
+unchanged; (3) one sole gb30 fleet-form build, absolute
+out dir, no nested memcap/sibling/CAS binary, no
+`--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round;
+`grep -rn GIR_selfhost_worklist-part7-part1-part1
+--include='*.md'` hits only this file, and no
+`tools/suite.py` registration names this doc). This doc
+must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n532: walls ancestry-checked on master `b9d89170a` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n532-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n532-gir-selfhost-worklist-part7-pa`, HEAD `b9d89170a`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because the briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  `git log b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` is EMPTY (count 0), and
+  the same range on lane a20n493's branch is empty (count 0).
+  Lane a20n493's tip beyond `f33b2f55b`: `git log
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty (count 0) — the tip IS `f33b2f55b` exactly (locus5,
+  landed on master via the `2f5f7fa28` interim), an ancestor
+  of master with 0 unique commits vs master, so there are no
+  verdict Status commits on that branch beyond locus5 and
+  no emit_loops touch. The wall STANDS unaddressed; a master
+  gb30 build on this base would be expected to die at the
+  same gcc stage before any probe, exactly as a20n499's did.
+- int-len/fixed5 corpus verdict: loci 1-5 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`, `f33b2f55b`; also `126e6bd29`
+  `_is_instance` and `ac0b60267` ctor), but the fixed5
+  REBUILD corpus verdict is still OWED by the a20n493 owner
+  lane: read-only git shows no verdict commit beyond
+  `f33b2f55b` (the `2f5f7fa28` interim records "fixed5
+  building"; the only later `fixed5` grep hits are sibling
+  Status prose citing it as still owed), and no corpus-probe
+  verdict Status commit exists on that branch tip. Sibling
+  tree/processes were not touched this round (git reads
+  only). A locus landing is not a master-tree probe verdict.
+  Not cleared; and the standing emit_loops wall above keeps
+  this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n532-*`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.2 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n527 sequence above, with step (1) sharpened —
+an emit_loops x13 fix landed on master AND the int-len
+fixed-rebuild corpus-probe verdict (fixed5 or successor)
+recorded on a master tree (locus5 / fixed4 build rc0 alone
+do not satisfy it); then (2) re-run the reference half
+unchanged; (3) one sole gb30 fleet-form build, absolute
+out dir, no nested memcap/sibling/CAS binary, no
+`--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round;
+`grep -rn GIR_selfhost_worklist-part7-part1-part1
+--include='*.md'` hits only this file, and no
+`tools/suite.py` registration names this doc). This doc
+must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n537: walls ancestry-checked on master `39c744fc0` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n537-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n537-gir-selfhost-worklist-part7-pa`, HEAD `39c744fc0`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because the briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, checked at round start and again
+immediately before the build decision; re-check before any
+future build):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  `git log b44d5772e..master --
+  mojo/backend_gimple/emit_loops.py` is EMPTY (count 0), and
+  the same range on lane a20n493's branch is empty (count 0).
+  Lane a20n493's tip beyond `f33b2f55b`: `git log
+  f33b2f55b..work/a20n493-gir-selfhost-compiled-output-d` is
+  empty (count 0) — the tip IS `f33b2f55b` exactly (locus5,
+  landed on master via the `2f5f7fa28` interim), an ancestor
+  of master with 0 unique commits vs master, so there are no
+  verdict Status commits on that branch beyond locus5 and
+  no emit_loops touch. The wall STANDS unaddressed; a master
+  gb30 build on this base would be expected to die at the
+  same gcc stage before any probe, exactly as a20n499's did.
+- int-len/fixed5 corpus verdict: loci 1-5 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`, `f33b2f55b`; also `126e6bd29`
+  `_is_instance` and `ac0b60267` ctor), but the fixed5
+  REBUILD corpus verdict is still OWED by the a20n493 owner
+  lane (this round's brief records the fixed5 rebuild in
+  flight there with stdlib UΔ0 recorded and the ladder
+  pending): read-only git shows no verdict commit beyond
+  `f33b2f55b` — `git log --all --grep=fixed5 -i` yields only
+  the `2f5f7fa28` interim ("fixed5 building") and sibling
+  Status prose citing it as still owed, and no corpus-probe
+  verdict Status commit exists on that branch tip. Sibling
+  tree/processes were not touched this round (git reads
+  only). A locus landing is not a master-tree probe verdict.
+  Not cleared; and the standing emit_loops wall above keeps
+  this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n537-*`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.2 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n532 sequence above, with step (1) sharpened —
+an emit_loops x13 fix landed on master AND the int-len
+fixed-rebuild corpus-probe verdict (fixed5 or successor)
+recorded on a master tree (locus5 / fixed4 build rc0 alone
+do not satisfy it); then (2) re-run the reference half
+unchanged; (3) one sole gb30 fleet-form build, absolute
+out dir, no nested memcap/sibling/CAS binary, no
+`--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round;
+`grep -rn GIR_selfhost_worklist-part7-part1-part1
+--include='*.md'` hits only this file, and no
+`tools/suite.py` registration names this doc). This doc
+must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n549: walls ancestry-checked on master `8530db6c9` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n549-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n549-gir-selfhost-worklist-part7-pa`, HEAD `36012b3c9`
+(master moved to `8530db6c9` mid-round; ancestry below is
+checked against that newer master at the pre-decision
+re-check, and again before any future build).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because both briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, read-only git only — sibling
+a20n542/n493 trees and processes never touched):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  successor lane a20n542 owns the compiled-output doc
+  (`GIR_selfhost_compiled_output_diverges.md`); its branch
+  tip beyond `ca1272479` is EMPTY (count 0) — the tip IS
+  `ca1272479` exactly, 0 unique commits vs master, and that
+  doc has 0 commits in `ca1272479..master`. `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  is EMPTY (count 0), and the same range on a20n542 is
+  empty (count 0). The wall STANDS unaddressed; a master
+  gb30 build on this base would be expected to die at the
+  same gcc stage before any probe, exactly as a20n499's did.
+- int-len/fixed5 corpus verdict: loci 1-5 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`, `f33b2f55b`; also `126e6bd29`
+  `_is_instance` and `ac0b60267` ctor), and the a20n493
+  final verdict is now RECORDED but RED-ish: `b691a7ea9`
+  (landed as `ca1272479`, "corpus 86/296 recount") records
+  fixed5 corpus 10/18 identical, recount 86/296 (`corpus
+  pydiff:296` (314) in the body), with BinOp-left-drop
+  rc0 diffs and the tsolve q4 segv still open in a20n542's
+  scope. No fixed5+ successor verdict commit exists:
+  read-only git shows 0 commits beyond `ca1272479` on
+  a20n542 (above), 0 commits on the compiled-output doc in
+  `ca1272479..master`, and `git log --all --grep=fixed5`
+  yields only `b691a7ea9`/the landing and sibling Status
+  prose citing that RED verdict as the standing state.
+  A locus landing, and a RED corpus verdict measured at a
+  pre-emit_loops-wall base, are not a cleared master-tree
+  probe verdict. Not cleared; and the standing emit_loops
+  wall above keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n549-*`, run in this
+worktree): `test_gir_selfhost_worklist_part7_part1.py`
+14/14 PASS, exit 0, peak 0.4 GB;
+`test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.3 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n537 sequence above, with step (1) sharpened —
+an emit_loops x13 fix landed on master AND a fixed5+
+successor corpus verdict superseding the recorded RED
+10/18 (86/296 recount; BinOp-left-drop and tsolve q4
+remainders resolved or dispositioned by a20n542) recorded
+on a master tree (locus5 / fixed4 build rc0 / the RED
+fixed5 verdict itself do not satisfy it); then (2) re-run
+the reference half unchanged; (3) one sole gb30 fleet-form
+build, absolute out dir, no nested memcap/sibling/CAS
+binary, no `--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round,
+and no `tools/suite.py` registration names this doc). This
+doc must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n554: walls ancestry-checked on master `696b98e41` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n554-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n554-gir-selfhost-worklist-part7-pa`, HEAD `696b98e41`
+(== master at round start and at the pre-decision re-check).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because both briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, read-only git only — sibling
+a20n542/n493 trees and processes never touched; checked at
+round start and again immediately before the build decision):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  successor lane a20n542 owns the compiled-output doc
+  (`GIR_selfhost_compiled_output_diverges.md`); its branch
+  tip beyond `ca1272479` is EMPTY (count 0) — the tip IS
+  `ca1272479` exactly, 0 unique commits vs master, and that
+  doc has 0 commits in `ca1272479..master`. `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  is EMPTY (count 0), and the same range on a20n542 is
+  empty (count 0). The wall STANDS unaddressed; a master
+  gb30 build on this base would be expected to die at the
+  same gcc stage before any probe, exactly as a20n499's did.
+- int-len/fixed5 corpus verdict: loci 1-5 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`, `f33b2f55b`; also `126e6bd29`
+  `_is_instance` and `ac0b60267` ctor), and the a20n493
+  final verdict is RECORDED but RED at a pre-wall base:
+  `b691a7ea9` (landed as `ca1272479`, "corpus 86/296 recount")
+  records fixed5 corpus 10/18 identical, recount 86/296
+  (`corpus pydiff:296` (314) in the body), with BinOp-left-drop
+  rc0 diffs and the tsolve q4 segv still open in a20n542's
+  scope. No fixed5+ successor verdict commit exists:
+  read-only git shows 0 commits beyond `ca1272479` on
+  a20n542 (above), 0 commits on the compiled-output doc in
+  `ca1272479..master`, and `git log --all --grep=fixed5`
+  yields only `b691a7ea9`/the landing and sibling Status
+  prose citing that RED verdict as the standing state.
+  A locus landing, and a RED corpus verdict measured at a
+  pre-emit_loops-wall base, are not a cleared master-tree
+  probe verdict. Not cleared; and the standing emit_loops
+  wall above keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n554-*`, run in this
+worktree): `test_gir_selfhost_worklist_part7_part1.py`
+14/14 PASS, exit 0, peak 0.4 GB;
+`test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.2 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n549 sequence above, with step (1) sharpened —
+an emit_loops x13 fix landed on master AND a fixed5+
+successor corpus verdict superseding the recorded RED
+10/18 (86/296 recount; BinOp-left-drop and tsolve q4
+remainders resolved or dispositioned by a20n542) recorded
+on a master tree (locus5 / fixed4 build rc0 / the RED
+fixed5 verdict itself do not satisfy it); then (2) re-run
+the reference half unchanged; (3) one sole gb30 fleet-form
+build, absolute out dir, no nested memcap/sibling/CAS
+binary, no `--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round,
+and no `tools/suite.py` registration names this doc). This
+doc must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n559: walls ancestry-checked on master `75ee6de95` and stand — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n559-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n559-gir-selfhost-worklist-part7-pa`, HEAD `98f23f79c`
+(master moved to `75ee6de95` mid-round, a doc-only landing
+touching `GIR_selfhost_worklist-part4.md` only; ancestry
+below is checked against that newer master at the
+pre-decision re-check, and again before any future build).
+Verdict: **partial** (ancestry + fresh reference evidence;
+binary clause not taken because both briefed walls stand).
+No production code changed.
+
+Walls, ancestry-checked on master (`git merge-base
+--is-ancestor <h> master`, read-only git only — sibling
+a20n542/n493 trees and processes never touched; checked at
+round start and again immediately before the build decision):
+
+- emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
+  (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
+  successor lane a20n542 owns the compiled-output doc
+  (`GIR_selfhost_compiled_output_diverges.md`); its branch
+  tip beyond `ca1272479` is EMPTY (count 0) — the tip IS
+  `ca1272479` exactly, 0 unique commits vs master, and that
+  doc has 0 commits in `ca1272479..master`. `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  is EMPTY (count 0), and the same range on a20n542 is
+  empty (count 0). The wall STANDS unaddressed; a master
+  gb30 build on this base would be expected to die at the
+  same gcc stage before any probe, exactly as a20n499's did.
+- int-len/fixed5 corpus verdict: loci 1-5 are all ancestors
+  of master (`1bc63a1c6` `_fwg_children`, `38352a9bb`,
+  `576045936`, `85bff83a3`, `f33b2f55b`; also `126e6bd29`
+  `_is_instance` and `ac0b60267` ctor), and the a20n493
+  final verdict is RECORDED but RED at a pre-wall base:
+  `b691a7ea9` (landed as `ca1272479`, "corpus 86/296 recount"
+  in the landing subject, 86/314 in the `b691a7ea9` body)
+  records fixed5 corpus 10/18 identical, with BinOp-left-drop
+  rc0 diffs and the tsolve q4 segv still open in a20n542's
+  scope. No fixed5+ successor verdict commit exists:
+  read-only git shows 0 commits beyond `ca1272479` on
+  a20n542 (above), 0 commits on the compiled-output doc in
+  `ca1272479..master`, and `git log --all --grep=fixed5`
+  yields only `b691a7ea9`/the landing and sibling Status
+  prose citing that RED verdict as the standing state.
+  A locus landing, and a RED corpus verdict measured at a
+  pre-emit_loops-wall base, are not a cleared master-tree
+  probe verdict. Not cleared; and the standing emit_loops
+  wall above keeps this step open regardless.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (verified this round).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (verified above).
+
+Per the brief, no gb30 build was burned: both walls stand
+by ancestry measured immediately before the build decision.
+No `--no-cache` used anywhere this round. No shape is
+claimed `identical` on a binary from this base, and
+ancestry alone is not a binary verdict for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n559-*`, run in this
+worktree at `98f23f79c`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.2 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production code
+touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence once BOTH walls clear: unchanged
+from the a20n554 sequence above (itself sharpened from
+a20n549/a20n537), with step (1) — an emit_loops x13 fix
+landed on master AND a fixed5+ successor corpus verdict
+superseding the recorded RED 10/18 (86/296 recount in the
+`ca1272479` landing subject; BinOp-left-drop and tsolve q4
+remainders resolved or dispositioned by a20n542) recorded
+on a master tree (locus5 / fixed4 build rc0 / the RED
+fixed5 verdict itself do not satisfy it); then (2) re-run
+the reference half unchanged; (3) one sole gb30 fleet-form
+build, absolute out dir, no nested memcap/sibling/CAS
+binary, no `--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW).
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside the doc itself found this round,
+and no `tools/suite.py` registration names this doc). This
+doc must not be deleted on reference-path results alone.

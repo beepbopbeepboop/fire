@@ -2946,6 +2946,21 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                 raise
         except Exception:
             pass
+        # The JOINT bracket×variadic demands (step-22-c round 9,
+        # locus W2-c): a bracketed call to a variadic template states
+        # its bracket and its arity together, and neither the bracket
+        # readers above nor `variadic_demands` (bare calls only) pairs
+        # them.  The joint demand subsumes the plain bracket demand
+        # for the same prefix — the plain clone is still-variadic and
+        # refuses in this module's library for want of a home.
+        for name, args in MM.joint_variadic_demands(
+                consumer_src, module_source_text(p), names,
+                own=own_here).items():
+            got.setdefault(name, [])
+            for a in args:
+                if a not in got[name]:
+                    got[name].append(a)
+        MM.drop_plain_bracket_demands(got)
         # Refuse type arguments declared only in the consumer's file.  The two
         # name sets are `_declaration_facts`, memoised on the source text, so the
         # consumer and each module of the closure are parsed once between them
@@ -5218,7 +5233,10 @@ def _variadic_trailing_map(demap: dict, module_texts: list) -> dict:
     from formal import monomorph as MM            # lazy — pulls the middle tier
     out: dict = {}
     for (base, args), mangled in (demap or {}).items():
-        if not args or not str(args[0]).startswith("__variadic_"):
+        # A variadic-only key carries the tag first; a JOINT key
+        # (step-22-c round 9) carries it last, after the bracket args.
+        if not args or not any(MM._variadic_tag_parts(str(a)) is not None
+                               for a in args):
             continue
         for text in module_texts or ():
             trailing = MM.variadic_trailing_params(text, base)
@@ -5261,6 +5279,15 @@ def _own_demands_from_instantiated_text(module_src: str, text: str,
         for a in args:
             if a not in got[name]:
                 got[name].append(a)
+    # The joint bracket×variadic axis (step-22-c round 9), subsuming
+    # the plain bracket demand for the same prefix as everywhere else.
+    for name, args in MM.joint_variadic_demands(
+            text, module_src, own_names).items():
+        got.setdefault(name, [])
+        for a in args:
+            if a not in got[name]:
+                got[name].append(a)
+    MM.drop_plain_bracket_demands(got)
     return got, bare
 
 
@@ -5835,14 +5862,35 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 module_source_text(source_path))
             _drop_var = {n for n, aa in mine.items()
                          if n in _var_arities_here
-                         and any(a and str(a[0]).startswith("__variadic_")
-                                 for a in aa)}
-            if _exist_made or mine_exist or _drop_var:
+                         and any(a and MM._variadic_tag_parts(str(a[-1]))
+                                 is not None for a in aa)}
+            # A FUNCTION template demanded at concrete arguments drops its
+            # original body here on the same rule (step-22-c round 8, tile
+            # overload 3): the published instantiations are the only
+            # definitions this library carries for it, and the original body
+            # compiled UNINSTANTIATED refuses constructs the instantiation
+            # folds — `comptime n = len(sec_list)` over a bracket parameter
+            # has no value in the generic body, though `len([4, 2])` folds
+            # in the clone. Own-module calls are rewritten to the mangled
+            # names by the combined demap (`mine` carries every own demand),
+            # so no call site in this compile still names the original.
+            # Part of the artifact identity via `mine`/`dkey`, as `_drop_var`.
+            _drop_fn = set()
+            if mine:
+                _src_for_kind = module_source_text(source_path)
+                for _n in mine:
+                    try:
+                        if MM.template_kind(_src_for_kind, _n) == MM.KIND_FN:
+                            _drop_fn.add(_n)
+                    except MM.MonomorphError:
+                        continue
+            if _exist_made or mine_exist or _drop_var or _drop_fn:
                 from formal.build import parse_module as _pm
                 _src_text_here = module_source_text(source_path)
                 _drop = {n for n in mine_exist
                          if n in MM.existential_definitions(_src_text_here)}
                 _drop |= _drop_var
+                _drop |= _drop_fn
                 _drop_meth = {n for n in mine_exist
                               if "." in n and n in {
                                   f"{s}.{m}" for s, m in

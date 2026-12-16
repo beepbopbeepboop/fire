@@ -1910,7 +1910,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
 
 
 def _without_own_template_bodies(source_path: str, stmts: list,
-                                 concrete_generics: bool = False) -> list:
+                                 concrete_generics: bool = False,
+                                 drop_dead_fn_templates: bool = False) -> list:
     """`stmts` with THIS source's generic template declarations dropped.
 
     One call, two call sites, and the reason it is a function rather than an
@@ -1931,6 +1932,18 @@ def _without_own_template_bodies(source_path: str, stmts: list,
     `_method_exports`' source set and would publish its methods under the
     template's own name, so turning it on for a library is an ABI decision that
     belongs with the generics document rather than here.
+
+    `drop_dead_fn_templates` is the FUNCTION-template half of the same
+    seam (step-22-c round 10): drop a function template's original when
+    no statement left in this image binds its name
+    (`monomorph._dead_fn_template_names`, read off the post-rewrite
+    list). The executable passes it — its statement list IS the whole
+    image by the time this runs (the clones were appended and the calls
+    rewritten in `_imported_structs`) — and the library does not: a
+    dylib compiles several sources and this helper sees one at a time,
+    so a sibling source's call would be invisible and the drop could
+    strand it; the library's demanded originals already drop by name in
+    `build_module_dylib`.
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
     try:
@@ -1939,7 +1952,9 @@ def _without_own_template_bodies(source_path: str, stmts: list,
     except OSError:
         return stmts
     keep = MM.concrete_struct_templates(source) if concrete_generics else ()
-    return MM.without_template_bodies(stmts, source, keep=keep)
+    return MM.without_template_bodies(
+        stmts, source, keep=keep,
+        drop_dead_fn_templates=drop_dead_fn_templates)
 
 
 def _own_template_structs(source_path: str) -> frozenset:
@@ -2557,8 +2572,15 @@ def compile_formal(source_path: str, output: str = None,
     # construction of it (`Marker(b.a)`, the argument inferred or annotated) is
     # a local whose binding needs the declaration here to get a home. The
     # library path does not pass it (see `_without_own_template_bodies`).
+    # `drop_dead_fn_templates=True` rides the same order for the function
+    # twin: the rewrite above is what makes liveness readable — a call it
+    # rewrote no longer spells the template's name, so its original is
+    # dead in this image and leaves unanalysed, while a call it did not
+    # rewrite (the local machinery's all-literal bracket) keeps the
+    # original the backends emit.
     stmts = _without_own_template_bodies(source_path, stmts,
-                                         concrete_generics=True)
+                                         concrete_generics=True,
+                                         drop_dead_fn_templates=True)
     # …and the target again, because the dylib builds above republished it as
     # the dylib's own Mach-O target. This is the one place the two genuinely
     # differ (an `--fmt=elf` build on a Mac asks for an ELF image and a Mach-O
@@ -22948,7 +22970,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1242 entry points, 610 of them word-shaped,
+    §3.1 for the word-shaped surface (1250 entry points, 616 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -24804,6 +24826,37 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             containers=_namespace_containers(reexports, linked),
             traits=traits,
             manifests_by_module=manifests_by_module)
+
+    if not ordered:
+        # Every function this module declared was DROPPED under a demand
+        # (existential-witness / template-instantiation / variadic-arity
+        # drops in `build_module_dylib`): the definitions live as clones
+        # in consumer images, and what remains of this module is its
+        # declared TYPES, whose layout consumers read from its source.
+        # The library it needs is the symbol-less one (empty trie) the
+        # branches above emit for the source-declares-nothing shapes --
+        # not the backend's "no function definitions to compile", which
+        # reads like a codegen gap in a file whose remaining API is
+        # types (step-22 row 36 locus (iii): a sole existential method
+        # cloned per witness emptied its defining library).
+        if prove:
+            raise FormalBuildError(
+                f"{os.path.basename(source_paths[0])} has no function "
+                f"definitions left to compile -- every declared function "
+                f"was dropped under an instantiation demand and lives "
+                f"as a clone in its consumers -- so it compiles to a "
+                f"library with no code, and there is nothing to prove.")
+        return _namespace_library(
+            output, install_name, arch, {}, dylib_syms, dep_install,
+            linked, fmt=fmt,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            constants={n: constants[n]
+                       for n in _publishable_constant_names(constants)},
+            variables=library_variables,
+            containers=library_containers,
+            traits=traits)
 
     # Transform cross-module variable accesses to accessors in library code too.
     try:

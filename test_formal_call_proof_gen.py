@@ -171,11 +171,6 @@ REFUSED = {
         "    var s = getenv(\"HOME\")\n"
         "    return len(s)\n",
         "model: len(<name>) of a string whose bytes are not in this image"),
-    "same_callee_twice": ("fn a(n):\n    return n + 1\n"
-                          "fn main(n):\n    return a(n) + a(n)\n",
-                          "two calls into the same image to the SAME callee: its "
-                          "blocks would be entered from two call sites, so the "
-                          "block certificates cannot be told apart"),
 }
 
 
@@ -245,13 +240,15 @@ SAME_IMAGE_CALL = {
         "are walked, and the return address is still a constant of the call"),
 }
 
-# Programs with TWO calls into the SAME image, to DISTINCT leaf callees.  The
+# Programs with TWO calls into the SAME image.  The
 # return-address map is one entry PER CALL SITE, and the walk is already keyed by
 # call site (`_gen_universal_e2e_cfg`'s `bl` arm reads `_intra_returns[bl_pc]`),
 # so two calls that each enter their OWN callee's blocks are followable and each
-# callee's certificates are emitted once.  Two calls to the SAME callee are NOT
-# (`REFUSED['same_callee_twice']`): its blocks would be entered twice and the
-# block certificates are named by block index.
+# callee's certificates are emitted once.  Two calls to the SAME callee are
+# followable since round 29 by return-address-keyed visits
+# (`same_callee_twice`): the second entry's per-visit hypotheses take a
+# return-address suffix, so they neither die as a back-edge nor shadow the
+# first entry's.
 #
 # `two_leaf_callees` is `main(n) = a(n) + b(n)` — two distinct leaves on ONE
 # path.  Generation is pinned here; the typecheck is deliberately NOT run in this
@@ -269,6 +266,11 @@ MULTI_SAME_IMAGE_CALL = {
         "    return x\n",
         "two calls to DISTINCT leaf callees: one return address per call site, "
         "each callee's blocks entered once"),
+    "same_callee_twice": ("fn a(n):\n    return n + 1\n"
+                          "fn main(n):\n    return a(n) + a(n)\n",
+                          "two calls into the same image to the SAME callee: "
+                          "return-address-keyed visits tell the two entries "
+                          "apart"),
 }
 
 
@@ -828,7 +830,8 @@ class TestGeneratorSource(unittest.TestCase):
         full generation on both architectures (name-bound and
         literal-base reads), a Lean check of the readback theorems
         themselves over the `TemplateAt` hypothesis, and the walk's
-        pre-BL trap guard refusing a live trap before any call.
+        pre-BL trap handling (straight-line traps close weakened,
+        round 28; source-crossed traps keep their refusal).
         """
         import formal.arm64_proof_gen as G
         import fire_compiler as F
@@ -898,9 +901,10 @@ class TestGeneratorSource(unittest.TestCase):
         # walk: its halt_only guard refused on ANY CFG-reachable trap
         # block, including the bound-check stop AFTER the halt call,
         # which the modelled run never reaches.  The guard now reads
-        # pre-BL reachability (a stop reachable before any call still
-        # refuses — layer 5 pins that shape), and this layer is the
-        # flip: name-bound reads prove on arm64 too.
+        # pre-BL reachability, and this layer is the flip:
+        # name-bound reads prove on arm64 too.  (Round 28: a stop
+        # reachable before any call on a straight-line path now
+        # closes weakened — layer 5 pins that shape.)
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
                 p, err = _generate(tmp, src_all, f"tstring_read_{arch}",
@@ -945,16 +949,33 @@ class TestGeneratorSource(unittest.TestCase):
                 "a readback theorem was admitted rather than proved: "
                 + detail[-400:])
 
-        # ── 5. The walk still refuses a LIVE trap before any call ──
-        # The pre-BL refinement must not become a blanket pass: a
-        # divide-by-zero stop reachable before the first BL falsifies
-        # the halt statement (`none => False`) exactly as before.
+        # ── 5. The straight-line trap closes weakened (round 28 flip) ──
+        # A divide-by-zero stop reachable before the first BL used to
+        # refuse here.  Round 28 spends the statement builder's trap
+        # weakening for the straight-line shape (no source conditional
+        # crossed pre-BL): `halt_trap_weaken` lets the guard pass and
+        # the reaches statement is `none => True` — reaches the call
+        # or halts at the bounded stop.  Source-crossed traps keep
+        # their refusal (`TestAReachableCallBehindAnOverflowGuard`).
         src_div = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_div, "tstring_walk_guard")
-            self.assertIsNotNone(err)
-            self.assertIn("CFG decomposition unsupported", err)
+            p, err = _generate(tmp, src_div, "tstring_walk_guard")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_reaches_call_at_", text)
+            self.assertIn("| none => True", text)
+            self.assertIn("reaches the call or halts at the bounded stop",
+                          text)
+            # Round 29 (locus 3): the standalone trap terminal beside
+            # it — reachability OF the stop under `¬(n ≠ 0)`.
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("(hsel : ¬(n ≠ 0))", text)
+            got = _check_proof(p)
+            if got is not None:
+                ok, detail, n = got
+                self.assertTrue(ok, detail[-1200:])
+                self.assertEqual(n, 0, detail[-400:])
 
         # ── 6. Value-position `.value` reads term as the field's term ──
         # `x = t.interpolations[0].value` and `return … .value`: the
@@ -1331,8 +1352,9 @@ class TestGeneratorSource(unittest.TestCase):
         # pin): the terminals' trap weakening restates each `none` arm
         # and the forced-walk halt guard is relaxed for exactly these
         # walks, so the disjunction's call arm closes at the trap
-        # instead of refusing.  The straight-line guard (layer 5) is
-        # unchanged — no forced branch, no relaxation.
+        # instead of refusing.  (Round 28: the straight-line guard
+        # (layer 5) closes weakened too, by the caller's
+        # `halt_trap_weaken` flag rather than a forced branch.)
         src_divif = ('def main(n) -> Int:\n    if n > 0:\n'
                      '        printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
@@ -1342,11 +1364,15 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("theorem main_call_or_return", text)
             self.assertIn("none => True", text)
             # Round 25 (Slice G): the weakened stop is NAMED in the
-            # artifact (the recorded unique pre-BL trap stop), and
-            # no reachability-of-trap theorem is claimed.
+            # artifact (the recorded unique pre-BL trap stop).
+            # Round 30 (locus 3): the source-crossed shape now also
+            # carries the standalone reachability-of-trap theorem —
+            # both edges forced (`hsel` guard + `hsel2` selecting
+            # source edge) beside the weakened disjunction.
             self.assertIn("trap-stop terminal", text)
             self.assertIn("bounded stop at 0x", text)
-            self.assertNotIn("reaches_trap_at", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("hsel2", text)
 
         # ── 12. Template-parameter arrival: entry-state generic readbacks ──
         # `Template` is a visible declared kind now, so the emitters
@@ -2207,8 +2233,8 @@ class TestGeneratorSource(unittest.TestCase):
         # ── 20. Multi-site non-leaf follow + halt-after-leaf (round 26, locus 2) ──
         # Two DISTINCT callees that call out of the image are both
         # followed on arm64 (execution-order halt in the first
-        # callee; the same callee twice keeps its duplicate-target
-        # refusal — plan-unit pins above).  A halt AFTER a followed
+        # callee; the same callee twice is followed since round 29 —
+        # return-address-keyed visits, plan-unit pins above).  A halt AFTER a followed
         # leaf call (`printf("%d", f(n))`) generates: the composed
         # caller-extent post-dominance legs exclude the callee RET
         # bypass the whole-range question read.  Two Template-param
@@ -2264,12 +2290,12 @@ class TestGeneratorSource(unittest.TestCase):
         # The two-arm div shape generates beside its unique pre-BL
         # bounded stop NAMED (round 26 extends Slice G's recording
         # from the single-arm shape to this one, via the one
-        # `_unique_pre_bl_trap_pc` computation), with no
-        # reachability-of-trap theorem claimed; the straight-line
-        # div keeps its CFG-decomposition refusal verbatim (no
-        # forced branch exists to relax the halt_only guard for —
-        # the guard-premise forced walk remains the programme, and
-        # this pin fails loudly if that walk ever lands).
+        # `_unique_pre_bl_trap_pc` computation); round 30 (locus 3)
+        # flips its no-reachability pin too — the source-crossed
+        # theorem (both edges forced) now stands beside the weakened
+        # disjunction for the two-arm shape as well.  The straight-
+        # line div closes weakened (round 28) with its standalone
+        # trap theorem (round 29, below).
         _src_ta = ('def main(n) -> Int:\n    if n > 0:\n'
                    '        printf("%d", 10 // n)\n    else:\n'
                    '        printf("x")\n    return 0\n')
@@ -2280,14 +2306,17 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("theorem main_reaches_some_call", text)
             self.assertIn("trap-stop terminal", text)
             self.assertIn("bounded stop at 0x", text)
-            self.assertNotIn("reaches_trap_at", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("hsel2", text)
         _src_sd = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, _src_sd, "tstring_trap_straight")
-            self.assertIsNotNone(err)
-            self.assertIn("CFG decomposition unsupported", err)
-            self.assertIn("OUTSIDE this export", err)
+            p, err = _generate(tmp, _src_sd, "tstring_trap_straight")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_reaches_call_at_", text)
+            self.assertIn("| none => True", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
 
         # ── 22. Direct call-base readbacks (round 26, locus 4) ──
         # A gated read whose base is a direct Template-returning
@@ -2451,20 +2480,19 @@ class TestGeneratorSource(unittest.TestCase):
                 p, err = _generate(tmp, _src_entry,
                                    f"tstring_holderentry_{arch}",
                                    arch=arch)
+                # Round 28 flips the arm64 half: the entry's Template
+                # bound-check guard is a straight-line pre-BL trap, so
+                # the weakened reaches statement closes it (layer 5's
+                # mechanism) and arm64 proves with the field readback
+                # like x86_64.  The emitter classification (round 27,
+                # locus 5) is unchanged.
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              text)
                 if arch == "arm64":
-                    # Round 27, locus 5: the emitter classification
-                    # lands (the image builds --no-prove); arm64
-                    # proof generation stops at the universal walk's
-                    # CFG-decomposition refusal for the struct-param
-                    # entry shape (the walk family of locus 3),
-                    # NOT at the emitter's field-of-field refusal.
-                    self.assertIsNotNone(err)
-                    self.assertIn("CFG decomposition unsupported", err)
-                    self.assertNotIn("field of a field", err)
-                else:
-                    self.assertIsNone(err, err)
-                    self.assertIn("theorem main_template_field_read_s_t_0",
-                                  open(p).read())
+                    self.assertIn("| none => True", text)
+                    self.assertNotIn("field of a field", text)
         _src_nc = ('struct S:\n    var t: Template\n'
                    '    var n: Int\ndef main(n) -> Int:\n'
                    '    s.t = t"n={n}"\n'
@@ -2637,8 +2665,9 @@ class TestGeneratorSource(unittest.TestCase):
         # readback + instantiation + discharge + carry companions.
         # The returned model's answer IS the field term (`n`); the
         # x86_64 placeholder degradation (identity model, claims
-        # nothing) is gone for this shape.  A forwarded-parameter
-        # callee names no concrete field nodes and keeps its refusal.
+        # nothing) is gone for this shape.  (Round 28, locus 4: the
+        # forwarded-parameter callee below now terms too — its field
+        # nodes are the call argument's own.)
         _src_bdv = ('def mk(n):\n    return t"n={n}"\n'
                     'def main(n) -> Int:\n'
                     '    x = mk(n).interpolations[0].value\n'
@@ -2676,13 +2705,20 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_fdv,
-                                    f"tstring_fwd_boundval_{arch}",
-                                    arch=arch)
-                # Both archs refuse at the fold: a forwarded
-                # parameter return names no concrete field nodes.
-                self.assertIsNotNone(err)
-                self.assertIn("struct field read", err)
+                p, err = _generate(tmp, _src_fdv,
+                                   f"tstring_fwd_boundval_{arch}",
+                                   arch=arch)
+                # Round 28, locus 4 flips this pin: a forwarded
+                # parameter's field nodes are the call ARGUMENT's own
+                # (the literal's), rendered in the caller's env, with
+                # the same call readback companions as the mk shape.
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_template_call_read_fwd_0",
+                              text)
+                self.assertIn("theorem main_instantiates_fwd_call_0",
+                              text)
+                self.assertIn("theorem main_carries_fwd_call_0", text)
         # The bound direct file Lean-checks at 0 sorries (arm64).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, _src_bdv, "tstring_directval27_lean")
@@ -2744,6 +2780,466 @@ class TestGeneratorSource(unittest.TestCase):
             ok, detail, n = got
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
+
+        # ── 29. Forwarded-parameter bound `.value` (round 28, locus 4) ──
+        # `x = fwd(t"...").interpolations[0].value` and the returned
+        # twin term as the ARGUMENT's field (`n`), both archs, with
+        # the call readback + instantiation + discharge + carry
+        # companions; a via-name argument and the list twin
+        # (`xs = [fwd(t"...")]`) term the same way.  Boundaries by
+        # name: a forwarded argument that is THIS function's own
+        # Template parameter names no concrete field nodes (arm64
+        # refuses struct-field-read; x86_64 degrades to its identity
+        # placeholder, which claims nothing — never read as a tie),
+        # and a nested-call argument (`fwd(mk(n))`) keeps the same
+        # refusal on both archs.
+        _src_fret = ('def fwd(t: Template) -> Template:\n    return t\n'
+                     'def main(n) -> Int:\n'
+                     '    return fwd(t"n={n}").interpolations[0].value\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_fret,
+                                   f"tstring_fwd_retval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn(
+                    "def main_go (n : UInt64) : UInt64 :=\n  n", text)
+                self.assertNotIn("model below is the identity", text)
+                self.assertIn("theorem main_carries_fwd_call_0", text)
+        _src_fvar = ('def fwd(t: Template) -> Template:\n    return t\n'
+                     'def main(n) -> Int:\n    u = t"n={n}"\n'
+                     '    x = fwd(u).interpolations[0].value\n'
+                     '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_fvar,
+                                   f"tstring_fwd_varval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_instantiates_fwd_call_0",
+                              open(p).read())
+        _src_flist = ('def fwd(t: Template) -> Template:\n'
+                      '    return t\ndef main(n) -> Int:\n'
+                      '    xs = [fwd(t"n={n}")]\n'
+                      '    x = xs[0].interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_flist,
+                                   f"tstring_fwd_listval_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_list_read_xs_0_0",
+                              open(p).read())
+        _src_fparg = ('def fwd(t: Template) -> Template:\n'
+                      '    return t\ndef g(t: Template) -> Int:\n'
+                      '    x = fwd(t).interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n'
+                      'def main(n) -> Int:\n    return g(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, _src_fparg, "tstring_fwd_parg_arm64",
+                                arch="arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("struct field read", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_fparg, "tstring_fwd_parg_x86",
+                               arch="x86_64")
+            if err is None:
+                # x86_64 placeholder degradation: identity model
+                # claiming nothing, never a tie for this shape.
+                self.assertIn("model below is the identity",
+                              open(p).read())
+            else:
+                self.assertIn("struct field read", err)
+        _src_fnest = ('def mk(n):\n    return t"n={n}"\n'
+                      'def fwd(t: Template) -> Template:\n'
+                      '    return t\ndef main(n) -> Int:\n'
+                      '    x = fwd(mk(n)).interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, _src_fnest,
+                                    f"tstring_fwd_nest_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("struct field read", err)
+        # The forwarded bound file Lean-checks at 0 sorries (arm64).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_fdv, "tstring_fwd_boundval_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the forwarded-value text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+        # ── 30. Pointwise pinned-agreement companions (round 28, locus 1) ──
+        # Every `_carries_*` gains a `_pins_*` companion whose
+        # structured `TemplatePinned` hypothesis is replaced by
+        # pointwise agreement on the pinned bytes, discharged by
+        # `templatePinned_of_pinnedAddr_agree` (lib/Extern.lean's
+        # walked-segment toolkit: `TemplatePinnedAddr`, refl/trans,
+        # single-store preservation).  The agreement itself remains
+        # the hypothesis — a walked segment supplies it byte-wise;
+        # the pins theorem is Lean-checked as part of layer 26's
+        # param full-file check above (same generated file).
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("theorem templatePinned_of_pinnedAddr_agree",
+                       "theorem templatePinned_pinnedAddr",
+                       "theorem templatePinned_refl",
+                       "theorem templatePinned_trans",
+                       "theorem templatePinned_mem_write_u64_outside",
+                       "theorem templateAt_mem_write_u64_outside",
+                       "def TemplatePinnedAddr"):
+            self.assertIn(_lemma, _extern_src)
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src_c1,
+                                   f"tstring_pins_param_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("theorem main_pins_f_t_0", text)
+                self.assertIn("(hAgree : ∀ x, TemplatePinnedAddr mem "
+                              "w.toNat (main_template_0 n) x → "
+                              "memEntry x = mem x)", text)
+                _seg = text.split("theorem main_pins_f_t_0", 1)[1]
+                _seg = _seg.split("\ntheorem ", 1)[0].split("\ndef ", 1)[0]
+                self.assertIn("templatePinned_of_pinnedAddr_agree hAgree",
+                              _seg)
+                self.assertIn("exact main_carries_f_t_0", _seg)
+        for _tag, _src_p, _want in (
+                ("ret", _src_c2, "theorem main_pins_mk_return_u_0"),
+                ("direct", _src_c4, "theorem main_pins_mk_call_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src_p,
+                                       f"tstring_pins_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    self.assertIn(_want, open(p).read(), _tag)
+
+    def test_a_tstring_freshens_companion_states_heap_frame_discharge(self):
+        """Round 29, locus 1: every `_pins_*` gains a `_freshens_*`
+        companion whose pointwise-agreement hypothesis is replaced by
+        the heap-vs-frame discharge path: `TemplateHeapFresh` (pinned
+        heap bytes outside the frame interval), the segment `ws`
+        folded over the chain's memory (`hEntry`), and the stores in
+        the frame interval (`hFrame`) — discharged by
+        `templatePinned_mem_write_u64_list_of_heapFresh`
+        (lib/Extern.lean, proved there by pinned-set congruence per
+        hop) into the `_carries_*` companion.  The premises are
+        hypotheses (no constructor contract states a heap range yet);
+        the companion itself is proved, no `sorry`."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("def TemplateHeapFresh",
+                       "theorem interpolationPinnedAddr_congr",
+                       "theorem templatePinnedAddr_congr",
+                       "def mem_write_u64_list",
+                       "theorem templatePinned_mem_write_u64_list_of_disjoint",
+                       "theorem templatePinned_mem_write_u64_list_of_heapFresh",
+                       "theorem templateAt_mem_write_u64_list_of_heapFresh"):
+            self.assertIn(_lemma, _extern_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_freshens_f_t_0"),
+                ("ret", _src_ret, "theorem main_freshens_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_freshens_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_freshens_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_freshens_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateHeapFresh mem w.toNat", _seg)
+                    self.assertIn("mem_write_u64_list mem ws", _seg)
+                    self.assertIn(
+                        "templatePinned_mem_write_u64_list_of_heapFresh",
+                        _seg)
+                    _carry = _thm.replace("_freshens_", "_carries_")
+                    self.assertIn(f"exact {_carry}", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_freshens_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the freshens text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_a_tstring_supplies_companion_discharge_from_heap_range(self):
+        """Round 30, locus 1: the constructor contracts carry a
+        HEAP-RANGE field (`TemplateNewBody.heap_range` /
+        `InterpolationNewBody.heap_range` over the arch-neutral
+        `CallView.sp` — the malloc model: pinned bytes in one heap
+        interval below the call's stack pointer), with consequence
+        and discharge theorems on both architectures
+        (`template_new_heap_range`, `template_new_heapFresh` +
+        X86 twins).  Every `_freshens_*` gains a `_supplies_*`
+        companion whose `TemplateHeapFresh` hypothesis is supplied
+        from that field shape (`hHeap` + `hsp`) via
+        `templateHeapFresh_of_heapRange_disjoint` into the fold,
+        then `_carries_*` — proved, no `sorry`.  Segment identity
+        (`hEntry`/`hFrame`) stays the walk's named hypothesis."""
+        _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
+        for _lemma in ("def TemplateHeapRange",
+                       "def InterpolationHeapRange",
+                       "theorem templateHeapFresh_of_heapRange_disjoint",
+                       "theorem interpolationHeapFresh_of_heapRange_disjoint",
+                       "  sp : σ → Nat",
+                       "heap_range : ∃ lo hi, InterpolationHeapRange",
+                       "heap_range : ∃ lo hi, TemplateHeapRange",
+                       "theorem interpolation_new_heap_range ",
+                       "theorem template_new_heap_range ",
+                       "theorem template_new_heapFresh "):
+            self.assertIn(_lemma, _extern_src)
+        _x86_src = open(os.path.join(HERE, "lib", "X86.lean")).read()
+        for _lemma in ("sp s := s.rsp.toNat",
+                       "theorem interpolation_new_heap_range_x86",
+                       "theorem template_new_heap_range_x86",
+                       "theorem template_new_heapFresh_x86"):
+            self.assertIn(_lemma, _x86_src)
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_supplies_f_t_0"),
+                ("ret", _src_ret, "theorem main_supplies_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_supplies_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_supplies_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_supplies_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    self.assertIn("TemplateHeapRange mem w.toNat", _seg)
+                    self.assertIn(
+                        "templateHeapFresh_of_heapRange_disjoint", _seg)
+                    self.assertIn(
+                        "templatePinned_mem_write_u64_list_of_heapFresh",
+                        _seg)
+                    # No `TemplateHeapFresh` HYPOTHESIS in the supplies
+                    # signature: freshness is supplied in the proof from
+                    # `hHeap` (the segment before `:= by` is the signature).
+                    self.assertNotIn("TemplateHeapFresh",
+                                     _seg.split(":= by")[0])
+                    _carry = _thm.replace("_supplies_", "_carries_")
+                    self.assertIn(f"exact {_carry}", _seg)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library (which now
+        # carries the heap-range fields both contracts demand).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_supplies_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the supplies text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
+        """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
+        10 // n)`) carries, beside the weakened `main_call_or_return`
+        disjunction, a standalone `main_reaches_trap_at_<stop>`:
+        reachability OF the bounded stop under BOTH selecting
+        hypotheses (`hsel` the div guard's `¬(n ≠ 0)`, `hsel2` the
+        source edge's selection) — the forced walk takes the source
+        edge and the guard edge (`forced_branch["also"]`).  The
+        premises are jointly unsatisfiable on this shape (the arm
+        condition excludes the guard), so the theorem is vacuous
+        here; where the selecting condition does not imply the
+        divisor nonzero it is substantive.  Arm64 file Lean-checks."""
+        src = ('def main(n: Int) -> Int:\n'
+               '    if n > 0:\n'
+               '        printf("%d", 10 // n)\n'
+               '    return 0\n')
+        with tempfile.TemporaryDirectory(
+                dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_crossed_trap_lean")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_reaches_trap_at_", text)
+            self.assertIn("(hsel : ¬(n ≠ 0))", text)
+            self.assertIn("(hsel2 :", text)
+            self.assertIn("| none => False", text)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the crossed-trap text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_twice_entered_conditional_callee_keys_its_hprior_facts(self):
+        """Round 30, locus 2: a callee carrying a SOURCE CONDITIONAL,
+        entered twice (`f(n) + f(n)` with `if n > 0: printf(...)` in
+        `f`), generates on arm64 with the repeat entry's `hprior`
+        facts keyed by the visit suffix (`hprior_<pb>_r<ret>_n` over
+        `s_<pb>_r<ret>`).  Before this round the repeat entry cited
+        the PLAIN `hprior_<pb>_n`/`s_<pb>` names — the first entry's
+        locals (recorded r29).
+
+        Measured boundary (this round, gb16): the generated file is
+        still Lean-REJECTED, now at proof SIZE, not naming — three
+        errors: `maximum recursion depth has been reached` in a
+        `hprior_18_n` simp unfold inside `main_returns_on_other_arm`,
+        and `(kernel) excessive memory consumption` checking
+        `main_returns_on_other_arm` and `main_call_or_return`.  The
+        keying is correct (the suffixed facts are stated and cited
+        under their visit's names); closing the kernel-size failure
+        is the walk's proof-term-size programme, recorded in the
+        bug doc.  This test therefore pins generation + keying and
+        deliberately makes NO Lean claim for this shape."""
+        src = ('def f(n: Int) -> Int:\n'
+               '    if n > 0:\n'
+               '        printf("%d", n)\n'
+               '    return n + 1\n'
+               'def main(n: Int) -> Int:\n'
+               '    return f(n) + f(n)\n')
+        with tempfile.TemporaryDirectory(
+                dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_dup_cond_hprior")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertRegex(text, r"hprior_\d+_r[0-9a-f]+_n")
+            self.assertRegex(text, r"\(s_\d+_r[0-9a-f]+\)\.x\d+ = n")
+            self.assertRegex(text, r"rw \[hsid_\d+_r[0-9a-f]+\]")
+            self.assertIn("theorem main_call_or_return", text)
+
+    def test_range_loop_in_a_followed_callee_refuses_by_name(self):
+        """Round 30, locus 2 boundary: a `for`-range loop in a callee
+        the walk FOLLOWS refuses on arm64 with "unsupported cbz taken
+        continuation" — for a SINGLE entry too (control), so the
+        boundary is loop-contract discovery for followed callees
+        (the contract is computed once, for the entry function, in
+        `_gen_universal_e2e_cfg`), not repeat-entry keying.  The
+        range tail/contract names are visit-keyed structurally this
+        round; a callee loop model is the named remainder.  The
+        entry-function range shape still generates (regression)."""
+        src_once = ('def f(n: Int) -> Int:\n'
+                    '    total = 0\n'
+                    '    for i in range(n):\n'
+                    '        total += i\n'
+                    '    return total\n'
+                    'def main(n: Int) -> Int:\n'
+                    '    return f(n)\n')
+        src_twice = src_once.replace("return f(n)\n",
+                                     "return f(n) + f(n)\n")
+        for _tag, _src in (("once", src_once), ("twice", src_twice)):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, _src,
+                                   f"tstring_range_callee_{_tag}")
+                self.assertIsNone(p, _tag)
+                self.assertIn("unsupported cbz taken continuation", err,
+                              _tag)
+        src_main = ('def main(n: Int) -> Int:\n'
+                    '    total = 0\n'
+                    '    for i in range(n):\n'
+                    '        total += i\n'
+                    '    return total\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_main, "tstring_range_main_r30")
+            self.assertIsNone(err, err)
+
+    def test_a_halt_behind_a_conditional_inside_a_followed_callee(self):
+        """Round 29, locus 2b: `f` prints only under `if n > 0:` and
+        `main` returns `f(n)` — arm64 states the single-arm
+        disjunction (reach the callee's call, or return the model on
+        the other arm) instead of the behind-a-CONDITIONAL refusal.
+        The selecting edge is asked relative to the callee entry and
+        its proposition rendered over this theorem's binder (every
+        call site passes the entry parameter itself).  x86_64
+        generates as before.  The arm64 file Lean-checks with the
+        one standard walk-terminal leaf in the return terminal."""
+        src = ('def f(n: Int) -> Int:\n'
+               '    if n > 0:\n'
+               '        printf("%d", n)\n'
+               '        return n\n'
+               '    return 0\n'
+               'def main(n: Int) -> Int:\n'
+               '    return f(n)\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src,
+                                   f"tstring_cond_halt_callee_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, f"{arch}: {err}")
+                if arch == "arm64":
+                    text = open(p).read()
+                    self.assertIn("theorem main_call_or_return", text)
+                    self.assertIn("main_returns_on_other_arm", text)
+                    self.assertNotIn("behind a CONDITIONAL", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_cond_halt_callee_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the conditional-halt text "
+                    "checks ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 1, detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
@@ -7532,14 +8028,14 @@ class TestCallProofs(unittest.TestCase):
                               f"per-function walk: {self.errors[name]}")
 
     def test_two_distinct_leaf_callees_are_followed(self):
-        """Two call sites, to two DIFFERENT leaves, are two return addresses.
+        """Two call sites are two return addresses — distinct or shared.
 
         The map is one entry per call site, so a program whose entry calls two
         distinct leaf callees is followable even though it has more than one
-        `BL` into the image: each callee's blocks are entered once, so the block
-        certificates are still named by block index without collision.  What is
-        NOT followable is two calls to the SAME callee (its blocks would be
-        entered twice) or a callee that calls at all — both are in `REFUSED`,
+        `BL` into the image: each callee's blocks are entered once.  The same
+        callee twice (`same_callee_twice`, now in this table) is followable
+        since round 29 by return-address-keyed visits.  What is NOT followable
+        is a callee that calls back into the image (recursion, in `REFUSED`),
         and the plan test below asks the boundary directly.
         """
         for name in MULTI_SAME_IMAGE_CALL:
@@ -7720,25 +8216,27 @@ class TestCallProofs(unittest.TestCase):
                       f"callee_chain: and it must say what is missing — the "
                       f"callee's own return address: {err}")
 
-    def test_two_calls_to_the_same_callee_are_still_refused(self):
-        """The other half of the boundary, and it is a boundary of the BLOCKS.
+    def test_two_calls_to_the_same_callee_are_followed(self):
+        """Round 29: the shared callee is entered twice, told apart.
 
-        Two calls to the SAME callee would enter its blocks from two call sites,
-        and the block certificates are named by block index — the second entry
-        would emit a duplicate declaration rather than a second certificate.  So
-        the plan declines it, and says which of the two reasons it is: not the
-        leaf check (`same_callee_twice`'s `a` is a leaf) but the shared callee.
-        """
+        Before the return-address keying this was refused by name (the
+        block certificates are named by block index, so the second
+        entry would shadow the first's); lifting the check alone
+        measured both failure shapes — the leaf died as a back-edge
+        and the non-leaf generated a FALSE proof.  Now the plan
+        accepts, the walk keys visits by (block, return address),
+        and the second entry's hypotheses carry the return-address
+        suffix.  The Lean acceptance of both shapes is pinned in
+        `TestSameImageCallLean`."""
         err = self.errors["same_callee_twice"]
-        self.assertIsNotNone(err, "same_callee_twice: expected a refusal, got a "
-                                  "proof")
-        self.assertNotIn("recursion argument bound", err)
-        self.assertIn("same callee", err,
-                      f"same_callee_twice: the refusal must name the shared "
-                      f"callee rather than blame the leaf: {err}")
-        self.assertIn("return address", err,
-                      f"same_callee_twice: and it must say what is missing: "
-                      f"{err}")
+        self.assertIsNone(err, f"same_callee_twice: expected a proof, got "
+                               f"{err}")
+        p = self.proofs["same_callee_twice"]
+        self.assertIsNotNone(p)
+        text = open(p).read()
+        self.assertRegex(text, r"have h\w+_\d+_r[0-9a-f]+",
+                         "the second entry's per-visit hypotheses must "
+                         "carry the return-address suffix")
 
     def test_a_two_argument_callee_is_refused_by_the_bridge(self):
         """`REFUSED['two_args']` keeps its own reason, and states it.
@@ -7814,11 +8312,18 @@ class TestCallProofs(unittest.TestCase):
                              "each `BL`'s return address is the instruction "
                              "after it")
 
-        # ... but two calls to the SAME callee are not: its blocks would be
-        # entered from two call sites, and the certificates are named by block.
-        got, why = plan(REFUSED["same_callee_twice"][0])
-        self.assertIsNone(got, "the same callee twice is not one return address")
-        self.assertIn("same callee", why)
+        # ... and two calls to the SAME callee are too (round 29):
+        # two return addresses, one per call site, and the walk's
+        # visits are keyed by return address so the shared callee's
+        # second entry is a fresh visit, not a back-edge.
+        got, why = plan(MULTI_SAME_IMAGE_CALL["same_callee_twice"][0])
+        self.assertEqual(len(got or {}), 2,
+                         f"the same callee twice is two return addresses: "
+                         f"{why}")
+        for call_pc, ret_pc in (got or {}).items():
+            self.assertEqual(ret_pc, call_pc + 4,
+                             "each `BL`'s return address is the instruction "
+                             "after it")
 
         # A callee that calls BACK INTO THE ENTRY is recursion the plan cannot
         # see as a second call site — `_unfollowable_calls` skips a target equal
@@ -8452,6 +8957,47 @@ class TestSameImageCallLean(unittest.TestCase):
         self.assertEqual(n, 0,
                          f"the proof admits {n} `sorry`, so what the walk "
                          f"closed was a goal and not the return value")
+
+    def test_the_same_callee_twice_proves_both_shapes(self):
+        """Round 29, locus 2: leaf and non-leaf duplicates Lean-check.
+
+        The leaf died as a back-edge and the non-leaf generated a
+        FALSE proof (`… = mojo 10 is false`) when the duplicate check
+        was merely lifted; with return-address-keyed visits both
+        files elaborate at 0 sorries.  The non-leaf's post-extern
+        continuation theorem is omitted with a NOTE instead (its
+        continuation re-executes the halt call), pinned by text."""
+        shapes = {
+            "dup_leaf": ('def a(n: Int) -> Int:\n    return n + 1\n'
+                         'def main(n: Int) -> Int:\n'
+                         '    return a(n) + a(n)\n'),
+            "dup_nonleaf": ('def f(n: Int) -> Int:\n'
+                            '    printf("%d", n)\n    return n + 1\n'
+                            'def main(n: Int) -> Int:\n'
+                            '    return f(n) + f(n)\n'),
+        }
+        for tag, src in shapes.items():
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src, tag)
+                self.assertIsNone(err, f"{tag}: {err}")
+                if tag == "dup_nonleaf":
+                    text = open(p).read()
+                    self.assertIn("NO GIVEN-CALLEE-RETURNS THEOREM", text,
+                                  "the continuation re-executes the halt "
+                                  "call, so that theorem must be omitted "
+                                  "by name, not stated falsely")
+                    self.assertNotIn(
+                        "theorem main_post_extern_given_callee_returns",
+                        text)
+                got = _check_proof(p)
+                if got is None:
+                    self.skipTest(
+                        "Lean library not built: duplicate text checks "
+                        "ran, but the files were not typechecked")
+                ok, detail, n = got
+                self.assertTrue(ok, f"{tag}: {detail[-1200:]}")
+                self.assertEqual(n, 0, f"{tag}: {detail[-400:]}")
 
 
 class TestEntryArity(unittest.TestCase):

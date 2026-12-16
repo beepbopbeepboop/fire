@@ -1160,6 +1160,15 @@ void mojo_struct_tag_register(int64_t tag);
  * can allocate the tagged subclass struct instead of a bare dict. */
 void mojo_register_struct_alloc(int64_t tag, void *fn);
 int64_t mojo_struct_alloc_by_tag(int64_t tag);
+/* Dict-subclass backing-store registry (see fire_runtime.c): a home TU
+ * registers a typed `_data` getter by tag for a dict-subclass struct,
+ * so the dict entry points unwrap an erased-word subclass instance
+ * (e.g. a cross-TU `Counter`) to its backing MojoDict. */
+void mojo_register_dictsub_data(int64_t tag, void *getter);
+/* `collections.defaultdict(factory)` backing (see fire_runtime.c):
+ * a plain MojoDict plus a factory side table, built here because no
+ * TU in the dylib defines the class. */
+int64_t mojo_defaultdict_new(int64_t factory);
 /* Dataclass-construct-by-tag registry (see fire_runtime.c): a home TU
  * registers its `_mojo_dc_construct_<Struct>` builder so a call through a
  * compiled class VALUE (the bare type-tag word a classmethod's `cls`
@@ -3626,8 +3635,23 @@ char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_
  * _word inspects a tagged word's runtime kind. Both return a fresh string. */
 char *mojo_percent_c_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
 char *mojo_percent_c_str(const char *spec, int64_t dyn1, int64_t dyn2, char *s);
+/* `%c` of a bytes %-format: one raw byte (an int in [0,256) or a single-byte
+ * bytes/bytearray), space-padded to the width. The result is a fresh
+ * MojoBytes (never a char *, so a NUL byte survives); the _bytes entry point
+ * takes a statically-typed MojoBytes * operand and _word inspects a tagged
+ * word's runtime kind. */
+MojoBytes *mojo_percent_c_bytes(const char *spec, int64_t dyn1, int64_t dyn2, MojoBytes *b);
+MojoBytes *mojo_percent_c_bytes_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
 char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
+/* `datetime.date` values as ISO strings (a20n467): there is no `datetime`
+ * TU in the dylib and inlining Lib/_pydatetime cascades into the whole
+ * Lib closure, so the codegen's date arms answer `date.today()` /
+ * `date(y, m, d)` with the ISO spelling — the surface `print`/`str` of a
+ * date consumes. Registered strings, like every other runtime-produced
+ * `char *` value. */
+char *mojo_date_today(void);
+char *mojo_date_new(int64_t year, int64_t month, int64_t day);
 char *mojo_str_strip_chars(char *str, char *chars);
 MojoList *mojo_str_split_n(char *s, char *sep, int64_t maxsplit);
 char *mojo_str_sep_or_none(char *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */

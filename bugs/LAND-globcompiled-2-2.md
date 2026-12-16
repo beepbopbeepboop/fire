@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-bytes-percent-c-operand-misr land?
+# Land: should finished branch bug-land-globcompiled-2-2 land?
 
-**Branch:** `work/bug-codegen-bytes-percent-c-operand-misr` (task `bug-codegen-bytes-percent-c-operand-misr`; its tip is also saved as `refs/archive/work/bug-codegen-bytes-percent-c-operand-misr`, so dropping it loses nothing).
-**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 35 behind it; task started 2026-12-15 09:35:36
-**Original work:** Fix the bug in bugs/CODEGEN_bytes_percent_c_operand_misread.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
-**Original claims:** bug:CODEGEN_bytes_percent_c_operand_misread
+**Branch:** `work/bug-land-globcompiled-2-2` (task `bug-land-globcompiled-2-2`; its tip is also saved as `refs/archive/work/bug-land-globcompiled-2-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 59 behind it; task started 2026-12-15 14:13:34
+**Original work:** Fix the bug in bugs/LAND-globcompiled-2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests
+**Original claims:** bug:LAND-globcompiled-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-15 10:30:01: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 35 behind it; task started 2026-12-15 09:35:36)
-  Branch: work/bug-codegen-bytes-percent-c-operand-misr
-  Conflicting files: FORMAL.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_runtime_header_scan.py
+- 2026-12-15 15:12:58: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 59 behind it; task started 2026-12-15 14:13:34)
+  Branch: work/bug-land-globcompiled-2-2
+  Conflicting files: mojo/backend_gimple/emit_exprs.py
