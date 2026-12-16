@@ -10458,16 +10458,41 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
         # printed through). The pair's element words come from the tuple
         # struct's registered fields, in declaration order.
         tup = gen._rt_call(_ret, f"{nxsym}", [w])
-        _flds = list((gen.struct_field_types.get(_ret) or {}).keys())
+        _ftypes = gen.struct_field_types.get(_ret) or {}
+        _flds = list(_ftypes.keys())
         _pair_by_value = False
         if _flds:
             _pair_by_value = True
             _pair = gen._new_temp('MojoList *')
             gen._rt_into(_pair, 'mojo_list_new', [])
             for _f in _flds:
-                gen._void_call('mojo_list_append_int', [
-                    ('MojoList *', _pair),
-                    ('int64_t', f'(int64_t){tup}.{_f}')])
+                # Append each field under ITS OWN kind: the raw
+                # `(int64_t)` word append truncated a double field to its
+                # integer part (`list(zip([0.5, 1.5]))` printed 0/1) and
+                # left a str/bytes field indistinguishable from an int
+                # address. The kinded appenders store the double's bits /
+                # the pointer under a per-slot kinds row -- the same
+                # representation `mojo_zip1_kinds` builds for the variable
+                # form -- so the repr reads each slot by its true kind at
+                # any arity. Int and container-pointer fields keep the raw
+                # word append (the pointer survives it unchanged).
+                _kb = gimple_ctypes.TypeLattice.slot_kind_byte(_ftypes.get(_f))
+                if _kb == 'd':
+                    gen._void_call('mojo_list_append_double_kinded', [
+                        ('MojoList *', _pair),
+                        ('double', f'(double){tup}.{_f}'), ('char', "'i'")])
+                elif _kb == 'p':
+                    gen._void_call('mojo_list_append_str_kinded', [
+                        ('MojoList *', _pair),
+                        ('const char *', f'{tup}.{_f}')])
+                elif _kb == 's':
+                    gen._void_call('mojo_list_append_kinded_bytes', [
+                        ('MojoList *', _pair),
+                        ('int64_t', f'(int64_t)(intptr_t){tup}.{_f}')])
+                else:
+                    gen._void_call('mojo_list_append_int', [
+                        ('MojoList *', _pair),
+                        ('int64_t', f'(int64_t){tup}.{_f}')])
             gen._void_call('mojo_mark_as_tuple', [('MojoList *', _pair)])
             gen._void_call('mojo_list_append_int', [
                 ('MojoList *', out), ('int64_t', f'(int64_t)(intptr_t){_pair}')])
@@ -10501,11 +10526,15 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
         # same pair tracking the `_Enumerate` branch sets, with the pair's
         # own per-slot element types from the tuple struct's field map.
         _elem_put(gen, out, 'MojoList *')
-        _fld_types = list((gen.struct_field_types.get(_ret) or {}).values())
-        if len(_fld_types) == 2:
-            gen._nested_elem_types[out] = _fld_types
-        else:
-            gen._nested_elem_types[out] = ['int64_t', 'int64_t']
+        # Record the ACTUAL field types at ANY arity: defaulting non-2
+        # arities to a 2-slot spec routed a 1-input zip to the pair repr
+        # (which reads slots 0 and 1 unconditionally, printing `(0, 0)`
+        # for `(0,)`) and truncated a 3-input zip's print. `_list_repr_fn`'s
+        # pair branch is len==2-gated, so a 1- or 3+-slot spec falls
+        # through to the generic walker, which reads each marked pair by
+        # its own length (and, now, its per-slot kinds row).
+        gen._nested_elem_types[out] = list(
+            (gen.struct_field_types.get(_ret) or {}).values())
     else:
         _elem_put(gen, out, 'int64_t')
     return out

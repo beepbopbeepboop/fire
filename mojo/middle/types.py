@@ -63,6 +63,14 @@ def _elem_stored(gen, name: str):
         return v
     if v is None:
         return None
+    if isinstance(v, list):
+        # A pair-spec LIST (`[first, second, ...]`), carried here when a
+        # nested-element entry was copied into `_elem_types` (e.g. the
+        # assigned `z = list(zip(...))` result): no single element C type
+        # exists to answer, and handing the list to `_ptr_slot_in_range`
+        # crashed codegen comparing it with ints. `_nested_elem_text`
+        # answers '' for the same shape in the nested table.
+        return None
     if not _ptr_slot_in_range(v):
         return None
     return _as_str(v)
