@@ -19222,10 +19222,8 @@ main()
                   'virtual_dispatch_helper_planned_once_serves_every_call_site')
 
     # A mutator's value is the bare-0 None word, marked refs-none at the
-    # lowering and at the return-slot call site (params/39). The refs-field
-    # half of the pydiff-ratchet fix landed separately (f85e8dbe7); this pin
-    # stays clear of that pin's registration anchor so the two landings
-    # merge without a both-insert conflict.
+    # lowering and at the return-slot call site (params/39_sorted_copy_vs_
+    # inplace): `r is None` keeps the word compare, print spells it None.
     _run_isolated(test_mutator_value_is_none_word_convention,
                   'mutator_value_is_none_word_convention')
 
