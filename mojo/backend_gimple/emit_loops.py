@@ -2996,7 +2996,19 @@ def _raw_list_elem_word(gen, list_ptr, idx_t):
 
 def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | None = None,
                    share_var_with_sibling_arm: bool = False,
-                   proven_real: bool = False):
+                   proven_real: bool = False) -> int:
+    # The `-> int` is load-bearing (770d216fc added `return len_t` for the
+    # canonical-copy guards): unannotated, the whole-program link-mode
+    # registration of the GimpleGen METHOD delegate resolved its return
+    # `char *` (its body is a module-alias call whose type the whole-program
+    # inference does not carry) while this definition returns the int64_t
+    # `len_t` temp -- 13 `assignment to 'char *' from 'int64_t'` gcc errors
+    # at the `gen._gen_for_list(...)` call sites in _gen_for_iter/
+    # _gen_for_findall_loop (the emit_loops x13 self-host build wall,
+    # measured a20n499 and again on ca1272479+). The single-module compile
+    # inferred int64_t correctly, which is why only the whole-program
+    # self-host build saw it. Every sibling `_gen_for_*` returns None and
+    # needs no pin; this one is the only value-returning loop emitter.
     # `proven_real`: the caller has PROVEN `it_val` is a real MojoList --
     # never a lazy range (whose `data` slot holds MOJO_RANGE_MAGIC, so a
     # raw `data[idx]` read would dereference the magic as a pointer) and
