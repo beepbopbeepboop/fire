@@ -4087,3 +4087,193 @@ runs `make bootstrap` past `bootstrap-stage2-dumps` +
 doc in the same commit, fix the then-live citers above, and
 run `python3 tools/dangling_doc_refs.py --ratchet` to
 zero-NEW.
+
+## Status 2026-12-15 (a20n614): walls STAND re-checked on master `b2ab9bd4b` at first check, moved to `829953c7a` by the pre-decision re-check (emit_loops x13 zero commits since `b44d5772e` on master; successor lane a20n542 tip was exactly `0eb929bdb` at the first and pre-decision checks, then moved during this round to `dc2381982` (the emit_loops `-> int` fix: 1 beyond `0eb929bdb`, 1 unique vs master, NOT an ancestor of master, so the wall still stands on master; that lane's claimed gb30 rebuild in its commit message is not a master-tree verdict here), touch set of `dc2381982` is `gimple_codegen.py`+`emit_loops.py` and touch sets of `d61a6751a`/`0eb929bdb` exclude emit_loops and the compiled-output doc, compiled-output doc zero commits `ca1272479..master` and `0eb929bdb..master`, no fixed5+ successor verdict commit in read-only git); `_mojo_dup` CLEARED; `_fwg_children` landed; pin PASS 20/20 + reference dump clean fresh; no gb30 burned; doc stays (partial)
+
+Resume lane `a20n614-codegen-selfhost-stage2-attrib`, branch
+`work/a20n614-codegen-selfhost-stage2-attrib`, base HEAD
+`4155935b444e0212112fd7e4a97d30d1e9ac9869`;
+`master` at the first check was
+`b2ab9bd4bc517a165ba0109b36062729e4fc7f06` (363 commits in
+`b44d5772e..master`), and by the pre-decision re-check it had
+moved to
+`829953c7a53c4168e8564819c19a21b72a4e4b8a` (365 commits) —
+the intervening commits are the a20n615 part4 doc commits
+only, touching `bugs/focus/GIR_selfhost_worklist-part4.md`,
+neither `emit_loops.py` nor the compiled-output doc — and
+the ancestry verdicts below were recomputed against the
+`master` ref there and are unchanged on both.
+No production code is changed in this lane (bugs/focus only).
+Successor lane a20n542 was checked read-only via git only this
+round — its worktree, files and processes were not touched,
+read as proof, or waited on.
+
+Ancestry checks first, with `git merge-base --is-ancestor <h>
+master` (and HEAD), repeated immediately before the build
+decision (verdicts on master unchanged):
+
+- `_mojo_dup` **CLEARED**, as briefed: fix `f08fd5e7d` (landed
+  `a7e7ae49a`) is an ancestor of HEAD/master.
+- `_fwg_children` **landed**: `1bc63a1c6` (a20n493 locus1) is an
+  ancestor, as are `38352a9bb` (locus2), `576045936` (locus3,
+  int-len), `85bff83a3` (locus4), `dee12e47b` (interim),
+  `f33b2f55b` (locus5, landed via the `2f5f7fa28` interim),
+  `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
+  `d61a6751a` and `0eb929bdb`.
+- Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
+  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  at the first check and again at the pre-decision re-check the
+  tip was exactly
+  `0eb929bdb54bd28a5b6491150914d00965434135` — not beyond
+  `0eb929bdb` (count 0), 0-ahead of master (the tip was then an
+  ancestor of master). At the final pre-commit re-check, after
+  the pin/reference measures below, the tip had **moved during
+  this round** to
+  `dc2381982b5ebe3d5723e47668a71eb24facee3c` ("codegen: pin
+  `_gen_for_list` return -> int (emit_loops x13 self-host build
+  wall)"): 1 commit beyond `0eb929bdb`, 1 unique vs master
+  (`git rev-list --count master..work/a20n542-...` = 1), and
+  **NOT an ancestor of master**
+  (`git merge-base --is-ancestor dc2381982 master` fails), so
+  by ancestry the emit_loops wall **still stands on master**.
+  Its touch set is `gimple_codegen.py` + `emit_loops.py` only
+  — it does not touch the compiled-output doc and carries no
+  fixed5 successor probe verdict; its commit message claims a
+  sole gb30 fleet-form rebuild exit 0 (peak 17.3 GB) in that
+  lane, which is recorded here read-only from git and is NOT
+  claimed here as a master-tree verdict (this lane is
+  bugs/focus only and burned no gb30 of its own). The two
+  earlier landed a20n542 commits beyond `ca1272479` remain
+  `d61a6751a` (code-only: `emit_calls.py`, `emit_infra.py`,
+  `emit_stmts.py`) and `0eb929bdb` (doc-deletes of two other
+  docs): the chained-str-factory wrong-value bug and the
+  int-on-struct dispatch-missing bug (named deleted here);
+  neither touches `emit_loops.py` nor the compiled-output
+  doc, and neither carries a probe verdict. Commits since
+  `b44d5772e` on the a20n542 tip touching `emit_loops.py`:
+  count 0 at the first/pre-decision checks, count 1 at the
+  final re-check (`dc2381982` alone) — but count still 0 in
+  `b44d5772e..master`, which is the wall that matters for
+  closing-sequence step (a).
+- emit_loops x13 char* wall (a20n499 measured at `b44d5772e`):
+  `mojo/backend_gimple/emit_loops.py` has **ZERO commits** in
+  `b44d5772e..master` (count 0, both checks, on both master
+  tips) and zero in
+  `b44d5772e..work/a20n542-gir-selfhost-compiled-output-d`
+  at the first/pre-decision checks (count 1 there at the final
+  re-check, `dc2381982` alone, not on master — see the bullet
+  above),
+  so the wall STANDS unaddressed on master; lane a20n542 owns it.
+- int-len/fixed5 corpus verdict: **recorded RED at its pre-wall
+  base, no successor verdict landed — not cleared**. As recorded
+  by a20n543/a20n552/a20n557/a20n562/a20n567/a20n572/a20n577/a20n581/a20n585/a20n589/a20n594/a20n598/a20n604/a20n609:
+  `b691a7ea9` (landed `ca1272479`) records fixed5 corpus
+  **10/18 identical**, recount **86/314** (86/296 in the land
+  subject), remaining BinOp LEFT-operand-drop class, tsolve q4
+  segfault, and subscriptable/unpack remainders, with
+  emit_loops/`_mojo_dup` dispositioned as later-master walls
+  absent at its `6181c3fbf` base and no binary `--dump
+  fire_compiler.py` verdict claimed. Read-only git this round:
+  `git log --all --grep=fixed5` hits only other lanes'
+  census/status mentions of that recorded verdict plus
+  `b691a7ea9` itself and the `2f5f7fa28` interim subject
+  "fixed5 building" — no fixed5+ successor verdict commit
+  (`--grep=fixed6` hits 0), and no successor verdict commit on
+  master or on the a20n542 branch (`dc2381982`, above, carries
+  a gb30 claim in its message but no fixed5 probe verdict and
+  is not on master; `d61a6751a`/`0eb929bdb` carry no verdict
+  either). The BinOp-left-drop + q4
+  remainders therefore remain in a20n542 scope, and the
+  recorded verdict keeps closing-sequence step (d)
+  (`identical` probes + binary dump) unmet on top of the
+  standing emit_loops wall.
+
+Per the brief and the a20n609 closing sequence, **no gb30
+build was burned in this lane**: the walls were re-checked
+immediately before the build decision and the emit_loops
+wall stands by ancestry (zero commits since `b44d5772e`),
+so steps (c)-(d) are not attempted on this base. No
+`--no-cache` used; no cas.py bug proven or claimed.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py` (run as
+`--label a20n614-pin`): **PASS, 20 shapes** ("a function VALUE
+read through a module alias is a real function value in the
+per-file compile (20 shapes)"), peak 0.3 GB, exit 0. 20/20 is
+the current green expectation (the a20n493 locus1 growth
+18->20) and it is met.
+
+Reference half re-measured fresh this round (memslot gb8,
+scratch cwd outside the worktree): `python3 <tree>/fire.py
+--dump <tree>/fire_compiler.py` -> exit 0, peak 0.3 GB,
+`fire_compiler.ci` **10,536,133 bytes** (non-empty; same size
+as a20n577's/a20n581's/a20n585's/a20n589's/a20n594's/a20n598's/
+a20n604's/a20n609's fresh measures), `fire_compiler.ast` 2,191,171 bytes,
+`fire_compiler.tok` 3,248,471 bytes, 0 `KeyError` lines in the
+dump log. Locus 3's reference half stays CLEAN at base
+`4155935b4`. Binary half remains unmeasured from this base: no
+binary was built here, and no sibling/CAS binary is claimed as
+proof.
+
+Gate clause (criterion 2), state-checked read-only (nothing
+outside bugs/focus edited): `bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py` (fanout registration at `:3602`, disabled at
+`:3612` — the same lines on master `829953c7a`, checked via
+`git show master:tools/suite.py`), and that doc (bugs/ root)
+still records its 2026-12-13 blockers (`fire.py`: `object is not
+subscriptable` at `:100`; `myinterpreter.py`: `object is not an
+iterator` in the stage2 binary at `:109`). Criterion 2 is
+therefore still externally gated; no verdict is claimed for it
+here.
+
+Citers re-verified live (this doc stays, so none are edited):
+`bugs/hard/README.md:32`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
+`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191`.
+Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
+--ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
+bare across 46 files, all at or below baseline); re-run after
+this edit.
+
+Verdict this round: **partial** (pin locus green at 20/20,
+reference-half locus clean and fresh, `_mojo_dup` and
+`_fwg_children` / the five a20n493 loci discriminated landed
+at ancestry, a20n542 tip `0eb929bdb` at the first/pre-decision
+checks then moved during the round to `dc2381982` (the
+emit_loops `-> int` fix, 1 beyond `0eb929bdb`, 1 unique vs
+master and not an ancestor of master, with no fixed5 probe
+verdict carried — so the wall still stands on master);
+binary locus blocked by the standing emit_loops x13 wall AND
+by the remaining compiled-output families the recorded fixed5
+verdict dispositions open (BinOp left-drop, tsolve q4,
+subscriptable/unpack), gate clause still disabled). This doc
+is NOT deleted: Done-when criterion 2 (full bootstrap chain)
+is unmet and criterion 1's binary half (binary dump +
+`identical` probes) is unmeasured from this base and RED as
+recorded at the pre-emit_loops base. No production code
+changed, so no stdlib/`test_gimple` delta is owed or claimed.
+
+Exact closing sequence, updated: (a) the compiled-output
+loci land on master under their owner docs — concretely an
+emit_loops x13 fix AND the remaining fixed5 families (BinOp
+left-drop, tsolve q4 segfault, subscriptable/unpack
+remainders) with a successor probe verdict recorded on a
+master tree; re-verify ancestry against the then-base first,
+do not duplicate fixes here; (b) re-run the pin (exact
+Done-when command, gb8) — must stay green (20/20 at this
+base), plus the trivial ladder on the new binary; (c) sole
+gb30 fleet-form build, absolute out dir
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <ABS-out>`) — binary must
+appear as `<ABS-out>/mojo_selfhost`; (d) binary `--dump
+fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
+plus `selfhost_probe.py probe` `identical` verdicts; (e)
+gate owner clears `bugs/gate-bootstrap-stage2-dumps.md` and
+runs `make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete this
+doc in the same commit, fix the then-live citers above, and
+run `python3 tools/dangling_doc_refs.py --ratchet` to
+zero-NEW.
