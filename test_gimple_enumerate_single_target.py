@@ -49,6 +49,20 @@ CASES = [
     ("bytes iterator single target",
      "s = 'ab'\nfor x in enumerate(s.bytes()):\n    print(x)",
      "(0, 97)\n(1, 98)\n"),
+    # bug:CODEGEN_enumerate_siter_bytes_start_unregistered (2026-12-16): the
+    # optional positional `start` over an in-TU bytes iterator. Before the
+    # fix the elab seed gate only registered `_SIterBytes` / `_SIterEnumPair`
+    # for `len(args) == 1`, so these two forms failed at gcc with
+    # `unknown type name '_SIterEnumPair'`.
+    ("bytes iterator single target with start",
+     "s = 'ab'\nfor x in enumerate(s.bytes(), 2):\n    print(x)",
+     "(2, 97)\n(3, 98)\n"),
+    ("bytes iterator two-target with start",
+     "s = 'ab'\nfor i, v in enumerate(s.bytes(), 2):\n    print(i, v)",
+     "2 97\n3 98\n"),
+    ("bytes iterator single target with keyword start",
+     "s = 'ab'\nfor x in enumerate(s.bytes(), start=2):\n    print(x)",
+     "(2, 97)\n(3, 98)\n"),
     ("generator single target",
      "def g():\n    yield 7\n    yield 8\nfor x in enumerate(g()):\n    print(x)",
      "(0, 7)\n(1, 8)\n"),
