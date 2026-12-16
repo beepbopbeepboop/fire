@@ -5072,3 +5072,175 @@ and runs `make bootstrap` past `bootstrap-stage2-dumps` +
 doc in the same commit, fix the then-live citers above, and
 run `python3 tools/dangling_doc_refs.py --ratchet` to
 zero-NEW.
+
+## Status 2026-12-15 (a20n646): n542 follow-ons beyond `dc2381982` = 0 (tip exactly `dc2381982`, 0 unique vs master `4babe220d`, re-checked pre-decision); emit_loops CLEARED stands; remaining binary walls verified standing by ancestry (BinOp-left-drop `_eci` presence fix at `comptime.py:2237` still `bindings.get` HEAD/tip/master, coro DBG53 0 hits HEAD/tip/master, print-sep/`_slit`, q4 tsolve, subscriptable/unpack all in a20n542 scope); pin PASS 20/20 + reference dump clean fresh; NO gb30 burned (justification below); doc stays (partial)
+
+Resume lane `a20n646-codegen-selfhost-stage2-attrib`, branch
+`work/a20n646-codegen-selfhost-stage2-attrib`, base HEAD
+`4babe220d46a7f89d88a01cedb3704b348c4407e` (= `master` at
+claim and at the pin/reference measures; `HEAD == master`
+then. `master` moved mid-round to `cdf95f7ef` (a20n645
+doc-only landing); re-checked pre-decision against that ref
+— verdicts below unchanged, loci/gate diff
+`4babe220d..cdf95f7ef` 0 lines). No production code is changed in
+this lane (bugs/focus only). Successor lane a20n542 was
+checked read-only via git only this round — its worktree,
+files and processes were not touched, read as proof, or
+waited on.
+
+Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
+(and HEAD), repeated immediately before the build decision
+(verdicts unchanged):
+
+- emit_loops x13 **CLEARED** stands: `dc2381982` is an ancestor
+  of HEAD/master via `abf8ed030`, and is the sole
+  `emit_loops.py` commit in `b44d5772e..master` (count 1).
+- `_mojo_dup` **CLEARED**: `f08fd5e7d` (landed `a7e7ae49a`) is
+  an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
+  ancestor.
+- Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
+  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  tip is still exactly
+  `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
+  beyond `dc2381982`**, 0 unique vs master
+  (`git rev-list --count master..work/a20n542-...` = 0; master
+  293 ahead of the tip), so there is **no NEW n542 commit**
+  carrying the `_eci` presence fix or any other
+  remaining-family fix. The compiled-output doc has 0 commits
+  in `ca1272479..master` and in `dc2381982..master`. At HEAD,
+  at the n542 tip and at master
+  `mojo/middle/comptime.py:2237` is still
+  `v = bindings.get(node.name)` inside `_eci` (def at `:2222`)
+  — the presence fix named in the brief is not landed by
+  git-tip evidence (check of branch tip beyond `dc2381982`
+  found nothing new); per the brief it was uncommitted-only in
+  the sibling tree at last measure. `DBG53` has **0 hits** in
+  `*.py` at HEAD, at the n542 tip and at master
+  (`git grep DBG53 <rev> -- '*.py'` = 0/0/0), so the coro
+  refuse-multi-slot DBG53 fix is likewise uncommitted-only by
+  git-tip evidence.
+- Intervening-backend discrimination since the a20n619/a20n620
+  sole-gb30 build base `c0b473824`: diff in
+  `mojo/middle/comptime.py`, `mojo/middle/coro.py`,
+  `mojo/tsolve/` and `mojo/backend_gimple/emit_loops.py`
+  between `c0b473824..master` is **0 lines**, and between
+  `dc2381982..HEAD`, `dc2381982..master`, `HEAD..master`
+  likewise **0 lines**. The only backend touches in
+  `c0b473824..HEAD`/`..master` are the arms-extracted
+  AST-identical moves (`01d71809d` / `de091df8f`:
+  `emit_calls.py`/`emit_exprs.py`, landed via
+  `e49fbd5be`/`56b03802d`) and the mutator-none convention
+  (`ca4b6eb12` via `628896016`/`a78afda8e`: `emit_exprs.py`/
+  `emit_methods.py`/`module_gen.py`) — neither is an a20n542
+  locus commit and neither names the `_eci`, coro-refuse,
+  print-separator/`_slit` or tsolve loci (diff grep for
+  `_eci|DBG53|coro_refuse|_slit|refuse_multi` over
+  `c0b473824..master` backend = 0).
+
+**No gb30 burned in this lane, justification recorded:** the
+binary walls were re-checked immediately before the decision
+by the ancestry above and stand on master (n542 tip frozen at
+`dc2381982`, no successor commit, `_eci` locus untouched, all
+relevant diffs 0 lines). The last master-tree gb30 measures
+are therefore still the operative disposition: a20n619 (sole
+gb30 rc0 peak 19.0 GB at `c0b473824`: corpus **10/18
+identical**, RED verbatim `m1/m2/m4/m5/q1/t5/tc rc=0`
+BinOp-left-drop DIFFERENT + `q4 rc=139` tsolve segv; binary
+`fire_compiler.py` dump rc1, no `.ci`) and a20n620 (sole gb30
+rc0 peak 20.8 GB at the same base: `26 rc=1
+coro_refuse_multi_slot_target_over_nontuple_generator` 2679
+diff lines, `41 rc=0` 32 / `43 rc=0` 87 print-separator
+`_slit` family DIFFERENT, extended shapes all DIFFERENT).
+Done-when criterion 1's binary half needs `identical` probes
+— unmet at that recorded disposition, and a fresh build here
+on a base with zero n542 follow-ons would only re-measure
+a20n619/a20n620 RED, not a funcs/28 verdict. No binary half
+is claimed fresh this round; no sibling/CAS binary is claimed
+as proof; no `--no-cache` used; no cas.py bug proven or
+claimed.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py` (run as
+`--label a20n646-pin`): **PASS, 20 shapes** ("a function VALUE
+read through a module alias is a real function value in the
+per-file compile (20 shapes)"), peak 0.3 GB, exit 0. 20/20 is
+the green expectation and it is met.
+
+Reference half re-measured fresh this round (memslot gb8,
+scratch cwd outside the worktree, absolute paths): `python3
+<tree>/fire.py --dump <tree>/fire_compiler.py` -> exit 0,
+peak 0.4 GB, `fire_compiler.ci` **10,538,829 bytes**
+(non-empty; same size as a20n641's fresh measure),
+`fire_compiler.ast` 2,191,171 bytes, `fire_compiler.tok`
+3,248,471 bytes, no `KeyError` on the run's stderr (memcap
+lines only). Locus 3's reference half stays CLEAN at
+`4babe220d`.
+
+Gate clause (criterion 2), state-checked read-only (nothing
+outside bugs/focus edited): `bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py` (fanout at `:3610`, disabled at `:3620` on
+both HEAD `4babe220d` and master `cdf95f7ef`
+(`tools/suite.py` diff 0 lines between them), checked via
+`git show <rev>:tools/suite.py`), and that doc (bugs/ root)
+still records its 2026-12-13 blockers (`fire.py`:
+`compile_to_gimple failed: object is not subscriptable` at
+`:100`; `myinterpreter.py`: `compile_to_gimple failed: object
+is not an iterator` in the stage2 binary at `:109-110`).
+Criterion 2 is therefore still externally gated; no verdict
+is claimed for it here, and no gate/bootstrap was run.
+
+Citers re-verified live (this doc stays, so none are edited):
+`bugs/hard/README.md:32`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
+`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935`.
+Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
+--ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
+bare across 46 files, all at or below baseline); re-run after
+this edit.
+
+Verdict this round: **partial** (pin locus green 20/20 fresh,
+reference-half locus clean and fresh, emit_loops/`_mojo_dup`/
+`_fwg_children` discriminated landed at ancestry, n542
+0-beyond-`dc2381982` re-verified pre-decision; binary locus
+blocked by the standing a20n542 families — BinOp-left-drop,
+coro refuse-multi-slot misfire, print-separator/`_slit`, q4
+tsolve, subscriptable/unpack — at their recorded a20n619/
+a20n620 RED disposition, gate clause still disabled). This
+doc is NOT deleted: Done-when criterion 2 (full bootstrap
+chain past `bootstrap-stage2-dumps` + `bootstrap-verify`
+byte-identical) is unmet and criterion 1's binary half
+(binary dump rc0 + non-empty `.ci` + `identical` probes) is
+unmet as recorded and unmeasured fresh this round. No
+production code changed, so no stdlib/`test_gimple` delta is
+owed or claimed.
+
+Exact closing sequence, updated: (a) the remaining
+a20n542 compiled-output families land on master under their
+owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+— concretely the `_eci` presence fix (BinOp LEFT-operand-drop
+rc0 class), the coro refuse-multi-slot misfire, the
+print-separator/`_slit` family, the tsolve q4 segfault and
+the subscriptable/unpack remainders, with a successor probe
+verdict recorded on a master tree; the emit_loops x13 half of
+the old step (a) is DONE (`dc2381982`); re-verify ancestry
+against the then-base first (n542 tip beyond `dc2381982`?),
+do not duplicate fixes here; (b) re-run the pin (exact
+Done-when command, gb8) — must stay 20/20; (c) sole gb30
+fleet-form build, absolute out dir
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <ABS-out>`, no nested memcap,
+no sibling/CAS binary as proof, no `--no-cache`) — redo it
+after (a); do not reuse a20n619's binary as proof; (d) binary
+`--dump fire_compiler.py` exit 0 + no `KeyError` + non-empty
+`.ci`, plus `selfhost_probe.py probe` `identical` verdicts
+(all corpus shapes, not 10/18) and the a20n620 shapes
+(funcs/26 refuse, funcs/41+43 print-sep) now `identical`;
+(e) gate owner clears `bugs/gate-bootstrap-stage2-dumps.md`
+and runs `make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete this
+doc in the same commit, fix the then-live citers above, and
+run `python3 tools/dangling_doc_refs.py --ratchet` to
+zero-NEW.
