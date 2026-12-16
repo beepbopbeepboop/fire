@@ -6970,16 +6970,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                     gen._copy(f"{_vc}", _iv)
                 else:
                     gen._safe_coerce_emit('int64_t', _vt, _iv, _vc)
-    # The index slot holds this loop's plain int64 counter (plus `start`),
-    # never None and never a pointer: carry the proven-integer mark across
-    # the append so `i is None` folds instead of comparing the integer 0
-    # with the bare-0 None word. Scoped to the append, like
-    # `_compr_range_loop`'s target mark (emit_infra.py).
-    _idx_was_int = gen._word_is_int_word(idx_c)
-    gen._word_mark_int_word(idx_c)
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-    if not _idx_was_int:
-        gen._word_unmark_int_word(idx_c)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     # The comprehension is over: every name it bound is the enclosing
     # function's own binding again (see `ginf._restore_binding`).

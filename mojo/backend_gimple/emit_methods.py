@@ -10168,29 +10168,6 @@ def _refine_list_elem(gen, ov: str, elem, recv_global=None) -> None:
         gen._global_elem_types[_gname] = elem
 
 
-def _mutator_none_value(gen):
-    """The compiled convention for a mutator's value -- Python's `None`.
-
-    The list/deque mutators (`append`/`extend`/`insert`/`appendleft`/
-    `sort`/`reverse`/`clear`) answer the bare int 0 (the convention the
-    `sort` arm documents: "shared with append/extend/reverse"). The temp
-    is MARKED refs-none so both None consumers read it as the word
-    convention says it is: `_lbt_boxed_none_compare`'s plain-int fold
-    excludes refs-none words (unmarked, `l.sort() is None` folded False
-    where CPython answers True -- params/39_sorted_copy_vs_inplace), and
-    print/str spell the 0 `None` through `mojo_word_str_or_none` (the
-    same fact a refs-only field read carries, stage 5c rule 1).
-
-    The spelling is `int64_t`, the word's own C type, not the `int` the
-    convention predates: a local bound from the result (`y = x.sort()`)
-    is declared `int64_t`, and `_copy` carries the value facts only
-    across a SAME-type store -- the `int` spelling made the store a
-    cast and the mark died with the temp."""
-    _mv = gen._new_val('int64_t', '0')
-    gen._word_mark_refs_none(_mv)
-    return 'int64_t', _mv
-
-
 def _lower_list_method(gen, ov: str, method: str, args: list,
                        kwargs: list = None, recv_global=None) -> tuple:
     """Lower MojoList * method calls. `recv_global` is the module-global name
@@ -10225,7 +10202,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         if gimple_ctypes.TypeLattice.ends_in_star(at) and ov in gen._struct_field_owners:
             for _sn, _fn in gen._struct_field_owners[ov]:
                 gen._field_elem_types.setdefault(_sn, {})[_fn] = at
-        return _mutator_none_value(gen)
+        return 'int', gen._new_val('int', '0')
     if method == 'insert' and len(args) >= 2:
         it, iv_ = gen.lower_expr(args[0])
         at, av = gen.lower_expr(args[1])
@@ -10244,7 +10221,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         _vt = 'double' if gimple_ctypes.TypeLattice.is_double(suf) else 'char *' if suf == 'str' else 'int64_t'
         gen._emit_call('void', '', f'mojo_list_insert_{suf}',
                        [('MojoList *', ov), ('int64_t', idx64), (_vt, ev_cast)])
-        return _mutator_none_value(gen)
+        return 'int', gen._new_val('int', '0')
     if method == 'append' and args:
         at, av = gen.lower_expr(args[0])
         # A literal `None` appended beside other kinds is the shared None box,
@@ -10256,7 +10233,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                            [('MojoList *', ov), ('int64_t', _nw)])
             gen._word_mark_slot_kinds(ov)
             ginf.note_field_slot_kinds(gen, ov)
-            return _mutator_none_value(gen)
+            return 'int', gen._new_val('int', '0')
         # A real Python `str[i]` result is itself a 1-character STRING
         # (not a scalar) — this compiler's `char` representation for it
         # (see mojo_str_char_at) breaks that invariant, so `.append(c)`
@@ -10560,7 +10537,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                         if _sn not in gen._field_elem_types:
                             gen._field_elem_types[_sn] = {}
                         gen._field_elem_types[_sn][_fn] = actual_elem
-        return _mutator_none_value(gen)
+        return 'int', gen._new_val('int', '0')
     if method == 'extend' and args:
         at, av = gen.lower_expr(args[0])
         # `mojo_list_extend` copies the elements out of its source, so a source
@@ -10615,7 +10592,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             _elem_put(gen, ov, gen._elem_types[av])
             if av in gen._nested_elem_types:
                 gen._nested_elem_types[ov] = gen._nested_elem_types[av]
-        return _mutator_none_value(gen)
+        return 'int', gen._new_val('int', '0')
     if method == 'pop':
         # Was `mojo_list_pop(ov)` unconditionally — any index argument
         # (e.g. `argv.pop(1)`, removing a specific element, not the
@@ -10735,13 +10712,11 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                         ('int', '1' if _reverse else '0'),
                         ('MojoList *', _keys_arg)])
         # Python's list.sort() returns None; the compiled path's convention for
-        # a mutator's value is int 0 (shared with append/extend/reverse) --
-        # marked refs-none by `_mutator_none_value` so the None question keeps
-        # the word compare (see its docstring).
-        return _mutator_none_value(gen)
+        # a mutator's value is int 0 (shared with append/extend/reverse).
+        return 'int', gen._new_val('int', '0')
     if method in ('reverse', 'clear'):
         gen._rt_void(f"mojo_list_{method}", [ov])
-        return _mutator_none_value(gen)
+        return 'int', gen._new_val('int', '0')
     if method == 'copy':
         return 'MojoList *', gen._rt_call('MojoList *', 'mojo_list_copy', [ov])
     if method == 'remove' and args:

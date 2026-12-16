@@ -2002,7 +2002,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2074,7 +2075,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2310,16 +2312,6 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # flow/23_mixed_int_float (int `/` folded to floor division), was fixed
 # at the root in d1f8af0d4; the job is re-enabled on that fix plus this
 # timeout, with the full listed corpus re-run green to prove it.
-# Re-enabled 2026-12-15 (ADAPT, bug-land-gate-pydiff-ratchet-2): the red at
-# e0cc1ca43b was classes/12_linked_list_nodes (a refs-field bare-0 None read
-# through the box-kind gate) and params/39_sorted_copy_vs_inplace (a mutator's
-# int-0 value folded to a constant-False `is None`). The classes/12 half
-# landed separately as f85e8dbe7 (integrated 9f0e3c668); this change carries
-# only the mutator half (`_mutator_none_value` + `_MUTATOR_NONE_METHODS`), so
-# the two landings do not duplicate `member_word_none_param_obs` or its pin.
-# With f85e8dbe7 present the full listed corpus re-runs green (296/296,
-# measured on the integrated tree); on a tree without f85e8dbe7 classes/12
-# still crashes, which is that change's pin, not this one's.
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
@@ -2327,7 +2319,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
@@ -2702,7 +2695,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree')
+          'agrees with the tree',
+     disabled='bugs/gate-formal-doc-truth.md')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -2792,7 +2786,8 @@ test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
 test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_glob_compiled.py', 'build_config.py', 'exec_budget.py',
                              *RUNTIME_INPUTS],
-     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython")
+     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython",
+     disabled='bugs/gate-globcompiled.md')
 
 # [1]'s round was "the silent no-op class", and this is the test that pins it.
 # It is in `check` and not in a heavyweight bucket because it needs no Lean and
@@ -5371,7 +5366,8 @@ test('trait-requirement-evidence-diagnostic', [PY, 'test_trait_requirement_evide
      desc='trait method requirement evidence at use sites (part 2): '
           'conditional methods, mismatched constraints, conditional defaults '
           'and the MOCO-4214/4400 shapes are refused with the modular '
-          'diagnostic, and the positive controls still compile')
+          'diagnostic, and the positive controls still compile',
+     disabled='bugs/gate-trait-requirement-evidence-diagnostic.md')
 # Landed with ec12b76e1 ("Diagnose missing witness table for rebind downcast
 # (trait conformance part 7)") and registered nowhere: the same hole the
 # part-2 file was in, one part later, and the same shape the part-4 file was
@@ -5428,12 +5424,14 @@ test('stdlib-import-suffix', [PY, 'test_stdlib_import_suffix.py'],
      desc='stdlib import suffix (registered by the estate audit)')
 test('stdlib-syntax-quick-bench-math', [PY, 'test_stdlib_syntax_quick_bench_math.py'],
      mem='tiny',
-     desc='quick_bench math stdlib syntax (registered by the estate audit)')
+     desc='quick_bench math stdlib syntax (registered by the estate audit)',
+     disabled='bugs/gate-stdlib-syntax-quick-bench-math.md')
 test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],

@@ -7239,47 +7239,6 @@ def _lower_sys_argv_call(gen, node) -> tuple[str, str]:
     return 'MojoList *', _t
 
 
-def _lc_format_builtin(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | None:
-    """Builtin format(value, spec): reuse the runtime format-spec engine for float, signed-int, str and int-subclass values.
-
-    One arm of `_lower_call`, which tests the condition and calls this."""
-    _pairs = [gen.lower_expr(a) for a in node.args]
-    _vt, _vv = _pairs[0]
-    _st, _sv = _pairs[1]
-    if gimple_ctypes.TypeLattice.is_cstr(_st):
-        if _vt in gimple_ctypes._FLOAT_TYPES:
-            return 'char *', gen._call_expr('char *', 'mojo_fmt_float',
-                [('double', gen._cast('double', _vv)), ('char *', _sv)])
-        if _vt in gimple_ctypes._SIGNED_INT_TRUE_DIV_TYPES:
-            return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
-                [('int64_t', gen._to_int64(_vt, _vv)), ('char *', _sv)])
-        if gimple_ctypes.TypeLattice.is_cstr(_vt):
-            return 'char *', gen._call_expr('char *', 'mojo_fmt_str',
-                [('char *', _vv), ('char *', _sv)])
-        # An `int`-subclass instance (`class Count(int)`): the value
-        # is a struct pointer, so none of the scalar arms above
-        # matched and the call fell through to the weak
-        # "format: unavailable in compiled mode" stub (a20n467:
-        # `Count.markdown`'s `format(self, ",d")`). The synthesized
-        # `_int_value` field (module_gen's int-subclass block) is
-        # the stored int; format it.
-        _fmt_struct = gimple_exprtypes._struct_name_of(_vt)
-        # Keyed on the synthesized field's presence in the SHARED
-        # field table, not on `_int_subclass_structs`: that set is
-        # assigned on one gen instance during module_gen's pre-pass
-        # and a temp gen lowering a method body may not carry it
-        # (measured: the arm's conditions held in a probe pass and
-        # failed in the emitting pass, leaving the stub). The
-        # field table is the shared-by-identity table the typedef
-        # itself is emitted from, so presence there is the same
-        # fact by construction.
-        if '_int_value' in gen.struct_field_types.get(_fmt_struct, {}):
-            _fv = gen._new_val('int64_t', f"{_vv}->_int_value")
-            return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
-                [('int64_t', _fv), ('char *', _sv)])
-    return None
-
-
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
@@ -8914,9 +8873,40 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # "format: unavailable in compiled mode" (strings/09).
     if (fname_raw == 'format' and len(node.args) == 2
             and not gen._locally_binds_name('format')):
-        _arm_r = _lc_format_builtin(gen, node)
-        if _arm_r is not None:
-            return _arm_r
+        _pairs = [gen.lower_expr(a) for a in node.args]
+        _vt, _vv = _pairs[0]
+        _st, _sv = _pairs[1]
+        if gimple_ctypes.TypeLattice.is_cstr(_st):
+            if _vt in gimple_ctypes._FLOAT_TYPES:
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_float',
+                    [('double', gen._cast('double', _vv)), ('char *', _sv)])
+            if _vt in gimple_ctypes._SIGNED_INT_TRUE_DIV_TYPES:
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
+                    [('int64_t', gen._to_int64(_vt, _vv)), ('char *', _sv)])
+            if gimple_ctypes.TypeLattice.is_cstr(_vt):
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_str',
+                    [('char *', _vv), ('char *', _sv)])
+            # An `int`-subclass instance (`class Count(int)`): the value
+            # is a struct pointer, so none of the scalar arms above
+            # matched and the call fell through to the weak
+            # "format: unavailable in compiled mode" stub (a20n467:
+            # `Count.markdown`'s `format(self, ",d")`). The synthesized
+            # `_int_value` field (module_gen's int-subclass block) is
+            # the stored int; format it.
+            _fmt_struct = gimple_exprtypes._struct_name_of(_vt)
+            # Keyed on the synthesized field's presence in the SHARED
+            # field table, not on `_int_subclass_structs`: that set is
+            # assigned on one gen instance during module_gen's pre-pass
+            # and a temp gen lowering a method body may not carry it
+            # (measured: the arm's conditions held in a probe pass and
+            # failed in the emitting pass, leaving the stub). The
+            # field table is the shared-by-identity table the typedef
+            # itself is emitted from, so presence there is the same
+            # fact by construction.
+            if '_int_value' in gen.struct_field_types.get(_fmt_struct, {}):
+                _fv = gen._new_val('int64_t', f"{_vv}->_int_value")
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
+                    [('int64_t', _fv), ('char *', _sv)])
     # Trivial builtins: lower_expr all args, call runtime fn
     _SIMPLE_BUILTINS = {
         'str':       ('char *',  'mojo_str'),

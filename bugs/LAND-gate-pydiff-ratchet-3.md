@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-codegen-cross-arch-dylib-generic-instances-unlink land?
+# Land: should finished branch bug-land-gate-pydiff-ratchet-3 land?
 
-**Branch:** `work/fix-rescue-codegen-cross-arch-dylib-generic-instances-unlink` (task `fix-rescue-codegen-cross-arch-dylib-generic-instances-unlink`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-cross-arch-dylib-generic-instances-unlink`, so dropping it loses nothing).
-**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 96 behind it; task started 2026-12-15 18:27:36
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-cross-arch-dylib-generic-ins-2 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-9598).
-**Original claims:** bug:CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3
+**Branch:** `work/bug-land-gate-pydiff-ratchet-3` (task `bug-land-gate-pydiff-ratchet-3`; its tip is also saved as `refs/archive/work/bug-land-gate-pydiff-ratchet-3`, so dropping it loses nothing).
+**Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 4 commit(s) ahead of master, 274 behind it; task started 2026-12-15 16:07:44
+**Original work:** An earlier attempt left 3 commit(s) on branch work/bug-land-gate-pydiff-ratchet-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted the doc, wh
+**Original claims:** bug:LAND-gate-pydiff-ratchet
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-15 19:37:39: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 96 behind it; task started 2026-12-15 18:27:36)
-  Branch: work/fix-rescue-codegen-cross-arch-dylib-generic-instances-unlink
-  Conflicting files: test_dylib_generic_instances.py
+- 2026-12-15 17:06:14: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 4 commit(s) ahead of master, 274 behind it; task started 2026-12-15 16:07:44)
+  Branch: work/bug-land-gate-pydiff-ratchet-3
+  Conflicting files: mojo/backend_gimple/emit_exprs.py, test_gimple.py

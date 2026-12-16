@@ -3547,6 +3547,77 @@ back-edge tail; entry-only today, single entry included);
 container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
 
+### 2026-12-15 (thirty-second round, a20n622 census): ancestry of r31 stack re-verified; remainders (1)–(3) re-measured verbatim, both archs
+
+Census on branch `work/a20n622-formal-pep750-tstring-proof-mo`
+at HEAD `c722ca7fc` (r31 land merge; focus-lane resume; no code
+changed yet this round):
+
+- **Ancestry**: r31 census `5078f4b9a`, locus1 `1e5c1e9ea`,
+  locus2 `1e7798331`, wrap-up `3ff051ff7` and land merge
+  `c722ca7fc` are all ancestors of HEAD
+  (`git merge-base --is-ancestor`, every one YES).
+- **Measured this round** (proof level, `compile_formal(
+  prove=True, check=False)`, generation only — no Lean verdict
+  claimed for these probe shapes; both archs unless noted; one
+  gb8 run, peak 0.5 GB):
+  - **(1) Concrete segment supply**: param supply (literal
+    argument to a `Template` parameter read as `t.strings[0]`)
+    and helper-return via-name GENERATE on both archs with
+    `_chains_*` (no `hHeap` hypothesis: `hChain :
+    TemplateNewBody …` + `hTerm` discharge freshness), and every
+    `_chains_*` still takes segment identity as fresh hypotheses
+    verbatim, e.g. `theorem main_chains_f_t_0 (n : UInt64)
+    (σ : Type) (V : CallView σ) (sChain sChainRet : σ)
+    (strsAddr interpsAddr : Nat) (strs : List String)
+    (interps : List Interpolation) (hChain : TemplateNewBody V
+    sChain sChainRet strsAddr interpsAddr strs interps) (hTerm :
+    (main_template_0 n) = mojo_template_new strs interps)
+    (memEntry : Nat → UInt8) (lo hi : Nat) (ws : List
+    (Nat × UInt64)) (hsp : V.sp sChain ≤ lo) (hEntry : memEntry =
+    mem_write_u64_list (V.mem sChainRet) ws) (hFrame : ∀ p ∈ ws,
+    lo ≤ p.1 ∧ p.1 + 8 ≤ hi)` — no theorem supplies
+    `hEntry`/`hFrame`/`hsp` from a concrete walked
+    argument-setup segment.
+  - **(2) Dup-cond proof-size + followed range loop**:
+    twice-entered conditional callee (`f` prints under
+    `if n > 0:`, `return f(n) + f(n)`) GENERATES on arm64
+    (893114-byte file, `main_returns_on_other_arm` +
+    `main_call_or_return` present; the r31 `-M 8192`-clean /
+    default-`-M 6144` kernel-ceiling boundary stands verbatim
+    in the doc above and is re-attacked below).  A range loop
+    in a FOLLOWED callee refuses on arm64 verbatim
+    (`ValueError: unsupported cbz taken continuation to
+    0x100000818`, single entry; `…0x100000878`, twice-entered);
+    the entry-function range shape generates on both archs;
+    x86_64 generates the callee shapes.
+  - **(3) `f"{t}"` boundary** (measure-only this lane): both
+    archs refuse at the emitter (`printf("%s", f"{t}")` and the
+    Int control `f"n={n}"` with the identical general f-string
+    word, "an f-string literal on line N is refused on this
+    path: its value is its INTERPOLATED text, and this path has
+    no buffer to compose one in").  ELF remains its own doc,
+    untouched.
+
+Plan for this lane, in doc order (each locus only with its
+both-arch test pins green, formal-only; FULL STRUCTURE first —
+statements/scans/wiring, `sorry` only at ledgered Scaffold
+leaves, then close; 0-sorry bar for landed layers): (1)
+supply lemmas at the walk sites discharging segment identity
+(`hEntry`/`hFrame`/`hsp`: a walked argument-setup segment's
+stores named concretely, entry memory as its fold, frame
+interval from the segment's addresses); (2) factor the nested
+continuation of the twice-entered conditional callee into
+shared lemmas so the file Lean-checks at the DEFAULT `-M 6144`
+(generation already Lean-correct at `-M 8192`, r31); (3)
+loop-contract discovery for followed callees (callee-fn range
+pattern + flow-order-generalized back-edge tail; refusal pin
+stands until closable); (4) `f"{t}"` measured only.  Baselines
+to delta against (own fresh counts this round, to be re-run on
+the finished tree): readback layers 1–30, `TestCallProofs` +
+`TestX86TemplateTie` 23, t-string set in `test_formal_run.py`
+179/0 (r31 recorded; own recount on the finished tree).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all

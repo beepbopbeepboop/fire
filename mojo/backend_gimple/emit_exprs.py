@@ -1903,46 +1903,6 @@ def _lie_builtin_value_map_fastpath(gen, name: str) -> tuple[str, str]:
         return 'void *', t
 
 
-def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]:
-    """`name` a struct-field-known or imported class used as a value: an imported class answers its tag word, other class refs the zero placeholder.
-
-    One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
-    # An IMPORTED class (`from datetime import date`) is a real
-    # runtime class value — its tag word, exactly as the
-    # `_struct_bases` arm in `_lower_IdentExpr` answers for a class this TU
-    # published bases for. The placeholder below answered 0 for
-    # every struct-field-known name, so `date.today()` dispatched
-    # on the null word and raised AttributeError (a20n467);
-    # external-TU classes publish field types without bases, so
-    # they reached this arm instead of the tag arm in the caller. The
-    # placeholder stays for the builtin TYPE names (DType &c.),
-    # which are not runtime classes a call site dispatches on.
-    # The alias-membership disjunct (a20n467 follow-up): a Lib
-    # class whose home module this compile never inlines
-    # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
-    # in `_struct_import_aliases` by `_note_struct_import_alias`'s
-    # home-hop fallback but rightly never published into
-    # `struct_field_types` (publication is in-unit-only), so the
-    # field-types disjunct alone still missed it and every read
-    # lowered to the undeclared-name placeholder 0. The tag word
-    # is a pure function of the class name, so the cross-TU
-    # dispatch answers against the home TU regardless.
-    if name in gen._struct_import_aliases:
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
-        return 'int64_t', t
-    # int64_t, not int: this placeholder commonly flows into a (void *)
-    # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
-    # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
-    # mismatch on LP64, whereas int64_t matches pointer width exactly.
-    t = gen._new_temp('int64_t')
-    # GIMPLE requires an int64_t lvalue's initializer to itself be an
-    # int64_t-typed constant — a bare `0` is `int` and GCC rejects the
-    # mismatch as a "non-trivial conversion in 'integer_cst'".
-    build.assign(gen, f'{t}', f'(int64_t)0', f'  /* class ref {name} as value */')
-    return 'int64_t', t
-
-
 def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `node: IdentExpr` (not the bare-boxed-int64 default): once self-hosted,
     # an unannotated `node` compiled to `int64_t`, so `node.name` went
@@ -2079,7 +2039,40 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES
             or name in gen._struct_import_aliases)
             and name not in gen.var_types and name not in gen._global_var_types):
-        return _lie_class_as_value(gen, _class_as_value, name)
+        # An IMPORTED class (`from datetime import date`) is a real
+        # runtime class value — its tag word, exactly as the
+        # `_struct_bases` arm above answers for a class this TU
+        # published bases for. The placeholder below answered 0 for
+        # every struct-field-known name, so `date.today()` dispatched
+        # on the null word and raised AttributeError (a20n467);
+        # external-TU classes publish field types without bases, so
+        # they reached this arm instead of the tag arm above. The
+        # placeholder stays for the builtin TYPE names (DType &c.),
+        # which are not runtime classes a call site dispatches on.
+        # The alias-membership disjunct (a20n467 follow-up): a Lib
+        # class whose home module this compile never inlines
+        # (`datetime`'s `date`, DEFINED in `_pydatetime`) is recorded
+        # in `_struct_import_aliases` by `_note_struct_import_alias`'s
+        # home-hop fallback but rightly never published into
+        # `struct_field_types` (publication is in-unit-only), so the
+        # field-types disjunct alone still missed it and every read
+        # lowered to the undeclared-name placeholder 0. The tag word
+        # is a pure function of the class name, so the cross-TU
+        # dispatch answers against the home TU regardless.
+        if name in gen._struct_import_aliases:
+            t = gen._new_temp('int64_t')
+            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
+            return 'int64_t', t
+        # int64_t, not int: this placeholder commonly flows into a (void *)
+        # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
+        # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
+        # mismatch on LP64, whereas int64_t matches pointer width exactly.
+        t = gen._new_temp('int64_t')
+        # GIMPLE requires an int64_t lvalue's initializer to itself be an
+        # int64_t-typed constant — a bare `0` is `int` and GCC rejects the
+        # mismatch as a "non-trivial conversion in 'integer_cst'".
+        build.assign(gen, f'{t}', f'(int64_t)0', f'  /* class ref {name} as value */')
+        return 'int64_t', t
     # Python builtin used as a value (e.g. passed to scope.define) — map to C function pointer.
     # Python shadowing: a module-level binding of the same name (or a from-import of
     # it) shadows the builtin in this namespace, so the bare read must load the
@@ -9668,21 +9661,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _pt = gen._binop('_Bool', _psum,
                          '!=' if op in ('==', 'is') else '==', '0')
         return '_Bool', _pt
-    # ...but only when the word is not itself recorded DYN. Membership in
-    # `_dyn_word_locals` has two provenances: an ELEMENT bind (a for /
-    # comprehension target, a container slot -- the name's own word record
-    # stays PLAIN and its None is the shared box, so the kind read below is
-    # right), and an assignment carry from a DYN temp (`match =
-    # rx.search(s)`: the temp's kind moves to the name, and that temp is the
-    # erased-pointer union above, whose None is the bare NULL word the kind
-    # read calls "not None"). Measured on the globcompiled job
-    # (2026-12-15): `match` in `glob.has_magic` carried kind DYN through the
-    # carry site, the kind read answered True for `match is not None` on a
-    # NULL search result, and recursive globs came back empty. A DYN-kind
-    # name keeps the word compare; a BOX-kind name still takes the kind arm
-    # through its tagged/may-be-box facts, which this does not touch.
-    if gen._word_is_dyn(_other):
-        _dyn_loc = False
     # Only an int word: a `char *` name keeps its NULL-pointer test above.
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
@@ -9696,40 +9674,18 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _t = gen._new_temp('_Bool')
         build.assign(gen, f'{_t}', f'{_is_none} {_cmp}')
         return '_Bool', _t
-    # An integer word PROVEN to be a plain integer is never None, 0 included:
-    # the generic identity arm below compares the word with
-    # `mojo_box_word(mojo_box_none())`, which is 0, so the integer 0 answered
-    # True for `x is None` (a range target, a loop-rebound int local). The
-    # C type alone is NOT that proof, and folding on it is what broke the
-    # globcompiled gate job (2026-12-15): `int64_t` is also the spelling of
-    # an ERASED POINTER word, whose None is the bare word 0 -- `m =
-    # rx.search(s)` bound to a local carried no dyn/refs fact, the fold
-    # answered "not None" for the NULL match word, and every recursive
-    # glob came back empty. So the fold needs POSITIVE plain-integer
-    # evidence about the value: the proven-integer word mark
-    # (`_word_is_int_word`: a literal/arithmetic temp, or a name carrying
-    # that mark through assignment, discarded on an unknown RHS) or the
-    # fixed-width provenance `_fw_evidenced_operand` already vets for
-    # native arithmetic (fw locals -- a proven-plain range loop target
-    # among them -- census-proven locals, fw temps and fw-returning
-    # calls), whose negative box/dyn facts disqualify first. Everything
-    # else keeps the word compare its representation spells None with:
-    # the refs-only bare 0 (`_word_is_refs_none`), the erased pointer's
-    # NULL (`_word_is_dyn`, or simply no positive evidence at all).
-    _plain_int_evidence = gen._word_is_int_word(_other)
-    if not _plain_int_evidence:
-        try:
-            _plain_int_evidence = _fw_evidenced_operand(
-                gen, _other_node, _other_t, _other)
-        except Exception:
-            _plain_int_evidence = False
+    # An integer word with none of the boxing/unknown facts above is a plain
+    # integer, and no integer -- 0 included -- is None. The generic identity
+    # arm below compares the word with `mojo_box_word(mojo_box_none())`, which
+    # is 0, so `x is None` answered True for the integer 0 (a range/enumerate
+    # target, an unmarked call result, a loop-rebound int local). The two word
+    # conventions that really do spell None as the bare 0 are excluded: a
+    # refs-only word (`_word_is_refs_none`) and a merely-DYN erased pointer
+    # (`_word_is_dyn`), both of which keep their NULL/zero compare.
     if (op in ('is', 'is not')
             and gimple_ctypes.TypeLattice.is_int_word(_other_t)
-            and _plain_int_evidence
             and not gen._word_is_dyn(_other)
-            and not gen._word_is_refs_none(_other)
-            and not gen._word_is_maybe_none(_other)
-            and not gen._word_is_struct_union(_other)):
+            and not gen._word_is_refs_none(_other)):
         _t = gen._new_temp('_Bool')
         gen._cast_into(_t, '_Bool', '0' if op == 'is' else '1')
         return '_Bool', _t

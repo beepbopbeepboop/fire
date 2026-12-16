@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-gate-globcompiled` (task `bug-gate-globcompiled`; its tip is also saved as `refs/archive/work/bug-gate-globcompiled`, so dropping it loses nothing).
 **Age:** last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 56 behind it; task started 2026-12-15 15:25:14
-**Original work:** Fix the globcompiled gate bug (compiled glob returns empty recursive results: the plain-int `is None` fold answered for an erased-pointer word) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests o
+**Original work:** Fix the bug in bugs/gate-globcompiled.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests o
 **Original claims:** bug:gate-globcompiled, gate:globcompiled
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
