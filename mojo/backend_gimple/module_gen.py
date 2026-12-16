@@ -155,6 +155,26 @@ import mojo.middle.funcs_shared as _ggfs
 from mojo.middle.funcs_shared import _resolve_struct_cname, _sanitize_cname_qualifier, _selfhost_gen_self_param_ctype
 
 
+# C type names that must never get a weak "unavailable in compiled mode" stub
+# because they are typedefs from system headers (stdint.h, stddef.h, etc.).
+# A stub for `int64_t` would generate `int64_t int64_t()` which conflicts with
+# the `typedef long int int64_t;` from stdint.h.
+# Also includes Mojo builtin type names (Int64, Int32, etc.) that map to these C types.
+_FORBIDDEN_STUB_NAMES = frozenset({
+    'int8_t', 'int16_t', 'int32_t', 'int64_t',
+    'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
+    'intptr_t', 'uintptr_t', 'intmax_t', 'uintmax_t',
+    'size_t', 'ssize_t', 'ptrdiff_t', 'wchar_t', 'wint_t',
+    'time_t', 'suseconds_t', 'clock_t', 'off_t', 'socklen_t',
+    'pid_t', 'uid_t', 'gid_t', 'useconds_t', 'fd_set',
+    'sa_family_t', 'in_addr_t', 'in_port_t', 'sig_atomic_t',
+    # Mojo builtin type names that map to C integer types
+    'Int8', 'Int16', 'Int32', 'Int64',
+    'UInt8', 'UInt16', 'UInt32', 'UInt64',
+    'Int', 'UInt', 'Bool', 'Float16', 'BFloat16', 'Float32', 'Float64',
+})
+
+
 # Builtins that look at a value without forwarding its static type anywhere.
 _NON_FORWARDING_BUILTINS = frozenset((
     'isinstance', 'issubclass', 'type', 'id', 'hasattr', 'getattr', 'callable',
@@ -10869,6 +10889,9 @@ def _unsupported_generator_stub(guard: str, declarator: str, fn_name: str) -> st
 
     `declarator` is the C declarator with its parameter list, e.g.
     `int64_t f (int64_t)`; `guard` is the `_MOJO_STUB_` define guard."""
+    # Skip forbidden C type names (e.g. int64_t) that would conflict with system typedefs
+    if fn_name in _FORBIDDEN_STUB_NAMES:
+        return ''
     return (f'#ifndef {guard}\n#define {guard}\n'
             f'__attribute__((weak)) {declarator} '
             f'{{ mojo_raise_not_implemented ((char *)"{fn_name}: unavailable in compiled mode '
@@ -10914,6 +10937,9 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
                 if _def_pts_by_name:
                     _dpts = _def_pts_by_name.get(_fn_name)
                 _csym = self._func_csym(_fn_name, _dpts)
+                # Skip forbidden C type names (e.g. int64_t) that would conflict with system typedefs
+                if _csym in _FORBIDDEN_STUB_NAMES:
+                    continue
                 _g = _stub_guard_name(_csym)
                 # A WEAK DEFINITION, not a bare declaration: the skipped
                 # generator/async function has no ordinary C definition

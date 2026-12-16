@@ -4962,6 +4962,15 @@ def _func_csym_impl(gen, bare_name: str, def_pts: list | None = None) -> str:
         base = _as_str(gimple_ctypes._safe_name(_orig))
     else:
         base = _as_str(gimple_ctypes._safe_name(bare_name))
+    # Prevent forbidden C type names (e.g. int64_t) from being used as function symbols
+    if base in frozenset({'int8_t', 'int16_t', 'int32_t', 'int64_t',
+                          'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
+                          'intptr_t', 'uintptr_t', 'intmax_t', 'uintmax_t',
+                          'size_t', 'ssize_t', 'ptrdiff_t', 'wchar_t', 'wint_t',
+                          'time_t', 'suseconds_t', 'clock_t', 'off_t', 'socklen_t',
+                          'pid_t', 'uid_t', 'gid_t', 'useconds_t', 'fd_set',
+                          'sa_family_t', 'in_addr_t', 'in_port_t', 'sig_atomic_t'}):
+        base = base + '_type'
     if not gen._func_mangleable(bare_name):
         return base
     qualifier = _as_str(gen._func_qualifier(bare_name))
