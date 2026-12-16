@@ -10272,6 +10272,8 @@ def _materialize_cursor_remaining(gen, rec) -> tuple[str, str]:
         gen._rt_void('mojo_list_append_str', [_res, _val])
     elif gimple_ctypes.TypeLattice.is_double(_vct):
         gen._rt_void('mojo_list_append_double', [_res, _val])
+    elif gimple_ctypes.TypeLattice.is_bool(_vct):
+        gen._rt_void('mojo_list_append_kinded_bool', [_res, gen._to_int64(_vct, _val)])
     else:
         gen._rt_void('mojo_list_append_int', [_res, gen._to_int64(_vct, _val)])
     gen._copy(_cur, gen._inc_val(_cur))

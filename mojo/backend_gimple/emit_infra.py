@@ -10409,7 +10409,10 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
     so the single frame stays live across every iteration.
 
     The element word is appended raw (`mojo_list_append_int`) exactly as
-    that same ladder C's for-loop consumption does. An `_Enumerate`
+    that same ladder C's for-loop consumption does, except a scalar `_Bool`
+    `__next__` result, which takes the kinded bool append and records the
+    materialized list's element type as `_Bool` so it renders True/False
+    instead of 0/1. An `_Enumerate`
     wrapper's element is a boxed tuple-PAIR list pointer word, so its
     list gets the same repr tracking `_lower_builtin_enumerate_value`
     sets on the pair list it builds (`_elem_types` = 'MojoList *' +
@@ -10511,8 +10514,16 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
             gen._void_call('mojo_list_append_int', [
                 ('MojoList *', out), ('int64_t', e64)])
     else:
+        # Both scalar forms read the same raw word; a `_Bool` `__next__`
+        # result must be appended under the bool kind or the materialized
+        # list loses the bool spelling and prints `[0, 1]` (see the list's
+        # own element type recorded below).
         e64 = gen._rt_call('int64_t', f"{nxsym}", [w])
-        gen._void_call('mojo_list_append_int', [('MojoList *', out), ('int64_t', e64)])
+        if isinstance(_ret, str) and gimple_ctypes.TypeLattice.is_bool(_ret):
+            gen._void_call('mojo_list_append_kinded_bool', [
+                ('MojoList *', out), ('int64_t', e64)])
+        else:
+            gen._void_call('mojo_list_append_int', [('MojoList *', out), ('int64_t', e64)])
     gen._goto(bb_body)
     bb_reraise = gen._new_bb()
     gen._emit_label(bb_exc)
@@ -10545,6 +10556,8 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
         # its own length (and, now, its per-slot kinds row).
         gen._nested_elem_types[out] = list(
             (gen.struct_field_types.get(_ret) or {}).values())
+    elif isinstance(_ret, str) and gimple_ctypes.TypeLattice.is_bool(_ret):
+        _elem_put(gen, out, '_Bool')
     else:
         _elem_put(gen, out, 'int64_t')
     return out
