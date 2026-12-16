@@ -188,6 +188,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_bytes_find': ['int64_t', 'MojoBytes *', 'MojoBytes *'],
     'mojo_bytes_find_from': ['int64_t', 'MojoBytes *', 'MojoBytes *', 'int64_t', 'int64_t'],
     'mojo_bytes_find_int': ['int64_t', 'MojoBytes *', 'int64_t', 'int64_t', 'int64_t'],
+    'mojo_bytes_format_dict': ['MojoBytes *', 'MojoBytes *', 'MojoDict *', '<fn> *', '<fn> *', '<fn> *'],
     'mojo_bytes_free': ['void', 'MojoBytes *'],
     'mojo_bytes_from_cstr': ['MojoBytes *', 'char *'],
     'mojo_bytes_from_list': ['MojoBytes *', 'MojoList *'],
