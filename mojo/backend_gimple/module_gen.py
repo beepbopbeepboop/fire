@@ -8592,7 +8592,16 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
             # — a word-yielding async GENERATOR likewise, whose
             # `int64_t <base>_start` is its value constructor.
             _aapi = _async_value_api(self, c_name)
-            if _aapi is not None:
+            # Truthiness, not `is not None`: the declined answer is the
+            # bare word 0 in the compiled compiler, which `is not None`
+            # reads as present -- every program needing a funcptr builtin
+            # but no async-value api (a lambda in a variable, funcs/06)
+            # subscripted 0 here and died `object is not subscriptable`
+            # in the self-hosted binary only (lldb: fatal hit in
+            # _funcptr_target, last subscript before the raise). An api
+            # dict always carries 'base', so truthiness is the same test
+            # in the reference and the right one compiled.
+            if _aapi:
                 return f"{_aapi['base']}_start"
             return c_name
         if _new_names:

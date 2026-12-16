@@ -1733,7 +1733,15 @@ def refuse_multi_slot_target_over_nontuple_generator(stmts: list) -> None:
                 callee = _nontuple_generator_callee(
                     defs_by_name, target, getattr(clause, 'iterable', None),
                     shadowed)
-                if callee is not None:
+                # Truthiness, not `is not None`: this helper's declined
+                # answer is the bare word 0 in the compiled compiler (its
+                # return is `str | None` spelled as one word), which
+                # `is not None` reads as PRESENT -- measured: every
+                # function-scope `for` in a module with any def raised the
+                # refusal here while the reference declined it. A callee
+                # name is never empty, so truthiness is the same test in
+                # the reference and the right one compiled.
+                if callee:
                     raise multi_slot_comprehension_refusal(target, callee)
         elif (isinstance(node, N.ForStmt)
               and not getattr(node, 'is_async', False)):
@@ -1741,7 +1749,9 @@ def refuse_multi_slot_target_over_nontuple_generator(stmts: list) -> None:
             callee = _nontuple_generator_callee(
                 defs_by_name, target, getattr(node, 'iterable', None),
                 shadowed)
-            if callee is not None:
+            # Truthiness for the same erased-None reason as the
+            # comprehension twin above.
+            if callee:
                 raise multi_slot_for_refusal(target, callee)
 
 

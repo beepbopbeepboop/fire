@@ -347,13 +347,20 @@ def mul_of(l, r):
     other operand may still be `bot`); with no determinate side a `bot` operand waits
     (unknown joins wait), and anything else is the operands' join, numeric promotion
     included."""
+    # Truthiness, not `is not None`: `_repeated`'s declined answer is the
+    # bare word 0 in the compiled compiler (an `STy | None` return spelled
+    # as one word), which `is not None` reads as PRESENT -- `mul_of`
+    # returned that 0 as the term's type and `Solver.run` faulted reading
+    # its `.kind` (q4: `return a * 2` segfaulted the self-hosted binary in
+    # Solver_run). An STy is never falsy in the reference (no __bool__),
+    # so truthiness is the same test there and the right one compiled.
     if r.kind == 'int' or r.kind == 'bool' or r.kind == 'bot':
         rep = _repeated(l)
-        if rep is not None:
+        if rep:
             return rep
     if l.kind == 'int' or l.kind == 'bool' or l.kind == 'bot':
         rep = _repeated(r)
-        if rep is not None:
+        if rep:
             return rep
     if l.kind == 'bot' or r.kind == 'bot':
         return sty.BOT

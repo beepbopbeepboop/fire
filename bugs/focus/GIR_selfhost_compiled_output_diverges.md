@@ -1896,3 +1896,124 @@ repro: `def g(a): return a * 2` only); (c) recount after each.
 The parent has already landed loci 1-3 (`1bc63a1c6`/`38352a9bb`/
 `576045936` via `1cf9c3fa6` per a20n500's census); loci 4-5
 (`85bff83a3`/`f33b2f55b`) are this branch's remainder for landing.
+
+## Status 2026-12-15 (lane a20n542): Priority-1 regressions closed; emit_loops wall cleared; corpus 124/314 -- doc stays
+
+Base `ca1272479`. Commits on `work/a20n542-gir-selfhost-compiled-output-d`:
+`d61a6751a`, `0eb929bdb`, `dc2381982`, `1d3fba2a5`, `6a561f16a`.
+
+**Priority 1 -- the three merged-master test_gimple regressions**
+(parent-verified 531/3 at `d3d73fdf1`; delta-bisected per test):
+
+(a) `callable_return_type_survives_its_carrier` line 12 (`True` vs `<>`):
+n467's pin is present on the merged tree (989131a39's emit_stmts arm) but
+never fires: measured at the declare site `v='_t5'`, `_bound_method_ret_types`
+EMPTY, while `_return_bound_method_ret_types={'mk_str': 'char *'}` -- the
+carry reads that record onto the name AFTER `_declare_var`. New shared
+`emit_infra.factory_bound_method_ret` reads it before the slot type is
+chosen; the AssignStmt pin now fires and the VarDecl twin (`var g = mk_str(...)`,
+same measured `True`) got the same pin before `_bind_local_decl`. The
+`0e1e956f7` write-only-local routing itself is present and effective; the
+parent's emit_infra dict-arm-order suspect was not the mechanism.
+(b) `int_dispatch_on_struct_ordinary_path`: stdout 42 and the `Value___int__`
+dispatch were BOTH present; the failing half was a dead
+`_t1 = _funcptr_mojo_make_int;` load emitted by 8a12586d3's speculative
+`gen.lower_expr(node.func)` at the `_lower_call` tail on its way to
+`_lower_named_call`. The tail now probes without emitting
+(`_bound_method_ret_types` by name / `_quick_type`); CallExpr-callee shapes
+keep `_lc_non_ident_callee`. Generated C no longer carries `mojo_make_int`.
+(c) `every_ast_mutation_site_invalidates_the_walk_memo`: already PASSING on
+`ca1272479` (standalone census 241 sites; fixed by the de40 integrate between
+`d3d73fdf1` and `ca1272479`) -- no change needed. Both filed bug docs for
+(a)/(b) deleted (`0eb929bdb`, ratchet rc0).
+
+**emit_loops x13 wall -- CLEARED (`dc2381982`).** Sole gb30 build1 on this
+tree: rc1, peak 18.4 GB, exactly 13 `assignment to 'char *' from 'int64_t'`
+at emit_loops.py:891,1385,1420,1639,1643,1647,1718,1841,1890,1918,1926,1973,
+5348 -- every `gen._gen_for_list(...)` call site, identical lines to the
+a20n499 measurement. 770d216fc added `return len_t` to `_gen_for_list`
+unannotated: single-module reference C infers int64_t correctly (verified
+gcc-clean, byte-size identical after the fix), but the whole-program
+registration of the `GimpleGen._gen_for_list` delegate resolves `char *`.
+`-> int` on both definitions pins every registration; rebuild rc0 peak
+17.3 GB. Ancestry: emit_loops.py has exactly one commit since 6181c3fbf
+(770d216fc); the wall postdates the a20n493 base, which is why its five
+builds linked.
+
+**Compiled-binary loci from the a20n493 Status -- four more closed, all
+the stage-5c erased-None shape** (a helper declines with Python None,
+spelled bare word 0 compiled; caller's `is not None` reads present).
+Traced with `_debug_note` instrumentation on the binary (DBG53, removed
+after) + lldb:
+
+- BinOp left-drop (q1/t5, `1d3fba2a5`): `_eci` Ident arm folded a parameter
+  as constant 0 (miss word 0 passes isinstance int), and its BinaryOp
+  fallback took `eval_const`'s declined None word 0 as a genuine int left
+  operand -- `return a + 1` -> `_t1 = 1LL; return _t1;` binary-only.
+  Presence test (mirroring `eval_const`'s arm) + flagged
+  `eval_const_bool_state` decline detection. q1/t5 now identical.
+- Refuse pass (104 of 138 rc1 at fixed5): `_nontuple_generator_callee`
+  declined correctly (debug: `target='_' istuple=False ->
+  decline-istuple`) yet `callee is not None` raised for EVERY
+  function-scope `for` in a module with any def (`callee=0` at the raise).
+  Truthiness at both raise sites. Minimal repros (`for i in range(n)` /
+  `for _ in xs` in a def) were rc1, now rc0 (b identical; c rc0-diff,
+  temp-renumber family below).
+- tsolve q4 segv: `_repeated`'s decline word 0 passed `rep is not None`
+  in `mul_of`, returning 0 as the term type; `Solver.run` faulted at
+  `val.kind == 'bot'` (disasm-confirmed site). Truthiness at both rep
+  tests. q4 identical, no segv.
+- Subscriptable x29 (`6a561f16a`): lldb auto-continue trace isolated the
+  fatal hit to `_gmp_emit_funcptr_builtins__funcptr_target` --
+  `_async_value_api`'s None word 0 passed its `is not None` guard and was
+  subscripted. Truthiness guard. funcs_06 identical; family now 0.
+
+**Verification (fresh, this tree):** `test_gimple.py` 535 passed / 0 failed
+(twice: after Priority-1 and after all loci; baseline 531/3 at d3d73fdf1,
+529/0 at 27deb359c -- count grew by pins only). `compile_stdlib.py`:
+PASSED 607, `FAILED: 3 (0 expected, 3 unexpected)` (test_span,
+test_product, test_memory) vs clean-ca1272479 baseline 602/8 measured in a
+disposable worktree (removed): U delta -5, strict subset. `test_tsolve`
+OK; `test_reg_dispatched_for_loop` PASS. No gate/bootstrap/native run;
+no `--no-cache`.
+
+**Builds (sole gb30 fleet-form each):** build1 (Priority-1 tree) rc1 peak
+18.4 GB x13 wall; build2 (+annotation) rc0 17.3 GB, corpus 10/18 =
+a20n493 fixed5 exactly, recount 86/228 rc 163/138/13 (binary baseline
+reproduced); build6 (+three loci) rc0 18.0 GB; build7 (+subscript) rc0
+18.5 GB. **Recount build7: corpus 13/18 identical (q1/q4/t5 joined);
+`corpus pydiff:296` (314) = 124 identical / 190 DIFFERENT, rc 294/17/3**
+(vs fixed5 86/228, rc 163/138/13).
+
+**Remaining families (each traced or named, none suppressed):**
+1. rc0 DIFFERENT ~170 -- temp-renumber/type divergences, same class as
+   corpus m1 (35) m2 (89) m4 (80) m5 (31) tc (77) and the mini/c shape
+   above (one early temp shift cascades ~1000 diff lines). Unseparated.
+2. Unpack x5 rc1 (`ValueError: not enough values to unpack (expected 2,
+   got 0)`, classes_07/09/15/32/41): lldb-traced to the
+   `GimpleGen._lower_call` delegate's tuple unpack (emit_calls delegate
+   return erased word 0 compiled, `print(c.increment())` shape) -- the
+   erased delegate-return family a20n493 named for (1). Next: breakpoint
+   the delegate's return arms for a method-call print argument.
+3. `AttributeError: group` x6 rc1 (containers_29/35, flow_30/42,
+   funcs_23/24): newly unmasked (programs now get past the refuse/
+   subscript loci to regex match-object dispatch). Untraced.
+4. SIGSEGV x3 rc139 (funcs_19/20/22): cpp_async path --
+   `mojo_ir_instr_Ex_show` -> `mojo_cstr_cmp` on a string-contents word
+   (addr decodes as ASCII), from `_gen_cpp_generator_unit`. Erased Ex.op
+   in the compiled cpp generator emitter; separate locus.
+5. Singles: `AttributeError: path` x1, `TypeError: object is not
+   iterable` x1, containers_23 unknown-declaration `rest` x1, three
+   C++20-coroutine-symbol RuntimeError refusals differing from the
+   reference's verdict.
+
+**Disposition: this doc STAYS.** Closed this round: Priority-1 (a)(b)(c),
+the emit_loops x13 build wall, BinOp left-drop, the refuse-pass family
+(x104), tsolve segv family (x13 -> x3 cpp_async), subscriptable x29.
+Still open: families 1-5 above (~190 DIFFERENT of 314), design-(1)
+remainders, and the whole-document owner gate. Exact next steps, in
+order: (a) the delegate-return unpack trace for family 2 (lldb on
+`GimpleGen._lower_call` arms for a method-call print argument, read the
+returned word per arm); (b) group-dispatch trace for family 3; (c) the
+Ex.op erased-field trace for family 4 (cpp_async generator units);
+(d) recount after each fix vs the 124/314 build7 baseline.
