@@ -2695,8 +2695,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree',
-     disabled='bugs/gate-formal-doc-truth.md')
+          'agrees with the tree')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -5424,8 +5423,7 @@ test('stdlib-import-suffix', [PY, 'test_stdlib_import_suffix.py'],
      desc='stdlib import suffix (registered by the estate audit)')
 test('stdlib-syntax-quick-bench-math', [PY, 'test_stdlib_syntax_quick_bench_math.py'],
      mem='tiny',
-     desc='quick_bench math stdlib syntax (registered by the estate audit)',
-     disabled='bugs/gate-stdlib-syntax-quick-bench-math.md')
+     desc='quick_bench math stdlib syntax (registered by the estate audit)')
 test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
