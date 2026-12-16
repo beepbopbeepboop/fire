@@ -1843,12 +1843,30 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
         import module_loader as _mlmod0
         if not _mlmod0.can_resolve_module_path(mod):
             continue
+        
+        # H2: Try to get the signature from cross-module signatures first
+        # (published by _publish_cross_module_signatures with full C types).
+        # This ensures imported functions use the DEFINING module's signature
+        # for extern declarations, avoiding overload suffix mismatches.
+        _xm_sig = None
+        try:
+            import mojo.middle.cross_module as _xm
+            _mod_sigs = _xm.signatures(mod)
+            if _mod_sigs:
+                for _fip9 in (getattr(stmt, 'name_alias_strs', None) or []):
+                    _name = gimple_ctypes._fi_name(_fip9)
+                    if _name in _mod_sigs:
+                        _xm_sig = _mod_sigs[_name]
+                        break
+        except Exception:
+            pass
+        
         try:
             exports = gimple_ctypes.load_module(mod)
         except Exception as e:
             gimple_ctypes._debug_note(f'load_module({mod!r}) failed; skipping import', e)
             continue
-        if not exports:
+        if not exports and not _xm_sig:
             continue
         for _fip9 in (getattr(stmt, 'name_alias_strs', None) or []):
             name = gimple_ctypes._fi_name(_fip9)
@@ -1920,14 +1938,22 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
                     sym in gen._LIBC_DECLARED
                     and sym not in gen._NEEDS_SELF_EXTERN):
                 continue
-            info = exports.get(name)
-            if not info:
-                continue
-            sig = info.get('signature')
-            if not sig:
-                continue
-            ret = info.get('c_return_type', 'int64_t')
-            c_params = info.get('c_parameters') or []
+            
+            # Use cross-module signature if available (from defining module's codegen)
+            if _xm_sig:
+                ret = _xm_sig.get('ret', 'int64_t')
+                c_params = _xm_sig.get('params', [])
+                # Build signature string from cross-module signature
+                sig = f"{ret} {name} ({', '.join(c_params)})"
+            else:
+                info = exports.get(name)
+                if not info:
+                    continue
+                sig = info.get('signature')
+                if not sig:
+                    continue
+                ret = info.get('c_return_type', 'int64_t')
+                c_params = info.get('c_parameters') or []
             # A callable-valued parameter is `std::function<...>` in the
             # exported signature (the cpp coroutine unit's own typing), but a
             # C translation unit / extern prototype can only spell that slot as
