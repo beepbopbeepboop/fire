@@ -4462,12 +4462,20 @@ static void _bi_divmod(const MojoBigInt *a, const MojoBigInt *b,
     q->n = a->n;
     q->sign = (a->sign == 0 || q->n == 0) ? 0 : a->sign * b->sign;
     _bi_norm(q);
-    if (r) r->sign = r->n == 0 ? 0 : 1;
-    if (r && r->n && b->sign < 0) r->sign = -1;
+    /* r carries the DIVIDEND's sign here -- the truncated (C) remainder --
+     * so the adjustment below's `r + b` lands on the divisor's sign, the
+     * floor rule. Giving r the DIVISOR's sign up front (the old
+     * `r->sign = ... : 1` plus the `b->sign < 0 -> -1` pair) made that
+     * addition double-count: (2**200) % -7 answered -11 where CPython
+     * answers -3, and (-2**200) % 7 answered 11 where CPython answers 3 --
+     * the same sign-rule defect as the word functions' plain arms, one arm
+     * over. */
+    if (r) r->sign = r->n == 0 ? 0 : a->sign;
     /* Python: r has the divisor's sign. q was truncated toward zero, so
      * adjust when the remainder is non-zero and the signs differ. */
     if (r && r->n != 0 && a->sign * b->sign < 0) {
-        /* q = q - 1, r = r + |b| */
+        /* q = q - 1, r = r + b (signed: r carries a's sign, so adding b
+         * flips the remainder to the divisor's; |r| < |b| keeps it exact) */
         MojoBigInt *one = _bi_from_i64(1);
         MojoBigInt *q2 = _bi_sub(q, one);
         MojoBigInt *r2 = _bi_add(r, b);
@@ -21228,7 +21236,14 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
          * correction below is a no-op (x % -1 == 0). */
         if (y == -1 && x == (-0x7FFFFFFFFFFFFFFFLL - 1))
             return _bi_result(_bi_pow(2, 63));
-        if (x >= 0 || y < 0 || x % y == 0) return x / y;
+        /* C truncates toward zero; Python floors. The -1 adjustment fires
+         * exactly when the operands' signs DIFFER and the remainder is
+         * non-zero -- the same test __mojo_floordiv runs as `(a ^ b) < 0`.
+         * The old guard `x >= 0 || y < 0 || x % y == 0` skipped it for a
+         * POSITIVE dividend over a NEGATIVE divisor: 7 // -2 answered -3
+         * (C's truncation), CPython answers -4 -- flow/19's line 3, the
+         * pydiff-ratchet red at e14037b1ad. */
+        if (x % y == 0 || (x ^ y) >= 0) return x / y;
         return x / y - 1;
     }
 }
@@ -21273,7 +21288,13 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
          * UB — so the -1 divisor short-circuits before the division
          * (the compiled shift/div-mod overflow gap, fixed 2026-12-06). */
         if (y == -1) return 0;
-        if (x >= 0 || y < 0 || x % y == 0) return x % y;
+        /* The remainder takes the DIVISOR's sign: when the C remainder
+         * (dividend's sign) disagrees with the divisor's, add the divisor
+         * back -- the same sign-differ test as the quotient's above. The
+         * old guard `x >= 0 || y < 0 || x % y == 0` skipped it for a
+         * positive dividend over a negative divisor: 7 % -2 answered 1,
+         * CPython answers -1. */
+        if (x % y == 0 || (x ^ y) >= 0) return x % y;
         return x % y + y;
     }
 }
