@@ -622,5 +622,113 @@ class MojoCitationsAreWalked(unittest.TestCase):
                       'still be reported')
 
 
+class WrappedPrefixedCitationsAreWalked(unittest.TestCase):
+    """A `bugs/` path wrapped across physical lines must be read whole.
+
+    The walks used to read one physical line at a time, so a wrapped
+    citation was invisible in both classes: the first line carried no
+    complete path, and the second carried only the tail, which the bare
+    walk could mistake for a standalone bare citation. The planted corpus
+    covers the three leader shapes the tree writes (a `#` comment, a bare
+    `.md` paragraph and a `//` comment in a `.mojo` file), a path wrapped
+    twice, a live-doc control that must resolve rather than report, and an
+    unwrapped control that must still be counted. Names are assembled at
+    runtime, as in the classes above, because this file is itself scanned
+    by the walk -- which now joins lines, so a literal split across two
+    source lines here would be counted too.
+    """
+
+    def _plant(self, root, rel, lines):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def _names(self):
+        gone_head, gone_tail = 'PLANTED_gone_wrapped_', 'TailSheet' + '.md'
+        live_head, live_tail = 'PLANTED_live_wrapped_', 'ReportSheet' + '.md'
+        md_head, md_tail = 'PLANTED_gone_paragraph_', 'Endmark' + '.md'
+        mojo_a = 'PLANTED_gone_mojo_three_'
+        mojo_b, mojo_c = 'PartAlpha', 'PartBeta' + '.md'
+        plain = 'PLANTED_gone_plain' + '.md'
+        return (gone_head, gone_tail, live_head, live_tail,
+                md_head, md_tail, mojo_a, mojo_b, mojo_c, plain)
+
+    def _corpus(self, td):
+        (gone_head, gone_tail, live_head, live_tail, md_head, md_tail,
+         mojo_a, mojo_b, mojo_c, plain) = self._names()
+        gone, live = gone_head + gone_tail, live_head + live_tail
+        gone_md = md_head + md_tail
+        gone_mojo = mojo_a + mojo_b + mojo_c
+        os.makedirs(os.path.join(td, 'bugs'))
+        self._plant(td, 'bugs/' + live, ['# a live doc'])
+        self._plant(td, 'planted.py',
+                    ['# see `bugs/' + gone_head,
+                     '# ' + gone_tail + '`, the measurement',
+                     '# see `bugs/' + live_head,
+                     '# ' + live_tail + '`, which is live',
+                     '# see `bugs/' + plain])
+        self._plant(td, 'planted.md',
+                    ['See `bugs/' + md_head, md_tail + ' for details.'])
+        self._plant(td, 'planted.mojo',
+                    ['// see `bugs/' + mojo_a,
+                     '// ' + mojo_b,
+                     '// `' + mojo_c + '`'])
+        return gone, live, gone_md, gone_mojo, plain
+
+    def test_wrapped_prefixed_citations_are_seen_in_every_file_class(self):
+        with tempfile.TemporaryDirectory() as td:
+            gone, live, gone_md, gone_mojo, plain = self._corpus(td)
+            # Force the filesystem fallback, as the planted-corpus tests
+            # above do: the temp root is not the tracked tree, so
+            # `git ls-files` there must not decide what gets scanned.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                                128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _by_doc, by_file = d.find()
+                _bare_doc, bare_file = d.bare_find()
+        self.assertIn((gone, 1), by_file.get('planted.py', []),
+                      'a wrapped prefixed citation in a comment was '
+                      'invisible to find()')
+        self.assertIn((plain, 5), by_file.get('planted.py', []),
+                      'an unwrapped prefixed citation stopped being '
+                      'counted next to a wrapped one')
+        self.assertIn((gone_md, 1), by_file.get('planted.md', []),
+                      'a wrapped prefixed citation in a paragraph was '
+                      'invisible to find()')
+        self.assertIn((gone_mojo, 1), by_file.get('planted.mojo', []),
+                      'a path wrapped twice was invisible to find()')
+        self.assertNotIn(live, [n for n, _n in by_file.get('planted.py', [])],
+                         'a wrapped citation of a live doc was reported '
+                         'as dangling instead of resolving')
+        for rel in ('planted.py', 'planted.md', 'planted.mojo'):
+            self.assertNotIn(rel, bare_file,
+                             'the tail of a wrapped prefixed path in %s '
+                             'was counted as a bare citation' % rel)
+
+    def test_sanitize_rewrites_a_wrapped_dangling_citation_only(self):
+        (gone_head, gone_tail, live_head, live_tail, *_rest) = self._names()
+        gone, live = gone_head + gone_tail, live_head + live_tail
+        live_lines = ('# see `bugs/' + live_head + '\n# ' + live_tail
+                      + '`, which is live')
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs'))
+            self._plant(td, 'bugs/' + live, ['# a live doc'])
+            text = ('# see `bugs/' + gone_head + '\n# ' + gone_tail
+                    + '`, the measurement\n' + live_lines + '\n')
+            out = d.sanitize_text(text, root=td)
+        self.assertNotIn('bugs/' + gone, out,
+                         'a wrapped dangling citation survived '
+                         'sanitize_text, so a landed doc quoting it '
+                         'would carry the citation the ratchet now sees')
+        self.assertIn(gone[:-3] + ' (deleted)', out,
+                      'the wrapped dangling citation was not rewritten '
+                      'to the bare stem plus "(deleted)"')
+        self.assertIn(live_lines, out,
+                      'a wrapped citation of a live doc was rewritten '
+                      'instead of left untouched, line breaks included')
+
+
 if __name__ == '__main__':
     unittest.main()
