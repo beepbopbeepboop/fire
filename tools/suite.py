@@ -503,7 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py gimple, 1 test, 2026-12-14, master 05902a18f')
+MEASURED_RUN = ('tools/suite.py implicit-string-concat, 1 test, 2026-12-16, master '
+                'ac9527f0f')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -1006,7 +1007,7 @@ MEASURED_PEAK_GB = {
     'enum-desugar':                           (0.1, 'measured'),
     'formal-host-import-shapes':              (0.1, 'measured'),
     'globcompiled':                           (0.7, 'measured'),
-    'implicit-string-concat':                 (0.4, 'measured'),
+    'implicit-string-concat':                 (1.1, 'measured'),
     'linked-list-link-symbols':               (0.3, 'measured'),
     'out-param-return-type-diagnostic':       (0.1, 'measured'),
     'runtimere':                              (0.5, 'measured'),
