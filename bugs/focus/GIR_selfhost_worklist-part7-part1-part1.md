@@ -2193,3 +2193,164 @@ hit for this leaf's path this round is a historical filename
 mention in `GIR_selfhost_worklist-part4.md:2968`, and no
 `tools/suite.py` registration names this doc). This doc
 must not be deleted on reference-path results alone.
+
+## Status — 2026-12-15 (a20n620: emit_loops wall CLEARED on master, sole gb30 build rc0 — but every probe DIFFERENT verbatim, doc stays)
+
+Lane `a20n620-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n620-gir-selfhost-worklist-part7-pa`, HEAD `c0b473824`
+(== master at round start and at the pre-build re-check).
+Verdict: **partial** (the briefed gb30 binary clause was
+finally taken and MEASURED; all probes DIFFERENT, so the doc
+must not be deleted). No production code changed.
+
+Wall update, ancestry-checked FIRST and again immediately
+before the build (`git merge-base --is-ancestor dc2381982
+master` and `... HEAD` both TRUE): the emit_loops x13 fix
+`dc2381982` ("pin _gen_for_list return -> int", landed on
+master via parent interim `abf8ed030`, a20n542's tree having
+measured sole gb30 rc0 linked) IS an ancestor of this base.
+The wall that stopped every predecessor round above is
+cleared on master. The briefed Fixed5 RED families
+(BinOp-left-drop, q4 tsolve, in a20n542's compiled-output
+scope) were NOT assumed cleared: the probes below were run
+and are recorded verbatim instead of attributed by name
+beyond their localized hunks.
+
+Reference half, fresh (each `tools/memslot.py --gb 8
+--minutes 60`, `--label a20n620-*`, run in this worktree):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.2 GB. The
+five extended shapes (scratch files under
+`build/a20n620-extended/`, not committed: lifted closure
+called `inner(c=30, a=10, b=20, extra=7)` and
+`inner(**{"b": 5, "a": 4})`; generator
+`countdown(step=5, start=100, n=2)` /
+`countdown(n=2, start=0, step=1)` over
+`for i in range(n): yield x`; `cfg(name, retries=3, *extra,
+verbose=False, **opts)` called keyword-out-of-order,
+`cfg(*["y", 4, 5], **{"verbose": True, "z": 1})` and
+`cfg("z", **{"retries": 7})`; `*a, **k` lambda
+(`print(len(a), k.get("x", 0), k.get("y", 0))`) called
+directly and through `g = f`; the three binding-error
+shapes caught as `TypeError`) are reference-clean:
+`tools/pydiff.py` over all five: `5 programs: OK 5`, exit 0,
+peak 1.1 GB. Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No `--no-cache`
+used anywhere this round.
+
+Binary half — sole gb30 fleet-form build, MEASURED rc0:
+
+    python3 tools/memslot.py --gb 30 --minutes 240 --label a20n620-build -- python3 tools/selfhost_probe.py build /Users/mrs/net/chatgpt/claude/a20-a20n620-gir-selfhost-worklist-part7-pa/build/selfhost-a20n620
+
+(no nested memcap, no sibling/CAS binary). Exit 0, peak
+20.8 GB (ceiling 30.0), `mojo_selfhost` present (21 MB) at
+`<abs-out>/mojo_selfhost`; build log
+`build/selfhost-a20n620-build.log` in this worktree. This
+is the first binary verdict on a master tree since the
+emit_loops wall cleared.
+
+Probes from that SAME binary (each gb8 memslot) — every
+one DIFFERENT, verbatim verdict lines:
+
+    26_kwargs_sorted_items       rc=1    utf8-ok DIFFERENT (2679 diff lines)
+    41_kwargs_statement_fixed_param rc=0    utf8-ok DIFFERENT (32 diff lines)
+
+(`SELFHOST_OUT=<abs-out>` `test_gir_selfhost_worklist_part7.py`,
+exit 1, peak 0.1 GB; the 26/41 pair in that order.)
+
+    43_kwargs_statement_default_view rc=0    utf8-ok DIFFERENT (87 diff lines)
+
+(`SELFHOST_OUT=<abs-out>` `test_gir_selfhost_worklist_part7_part1_part2.py`:
+structural PASS x3, then the probe line above and
+`FAIL: probe reported a difference`, exit 1, peak 0.2 GB.)
+
+    ext_closure                  rc=0    utf8-ok DIFFERENT (135 diff lines)
+    ext_generator                rc=1    utf8-ok DIFFERENT (1862 diff lines)
+    ext_cfg                      rc=0    utf8-ok DIFFERENT (464 diff lines)
+    ext_lambda                   rc=0    utf8-ok DIFFERENT (72 diff lines)
+    ext_binding                  rc=0    utf8-ok DIFFERENT (312 diff lines)
+
+(`tools/selfhost_probe.py probe <abs-out>` over the five
+scratch shapes, exit 1, peak 0.1 GB.)
+
+Localized diff character (verbatim cores; probe `-v` prints
+the first 60 diff lines per program, logs in this worktree
+as `build/a20n620-probe26.log`, `build/a20n620-probe41.log`,
+`build/a20n620-probeextv.log`):
+
+- funcs/41 (complete 32-line diff): confined to `show()`'s
+  `print(a, b, c)` lowering and the string pool — reference
+  `_t4 = _slit_10000; mojo_print (_t4);` (twice, the `" "`
+  separator) vs self-hosted `mojo_print (0);` (twice), the
+  end literal renumbered (`_slit_10001 = "\n"` in the
+  reference pool vs `_slit_10000 = "\n"` self-hosted, no
+  `" "` entry). No diff hunk touches a keyword call site
+  in `main()`. funcs/43 (87 lines) shows the same
+  `mojo_print (0)` separator core in both `show` and
+  `place` bodies with `_slit` renumbering cascades. The
+  rc0 extended shapes show that same separator core
+  (`ext_closure`/`ext_cfg`/`ext_binding` first hunks) plus
+  temp-renumber cascades; `ext_lambda` additionally shows
+  truncated declarations in the self-hosted output
+  (`-  int64_t _t10;` / `+   _t10;`, likewise `_t20`/`_t22`)
+  and `_t15 = 0;` where the reference returns the print
+  result path. No attribution beyond these hunks is
+  claimed for the rc0 family here.
+- funcs/26 and `ext_generator`: rc1, no `.ci` written
+  (the 2679/1862 diff lines are the whole reference file
+  missing). Direct binary run on the probe copy of
+  funcs/26 verbatim (addresses ASLR-varying, symbols and
+  offsets as printed): `Unhandled exception:` (empty
+  message), frame 0 `mojo_raise + 400`, frame 1
+  `mojo_middle_coro_refuse_multi_slot_target_over_nontuple_generator_815e8f + 1392`,
+  frame 2 `gimple_codegen__run_pipeline_cedd63 + 376`.
+  Neither program has a multi-slot target over a
+  nontuple generator in source (26: `for k, v in
+  sorted(kwargs.items())`; ext_generator: single-slot
+  `for i in range(n)`), so the refusal itself misfires
+  on the self-hosted path; recorded as measured, not
+  traced further in this doc-only lane.
+
+Disposition: doc STAYS, citers untouched (only outside hit
+remains the historical `GIR_selfhost_worklist-part4.md:2968`
+filename mention; no `tools/suite.py` registration names
+this doc). No shape — pair, funcs/43, or extended — is
+`identical` on this binary, so Acceptance is not met and
+the doc was NOT deleted; the reference-path results alone
+do not close it, exactly as every predecessor round held.
+
+Exact remainders / closing sequence (re-check ancestry
+against the then-master first): (1) the successor owner
+lane (a20n542's compiled-output scope) lands fixes on
+master for the two measured families above — the rc0
+print-separator/`_slit` family (funcs/41's verbatim
+`mojo_print (0)` core, with `ext_lambda`'s truncated
+declarations dispositioned) and the rc1
+`coro_refuse_multi_slot_target_over_nontuple_generator`
+misfire on funcs/26/ext_generator — together with the
+briefed Fixed5 remainders (BinOp-left-drop, q4 tsolve)
+resolved or dispositioned there; this lane measured them
+only. (2) Re-run the reference half (part1 test 14/14;
+part2 structural PASS; pydiff funcs/26,41,42,43 +
+params/30,31 6/6; extended shapes reference-clean) to
+confirm it is unchanged. (3) One sole gb30 fleet-form
+build, absolute out dir, no nested memcap/sibling/CAS
+binary, no `--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; the binary must appear at
+`<abs-out>/mojo_selfhost`. (4) Probes per Acceptance, each
+requiring `identical` from that same binary: the
+funcs/26+funcs/41 pair, the funcs/43 probe, and the five
+extended shapes. (5) Only on all-`identical`: `git rm`
+this doc in the same commit and run
+`python3 tools/dangling_doc_refs.py --ratchet` to
+zero-NEW.
