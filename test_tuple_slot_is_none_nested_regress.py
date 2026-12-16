@@ -200,6 +200,30 @@ CASES = [
         "print([a for (a, b), c in zip([(\"p\", 1)], [10])])\n",
         "['p']\n",
     ),
+    # --- depth-2 nested tuple targets: the inner tuple's kinds row is a
+    # runtime fact, so its non-str slots must box just like the depth-1 arms
+    # -- both list-literal shapes plus guards.
+    (
+        "stmt-depth2-isnone-lit",
+        "for (a, b), c in [((0, 1), 2)]:\n    print(a is None, c)\n",
+        "False 2\n",
+    ),
+    (
+        "compr-depth2-isnone-lit",
+        "print([a is None for (a, b), c in [((0, 1), 2)]])\n",
+        "[False]\n",
+    ),
+    (
+        "zip-depth2-isnone",
+        "for (a, b), c in zip([((0, 1), 2)], [10]):\n"
+        "    print(a is None)\n",
+        "False\n",
+    ),
+    (
+        "str-depth2-slots",
+        "for (a, b), c in [(('p', 1), 2)]:\n    print(a, b, c)\n",
+        "p 1 2\n",
+    ),
     # --- guards: the adjacent shapes that passed before the fix ---
     (
         "tuple-return-unpack",
