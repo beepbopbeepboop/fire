@@ -125,8 +125,8 @@ is what a finder certificate has to establish (and is the open obligation of
 step 18's discharge).  Before 2026-11-08 this was an `opaque` predicate under two
 `sorry` theorems in `Scaffold.lean`; `opaque` is an axiom as far as the trust
 census is concerned, and the consequence below is a one-line proof, so the
-honest shape is the definition plus the theorem.  Memo: `bugs/FORMAL_known_limits.md`
-§6.3.
+honest shape is the definition plus the theorem.  Memo: the known-limits
+list (doc deleted), §6.3.
 -/
 
 /-- `code`, entered at `entry` with `x0` the cell pointer `p` and `x1` the value
