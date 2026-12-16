@@ -1612,3 +1612,100 @@ processes never touched, waited on, killed, or built from):**
 Disposition at census: **doc STAYS.** The reference half and
 the pre-build re-check follow in the final Status; no gb30
 decision is taken on this interim alone.
+
+## Status (2026-12-15, lane a20n687 final: census `dd1b32072` + reference/compiler halves and structural pins PASS fresh gb8; n683 11-error wall re-checked pre-decision vs master `14c49d6d0` and stands — doc stays, NO gb30 burned)
+
+Branch `work/a20n687-gir-selfhost-worklist-part2-pa`, census
+commit `dd1b32072` on base `9f3b6216f`. No production code
+changed. Verdict: **partial** (fresh reference evidence;
+Done-when self-hosted half still has no binary verdict, and
+part4-part3 is still PRESENT, so umbrella deletion is
+blocked twice over).
+
+**Fresh gb8 measurements on this tree (`SELFHOST_OUT` unset):**
+
+- Named test under `tools/memslot.py --gb 8 --minutes 60
+  --label a20n687-ref-half`: `PASS: reference, 6 shapes match
+  CPython`, `PASS: compiler, 49 shapes match CPython`; exit 1
+  only at the by-design unset self-hosted half; peak 1.1 GB,
+  ceiling 8.0 GB. The compiler-half PASS also re-proves the
+  compiled engine loads and runs spread shapes at this base
+  (no `_mojo_dup`-class load abort).
+- Structural pins, each gb8 memslot, all PASS exit 0:
+  `test_dict_spread_missing_required.py` 15/15 (peak 0.4 GB);
+  `test_dict_spread_unexpected_key.py` 6/6 (peak 0.4 GB);
+  `test_dict_spread_method_call.py` 12/12 (peak 0.4 GB);
+  `test_gir_selfhost_worklist_part8_part1.py` 3/3 OK
+  (peak 0.2 GB);
+  `test_interp_double_star_spread_binding.py` 8/8
+  (peak 0.0 GB).
+- Ratchet before this addendum: rc=0, no file gained a
+  citation (539 `bugs/`-prefixed across 130 files, 90 bare
+  across 46 files, all at or below baseline); re-run after.
+
+**Pre-build re-check (immediately before the build decision,
+`git fetch mainrepo master` FETCH_HEAD `14c49d6d0` — master
+moved `9f3b6216f..14c49d6d0` mid-round; read-only git only
+on the sibling, tree/processes never touched or inspected):**
+`7489e4820` / `dc2381982` / `1d3fba2a5` / `6a561f16a` still
+YES ancestors of FETCH_HEAD; `c34dd3259` still NOT an
+ancestor; n683 tip still exactly `c34dd3259`, 1 unique vs
+FETCH_HEAD, census only. `7489e4820..FETCH_HEAD` over
+`coro.py` / `gimple_codegen.py` / `myinterpreter.py` /
+`loops_shared.py` is now count 2 (was 0 at census):
+`712d0b7d6` ("Fix zip target binds") + its integrate
+`d841ae488` — discriminated, NOT n683's fix: the 59-line
+diff has 0 hits for `ParamFlow` / `use_ok` /
+`def invoke` / `_bind_bracket_comptime` (hunks are the
+`_compr_zip_loop` / `_zip_carry_seq_types` delegators and
+the loops_shared zip pair-spec). FETCH_HEAD loci still read
+verbatim `def use_ok(self, fd: N.FunctionDef, ...)`
+(`coro.py:1970`), `def invoke(self, func, *args, **kwargs)`
+(`myinterpreter.py:12083`), and the briefed call sites at
+`myinterpreter.py:4443/8788/12073/12081/12201` unchanged.
+
+Per the brief, **no gb30 build was burned** — explicit skip
+justification, re-checked immediately before this decision:
+the spawn condition (a20n683's 11-error fix landed on
+master) is false (tip is census-only; the only wall-file
+touches since `7489e4820` are the discriminated zip commits
+above, leaving the loci unchanged). A build from this tree
+would exit 1 on the same 11 gcc errors a20n685 measured
+(sole gb30 at `658b42fd0` RED exit 1, peak 17.0 GB, no
+binary; `GIR_selfhost_worklist-part4.md:5093-5103`:
+`ParamFlow_use_ok` conflicting types x2 vs the
+`gimple_codegen.py:315` stub + `Interpreter_invoke` /
+`_bind_bracket_comptime` pointer-from-integer x9) and
+a20n683 measured identically from-tree at HEAD — so it
+could not yield a binary, the six shapes `identical` rc=0,
+or `funcs/28`. No `--no-cache` used (no cas.py bug proven
+this round). No shape is claimed `identical` on a binary
+from this base; no bound-by-name vs declined reading and
+no `_kwp[0]` value are claimed (static reading still: all
+six bind by name in `_try_lower_call_with_dict_spreads`).
+
+Exact closing sequence (re-check ancestry of a20n683's fix
+against the then-master FIRST, before queueing any build;
+successor lane a20n683 owns the 11-error fix):
+(1) a20n683 lands its registrations fix on master
+(`ParamFlow_use_ok` stub-vs-definition conflict +
+`Interpreter_invoke` / `_bind_bracket_comptime`
+pointer-from-integer at `myinterpreter.py:4443/8788/
+12073/12081/12201`); (2) sole gb30 fleet-form build
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <abs-dir>`), binary at
+`<abs-dir>/mojo_selfhost`; (3) six-shape probes + `funcs/28`
+with `tools/selfhost_probe.py probe -v` (record bound-by-name
+vs declined per shape and `_kwp[0]` on any decline);
+(4) part4-part3 closes FIRST on its own Done-when
+(`SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4_part3.py` exit 0, its
+doc deleted by its lane); (5) `SELFHOST_OUT=<dir> python3
+test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference
+6/6, compiler 49/49, self-hosted six shapes `identical`
+rc=0). Only then DELETE this doc in the same commit, fix the
+then-live citers (at this writing `bugs/hard/README.md:42`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` —
+re-check then), and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+Disposition: **doc STAYS; citers untouched.**
