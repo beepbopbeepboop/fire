@@ -5506,3 +5506,133 @@ the addendum to this Status.
   binary, not a funcs/28 verdict. This doc is NOT deleted: no
   binary verdict on this tree, and part2-part2 / part4-part3 /
   part4 remain present and sibling-owned (census above).
+
+## Status (2026-12-15, a20n676 census vs HEAD `a5bd45b3b`): walls ancestry-checked FIRST (successor a20n542 `1d3fba2a5` NOT landed, no NEW beyond it); emit_loops CLEARED discriminated, remaining walls stand verbatim; census refreshed, committed first
+
+Branch `work/a20n676-gir-selfhost-worklist-part2`, at master
+`a5bd45b3b` (`git rev-list --left-right --count HEAD...master` =
+0/0 at census; `HEAD` == `master` sha). No production code touched
+this round.
+
+### Binary-wall ancestry (checked FIRST, read-only git only on successor)
+
+- emit_loops x13 C-compile wall — **CLEARED**, discriminated.
+  Fix `dc2381982` ("pin _gen_for_list return -> int") IS an
+  ancestor of HEAD/master (verified `git merge-base
+  --is-ancestor`), landed via `abf8ed030` (also ancestor).
+  `git log b44d5772e..master -- mojo/backend_gimple/emit_loops.py`
+  is now 3 commits of 581 total in that range: `dc2381982`
+  (the fix), `b78cb6562` (unrelated proven-int fold — 0
+  `_gen_for_list` hits in its emit_loops diff, verified here),
+  and `3a4250f47` (globcompiled merge re-adapt). gb30
+  rc0-linked measured on master-tree builds by a20n619/a20n620
+  (prior rounds, not re-measured here).
+- Successor lane a20n542 — **`1d3fba2a5` NOT landed; no NEW
+  commits beyond it**. Branch
+  `work/a20n542-gir-selfhost-compiled-output-d` tip is exactly
+  `1d3fba2a5` (`git rev-list --count
+  1d3fba2a5..work/a20n542-gir-selfhost-compiled-output-d` = 0;
+  `HEAD...` that branch = 404/1; `master..` that branch = 1
+  commit). `git merge-base --is-ancestor 1d3fba2a5 master`
+  FAILS (rc 1): it is not an ancestor of master, and no
+  successor landed in its place. Its parent is `dc2381982`
+  (landed, above). The commit touches only
+  `mojo/middle/comptime.py`, `mojo/middle/coro.py`,
+  `mojo/tsolve/solve.py` (+46/-8, verified `git show
+  --stat`): the three erased-None loci (BinOp fold q1/t5
+  `_eci` presence, refuse pass, tsolve q4 `mul_of`
+  truthiness) — per spawn verified identical on its build6;
+  git-verified here only as the diffstat/parent above. Per
+  spawn the parent lands it only when n542's build7 round
+  completes (subscript `_aapi` truthiness fix in-tree
+  awaiting build7, then test_gimple + compile_stdlib +
+  recount + doc Status); that in-tree fix is in no commit
+  this lane can see (tip is exactly `1d3fba2a5`, 0 beyond).
+  This lane used read-only git only — it did not touch any
+  sibling tree or process, and claims no build6/build7
+  verdict here.
+- Remaining binary walls — **STAND verbatim on master**
+  (verified on this HEAD `a5bd45b3b`, same forms as verified
+  on master at a20n672-675): `_eci` bindings.get at
+  `mojo/middle/comptime.py:2237` (`v = bindings.get(node.name)`);
+  coro `callee is not None` at `mojo/middle/coro.py:1736,1744`;
+  tsolve `rep is not None` at `mojo/tsolve/solve.py:352,356`;
+  subscriptable/unpack incl. `module_gen.py:8594-8595`
+  (`_aapi = _async_value_api(self, c_name)` / `if _aapi is
+  not None:` in `mojo/backend_gimple/module_gen.py` ---
+  untouched by `1d3fba2a5`); print-separator/`_slit` rc0
+  family (funcs/41/43 per a20n672-675). Corroborating diffs
+  here: `git diff dc2381982..master` over
+  `mojo/middle/comptime.py`, `mojo/middle/coro.py`,
+  `mojo/tsolve/solve.py` is 0 lines (so `1d3fba2a5`^..master
+  over the same files is also 0 lines --- its fixes are not
+  on master in any form); `git diff dc2381982..master` over
+  `emit_calls.py`/`emit_exprs.py`/`module_gen.py` has 0
+  `_slit`/`coro_refuse`/`_eci`/`_async_value_api`/`_aapi`
+  hit lines; 0 `DBG53` hits by `git grep` over `*.py` on
+  HEAD and on the n542 tip. Loci 1-5 (`1bc63a1c6`,
+  `38352a9bb`, `576045936`, `85bff83a3`, `f33b2f55b`) are
+  all ancestors of HEAD/master.
+- `_mojo_dup` dylib wall — **CLEARED**: `f08fd5e7d` verified
+  ancestor of HEAD/master.
+- `_fwg_children` wall — **landed**: locus1 `1bc63a1c6` verified
+  ancestor of HEAD/master; locus4 `85bff83a3` also verified
+  ancestor. Fleet-green `3169f082c` also verified ancestor.
+  These do NOT clear the remaining RED families above, which
+  are downstream probe divergences on an rc0-linked binary.
+
+### Census (every part2 descendant vs HEAD; `ls bugs/focus` + ancestry)
+
+Full stems (present/absent verified at HEAD `a5bd45b3b` == master):
+
+| stem | at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| `GIR_selfhost_worklist-part1` | absent | `8bf0e85cf` (yes) | FULL-closed a20n433 |
+| `GIR_selfhost_worklist-part3` | absent | `0fc68eebc` (yes) | FULL-closed a20n443 (tuple-slot spreads) |
+| `GIR_selfhost_worklist-part2-part4-part1` | absent | `ccde47e27` (yes), land `1bb257593` (yes) | FULL-closed a20n439 |
+| `GIR_selfhost_worklist-part2-part4-part2` | absent | `51467edc4` (yes), land `a1ff4570b` (yes) | FULL-closed a20n438 |
+| `GIR_selfhost_worklist-part2-part2` | present | children `51a2237de`, `5415aa2cf` (yes/yes), SPLIT none-open (verified head line) | present; deletion owed by its own lane once its binary half dispositions |
+| `GIR_selfhost_worklist-part2-part4-part3` | present | children `f78847ec6`, `a1de23823` (yes/yes), SPLIT none-open (verified head line) | present; deletion owed by its own lane |
+| `GIR_selfhost_worklist-part2-part4` | present | SPLIT head line names part4-part3 open; part1/part2 closures above | parent; stays until part4-part3 closes |
+| `GIR_selfhost_worklist-part2` (this umbrella) | present | — | stays until part2-part2 + part2-part4 (+part4-part3) close AND its own Done-when re-probed on this tree |
+
+`ls bugs/focus/GIR_selfhost_worklist-part2*` shows exactly
+part2-part2, part2-part4-part3, part2-part4 and this umbrella.
+All spawn-named stems accounted for (part1/part3/part4-part1/
+part4-part2 absent; part2-part2, part4-part3, part2-part4
+present --- re-verified here, same picture as a20n664,
+refreshed against `a5bd45b3b`).
+
+Disposition at census: emit_loops is CLEARED on master, but
+the successor `1d3fba2a5` is NOT landed on master and has no
+NEW commits beyond it, and the remaining walls stand
+verbatim (above), so no gb30 build is warranted on this base
+unless the pre-build re-check below finds them cleared. The
+fresh reference half and that re-check follow in the
+addendum to this Status.
+
+### Exact next steps (closing sequence once walls clear)
+
+1. Re-check ancestry against the then-base first: `1d3fba2a5`
+   or a successor LANDED on master (ancestor check, plus any
+   NEW commits beyond `1d3fba2a5` on the n542 branch) AND the
+   subscript `_aapi` truthiness locus
+   (`module_gen.py:8594-8595`) and the print-separator/`_slit`
+   rc0 family (funcs/41/43) are cleared on master. Either
+   still missing => stop, no gb30. (emit_loops needs no
+   further commit: `dc2381982` is landed via `abf8ed030`.)
+2. Sole gb30 fleet-form build (no nested memcap, no sibling/CAS
+   binary as proof, no `--no-cache` unless cas.py is PROVEN):
+   `tools/memslot.py --gb 30 --minutes 240 --label
+   a20n676-p2-build -- python3 tools/selfhost_probe.py build
+   <absolute>/build/selfhost-a20n676`. Binary must appear as
+   `<abs-dir>/mojo_selfhost`.
+3. Umbrella Done-when probe on that binary:
+   `SELFHOST_OUT=<abs> python3 tools/memcap.py --limit-gb 8 --
+   python3 test_gir_selfhost_worklist_part2.py` must PASS
+   (reference + probe `identical` rc=0, crash sentence absent).
+4. Umbrella deletion ONLY when every SPLIT child is also
+   closed and deleted by its lane (part2-part2, and part4
+   incl. part4-part3, all absent) AND step 3 passes on that
+   tree; then delete this doc in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
