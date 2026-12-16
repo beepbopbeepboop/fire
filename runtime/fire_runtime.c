@@ -17574,8 +17574,9 @@ char *mojo_repr_list_bools(MojoList *l) {
    None-sentinel heuristic, so the index 0 of the first pair printed as
    `None` (`[[None, 7], [1, 8]]`), and a real Python `(0, 7)` is wanted
    anyway. `_kind` is the statically known type of the SECOND slot (0 int,
-   1 str, 2 double) — passed in rather than sniffed, because a double and an
-   int are indistinguishable in the raw slot. */
+   1 str, 2 double, 3 bytes) — passed in rather than sniffed, because a
+   double and an int are indistinguishable in the raw slot, and a bytes
+   pointer is indistinguishable from an int there too. */
 static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
     /* A list that brought its own per-slot kinds is described by them
        (see _mojo_repr_defers_to_kinds). */
@@ -17646,6 +17647,19 @@ static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
             free(_s);
         } else if (_kind == 2) {
             _s = mojo_repr_float(mojo_list_get_double(_pair, 1));
+            _buf = mojo_str_cat_free(_buf, _s);
+            free(_s);
+        } else if (_kind == 3) {
+            /* The slot holds a `MojoBytes *` word — the second slot of an
+             * `enumerate`/`zip` pair over a bytes list, recorded in the
+             * codegen's pair spec (`_nested_elem_types` = ['int64_t',
+             * 'MojoBytes *']). Without this arm the word fell to the int
+             * fallback below and printed as its decimal ADDRESS
+             * (`list(enumerate([b'a', b'b']))` -> `[(0, 4309868608), ...]`);
+             * `mojo_bytes_repr` is the one renderer for the word, and it
+             * answers "None" for a null, so the chain's ownership rule
+             * (fresh on every path, caller frees) holds here too. */
+            _s = mojo_bytes_repr((MojoBytes *)(intptr_t)_v);
             _buf = mojo_str_cat_free(_buf, _s);
             free(_s);
         } else if (mojo_boxed_is_str(_v)) {
@@ -17739,6 +17753,7 @@ char *mojo_repr_list_intlists(MojoList *l) { return _mojo_repr_intlists(l); }
 char *mojo_repr_list_pairs(MojoList *l) { return _mojo_repr_pairlist(l, 0); }
 char *mojo_repr_list_pairs_s(MojoList *l) { return _mojo_repr_pairlist(l, 1); }
 char *mojo_repr_list_pairs_d(MojoList *l) { return _mojo_repr_pairlist(l, 2); }
+char *mojo_repr_list_pairs_b(MojoList *l) { return _mojo_repr_pairlist(l, 3); }
 
 /* A list whose elements are inner lists/tuples that ALL share one per-slot
    kind pattern — `[(1.5, 2)]`, `[('a', 0, 1) for i in range(2)]`,

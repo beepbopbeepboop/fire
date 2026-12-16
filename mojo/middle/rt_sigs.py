@@ -1023,6 +1023,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_repr_list_ints': ['char *', 'MojoList *'],
     'mojo_repr_list_kinds': ['char *', 'MojoList *', 'char *'],
     'mojo_repr_list_pairs': ['char *', 'MojoList *'],
+    'mojo_repr_list_pairs_b': ['char *', 'MojoList *'],
     'mojo_repr_list_pairs_d': ['char *', 'MojoList *'],
     'mojo_repr_list_pairs_s': ['char *', 'MojoList *'],
     'mojo_repr_list_slotkinds': ['char *', 'MojoList *', 'char *'],

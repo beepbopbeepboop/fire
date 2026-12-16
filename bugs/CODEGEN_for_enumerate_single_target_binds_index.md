@@ -18,8 +18,9 @@ GENERAL, not bytes-specific: the str probe prints `0\n1\n` the same way
 over str AND bytes alike (`for i, v in enumerate(['a', 'b'])` ->
 `0 a` / `1 b`; `for i, v in enumerate([b'a', b'b'])` -> `0 b'a'` /
 `1 b'b'`), the starred form (`for i, *rest in ...`), and the value forms
-(`list(enumerate(...))` — for str/int; the bytes value form has its own
-separate defect, see `CODEGEN_enumerate_value_bytes_pair_repr.md`).
+(`list(enumerate(...))` — for str/int/bytes; the bytes value form was a
+separate defect — the element printed as its pointer decimal — fixed
+2026-12-16 by routing bytes-valued pair specs to `mojo_repr_list_pairs_b`).
 
 ## Root (measured from the generated C / the lowering source)
 
