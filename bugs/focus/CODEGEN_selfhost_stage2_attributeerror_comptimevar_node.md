@@ -6132,3 +6132,59 @@ runs `make bootstrap` past `bootstrap-stage2-dumps` +
 this doc in the same commit, fix the then-live citers
 above, and run `python3 tools/dangling_doc_refs.py
 --ratchet` to zero-NEW.
+
+## Census 2026-12-15 (a20n682): ancestry FIRST, read-only git on sibling
+
+Resume lane `a20n682-codegen-selfhost-stage2-attrib`, branch
+`work/a20n682-codegen-selfhost-stage2-attrib`, base HEAD
+`5a01d21b6c70ba2cc1c9b4d2fc7d6f3b91e1ed49` (= `master` at claim;
+`HEAD == master`). No production code is changed in this lane
+(bugs/focus only). Sibling lane a20n542 was checked read-only
+via git only — its worktree, files and processes were not
+touched, read as proof, or waited on, and no sibling tree was
+inspected.
+
+- `1d3fba2a5` **NOT landed**: `git merge-base --is-ancestor
+  1d3fba2a5 master` rc=1 (likewise HEAD). The a20n542 tip
+  (`work/a20n542-gir-selfhost-compiled-output-d`) is still
+  exactly `1d3fba2a5515b2b2dbedc1e9065c4fd6d09f0146`
+  ("compiled-binary: erased-None decline tests at three loci
+  (BinOp fold, refuse pass, tsolve mul_of)"; parent
+  `dc2381982`): **1 unique vs master**, **0 commits beyond
+  it** (`1d3fba2a5..work/a20n542-...` empty, count 0), **no
+  NEW commits beyond it**, master 427 ahead of the tip. The
+  only local branch containing it is the a20n542 branch. Its
+  diff vs parent `dc2381982` is exactly
+  `mojo/middle/comptime.py` + `mojo/middle/coro.py` +
+  `mojo/tsolve/solve.py` (3 files, +46/-8).
+- emit_loops x13 **CLEARED** stands: `dc2381982` is an
+  ancestor of master via `abf8ed030` (both rc 0).
+  `b44d5772e..master` has 604 commits, 3 touching
+  `emit_loops.py`: `dc2381982` plus `b78cb6562` (the unrelated
+  proven-int fold) and its merge `3a4250f47`.
+- Remaining walls STAND on master, verbatim (`git show
+  master:<path>` == HEAD): `comptime.py:2237`
+  `v = bindings.get(node.name)` in `_eci` (def `:2222`);
+  `coro.py:1736` and `:1744` `if callee is not None:`;
+  `tsolve/solve.py:352` and `:356` `if rep is not None:`;
+  `module_gen.py:8594-8595`
+  `_aapi = _async_value_api(self, c_name)` /
+  `if _aapi is not None:` (untouched by `1d3fba2a5`, which
+  does not touch `module_gen.py`). `DBG53` 0 hits in `*.py`
+  on master (`git grep DBG53 master` rc 1). Since a20n677's
+  base `57721fa6d`, the diff in `comptime.py`/`coro.py`/
+  `tsolve/`/`emit_loops.py`/`emit_calls.py`/`emit_exprs.py`
+  is 0 lines and `module_gen.py` differs by only the 5-line
+  bool-return-retkind addition (`579986cd8`, at
+  `module_gen.py:~22161`); that 16-line combined diff greps
+  0 for `_slit|_aapi|_async_value_api|DBG53|_eci|
+  refuse_multi` — no subscript or print-separator/`_slit`
+  (funcs/41/43) fix has landed on master either.
+- Gate clause: `bootstrap-stage2-dumps` still
+  `disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+  `tools/suite.py:3617` (fanout `:3607`). Ratchet pre-edit
+  rc=0 (539 `bugs/`-prefixed across 130 files, 90 bare
+  across 46 files, at/below baseline).
+
+Pin + reference dump + pre-decision re-check follow in the
+Status below; no gb30 decision is taken on this census alone.
