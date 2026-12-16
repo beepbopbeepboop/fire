@@ -3496,6 +3496,57 @@ test.  Tests: dup-cond + range-callee pins PASS;
 readback layers + `TestSameImageCallLean` PASS (one gb16 run,
 peak 5.0 GB).
 
+Locus (3) `f"{t}"` measured only (a20n548 r31, scope not
+expanded per the lane brief): re-measured in the census on both
+archs at the emitter — refuses with the identical general
+f-string word (census entry above).  No f-string code changed.
+
+Round 31 wrap-up (a20n548, loci 1–3 above): census (ancestry of
+the r30 stack + verbatim re-measure (1)–(3) both archs);
+`hHeap` instantiated at a concrete chain return
+(`templateNewBody_templateAt_entry` + arm/x86 wrappers taking
+the chain hypothesis itself; `_chains_*` companions at all four
+supply shapes — segment identity `hEntry`/`hFrame`/`hsp` remain
+the walk's named premises); twice-entered conditional callee
+occurrence-keyed priors + load-writing prior unfolds (file
+Lean-clean at `-M 8192` measured gb16, kernel-ceiling boundary
+at the default `-M 6144` recorded as proof-size; reduced-chain
+closer attempted and reverted on measured counterexamples);
+followed-callee range loop recorded bounded (entry-only
+contract discovery + entry-shaped tail, refusal pin stands);
+`f"{t}"` boundary re-measured only.  Final counts on the
+finished tree (own fresh runs): readback layers 1–30 +
+dead-binding PASS (gb16, peak 5.0 GB for the readback batch);
+`TestCallProofs` + `TestX86TemplateTie` PASS (23 tests, delta
+zero vs the recorded baseline); walk neighbours (overflow
+guard, if/else merge, crossed trap, conditional halt) PASS
+(gb16, peak 4.3 GB); `test_formal_run.py` t-string set
+PASS=179 FAIL=0 (gb8, peak 1.3 GB — delta zero vs the r30
+recorded 179); `dangling_doc_refs --ratchet` clean (zero NEW
+citations).  No gate/bootstrap/native/full check (owner's
+call); touches are formal-only (`lib/Extern.lean`,
+`lib/X86.lean`, the shared proof generator), covered by the
+rows above — the merged `test_formal_run` t-string set
+re-verification is the parent lane's, per the brief.  No
+Scaffold hole was added (every landed theorem proved; premises
+that remain are named hypotheses in companion/contract
+signatures, the established discipline).
+
+Still open here, in order: supplying segment identity
+(`hEntry`/`hFrame`) and the frame interval (`hsp`) from a
+concrete walked argument-setup segment (with it, the call-step
+composition's remaining half — `hHeap` is now contract-supplied
+at the chain return); the twice-entered conditional callee at
+the DEFAULT `-M 6144` ceiling (proof correct and Lean-clean at
+`-M 8192`, peak 7.4 GB tree — factoring the nested continuation
+into shared lemmas to shrink the proof term is the remaining
+programme); loop-contract discovery for followed intra-image
+callees (callee-fn pattern discovery + flow-order-generalized
+back-edge tail; entry-only today, single entry included);
+`f"{t}"` with the general f-string programme; and the ELF
+container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
