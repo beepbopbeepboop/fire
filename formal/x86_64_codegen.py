@@ -14869,12 +14869,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not is_extern_call and M.debug_assert_is_call(e):
             self._emit_debug_assert(e)
             return
-        if not is_extern_call and M.unsafe_dangling_is_call(e):
-            # The x86-64 twin of arm64's: `Pointer.unsafe_dangling()` is
-            # the well-aligned dangling word 0 by contract
-            # (`model.unsafe_dangling_is_call`), not a call.
-            self.asm.emit(encode_mov_r64_imm32(Reg.RAX, 0))
-            return
         if is_extern_call:
             symbol, ext_return, why = M.external_call_spec(e.func)
             if why is not None:
@@ -16122,16 +16116,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         # no required parameter had its body dropped at the site and `C()` was a
         # fresh zero word — wrong on this machine and on arm64, identically,
         # which is what kept it invisible.
-        effects, value, refusal = M.one_word_construction(
+        value, refusal = M.one_word_construction(
             st, e, self._structs, self._frame_candidates, self._return_types,
             self._spread_mappings)
         if refusal is not None:
             raise CodegenError(refusal)
-        # The x86-64 twin of arm64's: an effectful `__init__`'s statements
-        # before its final store run here, in body order, ahead of the
-        # value they precede (`model.one_word_construction` decides).
-        for effect in effects:
-            self._emit_expr(effect)
         if value is None:
             self._emit_fresh_one_word(name, st, e)
             return
@@ -16269,18 +16258,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         # …and then the constructor's own stores, for the one shape that has
         # them.  Empty for `S()`, which is why this is the same code as the
         # default constructor's rather than a fourth copy of it.
-        if shape == M.CONSTRUCTION_INIT_STEPS:
-            # The steps shape (arm64's twin): stores and effectful
-            # statements interleaved in the constructor body's own order.
-            for step in plan[1]:
-                if step[0] == "effect":
-                    self._emit_expr(step[1])
-                else:
-                    self._emit_block_store(base, step[2], step[3])
-        else:
-            for _field, slot, value in (plan[1] if shape ==
-                                        M.CONSTRUCTION_INIT else ()):
-                self._emit_block_store(base, slot, value)
+        for _field, slot, value in (plan[1] if shape ==
+                                    M.CONSTRUCTION_INIT else ()):
+            self._emit_block_store(base, slot, value)
         # Each nested field's slot then gets the ADDRESS of the frame just
         # brought up.  Same order as the loop above, so the address stored and
         # the frame initialized are the same one by construction.
