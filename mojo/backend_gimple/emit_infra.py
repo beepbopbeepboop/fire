@@ -872,6 +872,14 @@ def _reset_func(gen, body: list = None, params: list = None,
     # would mis-type a same-named temp in the next (e.g. an open() file handle
     # read as a leftover MojoSet*, emitting MojoSet_read).
     gen._actual_types:    dict[str, str]   = {}
+    # ...then re-seeded from the module-scope Phase-1.7 record for globals
+    # whose boxed field holds a known struct pointer (same shadow-exclusion and
+    # loop shape as the `_global_elem_types` seed above). Without it a function
+    # reading such a global before `_toplevel` ran the store saw a plain word.
+    for _gatk in gen._global_actual_types:
+        _gatk_s = _as_str(_gatk)
+        if _gatk_s not in _reset_locally_bound:
+            gen._actual_types[_gatk_s] = _as_str(gen._global_actual_types[_gatk])
     # Flow-sensitive `isinstance()` narrowing. Inside the then-branch of
     # `if isinstance(E, SomeStruct):` (and `and`-chains of such tests),
     # every read of E is known to be a `SomeStruct *` — the guard the

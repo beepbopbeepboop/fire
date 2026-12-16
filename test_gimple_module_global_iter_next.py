@@ -8,7 +8,10 @@ that word into an `int64_t` temp whose real pointer type lives only in
 and then handed the raw `int64_t` temp to the `_ListIter... *` parameter,
 so gcc refused the generated C with `-Wint-conversion` (pointer from
 integer).  The call site now casts the resolved receiver through the shared
-coercion chokepoint before the call.
+coercion chokepoint before the call.  The same global read from inside a
+function body is also covered: Phase 1.7 records the factory call's struct
+pointer type (`_global_actual_types`) so the per-function read knows the
+boxed word's real type even though `_toplevel` has not run the store yet.
 
 Run:  python3 test_gimple_module_global_iter_next.py
 """
@@ -51,6 +54,12 @@ CASES = [
     ("local iterator inside a function stays working",
      "def f():\n    it = iter([1, 2])\n    print(next(it))\nf()\n",
      "1\n"),
+    ("doc repro: module-global iterator read inside a function",
+     "it = iter([1, 2])\ndef f():\n    print(next(it))\nf()\n",
+     "1\n"),
+    ("module-global iterator advances across next() calls inside a function",
+     "it = iter([1, 2])\ndef f():\n    print(next(it))\n    print(next(it))\nf()\n",
+     "1\n2\n"),
 ]
 
 

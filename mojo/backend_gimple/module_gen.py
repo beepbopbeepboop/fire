@@ -5307,6 +5307,54 @@ def _phase17_note_factory_callable_global(self, gname, value, stmts) -> None:
         self._global_callable_ret_types[gname] = 'int64_t'
 
 
+def _phase17_note_factory_struct_global(self, gname, value) -> None:
+    """Phase-1.7 record for a module global bound by an in-TU iterator-factory
+    call (`it = iter([1, 2])`, `z = enumerate(x)`): remember the struct
+    pointer the call returns in `_global_actual_types` (which `_reset_func`
+    seeds into each function's `_actual_types` overlay).
+
+    Every function body is lowered before `_toplevel`, so the module-level
+    store has not yet run `_note_global_store_types` (which records this same
+    fact from the emitted value ctype) when a function reads the global. The
+    global's C FIELD is the boxed `int64_t` word (`_gmh_phase17_value_type`
+    has no row for the factory call), so without this record the read inside
+    the function stays a plain word, `_lc_next_struct_protocol` cannot resolve
+    a struct receiver, and `next(it)` falls through to `mojo_next_word`,
+    which rejects the boxed pointer ("object is not an iterator").
+
+    The record is the one `elab_intu._seed_factories` filed for the same AST
+    node (`factory_call_key`), so the type seeded here is the type the call
+    site actually lowers to: the wrapper pointer when the factory has a
+    wrapper, and the inner iterator itself for bare `iter(...)` (whose
+    record has `wrapper is None`). A record with neither (the hand-built
+    `siter_enum` pair, whose wrapper is not a spliced struct) is skipped."""
+    import mojo.middle.iter_factory as iter_factory
+    _fn = getattr(value, 'func', None)
+    if isinstance(_fn, IdentExpr):
+        _fname = _as_str(_fn.name)
+    elif (isinstance(_fn, SubscriptExpr)
+            and isinstance(getattr(_fn, 'obj', None), IdentExpr)):
+        _fname = _as_str(_fn.obj.name)
+    else:
+        return
+    _rec = (getattr(self, '_intu_factory_records', None) or {}).get(
+        iter_factory.factory_call_key(_fname, value))
+    if _rec is None:
+        return
+    _mangled = None
+    if _rec.get('wrapper') is None:
+        _im = _rec.get('inner_mangled')
+        if isinstance(_im, str) and _im:
+            _mangled = _im
+    else:
+        _wm = _rec.get('wrapper_mangled')
+        if isinstance(_wm, str) and _wm:
+            _mangled = _wm
+    if _mangled is None:
+        return
+    self._global_actual_types[_as_str(gname)] = _mangled + ' *'
+
+
 
 
 
@@ -29861,6 +29909,8 @@ def gen_module_impl(self, stmts: list):
             _phase17_dict_read_binds.append((_as_str(_gname), _value, _own))
             _phase17_dict_read_names.add(_as_str(_gname))
         _gmh_phase17_set_gtype(self, _gname, _gmh_phase17_value_type(self, _value), _own)
+        if _own and isinstance(_value, CallExpr):
+            _phase17_note_factory_struct_global(self, _gname, _value)
         if isinstance(_value, (ListExpr, TupleExpr)) and _value.elements:
             _elt = self._quick_type(_value.elements[0])
             for _e in _value.elements[1:]:
@@ -30293,6 +30343,9 @@ def gen_module_impl(self, stmts: list):
                         _gmh_phase17_set_gtype(self, _scan_stmt.name, qt if (gimple_ctypes.TypeLattice.ends_in_star(qt) or (gimple_ctypes.TypeLattice.is_bool(qt) or gimple_ctypes.TypeLattice.is_double(qt))) else 'int64_t', _scan_own)
                 else:
                     _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
+            _vd_val = getattr(_scan_stmt, 'value', None)
+            if _scan_own and isinstance(_vd_val, CallExpr):
+                _phase17_note_factory_struct_global(self, _scan_stmt.name, _vd_val)
         elif isinstance(_scan_stmt, TryStmt):
             for _gname, _gtype in _phase17_scan_try_branches(_scan_stmt).items():
                 if _gname in _pre_declared_globals:
