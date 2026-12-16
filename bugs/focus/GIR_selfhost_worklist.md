@@ -4812,3 +4812,159 @@ Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
 before this round's edits (539 `bugs/`-prefixed across 130 files,
 90 bare across 46 files, all at or below baseline); re-run after
 this census before committing it and after the addendum.
+
+### Addendum 2026-12-15 (a20n644): reference half fresh 16/16 + params/41 split; emit_loops cleared but remaining binary walls stand on master — no gb30 burned, doc stays
+
+Reference half fresh at base `b5812482e` (the census base; code
+identical at the census commit `8413a04f1`, which touches only this
+doc), each under `tools/memslot.py --gb 8 --minutes 60`:
+
+- `tools/pydiff.py` over the 16 programs the a20n05/a20n365/a20n477/
+  a20n512/a20n517/a20n523/a20n528/a20n533/a20n538/a20n587/a20n592/
+  a20n600/a20n607/a20n612/a20n616/a20n624/a20n628/a20n634/a20n639
+  rounds named (strings/17, 19, 20, 18, 10, 32; funcs/26, 28, 32,
+  41, 42; params/21, 30, 33; containers/34; flow/14):
+  `16 programs: OK 16`, exit 0, peak 2.1 GB (label
+  `a20n644-pydiff16`). So none of the top-of-file bullets reproduce
+  reference-side; their self-hosted halves remain owed.
+- params/41 split by entry point, both fresh: `tools/pydiff.py`
+  prints `1 programs: OK 1`, exit 0, peak 0.2 GB (label
+  `a20n644-params41-pydiff`), while
+  `test_params41_reference_refusal.py` PASSes its refusal pin
+  ("reference refuses params/41 with the companion-check refusal
+  and writes no .ci"), exit 0, peak 0.0 GB (label
+  `a20n644-params41-refusal`). Programme A is unchanged.
+- Programmes A-C loci re-grepped at this base, all still unlanded:
+  A — `_refuse_dropped_companion` defined at `gimple_codegen.py:8882`
+  (called `:8827`/`:8872`), `_default_is_faithful_literal`
+  (`mojo/middle/coro.py:3211`), `_unrepresentable_kwonly`
+  (`coro.py:3262`). B — `_intu_local_copy_structs` still MIXED and
+  undeclared (reader default `()` at `emit_methods.py:4021`,
+  default `None` at `elab_intu.py:5114`, zero hits in
+  `gimple_codegen.py`). C — no `_selfhost_gen_self_param_ctype` in
+  `mojo/middle/resolve_shared.py` (grep rc1),
+  `b-scan-seeding.patch` still at the tree root, and the
+  `cpp_core.py` dict-get word slots still live
+  (`_cpp_generator_var_api` reads at `:1157`/`:2958`/`:7570`,
+  `gen._generator_api.get` `:3348`, `gen._generator_home_api.get`
+  `:3371`, `_cpp_tagged_next_api` defined `:4054`). D — strings/32,
+  flow/14, params/33 are in the OK-16 set above.
+
+Walls ancestry-checked FIRST this round (census entry above) and
+re-checked immediately before the build decision. Master is still
+`b5812482e` at both checks (`HEAD...master` = 1/0, the census
+commit ahead); the `dc2381982..master` diff over
+`comptime.py`/`coro.py`/`emit_loops.py` is 0 lines, the
+`HEAD..master` diff over those loci plus `emit_calls.py`/
+`emit_exprs.py` is 0 lines, the a20n542 tip is still exactly
+`dc2381982` with 0 unique commits vs that master
+(`master...<branch>` = 288/0), and the
+`549558cf5..master`/`f6eb5c681..master` logs over
+`comptime.py`/`coro.py`/`emit_loops.py`/`emit_calls.py`/
+`emit_exprs.py` carry only the arms extraction
+(`01d71809d`/`de091df8f`) and the a20n544 step22c land
+(`edcadf182`) — no `_eci`/`_slit`/`coro_refuse` subject. Read-only
+git on refs only this round: the a20n542 tree and its processes
+were never touched, waited on, or killed.
+
+- emit_loops x13 wall CLEARED (the a20n619/a20n620 update):
+  `dc2381982` is an ancestor of master (landed via `abf8ed030`),
+  the sole `b44d5772e..master` commit touching `emit_loops.py`,
+  and both successor lanes measured sole gb30 builds rc0 linked
+  from master trees (`549558cf5` a20n619 peak 19.0 GB;
+  `f6eb5c681` a20n620 peak 20.8 GB). The build wall itself no
+  longer blocks this umbrella.
+- a20n542 follow-ons beyond `0eb929bdb`: exactly ONE commit —
+  `dc2381982` (the emit_loops `-> int` pin above). The branch tip
+  IS `dc2381982`, 0 commits beyond it and 0 unique vs master.
+  The BinOp presence fix (the `comptime.py` `_eci` Ident-arm
+  presence test) and the DBG53 multi-slot instrumentation
+  (`coro.py` `_nontuple_generator_callee`) are NOT commits on
+  that branch tip or on master: on this tree the `_eci` Ident
+  arm still reads `bindings.get(node.name)` (`comptime.py:2237`,
+  re-verified pre-decision) and there are 0 `DBG53` hits under
+  `mojo/` (and 0 on the n542 tip and on master via `git grep`).
+  No corpus verdict for any such fix exists on master.
+- Remaining binary walls STAND on master, measured on master-tree
+  gb30 binaries by the successor-scope lanes (both ancestors of
+  HEAD, refreshed on newer masters by a20n635/a20n636/a20n637 and
+  a20n638/a20n640/a20n641/a20n642 with the relevant diffs empty):
+  BinOp-left-drop rc0 diffs and q4 tsolve segv rc139 (`549558cf5`
+  a20n619: probe corpus 10/18 identical, fixed5 RED verbatim —
+  m1/m2/m4/m5/q1/t5/tc rc0 BinOp-left-drop DIFFERENT + q4 rc139);
+  refuse-multi-slot coro misfire (funcs/26 rc1
+  `coro_refuse_multi_slot` + generator shapes) and the
+  print-separator/`_slit` rc0 family (funcs/41 32 diff lines,
+  funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
+  (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
+  in the same a20n542 compiled-output scope. The compiled-output
+  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  commits in `ca1272479..master` and in `dc2381982..master` — no
+  successor verdict has been recorded on master since the RED
+  fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30
+  rc0 builds do not satisfy the binary clause: they link, and
+  their probes are RED verbatim on the families above.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an ancestor
+  of master (verified this round).
+- `_fwg_children` LANDED, as briefed: locus1 `1bc63a1c6` is an
+  ancestor of master (verified this round).
+
+Per the brief, no gb30 build was burned — explicitly justified:
+the pre-decision re-check (above, vs master `b5812482e`) shows
+no NEW a20n542 commit beyond `dc2381982`, no `_eci` presence fix
+and no DBG53 on any ref checked, and an empty relevant-file diff
+since the a20n619/a20n620 master-tree builds, so a build now
+would only re-measure a20n620's RED (rc0-linked probes DIFFERENT:
+funcs/26 rc1 `coro_refuse_multi_slot`, funcs/41/43 print-
+separator/`_slit` rc0) and a20n619's corpus RED (BinOp-left-drop
+rc0 + q4 rc139). No `--no-cache` used anywhere this round and
+no cas.py bug is proven or claimed. No shape is claimed
+`identical` on a binary from this base; no child doc was edited
+(stay-in-stem).
+
+Ratchet: `python3 tools/dangling_doc_refs.py --ratchet` rc=0
+before this round's edits and after the census commit (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files, all
+at or below baseline); re-run after this addendum before
+committing it. No production code touched; no stdlib/
+`test_gimple` delta owed or claimed.
+
+Exact closing sequence once the walls clear (re-check ancestry
+against the then-master first; this supersedes the a20n639
+sequence above only in that its step 1 remains the gate):
+
+1. The remaining binary walls cleared in successor a20n542's
+   compiled-output scope with a corpus-probe verdict recorded on
+   a master tree: the `_eci` BinOp presence fix and the
+   multi-slot coro fix committed (not sibling-working-tree only),
+   BinOp-left-drop and q4 cleared, the print-separator/`_slit`
+   family and subscriptable/unpack remainders cleared (the
+   emit_loops part of the old step 1 is DONE: `dc2381982` landed,
+   gb30 rc0 measured twice). The a20n619/a20n620 rc0-linked but
+   probes-RED verdicts do not satisfy this step.
+2. Re-run the reference half (pydiff 16/16 OK above; params/41
+   split unchanged) to confirm it is unchanged.
+3. One sole gb30 fleet-form build from that tree, absolute out
+   dir, no nested memcap / sibling / CAS binary, no
+   `--no-cache`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 -- python3 tools/selfhost_probe.py build <abs-out>`;
+   the binary must appear at `<abs-out>/mojo_selfhost`.
+4. Umbrella probes on that binary: every live part's proving
+   test with `SELFHOST_OUT` set (part2, part4, the
+   part7-part1-part1 leaf, and the part2-part2 /
+   part2-part4-part3 tails per their own docs); record each
+   verdict on its own part doc and delete a part doc only on an
+   observed `identical`.
+5. Then programmes A-D above (A flips
+   `test_params41_reference_refusal.py` to a compile-success pin;
+   B and C each owe stdlib compile per group; D by `.ci` diff).
+6. Only when the SPLIT line is empty AND Done-when is met,
+   delete this file in that commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+Verdict this round: **partial** (census `8413a04f1` + reference
+half fresh + wall ancestry landed; binary clause blocked by the
+remaining BinOp/q4/coro-refuse/print-separator/subscriptable
+walls in a20n542 scope, emit_loops cleared). This doc is NOT
+deleted: the SPLIT line still names part2, part4 and part7 (leaf
+part7-part1-part1 live), and programmes A-D remain.
