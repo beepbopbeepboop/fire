@@ -5609,8 +5609,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
 test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'], mem='tiny',
      extra=['test_linked_list_dunder_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types',
-     disabled='bugs/gate-linked-list-dunder-reversed.md')
+     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types')
 # Bracketed `_LinkedListIter[...]` construction in user code: the graft
 # enqueued a bogus Pointer[LinkedList[Self.Element]] instance (undefined
 # litref helpers at link). One combined program (Int + struct element)
