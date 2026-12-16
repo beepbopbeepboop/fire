@@ -34,6 +34,3 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-15 16:01:43: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 1 commit(s) ahead of master, 56 behind it; task started 2026-12-15 15:25:14)
   Branch: work/bug-gate-globcompiled
   Conflicting files: mojo/backend_gimple/emit_exprs.py
-- 2026-12-15 16:54:56: conflicts with master (last commit 2026-12-15, first unlanded commit 2026-12-15; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-15 16:07:30)
-  Branch: work/bug-land-gate-globcompiled
-  Conflicting files: test_dict_read_source_propagation.py

@@ -21421,6 +21421,25 @@ def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) 
                 self._fn_returns_generator[_rf_name] = rt_prov
                 _ret_changed = True
 
+# The CPython methods whose return value is `None` and whose compiled lowering
+# answers the mutator convention's bare int 0 (`_mutator_none_value` in
+# emit_methods -- the list/deque family it documents). A return arm that is a
+# call to one of these makes the function's RETURN SLOT a rule-1 word: the
+# bare 0 IS None, so a call site marks the result refs-none and `r is None`
+# keeps the word compare instead of the plain-int fold's constant False
+# (`return items.sort()` in params/39_sorted_copy_vs_inplace). The names are
+# CPython's vocabulary, stated once here: the pre-pass cannot ask the lowering
+# (it runs before any body is emitted). A method OUTSIDE this set keeps the
+# fold's constant-False answer -- the same wrongness this set fixes for the
+# list family (`d.update(x) is None` answers False where CPython answers
+# True); extending the set is a per-family measurement, because the mark also
+# changes the print spelling and the return-slot channel's blast radius.
+# Filed: bugs/CODEGEN_mutator_none_convention_beyond_list.md
+_MUTATOR_NONE_METHODS = frozenset({
+    'append', 'appendleft', 'extend', 'insert', 'sort', 'reverse', 'clear',
+})
+
+
 def _gmp_collect_boxed_return_names(self, all_functions: list,
                                     all_structs_for_methods: list,
                                     lifted_pairs: list = None) -> None:
@@ -21626,6 +21645,17 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                     and _as_str(_v.obj.name).lstrip('*') in va_names:
                 _has_none = True
                 _has_scalar = True
+                continue
+            # A MUTATOR call (`return items.sort()`) is the same rule-1 word:
+            # Python's mutator returns None, the compiled convention answers
+            # the bare 0 that IS None (`_mutator_none_value`), so the slot is
+            # a refs-only word and a call site marks the result refs-none --
+            # `r is None` then keeps the word compare instead of the
+            # plain-int fold's constant False (params/39). The vocabulary is
+            # `_MUTATOR_NONE_METHODS`, stated once above.
+            if isinstance(_v, CallExpr) and isinstance(_v.func, MemberExpr) \
+                    and _as_str(_v.func.member) in _MUTATOR_NONE_METHODS:
+                _has_refs = True
                 continue
             # A REFS-ONLY field read (`return self.s`) is rule 1's word: its
             # 0 is None, its other values are references. Recorded separately
