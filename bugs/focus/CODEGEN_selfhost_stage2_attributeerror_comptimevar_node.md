@@ -6400,3 +6400,149 @@ inspected here).
 
 Pin + reference dump + pre-decision re-check follow in the
 Status below; no gb30 decision is taken on this census alone.
+
+## Status 2026-12-15 (a20n689): n542 erased-None loci CLEARED on master (`7489e4820` stack YES); n683 11-error fix NOT landed (tip exactly `c34dd3259` census-only, `7489e4820..master` locus diff ZERO hits, invoke/`use_ok` forms stand verbatim); pin PASS 20/20 + reference dump clean fresh; NO gb30 burned (justification below); doc stays (partial)
+
+Resume lane `a20n689-codegen-selfhost-stage2-attrib`, branch
+`work/a20n689-codegen-selfhost-stage2-attrib`, base HEAD
+`53ac6adb6adb53cd98284de5dfec961e292aef8d` (parent landing;
+`master` at `73c93b4ca5302ae0bd6b6b63caf53f2135bfed2e` at the
+census, at the pin/reference measures, and at the
+pre-decision re-check; `master` unchanged mid-round, HEAD
+ahead only by the doc-only census commit `017a5536e`). No
+production code is changed in this lane (bugs/focus only).
+Sibling lane a20n683 was checked read-only via git only this
+round — its worktree, files and processes were not touched,
+read as proof, or waited on, and its uncommitted tree was
+not inspected. Census above committed first (`017a5536e`),
+before any measurement verdict was recorded.
+
+Ancestry FIRST (census above, repeated immediately before
+the build decision; verdicts unchanged): `7489e4820` is an
+ancestor of `master` and HEAD, and so are `dc2381982`,
+`1d3fba2a5` and `6a561f16a`. The a20n682 standing loci are
+therefore CLEARED — verified forms at HEAD/`master`:
+`_eci` presence test `if node.name in bindings:`
+(`comptime.py:2245`); coro refuse truthiness `if callee:`
+(`coro.py:1744`, `:1754`); tsolve `if rep:` (`solve.py:359`,
+`:363`); subscript `_aapi` truthiness `if _aapi:`
+(`module_gen.py:8604`). a20n682 closing-sequence step (a)
+for those four loci is done; do not duplicate them here.
+
+The HEAD build wall nevertheless STANDS, and the a20n683
+fix for it has **NOT landed**: tip is still exactly
+`c34dd3259709b940674f4a9837ae9c68321090e7` (census-only,
++38 doc lines), not an ancestor of `master`/HEAD — 1 unique
+vs `master`, 23 behind it. `7489e4820..master` (33 commits)
+over `gimple_codegen.py`/`myinterpreter.py`/
+`module_gen.py`/`coro.py`/`emit_loops.py` touches only the
+zip binds, the mutator-None extension and `f.flush()`; the
+combined diff greps ZERO for
+`ParamFlow_use_ok|Interpreter_invoke|_bind_bracket_comptime|_invoke|ParamFlow`,
+`myinterpreter.py` and `coro.py` have zero diff lines in
+the range, and the wall forms stand verbatim `master` ==
+HEAD: `myinterpreter.py:4443`
+`self.interpreter.invoke(f, *_merged, **kwargs)`, `:8788`
+`self.invoke(decorator, bound)`, `:12073`/`:12081`
+`self.invoke(func, *args, **kwargs)`, `:12201`
+`self._bind_bracket_comptime(obj, _attrs)`, and
+`coro.py:1970` `def use_ok(self, fd: N.FunctionDef, pname:
+str, visiting: set) -> bool:`. The wall verbatim (n685,
+`ab015d7f3`): 11 gcc errors — `ParamFlow_use_ok`
+conflicting types x2 plus pointer-from-int x9 at those
+invoke/`_bind_bracket_comptime` sites, sole gb30 exit 1,
+peak 17.0 GB, no binary.
+
+**No gb30 burned in this lane, justification recorded
+explicitly:** the spawn condition for the sole gb30 build —
+"a20n683 fix landed on master" — is false at the
+pre-decision re-check (tip census-only and unlanded; locus
+diff zero hits; forms identical). A build here would exit 1
+on the same 11 gcc errors n685 measured (peak 17.0 GB) and
+cannot yield a binary dump rc0 or `identical` probes. No
+sibling/CAS binary is claimed as proof; no `--no-cache`
+used (no cas.py bug proven or claimed); no
+gate/bootstrap/native/full-check run.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py` (run as
+`--label a20n689-pin`): **PASS, 20 shapes** ("a function
+VALUE read through a module alias is a real function value
+in the per-file compile (20 shapes)"), peak 0.3 GB, exit 0.
+20/20 is the green expectation and it is met.
+
+Reference half re-measured fresh this round (memslot gb8,
+scratch cwd outside the worktree, absolute paths):
+`python3 <tree>/fire.py --dump <tree>/fire_compiler.py`
+-> exit 0, peak 0.4 GB, `fire_compiler.ci`
+**10,548,556 bytes** (non-empty), `fire_compiler.ast`
+2,191,171 bytes, `fire_compiler.tok` 3,248,471 bytes,
+0 `KeyError` lines. Locus 3's reference half stays CLEAN
+at `53ac6adb6`. Binary half remains unmeasured from this
+base: no binary was built here.
+
+Gate clause (criterion 2), state-checked read-only
+(nothing outside bugs/focus edited):
+`bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py` (fanout at `:3608`, disabled at `:3618`
+on both HEAD and master `73c93b4ca`), and that doc
+(bugs/ root) still records its 2026-12-13 blockers
+(`fire.py`: `compile_to_gimple failed: object is not
+subscriptable` at `:100`; `myinterpreter.py`:
+`compile_to_gimple failed: object is not an iterator` in
+the stage2 binary at `:109-110`). Criterion 2 is therefore
+still externally gated (owner scope); no verdict is
+claimed for it here, and no gate/bootstrap was run.
+
+Citers re-verified live (this doc stays, so none are
+edited): `bugs/hard/README.md:32`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073`,
+`bugs/focus/GATE_recover_land_remainder.md:390`,
+`bugs/focus/GIR_selfhost_worklist-part4.md:1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201,4344,4513,4690,4857,5029,5148`.
+Ratchet pre-edit and post-census: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 73 bare across 38 files,
+all at or below baseline); re-run after this edit.
+
+Verdict this round: **partial** (pin locus green 20/20
+fresh, reference-half locus clean and fresh, n542
+erased-None loci discriminated CLEARED at ancestry+form;
+binary locus blocked by the standing a20n683-owned
+11-error build wall — `ParamFlow_use_ok` conflicting x2 +
+invoke/`_bind_bracket_comptime` pointer-from-int x9 — with
+its fix unlanded, gate clause still disabled). This doc is
+NOT deleted: Done-when criterion 2 (full bootstrap chain
+past `bootstrap-stage2-dumps` + `bootstrap-verify`
+byte-identical) is unmet and criterion 1's binary half
+(binary dump rc0 + non-empty `.ci` + `identical` probes)
+is unmeasured fresh this round. No production code
+changed, so no stdlib/`test_gimple` delta is owed or
+claimed.
+
+Exact closing sequence, updated: (a) the a20n683 11-error
+fix LANDS on master — concretely the `ParamFlow_use_ok`
+conflicting-types locus and the
+`Interpreter_invoke`/`_bind_bracket_comptime`
+pointer-from-int sites (its `module_gen.py` locus), with
+any remaining compiled-output families it uncovers
+dispositioned by its owner; re-verify ancestry against the
+then-base first (n683 tip beyond `c34dd3259`? a fix commit
+an ancestor of master? locus grep over the then-range
+non-zero at those sites?), do not duplicate fixes here;
+(b) re-run the pin (exact Done-when command, gb8) — must
+stay 20/20; (c) sole gb30 fleet-form build, absolute out
+dir (`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <ABS-out>`, no nested
+memcap, no sibling/CAS binary as proof, no `--no-cache`)
+— redo it after (a); (d) binary `--dump
+fire_compiler.py` exit 0 + no `KeyError` + non-empty
+`.ci`, plus `selfhost_probe.py probe` `identical`
+verdicts; (e) gate owner clears
+`bugs/gate-bootstrap-stage2-dumps.md` and runs
+`make bootstrap` past `bootstrap-stage2-dumps` +
+`bootstrap-verify` byte-identical; (f) only then delete
+this doc in the same commit, fix the then-live citers
+above, and run `python3 tools/dangling_doc_refs.py
+--ratchet` to zero-NEW.
