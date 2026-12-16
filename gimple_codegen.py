@@ -6960,6 +6960,8 @@ class GimpleGen:
         return ginf._closure_value_ctype_for_ident(self, name)
     def _generator_value_ctype_for_next(self, arg) -> str:
         return ginf._generator_value_ctype_for_next(self, arg)
+    def _list_iter_next_value_ctype(self, arg) -> str:
+        return ginf._list_iter_next_value_ctype(self, arg)
     def _collect_return_types(self, stmts: list, acc: list, arms: list = None):
         return ginf._collect_return_types(self, stmts, acc, arms)
     def _coerce_to_type(self, src_type: str, dst_type: str, value: str) -> str:
