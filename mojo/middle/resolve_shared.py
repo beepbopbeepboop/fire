@@ -1300,6 +1300,9 @@ def _quick_type_raw(gen, node) -> str:
                     'decode', 'join')
                 and gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(node.func.obj))):
             return 'char *'
+        _mrc = gimple_exprtypes._method_registered_return(gen, node)
+        if _mrc and gimple_ctypes.TypeLattice.is_bool(_mrc):
+            return '_Bool'
     # Frame/code attributes that are strings (a module using `sys._getframe`; see
     # emit_exprs._lower_MemberExpr): without this a function returning `f.f_code.co_name`
     # was inferred int64_t and the name printed as a pointer.

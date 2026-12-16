@@ -9,9 +9,10 @@ struct/bracket-parameter annotation utilities. Bodies, comments, and
 module-level constants are byte-identical to their originals.
 """
 from __future__ import annotations
-from fire_compiler import _ann_absent
+from fire_compiler import _ann_absent, _sms_key
 import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
+from mojo.middle.types import is_builtin_method_name
 from mojo.middle.types import _base_ctype
 import dataclasses
 from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, NoneLiteral, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
@@ -1251,7 +1252,111 @@ def _is_python_bool_method(gen, node) -> bool:
     GIMPLE operand-type error, which is the reason the real fix (this
     document's option A, `_TYPE_MAP['bool'] = '_Bool'`) needs the full gate
     and its own session.
+
+    Also covers a method whose REGISTERED return type is `_Bool` (a body
+    returning a comparison), for both a typed receiver and an erased word
+    receiver: `_method_registered_return` resolves the owner's registered
+    return, unanimous across all compiled owners for an erased receiver, so
+    `print`, dict/list repr and f-strings agree with the typed path.
     """
+    if _method_bool_field_verdict(gen, node):
+        return True
+    _res = _method_registered_return(gen, node)
+    return bool(_res and TypeLattice.is_bool(_res))
+
+
+def _registered_method_return_ctype(gen, owner: str, method: str) -> str:
+    """The registered C return type of `owner.method` as a string, or ''."""
+    frt = getattr(gen, 'func_return_types', None) or {}
+    bare = f'{owner}_{method}'
+    if bare in frt:
+        return _as_str(frt[bare])
+    sms = getattr(gen, '_struct_method_signatures', None) or {}
+    key = _sms_key(owner, method)
+    if key in sms and sms[key]:
+        _ret = ''
+        for _cand in sms[key]:
+            _rt = _as_str(_cand.get('ret_type', '') or '')
+            if not _rt:
+                continue
+            if not _ret:
+                _ret = _rt
+            elif _ret != _rt:
+                return ''
+        if _ret:
+            return _ret
+    try:
+        _mangled = _as_str(gen._struct_method_csym(owner, method, ''))
+    except Exception:
+        _mangled = ''
+    if _mangled and _mangled in frt:
+        return _as_str(frt[_mangled])
+    return ''
+
+
+def _method_registered_return(gen, node) -> str:
+    """The registered return C type of the method call `node`, or ''.
+
+    Checks a typed receiver's own struct owner first, then — for an ERASED
+    word receiver, where the static type names no struct — every compiled
+    struct that defines the method, requiring unanimous agreement. Builtin
+    container/string method names are excluded from the erased-receiver
+    lookup because the same word may be a builtin whose method of that name
+    returns something else.
+    """
+    _f = getattr(node, 'func', None)
+    if not isinstance(_f, MemberExpr):
+        return ''
+    _method = _as_str_node(_f.member)
+    _typed_owners = []
+    for _rt in _receiver_ctypes(gen, _f.obj):
+        if not _rt or not TypeLattice.ends_in_star(_rt):
+            continue
+        _sn = _struct_name_of(_rt)
+        _names = (getattr(gen, '_struct_method_names', None) or {}).get(_sn)
+        if _names is not None and _method in _as_set(_names):
+            if _sn not in _typed_owners:
+                _typed_owners.append(_sn)
+    if _typed_owners:
+        _ret = ''
+        for _sn in _typed_owners:
+            _rt = _registered_method_return_ctype(gen, _sn, _method)
+            if not _rt:
+                return ''
+            if not _ret:
+                _ret = _rt
+            elif _ret != _rt:
+                return ''
+        return _ret
+    if is_builtin_method_name(_method):
+        return ''
+    if isinstance(_f.obj, IdentExpr):
+        _nm = _as_str_node(_f.obj.name)
+        _imp = getattr(gen, 'imported_symbols', None) or {}
+        _cmods = getattr(gen, '_compiled_modules', None) or {}
+        _malias = getattr(gen, '_module_alias_names', None) or ()
+        if _nm in _imp or _nm in _cmods or _nm in _malias:
+            return ''
+    _owners = []
+    for _sn in (getattr(gen, '_struct_method_names', None) or {}):
+        if _method in _as_set(gen._struct_method_names[_sn]):
+            _owners.append(_as_str_node(_sn))
+    if not _owners:
+        return ''
+    _ret = ''
+    for _sn in _owners:
+        _rt = _registered_method_return_ctype(gen, _sn, _method)
+        if not _rt:
+            return ''
+        if not _ret:
+            _ret = _rt
+        elif _ret != _rt:
+            return ''
+    return _ret
+
+
+def _method_bool_field_verdict(gen, node) -> bool:
+    """True for a method of a struct that returns a `bool` field."""
     _f = getattr(node, 'func', None)
     if not isinstance(_f, MemberExpr):
         return False

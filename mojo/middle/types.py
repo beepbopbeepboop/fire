@@ -4275,3 +4275,47 @@ _STRING_ONLY_METHODS = frozenset({
 
 def is_string_only_method(name: str) -> bool:
     return name in _STRING_ONLY_METHODS
+
+
+# Builtin-container method names that a word receiver may dispatch to at run
+# time (`_WORD_CONTAINER_GUESS_METHODS`'s container arms plus the string and
+# sequence methods). A compiled struct is free to define a method with one of
+# these names (a field predicate `get`/`count`/`find` returning bool), so a
+# static method-return lookup for an ERASED-word receiver must not claim the
+# struct's answer while the word might be a builtin container: the two call
+# shapes would otherwise disagree about the result's rendering. The search
+# family (`find`/`rfind`/`rindex`/`index`) is included because those have a
+# real `_lower_str_method` lowering and a boxed receiver used to fall to the
+# scalar echo stub (SIGBUS in the self-hosted compiler).
+_WORD_CONTAINER_GUESS_METHODS = frozenset((
+    'keys', 'values', 'items', 'get', 'pop', 'copy', 'setdefault',
+    'append', 'extend', 'sort', 'reverse',
+    'add', 'discard',
+    'startswith', 'endswith', 'strip', 'lstrip', 'rstrip',
+    'split', 'join', 'replace', 'find', 'lower', 'upper',
+    'format', 'encode', 'count',
+    'index', 'rfind', 'rindex',
+))
+
+_BUILTIN_METHOD_NAMES = (
+    _WORD_CONTAINER_GUESS_METHODS
+    | _STRING_ONLY_METHODS
+    | frozenset(_STR_RETURNING_METHODS)
+    | frozenset(_LIST_RETURNING_METHODS)
+    | frozenset((
+        'insert', 'remove', 'clear', 'popitem', 'fromkeys', 'update',
+        'union', 'intersection', 'difference', 'symmetric_difference',
+        'issubset', 'issuperset', 'isdisjoint', 'difference_update',
+        'intersection_update', 'symmetric_difference_update', 'decode',
+        'center', 'ljust', 'rjust', 'center', 'translate', 'maketrans',
+        'removeprefix', 'removesuffix', 'splitlines', 'rsplit',
+        'partition', 'rpartition', 'isidentifier', 'isnumeric',
+        'isdecimal', 'isalpha', 'isdigit', 'isalnum', 'isspace',
+        'isupper', 'islower', 'title', 'capitalize', 'swapcase', 'zfill',
+        'expandtabs', 'casefold', 'bit_length', 'to_bytes',
+    ))
+)
+
+
+def is_builtin_method_name(name: str) -> bool:
+    return name in _BUILTIN_METHOD_NAMES

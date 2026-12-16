@@ -3193,7 +3193,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         # method's mutation never happened (classes/15). Asking the runtime's
         # per-tag class table is the only lowering that can be right, and a
         # word that is not an object raises the AttributeError CPython raises.
-        return 'int64_t', _lmc_dyn_object_call(gen, node, method, gen._to_int64(ot, ov))
+        return _lmc_dyn_object_call(gen, node, method, gen._to_int64(ot, ov))
     # `recv.__floor__()` / `__ceil__()` / `__trunc__()` on a FLOAT scalar
     # (std's `SIMD.__floor__` is elementwise `pop.floor`, std/simd.mojo, and
     # a `SIMD[float, 1]` erases to `double`/`float`, so `std.math.floor`'s
@@ -3570,36 +3570,17 @@ def _lmc_word_pop(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[str, 
 # (or to a str) by name. A word receiver that is not dyn-evidenced takes that
 # coercion; a dyn word takes the run-time split in
 # `_lmc_dyn_word_container_split` instead.
-_WORD_CONTAINER_GUESS_METHODS = frozenset((
-    'keys', 'values', 'items', 'get', 'pop', 'copy', 'setdefault',
-    'append', 'extend', 'sort', 'reverse',
-    'add', 'discard',
-    'startswith', 'endswith', 'strip', 'lstrip', 'rstrip',
-    'split', 'join', 'replace', 'find', 'lower', 'upper',
-    'format', 'encode', 'count',
-    # The SEARCH methods, which had `find` and `count` above but not
-    # their backward/raising siblings. A boxed receiver — which is what a
-    # list element read at a non-constant index is, since its element
-    # type is unknowable statically — fell through to the generic
-    # `int64_t.<method>() stubbed` arm below, which returns 0. That is
-    # not a wrong ANSWER so much as a wrong ARITHMETIC once the 0 is
-    # used: `a[a.rfind(';') + 1:]` became `a[a + 1]`, and the slice's
-    # `mojo_cstr_cmp` then walked off the end of the string. Measured as
-    # a SIGBUS in the self-hosted binary on a two-line program, from
-    # emit_infra.py's `_dedup_variadic_externs._boundaries_preserve_parse`
-    # (which this list's own `find`/`split` entries already covered, one
-    # line away). All three have a real lowering in `_lower_str_method`
-    # (`mojo_str_rfind`, and `rindex` deliberately mapped to it), so the
-    # only thing missing here was the name.
-    'index', 'rfind', 'rindex',
-))
+_WORD_CONTAINER_GUESS_METHODS = gimple_ctypes._WORD_CONTAINER_GUESS_METHODS
 
 
-def _lmc_dyn_object_call(gen, node: gimple_ctypes.CallExpr, method: str, recv64) -> str:
+def _lmc_dyn_object_call(gen, node: gimple_ctypes.CallExpr, method: str, recv64) -> tuple[str, str]:
     """`recv.<method>(args)` on a word whose kind only the run time knows, when it is
     an object: the runtime's per-tag class table answers the method (through
-    `_mojo_dispatch_getattr`), and `mojo_maybe_bound_call_N` calls it. Returns the
-    result word. A word that is not an object raises what CPython raises.
+    `_mojo_dispatch_getattr`), and `mojo_maybe_bound_call_N` calls it. Returns
+    `(ctype, value)`: the registered `_Bool` return of a method whose owners all
+    agree on it (so the word call keeps the bool spelling the print/repr
+    consumers need), else the tagged `int64_t` result word. A word that is
+    not an object raises what CPython raises.
 
     Keyword arguments (and `**` spreads) pack through the same partition
     + dict helpers the bound-value arms use and thread through the
@@ -3625,8 +3606,20 @@ def _lmc_dyn_object_call(gen, node: gimple_ctypes.CallExpr, method: str, recv64)
         _helper = f'mojo_maybe_bound_call_{min(len(_widened), 8)}'
     _dynm_args += [('int64_t', _w) for _w in _widened[:8]]
     _dynm_res = gen._call_expr('int64_t', _helper, _dynm_args)
+    _dynm_ret = gimple_exprtypes._method_registered_return(gen, node)
+    if _dynm_ret and gimple_ctypes.TypeLattice.is_bool(_dynm_ret):
+        _dynm_b = gen._new_temp('_Bool')
+        gen._cast_into(_dynm_b, '_Bool', _dynm_res)
+        return '_Bool', _dynm_b
+    # When the call site cannot name the method's owner (e.g. a builtin-named
+    # method such as `get`/`find` on an erased word), the runtime's registered
+    # callee return KIND still says whether the actual method returns a bool;
+    # `mojo_fpret` boxes such a result so the dynamic-word consumers render it
+    # True/False. Unregistered callees pass their word through unchanged.
+    _dynm_res = gen._call_expr('int64_t', 'mojo_fpret',
+                               [('void *', _dynm_fp), ('int64_t', _dynm_res)])
     gen._word_mark_dyn(_dynm_res)
-    return _dynm_res
+    return 'int64_t', _dynm_res
 
 
 def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str]:
@@ -3640,12 +3633,16 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
     So the KIND decides at run time, as `_lower_re_dynamic_call` does for `split`:
     an instance of a compiled class takes the tag dispatch (`_lmc_dyn_object_call`),
     anything else takes the container lowering the name selects, which is what a
-    real container word has always taken. Both arms join in one word. A
+    real container word has always taken. Both arms join in one word (or in a
+    `_Bool` when the method's unanimous registered return is bool). A
     `_thread` lock / `_contextvars` handle word takes the tag dispatch too
     (its method names are tested against the handle registries first; see
     the `_handle_pred` arm in the body)."""
     recv64 = gen._to_int64(ot, ov)
-    res = gen._new_temp('int64_t')
+    _split_ret = gimple_exprtypes._method_registered_return(gen, node)
+    _split_bool = bool(_split_ret and gimple_ctypes.TypeLattice.is_bool(_split_ret))
+    _res_t = '_Bool' if _split_bool else 'int64_t'
+    res = gen._new_temp(_res_t)
     bb_obj = gen._new_bb()
     bb_cont = gen._new_bb()
     bb_join = gen._new_bb()
@@ -3674,7 +3671,8 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
         _is_handle = gen._call_expr('int', _handle_pred, [('int64_t', _uw)])
         gen._cond_goto(_is_handle, _bb_handle, _bb_kind)
         gen._emit_label(_bb_handle)
-        gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
+        _hc, _hv = _lmc_dyn_object_call(gen, node, method, recv64)
+        gen._copy(res, gen._coerce_to_type(_hc, _res_t, _hv))
         gen._goto(bb_join)
         gen._emit_label(_bb_kind)
     isobj = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', recv64)])
@@ -3690,7 +3688,8 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
         isobj = _any_obj
     gen._cond_goto(isobj, bb_obj, bb_cont)
     gen._emit_label(bb_obj)
-    gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
+    _oc, _ov = _lmc_dyn_object_call(gen, node, method, recv64)
+    gen._copy(res, gen._coerce_to_type(_oc, _res_t, _ov))
     gen._goto(bb_join)
     gen._emit_label(bb_cont)
     # The container arm is the ordinary lowering of this same call, with the split
@@ -3703,13 +3702,15 @@ def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str
         # enclosing function. The join word only carries a value when
         # the call is used as an expression, and a void call's Python
         # answer is None, for which 0 is the empty word here.
-        gen._copy(res, gen._new_val('int64_t', '(int64_t)0'))
+        _z = gen._new_val('int64_t', '(int64_t)0')
+        gen._copy(res, gen._coerce_to_type('int64_t', _res_t, _z))
     else:
-        gen._copy(res, gen._coerce_to_type(_ct, 'int64_t', _cv))
+        gen._copy(res, gen._coerce_to_type(_ct, _res_t, _cv))
     gen._goto(bb_join)
     gen._emit_label(bb_join)
-    gen._word_mark_dyn(res)
-    return 'int64_t', res
+    if not _split_bool:
+        gen._word_mark_dyn(res)
+    return _res_t, res
 
 
 _PATH_METHOD_HELPERS = {
@@ -3790,9 +3791,9 @@ def _lmc_path_method_split(gen, node: gimple_ctypes.CallExpr, method: str,
                             [('int64_t', recv64)])
     gen._cond_goto(_isobj, bb_obj, bb_path)
     gen._emit_label(bb_obj)
-    _obj_res = _lmc_dyn_object_call(gen, node, method, recv64)
-    gen._copy(res, _obj_res if _res_t == 'int64_t'
-              else gen._coerce_to_type('int64_t', _res_t, _obj_res))
+    _obj_ct, _obj_res = _lmc_dyn_object_call(gen, node, method, recv64)
+    gen._copy(res, _obj_res if _as_str(_obj_ct) == _as_str(_res_t)
+              else gen._coerce_to_type(_obj_ct, _res_t, _obj_res))
     gen._goto(bb_join)
     gen._emit_label(bb_path)
     _isstr = gen._call_expr('int', 'mojo_boxed_is_str',
@@ -8637,7 +8638,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     if (gimple_ctypes.TypeLattice.is_int_word(ot) and len(node.args) <= 8
             and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
             and _is_callable_field_name(gen, method)):
-        return 'int64_t', _lmc_dyn_object_call(gen, node, method, gen._to_int64(ot, ov))
+        return _lmc_dyn_object_call(gen, node, method, gen._to_int64(ot, ov))
 
     # A str-only method on a word of unknown kind (a key from the dict arm
     # of an untyped `for`, an untyped attribute read): the word is a string,
@@ -8958,7 +8959,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             if _sub_def:
                 break
         if _sub_def:
-            return 'int64_t', _lmc_dyn_object_call(
+            return _lmc_dyn_object_call(
                 gen, node, method, gen._to_int64(ot, ov))
     # A nested class of the receiver's struct called through `self`
     # (`self._Section(self, None)` in HelpFormatter.__init__): the class
