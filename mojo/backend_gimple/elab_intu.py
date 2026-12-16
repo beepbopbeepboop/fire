@@ -1803,7 +1803,21 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
     # `for i, byte in enumerate(s.bytes())` — the ONLY inner that subset
     # builds is the bytes iterator; any other siter inner refuses here (the
     # measured pre-branch refusal), not a guess.
-    if (base == 'enumerate' and len(args) == 1
+    # 2026-12-16 (bug:CODEGEN_enumerate_siter_bytes_start_unregistered): the
+    # optional `start` argument is accepted here too (`len(args) in (1, 2)`).
+    # The gate used to be `len(args) == 1`, so `enumerate(s.bytes(), 2)`
+    # registered NOTHING: the emit side still lowered the call (the
+    # `_SIterBytes *` type is what the char* table branch answers,
+    # registration or not) and referenced `_SIterEnumPair` /
+    # `_alloc__SIterEnumPair`, which no typedef section had emitted — gcc
+    # failed with `unknown type name '_SIterEnumPair'`. The record itself is
+    # start-agnostic (the emit side re-reads the start from the call node via
+    # `enumerate_start_nodes` — positional or `start=` keyword — exactly as
+    # the list-container path does), so only the gate's arity widened. Other
+    # arities (0, 3+) still fall through to `resolve_container`, which
+    # refuses a non-local/non-range/non-factory container loudly; a non-bytes
+    # siter inner still refuses in the block below.
+    if (base == 'enumerate' and len(args) in (1, 2)
             and isinstance(args[0], CallExpr)
             and isinstance(args[0].func, MemberExpr)
             and getattr(args[0].func, 'member', None) in _SITER_METHODS):
