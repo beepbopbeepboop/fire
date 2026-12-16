@@ -3999,6 +3999,226 @@ def instantiate_existential_all(module_src: str, wanted: dict) -> tuple:
     return made, failed
 
 
+# ── trait-bound dispatch demands (step-22-d locus iii-2) ─────────────────
+#
+# A FUNCTION template whose body dispatches a method on a receiver typed
+# by its own trait-bound type parameter (`repr[T: Writable]`,
+# `value.write_repr_to(...)`, step-22 row 35) cannot be instantiated in
+# the DEFINING library either: the clone's body calls the concrete
+# receiver type's method (`W_bump_repr`), and that type exists only in
+# the consumer's image.  Measured (a20n496 round 12, both spellings):
+# the defining library refuses at the generic body naming the
+# trait-bound parameter.  The remedy is the existential rule one level
+# up: the instantiation is published in the CALLER's image (the only
+# image that can see the concrete type), the call rewritten to the
+# mangled name `instantiate_all` already produces, and the defining
+# library builds WITHOUT that instantiation (its mine-filter below --
+# a template needs no drop entry, its uninstantiated body is never
+# compiled; a demanded instantiation is the only thing that would have
+# put the clone there).
+#
+# Bounded slice, stated plainly: top-level FUNCTION templates only (a
+# struct template's bound-receiver methods are the recorded next shape),
+# dispatch on a DIRECT parameter receiver (`receiver_trait_bound`'s
+# question, round 8), and demands read by the two readers that already
+# exist -- bare-inferred (`inferred_demands_for`) and bracketed
+# (`demands`) -- filtered to those templates and admitted by
+# `instantiate` itself.  A demand whose concrete arg is declared in the
+# defining module is NOT routed here (that clone compiles where it is
+# asked for today, and a same-module consumer keeps it); the filter in
+# `formal/imports.py::build_module_dylib` reads the same definitions.
+
+
+def _trait_bound_defs_of(src: str) -> tuple:
+    """`((name, bound_param_index, bound_text), …)` for the top-level
+    function templates of `src` whose body dispatches a method call on a
+    direct parameter typed by a trait-bound type parameter.
+
+    The dispatch test is `formal.model.receiver_trait_bound` -- round
+    8's reader of exactly this shape -- asked of every method-call
+    receiver in the body, so "dispatches on the bound receiver" has one
+    definition in the tree.  `AnyType`-only bounds dispatch nothing
+    (every type is one), so they name no consumer publication."""
+    from formal import model as M
+    from formal.build import parse_module
+    out = []
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
+        return ()
+    for st in stmts or []:
+        if not isinstance(st, F.FunctionDef):
+            continue
+        cps = list(getattr(st, "comptime_params", None) or ())
+        if not cps:
+            continue
+        bounds = getattr(st, "comptime_param_annotations", None) or {}
+        hit = None
+        for node in M.iter_nodes(getattr(st, "body", None) or []):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.MemberExpr):
+                continue
+            got = M.receiver_trait_bound(st, func.obj)
+            if got is None:
+                continue
+            tparam, bound = got
+            if not bound or bound.strip() == "AnyType":
+                continue
+            hit = (cps.index(tparam), bound.strip())
+            break
+        if hit is not None:
+            # The runtime parameter annotated with the bound type
+            # parameter (the dispatch receiver's own position) and the
+            # full comptime-param count: the bare-demand reader below
+            # states a tuple only for a single-type-parameter template,
+            # where the witness IS the whole tuple.
+            tparam = cps[hit[0]]
+            runtime_idx = None
+            param_names = []
+            for i, pentry in enumerate(
+                    getattr(st, "params", None) or []):
+                if isinstance(pentry, (list, tuple)) and pentry:
+                    param_names.append(pentry[0])
+                    if len(pentry) > 1 and isinstance(pentry[1], str) \
+                            and pentry[1].strip() == tparam:
+                        runtime_idx = i
+                else:
+                    param_names.append(None)
+            out.append((st.name, hit[0], hit[1], len(cps), tparam,
+                        tuple(param_names), runtime_idx))
+    return tuple(out)
+
+
+def trait_bound_definitions(src: str) -> dict:
+    """`{name: (bound_param_index, bound_text, comptime_count,
+    type_param, param_names, bound_runtime_index)}` — the public
+    projection of `_trait_bound_defs_of`, memoised on the source text."""
+    return {name: (idx, bound, ncps, tparam, pnames, ridx)
+            for name, idx, bound, ncps, tparam, pnames, ridx
+            in _derived_from_source(
+                "trait_bound_defs", src, lambda: _trait_bound_defs_of(src))}
+
+
+def trait_bound_demands(consumer_src: str, module_src: str) -> tuple:
+    """`({name: [(arg, …)]}, {name: [(arg, …)]})` — the (all, bare-inferred)
+    trait-bound instantiations `consumer_src` asks of `module_src`.
+
+    Both existing readers are asked and filtered to the trait-bound
+    definitions -- bare-inferred (`inferred_demands_for`, the provenance
+    half) and bracketed (`demands`) -- and admission is `instantiate`
+    itself under its own provenance for each: a tuple the instantiator
+    refuses (arity, trait conformance) is no demand, so the defining
+    library keeps today's refusal for it rather than a consumer clone
+    with no body behind it."""
+    defs = trait_bound_definitions(module_src)
+    if not defs:
+        return {}, {}
+    wanted_names = list(defs)
+    try:
+        bare = inferred_demands_for(consumer_src, module_src, wanted_names)
+    except Exception:  # noqa: BLE001 — an unreadable bare inference states none
+        bare = {}
+    try:
+        bracketed = demands(consumer_src, wanted_names)
+    except Exception:  # noqa: BLE001 — an unreadable bracket states none
+        bracketed = {}
+    bare = {n: [tuple(a) for a in aa] for n, aa in (bare or {}).items()
+            if n in defs}
+    # The ctor-var bare arm: `var w = W()` states no declared type a
+    # `_declared_types_in_scope` read can see through a construction
+    # call, so `inferred_demands_for` states nothing for the pin shape
+    # (`show(w, c)` over `var w = W()`) -- measured this round.  The
+    # existential reader already answers exactly this (declared type or
+    # constructor-initialised local, enclosing-template guard, known-
+    # struct backing); asked here for the bound receiver's runtime
+    # position, for single-type-parameter templates only, where the
+    # witness is the whole bracket tuple.
+    single = {n: d for n, d in defs.items() if d[2] == 1 and d[5] is not None}
+    if single:
+        from formal import model as M
+        stmts = _consumer_statements(consumer_src)
+        known = set()
+        for st in stmts or []:
+            if isinstance(st, F.StructDef):
+                known.add(st.name)
+        known |= declared_struct_names(module_src)
+        for unit, enclosing in _existential_units(stmts):
+            declared = _declared_types_in_scope(stmts, enclosing)
+            ctor_vars = _existential_ctor_vars(unit, known)
+            enclosing_tparams = _enclosing_template_params(
+                stmts, enclosing, consumer_src)
+            for node in M.iter_nodes(unit):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = getattr(node, "func", None)
+                if not isinstance(func, F.IdentExpr) \
+                        or func.name not in single:
+                    continue
+                _idx, _bound, _ncps, _tp, pnames, ridx = single[func.name]
+                eff = _effective_fn_args(node, list(pnames))
+                if ridx >= len(eff):
+                    continue
+                arg = eff[ridx]
+                ann = None
+                if isinstance(arg, F.IdentExpr):
+                    ann = declared.get(arg.name) or ctor_vars.get(arg.name)
+                elif isinstance(arg, F.UnaryOp) and isinstance(
+                        getattr(arg, "operand", None), F.IdentExpr):
+                    ann = declared.get(arg.operand.name) \
+                        or ctor_vars.get(arg.operand.name)
+                if not isinstance(ann, str) or not ann.strip():
+                    continue
+                wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?",
+                             "", ann.strip())
+                if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
+                    continue
+                if not _inferred_binding_ok({str(ridx): wit},
+                                            enclosing_tparams):
+                    continue
+                if (known and wit not in known
+                        and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
+                        and "." not in wit):
+                    continue
+                got = bare.setdefault(func.name, [])
+                if (wit,) not in got:
+                    got.append((wit,))
+    out: dict = {}
+    for src_table in (bracketed or {}, bare):
+        for n, aa in src_table.items():
+            if n not in defs:
+                continue
+            got = out.setdefault(n, [])
+            for a in aa:
+                if tuple(a) not in got:
+                    got.append(tuple(a))
+    admitted: dict = {}
+    bare_admitted: dict = {}
+    for n, aa in out.items():
+        bare_set = {tuple(a) for a in bare.get(n, ())}
+        for a in aa:
+            try:
+                instantiate(module_src, n, a,
+                            bare_inferred=(a in bare_set))
+            except Exception:  # noqa: BLE001 — admission refusing is no demand
+                continue
+            admitted.setdefault(n, []).append(a)
+            if a in bare_set:
+                bare_admitted.setdefault(n, []).append(a)
+    return admitted, bare_admitted
+
+
+def trait_bound_instantiate_all(module_src: str, wanted: dict,
+                                bare_inferred=()) -> tuple:
+    """`instantiate_all` under the trait-bound demands' provenance --
+    the clone is the template instantiator's own body (signature and
+    body substituted alike), published by `publish_source` exactly as a
+    defining-library instantiation is; only its IMAGE differs, which is
+    the caller's choice of where the clone path is compiled."""
+    return instantiate_all(module_src, wanted, bare_inferred=bare_inferred)
+
+
 def rewrite_existential_uses(stmts, consumer_src: str, defs: dict,
                              demap: dict, known_structs=()) -> int:
     """Rewrite bare calls to existential definitions to their per-witness

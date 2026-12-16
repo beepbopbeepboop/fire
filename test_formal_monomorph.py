@@ -1804,26 +1804,27 @@ def test_an_existential_method_constructing_a_format_struct(tmpdir):
               f"by name: {text.strip()[-400:]}")
 
 
-def test_a_trait_bound_generic_receiver_refuses_in_the_defining_library(tmpdir):
-    """Step-22-d locus (iii), row 35 (`std/format/repr.mojo`'s
-    `value.write_repr_to(string)` on `repr[T: Writable]`): a bare call
-    to an imported trait-bound generic whose body dispatches a trait
-    method on the RECEIVER. Measured this round (both architectures,
-    bare and bracketed spellings alike): the defining library refuses
-    at the generic body itself, naming the trait-bound parameter --
-    the instantiated clone cannot be published there either, because
-    the concrete receiver type (`W`) exists only in the consumer
-    image, where the clone would have to live (the existential
-    witness rule). The bounded first slice when it resumes is
-    consumer-image publication for trait-bound generic instantiations
-    whose bodies dispatch on the bound receiver; the refusal held
-    here flips then."""
+def test_a_trait_bound_generic_receiver_publishes_in_the_consumer(tmpdir):
+    """Step-22-d locus (iii-2), row 35 (`std/format/repr.mojo`'s
+    `value.write_repr_to(string)` on `repr[T: Writable]`): a call to an
+    imported trait-bound generic whose body dispatches a trait method
+    on the RECEIVER.  Round 12 measured both spellings refusing in the
+    defining library (the clone cannot live there: the concrete
+    receiver type exists only in the consumer image).  Landed here:
+    consumer-image publication -- trait-bound demands
+    (`trait_bound_demands`, bare-inferred and bracketed) publish the
+    instantiation in the caller's image, the defining library declines
+    it under its mine filter, and both spellings BUILD AND RUN here
+    (prints 11).  The generic-forwarder neighbour (a further generic
+    caller over the enclosing template's own parameter) still refuses
+    at the defining library, and stays refused."""
     lib = ("trait ReprLike:\n"
            "    def bump_repr(self, counter: Counter):\n"
            "        ...\n"
            "\n"
            "struct Counter:\n"
            "    var n: Int\n"
+           "    var m: Int\n"
            "    def bump(mut self):\n"
            "        self.n += 1\n"
            "\n"
@@ -1837,21 +1838,70 @@ def test_a_trait_bound_generic_receiver_refuses_in_the_defining_library(tmpdir):
             "\n"
             "def main():\n"
             "    var w = W()\n"
-            "    var c = Counter(10)\n"
+            "    var c = Counter(10, 0)\n"
             "    show(w, c)\n"
-            "    print(c.n)\n")
+            "    var n2: Int = c.n\n"
+            "    print(n2)\n")
     bracketed = prog.replace("show(w, c)", "show[W](w, c)")
+    prog_py = ("class Counter:\n"
+               "    def __init__(self, n, m):\n"
+               "        self.n = n\n"
+               "        self.m = m\n"
+               "    def bump(self):\n"
+               "        self.n += 1\n"
+               "\n"
+               "class W:\n"
+               "    def bump_repr(self, counter):\n"
+               "        counter.bump()\n"
+               "\n"
+               "def show(value, counter):\n"
+               "    value.bump_repr(counter)\n"
+               "\n"
+               "def main():\n"
+               "    w = W()\n"
+               "    c = Counter(10, 0)\n"
+               "    show(w, c)\n"
+               "    print(c.n)\n")
+    # The generic forwarder: a caller that is itself generic over the
+    # enclosing template's parameter states no concrete witness, so the
+    # defining library's refusal must stand (the locus-2 rule).
+    fwd_lib = lib
+    fwd_prog = ("from reprlib import Counter, ReprLike, show\n"
+                "\n"
+                "struct W(ReprLike):\n"
+                "    def bump_repr(self, counter: Counter):\n"
+                "        counter.bump()\n"
+                "\n"
+                "def wrap[T: ReprLike](value: T, counter: Counter) -> None:\n"
+                "    show(value, counter)\n"
+                "\n"
+                "def main():\n"
+                "    var w = W()\n"
+                "    var c = Counter(10, 0)\n"
+                "    wrap(w, c)\n"
+                "    var n2: Int = c.n\n"
+                "    print(n2)\n")
     for arch in ARCHES:
         for tag, text_prog in (("bare", prog), ("bracket", bracketed)):
             fresh_cas()
-            text = run_pair_case(tmpdir, arch, f"mm_traitbound_{tag}",
-                                 lib, text_prog, "", expect_ok=False,
-                                 libname="reprlib.mojo")
-            check("trait-bound generic parameter" in text
-                  and "bump_repr" in text,
-                  f"[{arch}/{tag}] the trait-bound receiver no longer "
-                  f"refuses by name in the defining library: "
-                  f"{text.strip()[-400:]}")
+            got = run_pair_case(tmpdir, arch, f"mm_traitbound_{tag}",
+                                lib, text_prog, prog_py,
+                                libname="reprlib.mojo")
+            check(got == "11\n",
+                  f"[{arch}/{tag}] printed {got!r}, expected '11\\n' "
+                  f"(trait-bound clone published in consumer image)")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_traitbound_fwd",
+                             fwd_lib, fwd_prog, "", expect_ok=False,
+                             libname="reprlib.mojo")
+        # The forwarder still refuses -- now at the frame-word rule for
+        # a frame parameter forwarded through two clones, rather than
+        # at the defining library's trait-bound receiver.  Either
+        # precise refusal is the pin; building is the failure.
+        check("trait-bound generic parameter" in text
+              or "refused rather than followed" in text,
+              f"[{arch}] the generic forwarder no longer refuses by "
+              f"name: {text.strip()[-400:]}")
 
 
 def test_a_function_valued_forwarding_bracket_still_refuses(tmpdir):
@@ -7214,8 +7264,8 @@ TESTS = [
      test_existential_witness_demands_and_instantiation),
     ("existential method constructing a FormatStruct, effectful __init__ inlined (step-22-d locus iii-1)",
      test_an_existential_method_constructing_a_format_struct),
-    ("trait-bound generic receiver in defining library (step-22-d locus iii)",
-     test_a_trait_bound_generic_receiver_refuses_in_the_defining_library),
+    ("trait-bound generic receiver publishes in consumer (step-22-d locus iii-2)",
+     test_a_trait_bound_generic_receiver_publishes_in_the_consumer),
     ("function-valued forwarding bracket (step-22-d locus iii)",
      test_a_function_valued_forwarding_bracket_still_refuses),
     ("variadic for-loop instantiates same-module and imported (step-22-c row 27)",

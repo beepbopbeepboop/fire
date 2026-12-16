@@ -3,7 +3,7 @@
 | # | file | verdict | message (first 100 chars) | reason / fix | commit |
 |---|------|---------|---------------------------|-------------|--------|
 | 34 | ../new-modular/Mojo/stdlib/std/builtin/type_aliases.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'Never' is initialized from an MLIR type template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): `Never`/`EllipsisType` admitted as OPAQUE compile-time tokens (`OPAQUE_MLIR_TOKEN_BINDINGS`, `formal/model/layout.py`) -- no folded word, usable in type/bracket positions, refused at every read that needs a word (pinned). `type_aliases.mojo` builds on both architectures |  |
-| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15). Round 12 (locus iii) measured the bounded slice: the instantiated clone cannot live in the defining library (the concrete receiver type exists only in the consumer image) -- consumer-image publication for trait-bound instantiations is the named programme, pinned as a refusal-hold |  |
+| 35 | ../new-modular/Mojo/stdlib/std/format/repr.mojo | T | value.write_repr_to() is a method call on a value, and this backend lowers only add, append, clear,  | `value.write_repr_to(...)` on `repr[T: Writable](value: T)`: the refusal now names the trait-bound generic parameter instead of guessing the receiver is `'int'` (round 8, 2026-12-15). Round 16 (locus iii-2): consumer-image publication for trait-bound FN-template instantiations LANDED (bare + bracketed pin shapes build and run both archs; defining library declines, filter + unconditional original drop). Standalone `repr.mojo` as entry is unchanged (no consumer, defining module) |  |
 | 36 | ../new-modular/Mojo/stdlib/std/memory/alloc.mojo | T | ThinAllocation_1_T_1_T.write_to: `FormatStruct` is called, and it is imported from `std.format._util | `FormatStruct(writer, ...)` with `writer: Some[Writer]`: existential, never bound (16e Q2, B1). Round 12 (locus iii): with a concrete witness the existential method NOW clones cross-module and its defining library builds symbol-less instead of `no function definitions` (divert landed, pinned); the effectful-`__init__` inline wall is LANDED (round 15, locus iii-1: `CONSTRUCTION_INIT_STEPS`, pin shape builds and runs both archs) -- shared with rows 39-next/30. Standalone `alloc.mojo` has no witness in-file, so the row's first construct is unchanged and the row now waits on a concrete witness only |  |
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): the row-37 decision is OPAQUE origin tokens (not MLIR-attribute lowering) -- `ImmStaticOrigin`/`OriginSet` admitted as tokens with no word, reads refuse (pinned); parametric templates exempt since round 7. `origin/__init__.mojo` builds on both architectures, which also unblocks row 40's alias |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | path.mojo imports 'std.sys.info', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 14 census) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status rounds 10/14 | f62e67127 |
@@ -1171,3 +1171,48 @@ not claimed on the real files.  Touched files are formal-path only
 the compiled-path (gimple) slices were NOT touched, so the stdlib
 sweep is not owed for this locus -- full formal counts are re-run
 once at lane close.
+
+## 2026-12-15 (round 16): locus (iii-2) landed -- trait-bound FN-template instantiations publish in the consumer image (pin builds and runs both archs, both spellings); row 38's `stat` and row 35 standalone unchanged
+
+**Landed: consumer-image publication for trait-bound dispatch
+templates.** `formal/monomorph.py`: `trait_bound_definitions` (top-level
+FN templates whose body dispatches a method on a direct parameter
+typed by a trait-bound type parameter -- round 8's
+`receiver_trait_bound` is the one dispatch recogniser),
+`trait_bound_demands` (bare-inferred + bracketed readers filtered to
+those definitions, admitted by `instantiate` itself; plus a ctor-var
+bare arm for single-type-parameter templates, measured missing:
+`var w = W(); show(w, c)` stated no demand through
+`inferred_demands_for`).  `formal/imports.py`:
+`_trait_bound_demands_attributed` + `_trait_bound_clone_fixpoint`
+(the existential machinery's twins: first-owner attribution, clone
+fixpoint over clone bodies, 32-round bound) publish clones in the
+CONSUMER on both paths -- appended extra sources in
+`build_module_dylib`, appended statements in
+`imported_instantiations` -- rewritten to the mangled name
+`instantiate_all` already produces.  The defining library declines:
+demands whose bound witness base is not declared in the defining
+module are filtered from `mine`/`mine_bare` before identity/nested
+fixpoint, and the original FN template body drops unconditionally in
+a dylib compile (measured necessary: a bare demand states no `mine`
+entry for the old drop rule, so the uninstantiated body compiled and
+refused at the bound receiver in every image; a local-witness
+instantiation in `mine` still publishes its clone).  Bounded slice:
+FN templates, direct-param dispatch; struct-template bound methods
+are the recorded next shape.
+
+**Tests (round 16, memslot gb8).** The round-12 pin FLIPPED to
+build-and-run both architectures, bare and bracketed spellings
+(print `11` = CPython), plus the generic-forwarder neighbour
+(a generic caller over the enclosing template's own parameter still
+refuses -- now at the frame-word rule through two clones, either
+precise refusal pinned).  Neighbours PASS:
+`test_existential_witness_demands_and_instantiation`,
+`test_a_demanded_function_template_drops_its_body_in_the_defining_library`.
+Live spot-check (arm64): row 35 standalone (`repr.mojo` as entry)
+refuses at the SAME trait-bound construct -- it is the defining
+module with no consumer, so consumer publication does not apply;
+row 38's `stat` is a generic-forwarder shape (generic `getsize`
+calling generic `stat`, no concrete caller in-file) and is measured
+again at lane close.  Formal-path files only; stdlib sweep not owed
+for this locus.
