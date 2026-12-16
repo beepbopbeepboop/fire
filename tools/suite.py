@@ -561,7 +561,7 @@ MEASURED_PEAK_GB = {
     'ptrreg-boxed-str':            (0.4, 'measured'),
     'runtimediff':                 (0.3,  'measured'),
     'interp-tokenizer-oracle':     (0.1,  'measured'),   # 67 texts, ~1 s
-    'modcache':                    (0.3,  'measured'),
+    'modcache':                    (1.2,  'measured'),
     'stdlib-dylib':                (1, 'measured'),
     'bootstrap-dylib-build':       (11.9, 'measured'),   # 2026-12-11, 26 min, -j6
     'bootstrap-dylib-use':         (9.7, 'measured'),    # 2026-12-11, 12 min, -j6
@@ -1991,9 +1991,9 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
 # it just was not armed for this job. Now it is, and the inner budget sits far
 # INSIDE it where it still stops a wedged child long before the job is killed.
 # Nothing is absorbed by an `expect=` marker: a real hang is still a red run.
-# `mem='tiny'` (4 GB), down from `module` (24): measured peak 0.3 GB, so the
-# ratchet assigns 0.3 x 1.5 = 0.45 GB and the smallest class that covers it is
-# the new floor. The reason it NAMED a class at all is unchanged and is the one
+# `mem='tiny'` (4 GB), down from `module` (24): measured peak 0.3 GB (1.2 GB on
+# the 2026-12-16 re-enable run), so the ratchet assigns 1.2 x 1.5 = 1.8 GB and
+# the smallest class that covers it is the new floor. The reason it NAMED a class at all is unchanged and is the one
 # the estate check in test_suite.py exists to catch: it looks at a test file's
 # CODE and finds `fire.build_executable(...)`, which is the whole-closure
 # build's entry point. Here the closures are two- and three-file toy projects,
@@ -2003,8 +2003,7 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages',
-     disabled='bugs/gate-modcache.md')
+     desc='module cache end-to-end stages')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
