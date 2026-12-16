@@ -5636,3 +5636,44 @@ addendum to this Status.
    incl. part4-part3, all absent) AND step 3 passes on that
    tree; then delete this doc in that commit and run
    `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
+
+### Addendum (2026-12-15, a20n676): reference half fresh PASS; walls re-checked pre-decision and stand; NO gb30 burned
+
+- Reference half, fresh on this tree: `test_gir_selfhost_worklist_part2.py`
+  under memslot gb8 + memcap gb8 (label `a20n676-p2-ref`): `PASS:
+  reference path matches CPython (stdout and exit code)`, then the
+  designed SELFHOST_OUT-unset FAIL (child exit 1, peak 0.2 GB at
+  both memcap layers). No binary was claimed or probed. No production code
+  touched, so no stdlib/test_gimple delta is owed.
+- Walls re-checked immediately before the build decision (HEAD
+  now census `25008cc6d`, 1 ahead of master `a5bd45b3b` by this
+  doc's census commit; master sha unchanged, HEAD...master = 1/0;
+  n542 tip still exactly `1d3fba2a5`, 0 beyond it, 1 unique vs
+  master (HEAD...that branch = 405/1), NOT an ancestor of master,
+  parent `dc2381982` an ancestor; `git diff dc2381982..master`
+  over `mojo/middle/comptime.py`, `mojo/middle/coro.py`,
+  `mojo/tsolve/solve.py` still 0 lines; loci verbatim on this
+  tree --- `comptime.py:2237` still `v = bindings.get(node.name)`,
+  `coro.py:1736,1744` still `if callee is not None:`,
+  `solve.py:352,356` still `if rep is not None:`,
+  `module_gen.py:8594-8595` still `_aapi =
+  _async_value_api(self, c_name)` / `if _aapi is not None:`;
+  emit_loops count since `b44d5772e` still 3 (`dc2381982` fix,
+  `b78cb6562` proven-int fold, `3a4250f47` merge; 581 total in
+  range) --- read-only git checks only; this lane did not touch
+  any sibling tree or process): emit_loops is CLEARED, but the
+  remaining binary walls STAND in a20n542 scope (BinOp `_eci`
+  presence q1/t5, coro refuse pass, tsolve q4 --- the
+  `1d3fba2a5` fixes committed sibling-only, NOT landed;
+  subscript `_aapi` truthiness untouched by `1d3fba2a5` and its
+  fix in-tree awaiting build7 uncommitted; print-separator/
+  `_slit` rc0 funcs/41/43 per a20n672-675). Per spawn this lane
+  burned NO gb30 build and used no `--no-cache`: explicitly,
+  the spawn's gb30 condition (successor LANDED on master AND
+  subscript/print-sep loci cleared) is false on both counts, and
+  a gb30 build on this base would only re-measure the a20n620
+  RED probes (funcs/26 rc1, funcs/41/43 rc0 DIFFERENT) and the
+  a20n619 corpus RED (10/18, BinOp/q4 rc139) on an rc0-linked
+  binary, not a funcs/28 verdict. This doc is NOT deleted: no
+  binary verdict on this tree, and part2-part2 / part4-part3 /
+  part4 remain present and sibling-owned (census above).
