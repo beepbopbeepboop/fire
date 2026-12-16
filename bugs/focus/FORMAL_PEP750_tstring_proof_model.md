@@ -3909,6 +3909,52 @@ archs at the emitter — refuses with the identical general
 f-string word (census entry above).  No f-string code changed.
 ELF remains its own doc, untouched.
 
+Round 33 wrap-up (a20n670, loci 1–4 above): census (ancestry
+of the r32 stack + verbatim re-measure (1)–(4) both archs,
+commit `9438d045a`); locus (1) walked-segment extraction
+landed (`_segments_*` companions at all four supply shapes
+both archs, scanned `ws`/`frameSize`/`hStores` proved inside;
+window is a PC interval, precisely not an execution path);
+locus (2) cert-aliasing factoring attempted boundedly and
+reverted on measurement (signature-alias form heartbeats-
+timeouts the returns proof; per-entry continuation factoring
+remains); locus (3) generalization (1) model-name
+parameterization landed as structure (byte-identical entry
+generation; per-visit Pf/ret_to + flow-order tail remain,
+refusal pin stands); locus (4) `f"{t}"` boundary re-measured
+only.  Final counts on the finished tree (own fresh runs):
+readback layers 1–30 + freshens/supplies/chains/walks/segments
+companions PASS (gb16, peak 4.4 GB; segments+walks+chains run
+separately gb16 peak 4.0 GB); `TestCallProofs` +
+`TestX86TemplateTie` PASS (23 tests, delta zero vs the r32
+baseline); conditional-halt + crossed-trap + range-callee
+neighbours PASS (range refusal in the locus-3 pin run);
+`test_formal_run.py` t-string set PASS=179 FAIL=0 (gb8, peak
+1.1 GB — delta zero vs r32); `dangling_doc_refs --ratchet`
+clean (rc 0, zero NEW citations).  No gate/bootstrap/native/
+full check (owner's call); touches are formal-only (`formal/
+arm64_proof_gen.py`, `formal/x86_64_proof_gen.py`, the test
+file) — no stdlib run owed (formal-only, per the standing lane
+precedent).  No Scaffold hole was added and no library module
+changed (every landed theorem proved; premises that remain
+are named hypotheses in companion signatures or the recorded
+programme below).
+
+Still open here, in order: the returns theorem at the DEFAULT
+`-M 6144` (factoring its nested continuation into a shared
+per-entry lemma; call terminal already checks at default,
+file clean at `-M 8192`; cert-aliasing measured and reverted
+this round — see locus (2)); followed-callee range-loop
+contracts (per-visit exit predicate over `ret_to`,
+flow-order-generalized back-edge tail — model-name
+parameterization landed this round, entry-only discovery
+today, refusal pin stands); `f"{t}"` with the general f-string
+programme; and the ELF container's own doc.  Segment
+extraction (locus 1) is closed: `_segments_*` companions
+instantiate `_walks_*` at scanned segments for every supply
+shape.  The doc stays open for this remainder; its Done-when
+remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
