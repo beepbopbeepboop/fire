@@ -1112,6 +1112,48 @@ def test_dynstr_starts_with_the_empty_string():
               f"{strings[1:24]!r}")
 
 
+def test_every_image_declares_a_non_executable_stack():
+    """Every emitted image carries PT_GNU_STACK asking for a NON-EXEC stack.
+
+    Linux's loader reads PT_GNU_STACK's PF_X bit to decide whether the
+    process stack should be executable. An image with NO PT_GNU_STACK is
+    treated as an old binary that requires an executable stack: the kernel
+    maps the stack VM_EXEC, and on x86 it also sets READ_IMPLIES_EXEC (every
+    later mmap becomes executable unless it says otherwise). Hardened
+    systems enforce that request and deny exec of such a binary (SELinux's
+    execstack/execmod policy, W^X loaders), and `readelf -l` flags every
+    image as requiring an executable stack. GNU ld emits the header for
+    every executable and shared object; this writer omitted it, so all its
+    images carried the request by accident.
+
+    The ABI header is one zero-sized program header: p_flags RW (no PF_X),
+    no file bytes, p_align 16. Read back from the FILE for every image
+    shape the backend emits.
+    """
+    pt_gnu_stack = 0x6474E551
+    for what, image in _kernel_images():
+        head = elf._read_header(image)
+        stacks = [p for p in elf._program_headers(image, head)
+                  if p[0] == pt_gnu_stack]
+        check(len(stacks) == 1,
+              f"{what}: the image carries exactly one PT_GNU_STACK header "
+              f"({len(stacks)} found); without it Linux asks for an "
+              f"executable stack", [(hex(p[0]), hex(p[1])) for p in
+                                    elf._program_headers(image, head)])
+        for p_type, p_flags, p_offset, p_vaddr, p_filesz, p_memsz in stacks:
+            check((p_flags & elf.PF_X) == 0 and (p_flags & elf.PF_R)
+                  and (p_flags & elf.PF_W),
+                  f"{what}: PT_GNU_STACK is readable and writable but NOT "
+                  f"executable (PF_R|PF_W, no PF_X), so the kernel gives the "
+                  f"process a non-executable stack", hex(p_flags))
+            check(p_offset == 0 and p_vaddr == 0
+                  and p_filesz == 0 and p_memsz == 0,
+                  f"{what}: PT_GNU_STACK is a zero-sized marker (offset "
+                  f"{p_offset:#x}, vaddr {p_vaddr:#x}, filesz {p_filesz:#x}, "
+                  f"memsz {p_memsz:#x})",
+                  (p_offset, p_vaddr, p_filesz, p_memsz))
+
+
 def test_dynamic_tables_are_naturally_aligned():
     """Every dynamic table starts at its ELF ABI alignment.
 
@@ -1210,7 +1252,8 @@ def main():
                  test_init_array_entries_carry_relative_relocations,
                  test_exported_symbol_values_receive_the_load_bias,
                  test_dynstr_starts_with_the_empty_string,
-                 test_dynamic_tables_are_naturally_aligned):
+                 test_dynamic_tables_are_naturally_aligned,
+                 test_every_image_declares_a_non_executable_stack):
         try:
             case()
         except Exception:

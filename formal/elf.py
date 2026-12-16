@@ -68,6 +68,14 @@ EM_X86_64 = 0x3E
 PT_LOAD = 1
 PT_DYNAMIC = 2
 PT_INTERP = 3
+# GNU_STACK (PT_GNU_STACK, the Linux/AArch64/x86-64 GNU extension): the header
+# that tells the kernel whether the process stack may be executed. An image
+# WITHOUT it is treated as a legacy binary that requires an EXECUTABLE stack:
+# the kernel maps the stack VM_EXEC, and on x86 sets READ_IMPLIES_EXEC so every
+# later mmap is executable too. GNU ld emits a PT_GNU_STACK with PF_R|PF_W and
+# no PF_X for every executable and shared object; this writer emits the same
+# zero-sized marker for every image (see `_layout` / `_assemble`).
+PT_GNU_STACK = 0x6474E551
 PF_X = 1
 PF_W = 2
 PF_R = 4
@@ -426,7 +434,9 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # from: the code PT_LOAD always; a `.globals` PT_LOAD (the code segment
     # is PF_X and a slot is WRITTEN, and a program header's flags are
     # per-segment, so the two cannot be one mapping); PT_INTERP when there
-    # is an interp string; PT_DYNAMIC when there is a `.dynamic`.
+    # is an interp string; PT_DYNAMIC when there is a `.dynamic`; and
+    # PT_GNU_STACK always (the zero-sized marker declaring a non-executable
+    # stack; omitting it makes Linux map the stack executable).
     phnum = 1
     if globals_size:
         phnum += 1
@@ -434,6 +444,7 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
         phnum += 1
     if dynamic:
         phnum += 1
+    phnum += 1  # PT_GNU_STACK
     # The body starts after the headers, ON A PAGE BOUNDARY. The first PT_LOAD
     # covers the ELF and program headers as well as the body (see `_assemble`),
     # and a PT_LOAD's `p_vaddr` and `p_offset` have to be congruent modulo the
@@ -956,6 +967,17 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
             vaddr + lay["dynamic_off"], vaddr + lay["dynamic_off"],
             lay["dynamic_size"], lay["dynamic_size"], 8,
         ))
+
+    # PT_GNU_STACK declares the process stack NON-executable (PF_R|PF_W, no
+    # PF_X). It is a zero-sized marker: the kernel reads its flags and maps
+    # the stack without VM_EXEC (and without READ_IMPLIES_EXEC on x86). An
+    # image that omits the header asks for an executable stack instead, which
+    # hardened kernels/loaders enforce or refuse. GNU ld writes the same
+    # header for every executable and shared object.
+    buf.extend(struct.pack("<IIQQQQQQ",
+        PT_GNU_STACK, PF_R | PF_W,
+        0, 0, 0, 0, 0, 16,
+    ))
 
     buf.extend(b"\x00" * (text_file_offset - len(buf)))  # header page padding
     buf.extend(code)                       # .text

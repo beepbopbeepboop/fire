@@ -931,3 +931,53 @@ this part to a Linux x86_64 runner; do not target an arm64 Linux host.
     `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
     host-independent (still NOT the Done-when). Sole remainder unchanged: a
     Linux x86_64 runner executing the computed-case image.
+- 2026-12-15 (branch `work/bug-x86-formal-elf-runtime-not-built-par`;
+  root-cause fix in the produced FILE's program-header table landed
+  host-independently; doc stays open, sole remainder still Linux x86_64
+  execution):
+  * The defect: `formal/elf.py::_layout`/`_assemble` emitted NO
+    `PT_GNU_STACK` program header. An ELF without that header asks Linux for
+    an EXECUTABLE process stack: `load_elf_binary` sees `executable_stack ==
+    EXSTACK_DEFAULT`, maps the stack `VM_EXEC`, and on x86 sets
+    `READ_IMPLIES_EXEC` so every later mmap is executable too. `readelf -l`
+    reports every emitted image as requiring an executable stack, and a
+    hardened kernel/SELinux policy can refuse exec of such an image (the
+    exec-refusal class this part exists for). GNU ld emits the zero-sized
+    marker with `PF_R|PF_W` and no `PF_X` for every executable and shared
+    object; this writer omitted it, so every shape carried the request by
+    accident.
+  * Fix, all in `formal/elf.py`: added the standard `PT_GNU_STACK = 0x6474E551`
+    constant; `_layout` now counts it in `phnum` for every image; `_assemble`
+    writes the zero-sized header (`PF_R | PF_W`, offset/vaddr/filesz/memsz 0,
+    `p_align` 16) alongside the other program headers. The header table still
+    fits the first page (max 5 phdrs = 344 bytes < 0x1000), so
+    `text_file_offset`, the body layout and every virtual address are
+    unchanged; the first PT_LOAD already maps the whole header table.
+  * Pin, beside the kernel-refusal and alignment pins in
+    `test_formal_elf_needed_roundtrip.py` and over the SAME `_kernel_images()`
+    shape list: `test_every_image_declares_a_non_executable_stack`. It asserts
+    every shape carries exactly one `PT_GNU_STACK` (type `0x6474E551`), with
+    `PF_R|PF_W` and no `PF_X`, and with zero offset/vaddr/filesz/memsz.
+    Pre-fix on this tree under `tools/memslot.py --gb 8`:
+    `test_formal_elf_needed_roundtrip.py` `296/301` with exactly the five new
+    shape failures (`0 found`; the per-shape stacks loop runs zero times when
+    absent, so the inner flag checks add 15 checks post-fix); post-fix
+    `316/316`, exit 0. A rebuilt computed-case image reads back with
+    `llvm-readelf -l` showing `GNU_STACK 0x000000 0x0 0x0 0x0 0x0 RW 0x10`
+    and `llvm-readelf -a` reports no warnings/errors.
+  * Neighbours re-run post-fix under `tools/memslot.py --gb 8`, all exit 0:
+    `test_formal_x86_64_dylib.py` `PASS=23 FAIL=0`;
+    `test_formal_runtime_manifest_elf.py` `PASS=8 FAIL=0`;
+    `test_formal_elf_runtime_bind_wiring.py` `9/9`;
+    `test_formal_elf_runtime_run.py` execution-half SKIP then `10/10`
+    host-independent (still NOT the Done-when).
+  * Verdict unchanged: still neither ACTIVATED nor VOID; the Done-when
+    command still requires a Linux x86_64 host, which this `Darwin arm64`
+    worker does not have, so the doc is kept (not deleted). Next step
+    unchanged: run `python3 tools/memslot.py --gb 8 --label formal-elf-run
+    -- python3 test_formal_elf_runtime_run.py` on Linux x86_64 and record
+    its `uname -srm`, command, exit status and output tail in part1's
+    Status; green (no SKIP, `computed:` checks passing) voids/deletes this
+    doc per the cascade above; a further loader error now additionally has
+    the stack-executability header excluded, so paste `readelf -l -d -r
+    --dyn-syms` plus the stderr into this Status.
