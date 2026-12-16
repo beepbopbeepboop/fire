@@ -2713,7 +2713,8 @@ def compile_formal(source_path: str, output: str = None,
                          imported_modules(stmts) if import_dylibs else None,
                          _line, _own_template_structs(source_path),
                          _import_module_bindings(stmts)
-                         if import_dylibs else None)
+                         if import_dylibs else None,
+                         importer_path=source_path)
     except CodegenError as e:
         raise FormalBuildError(str(e))
     if import_dylibs:
@@ -3545,7 +3546,8 @@ def _own_structs(structs) -> list:
 def _run_late_checks(stmts: list, functions: list, structs: list,
                      symbols: dict, slots: dict,
                      imported_module_names, link_line=None,
-                     own_template_structs=None, module_bindings=None) -> None:
+                     own_template_structs=None, module_bindings=None,
+                     importer_path: str = None) -> None:
     """Publish this unit's module-level tables, then run every late check.
 
     ONE function for the two front ends, and the reason is a measured drift
@@ -3697,6 +3699,7 @@ def _run_late_checks(stmts: list, functions: list, structs: list,
                          link_line=link_line,
                          import_aliases=_import_aliases(stmts),
                          own_template_structs=own_template_structs,
+                         importer_path=importer_path,
                          module_bindings=module_bindings)
 
 
@@ -16264,7 +16267,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                          imported_module_names=None, link_line=None,
                          import_aliases: dict = None,
                          own_template_structs=None,
-                         module_bindings: dict = None) -> None:
+                         module_bindings: dict = None,
+                         importer_path: str = None) -> None:
     """Refuse every name a function reads that no table in the compiler places.
 
     A LATE check, called beside `check_frame_field_blob_premises` and
@@ -17522,9 +17526,19 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                     # `test_formal_imports.py`'s aliased re-export through a
                     # package `__init__`.
                     from formal.imports import _resolve_binding_alias as _rba
-                    _imp = getattr(fn, "file", None) or \
-                        getattr(fn, "path", None) or ""
-                    _res = _rba(csym.module, cname, _imp, _imp or ".")
+                    # Resolve from the ORIGINAL binding (import_aliases), not the
+                    # already-resolved symbol: `aliased` is in leaf only because
+                    # the resolution followed pkg's re-export, so asking leaf for
+                    # `aliased` finds nothing. import_aliases holds
+                    # `aliased -> (pkg, aliased)`, and following pkg's re-export
+                    # gives (leaf, base).
+                    _orig_mod, _orig_name = import_aliases.get(
+                        cname, (csym.module, cname))
+                    _res = _rba(_orig_mod, _orig_name,
+                                importer_path or "", importer_path or ".")
+                    if _res is None and _orig_mod != csym.module:
+                        _res = _rba(csym.module, cname,
+                                    importer_path or "", importer_path or ".")
                     if _res is not None:
                         _dmod, _dname = _res
                         _dsym = M.module_symbol(_dname)
@@ -23883,7 +23897,8 @@ def _namespace_library(output: str, install_name: str, arch: str,
                        constants: dict = None, traits: list = None,
                        source: str = None, fmt: str = "macho",
                        variables: list = None,
-                       containers: list = None) -> dict:
+                       containers: list = None,
+                       manifests_by_module: dict | None = None) -> dict:
     """A dylib for a module whose whole API is RE-EXPORTED — a package
     `__init__.mojo` — or whose whole API is TRAIT DECLARATIONS.
 
@@ -24033,7 +24048,8 @@ def _namespace_library(output: str, install_name: str, arch: str,
                                          module=module, constants=constants,
                                          variables=variables,
                                          containers=containers)
-    _record_namespace(manifest_path, reexports, dylib_syms, traits=traits)
+    _record_namespace(manifest_path, reexports, dylib_syms, traits=traits,
+                      manifests_by_module=manifests_by_module)
     if linked:
         _record_link_deps(manifest_path, linked)
     return {
@@ -24140,7 +24156,7 @@ def _namespace_containers(reexports: dict, linked: list) -> list:
 
 
 def _record_reexports(manifest_path: str, reexports: dict,
-                      dylib_syms: dict) -> None:
+                      dylib_syms: dict, manifests_by_module: dict = None) -> None:
     """Record what this library FORWARDS, for a library that also has code.
 
     **The half of `_record_namespace` that is not about being a namespace**, and
@@ -24167,10 +24183,32 @@ def _record_reexports(manifest_path: str, reexports: dict,
     The SYMBOL is looked up under the entry's `defining_name`, not under the
     key, for the reason `_record_namespace` gives: `from x import f as g`
     publishes `g` and the symbol is `f`'s.
+
+    **The symbol comes from the DEFINING module's manifest, not from this
+    library's own `dylib_syms`.** A re-exporting module that is also a
+    namespace (an `__init__.mojo` whose whole body is re-exports) has an empty
+    `dylib_syms`, so `dylib_syms.get(v[2])` records no symbol at all — and the
+    consumer then binds the ALIAS as if it were a real name, which is the
+    `aliased`-emitted-but-nothing-provides link failure. The defining module
+    (`v[0]`) is on this library's link line (`linked`), so its own manifest is
+    what says which symbol it really exports; `manifests_by_module` is that map.
     """
+    def _symbol(defining_module: str, defining_name: str):
+        # The defining module's manifest is the authority on the symbol it
+        # exports. Fall back to this library's own symbols only when the
+        # defining module is not on the link line (a re-export whose dependency
+        # was not built, which `_record_namespace`'s missing-definition check
+        # already refuses separately).
+        if manifests_by_module:
+            _map = manifests_by_module.get(defining_module) or {}
+            _sym = _map.get(defining_name)
+            if _sym:
+                return _sym
+        return dylib_syms.get(defining_name)
+
     def _mark(payload):
         payload["reexports"] = {
-            n: {"module": v[0], "kind": v[1], "symbol": dylib_syms.get(v[2]),
+            n: {"module": v[0], "kind": v[1], "symbol": _symbol(v[0], v[2]),
                 "defines": v[2]}
             for n, v in sorted(reexports.items())}
 
@@ -24178,7 +24216,8 @@ def _record_reexports(manifest_path: str, reexports: dict,
 
 
 def _record_namespace(manifest_path: str, reexports: dict,
-                      dylib_syms: dict, traits: list = None) -> None:
+                      dylib_syms: dict, traits: list = None,
+                      manifests_by_module: dict | None = None) -> None:
     """Mark a manifest as a NAMESPACE library and record what it forwards.
 
     The `kind` field is what makes an empty `exports` list legal to read back
@@ -24214,7 +24253,8 @@ def _record_namespace(manifest_path: str, reexports: dict,
 
     update_dylib_manifest(manifest_path, _mark)
     if reexports:
-        _record_reexports(manifest_path, reexports, dylib_syms)
+        _record_reexports(manifest_path, reexports, dylib_syms,
+                          manifests_by_module=manifests_by_module)
 
 
 def compile_formal_dylib(source_paths: list, output: str = None,
@@ -24343,6 +24383,12 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # reference to `leaf_base_<hash>`, or the library builds and then fails to
     # load with "Symbol not found" for a function its sibling defines.
     linked = load_dylib_manifests(link_dylibs)
+    # A re-export's symbol comes from the DEFINING module's manifest (see
+    # `_record_reexports`): a namespace library being built has an empty
+    # `dylib_syms`, so asking it would record no symbol and the consumer would
+    # bind the alias as a real name. Build the defining-module map once here.
+    manifests_by_module = {m.get("module") or "": m.get("map") or {}
+                           for m in linked}
     ordered = []
     seen: dict = {}
     structs_by_file: dict = {}
@@ -24711,7 +24757,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             # library has no code, so it cannot be the writer of `G`.
             variables=library_variables,
             containers=library_containers,
-            traits=[])
+            traits=[],
+            manifests_by_module=manifests_by_module)
     if not entries and not reexports and not traits:
         raise FormalBuildError(no_public_api_reason(source_paths))
     # `entries`, not a second `_export_entries` call: the gate above and this
@@ -24755,7 +24802,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             constants=_namespace_constants(reexports, constants, linked),
             variables=_namespace_variables(reexports, linked),
             containers=_namespace_containers(reexports, linked),
-            traits=traits)
+            traits=traits,
+            manifests_by_module=manifests_by_module)
 
     # Transform cross-module variable accesses to accessors in library code too.
     try:
@@ -24969,7 +25017,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         # `forwarded` table from both, and a name the manifest omits is a name
         # no consumer can bind. See `_record_reexports`.
         if reexports:
-            _record_reexports(manifest_path, reexports, dylib_syms)
+            _record_reexports(manifest_path, reexports, dylib_syms,
+                              manifests_by_module=manifests_by_module)
         result = {
             "manifest_path": manifest_path,
             "path": output,
@@ -25168,7 +25217,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # aliased` and defines `own`, `prog` does `from mid import aliased` and
     # calls it. Correct Mojo, refused. Same tree with the alias removed builds.
     if reexports:
-        _record_reexports(manifest_path, reexports, dylib_syms)
+        _record_reexports(manifest_path, reexports, dylib_syms,
+                          manifests_by_module=manifests_by_module)
 
     result = {
         "manifest_path": manifest_path,
