@@ -13059,7 +13059,34 @@ def note_set_elem_kind(gen, set_name: str, kind: str) -> None:
     elements of `{0, "", None}` stringify as "" and left
     `sorted(s, key=str)` in input order (`containers/26_set_add_discard`)."""
     _nm = _as_str(set_name)
+    # A module-scope `.add(None)` receiver is a fresh READ temp of the
+    # global (`_global_read_src`), not the global's NAME: record on the
+    # name too, sharing ONE row object, or the next read of the global
+    # never sees the 'n' (the `s = set(); s.add(None)` shape, where the
+    # global had no kinds row to share at read time). A local receiver has
+    # no source entry and is untouched.
+    _gn = None
+    _gsrc = getattr(gen, '_global_read_src', None)
+    if _gsrc is not None and _nm in _gsrc:
+        _cand = _as_str(_gsrc[_nm])
+        if _cand != _nm:
+            _gn = _cand
     _ks = gen._set_elem_kinds.get(_nm)
+    if _gn is not None:
+        _gks = gen._set_elem_kinds.get(_gn)
+        if _gks is not None:
+            if _ks is not None and _ks is not _gks:
+                for _k in _ks:
+                    if _k not in _gks:
+                        _gks.append(_k)
+            _ks = _gks
+            gen._set_elem_kinds[_nm] = _ks
+        elif _ks is None:
+            _ks = []
+            gen._set_elem_kinds[_gn] = _ks
+            gen._set_elem_kinds[_nm] = _ks
+        else:
+            gen._set_elem_kinds[_gn] = _ks
     if _ks is None:
         _ks = []
         gen._set_elem_kinds[_nm] = _ks
@@ -13067,6 +13094,8 @@ def note_set_elem_kind(gen, set_name: str, kind: str) -> None:
         _ks.append(kind)
     if len(_ks) > 1:
         gen._word_mark_slot_kinds(_nm)
+        if _gn is not None:
+            gen._word_mark_slot_kinds(_gn)
 
 
 def set_may_contain_none(gen, set_name: str) -> bool:
