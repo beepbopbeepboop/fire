@@ -566,6 +566,81 @@ def _emit_starred_slot_from_value(gen, name: str, value_ctype: str,
                        [('MojoList *', _dst), ('int64_t', _iv)])
 
 
+def _register_bare_tuple_target(gen, vn: str, slot_elems: list) -> None:
+    """Record the element facts of a tuple bound to ONE name — the bare
+    target of `for p in zip(xs, ys)` / `[p for p in zip(xs)]`, and the
+    single target of `for p in enumerate(xs)` / `[p for p in enumerate(xs)]`:
+    `_elem_types[vn]` is the joined slot type (the homogeneous one when every
+    slot agrees, else the int64_t word the mixed row's slots share) and
+    `_tuple_slot_types` the per-slot list, exactly the pair a tuple LITERAL
+    records on its temp (emit_exprs `_lower_tuple_literal`). The comprehension
+    append propagates both onto its result, which is what routes the result's
+    repr to the tuple-aware helpers; a subscript on the bare name reads its
+    slot accessor from `_tuple_slot_types`."""
+    _joined = _as_str(slot_elems[0]) if slot_elems else 'int64_t'
+    for _e in slot_elems:
+        if _as_str(_e) != _joined:
+            _joined = 'int64_t'
+    if slot_elems and _joined:
+        _elem_put(gen, vn, _joined)
+    _sts = []
+    for _e in slot_elems:
+        _sts.append(_as_str(_e) if _e else 'int64_t')
+    gen._tuple_slot_types[vn] = _sts
+
+
+def _emit_enumerate_pair(gen, idx_expr: str, val_expr: str, val_ctype: str,
+                         kinded_value: bool = False) -> str:
+    """Build one `(index, value)` pair for a SINGLE-target `enumerate` loop as
+    a fresh `MojoList *` marked as a tuple, with its per-slot kinds recorded
+    so the generic tuple repr/index paths see the same value CPython binds.
+
+    CPython binds the whole `(index, element)` pair to a single loop target;
+    the pair is the marked 2-slot list representation this area already uses
+    (`_lower_builtin_enumerate_value`, `mojo_zip`, `_zip_synthesize_tuple`).
+    Slot 0 is the (start-offset) index under 'i'; slot 1 goes under the kind
+    `val_ctype` names — str, double, bool, bytes and every other kind each
+    have a kinded appender, so a `MojoList` pair built here renders slot 1 by
+    its real kind instead of its address/bits. `kinded_value` is for a
+    runtime-described list slot (`loop_elem_needs_kinded_read`): the value is
+    already a tagged word and `mojo_list_append_word` records the kind it
+    carries. Returns the pair temp's C name; callers copy it to the target."""
+    TL = gimple_ctypes.TypeLattice
+    pair = gen._new_temp('MojoList *')
+    gen._rt_into(pair, 'mojo_list_new', [])
+    gen._emit_call('void', '', 'mojo_list_append_kinded',
+                   [('MojoList *', pair), ('int64_t', _as_str(idx_expr)),
+                    ('char', "'i'"), ('char', "'i'")])
+    _vx = _as_str(val_expr)
+    _vc = _as_str(val_ctype) if val_ctype else ''
+    if kinded_value:
+        gen._emit_call('void', '', 'mojo_list_append_word',
+                       [('MojoList *', pair), ('int64_t', _vx)])
+    elif TL.is_cstr(_vc) or TL.is_str(_vc):
+        gen._emit_call('void', '', 'mojo_list_append_str_kinded',
+                       [('MojoList *', pair), ('const char *', _vx)])
+    elif TL.is_double(_vc):
+        gen._emit_call('void', '', 'mojo_list_append_double_kinded',
+                       [('MojoList *', pair), ('double', _vx),
+                        ('char', "'i'")])
+    elif TL.is_bool(_vc):
+        _bw = _vx if TL.is_word(_vc) else gen._cast('int64_t', _vx)
+        gen._emit_call('void', '', 'mojo_list_append_kinded_bool',
+                       [('MojoList *', pair), ('int64_t', _bw)])
+    elif TL.is_bytes(_vc):
+        _byw = _vx if TL.is_word(_vc) else gen._cast('int64_t', _vx)
+        gen._emit_call('void', '', 'mojo_list_append_kinded_bytes',
+                       [('MojoList *', pair), ('int64_t', _byw)])
+    else:
+        _kind = TL.slot_kind_byte(_vc if _vc else 'int64_t')
+        _wv = _vx if TL.is_word(_vc) else gen._cast('int64_t', _vx)
+        gen._emit_call('void', '', 'mojo_list_append_kinded',
+                       [('MojoList *', pair), ('int64_t', _wv),
+                        ('char', "'" + _kind + "'"), ('char', "'i'")])
+    gen._rt_void('mojo_mark_as_tuple', [f"{pair}"])
+    return pair
+
+
 def _single_loop_target_name(target):
     """The ONE name a loop target binds, or None when it binds more than one.
 
