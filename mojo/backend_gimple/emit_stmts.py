@@ -566,7 +566,7 @@ def _bool_value_verdict(gen, value) -> bool:
     return bool(gimple_exprtypes.is_python_bool_expr(gen, value))
 
 
-def _mirror_own_global_bool(gen, name, value) -> None:
+def _mirror_own_global_bool(gen, name, value, force_bool=False) -> None:
     """Apply a store's bool verdict to `_own_global_bool` -- the record a
     bare non-local read of an own-module global consults
     (`exprtypes.is_python_bool_expr`). Called at the sites that WRITE the
@@ -583,6 +583,9 @@ def _mirror_own_global_bool(gen, name, value) -> None:
 
     The set is mutated through the `_as_set` view and keyed by the name's
     TEXT for the same reasons as `_bool_valued` (see `_record_bool_valued`).
+    `force_bool` carries a positive verdict from the LOWERED value (a
+    `_Bool` result, which the AST-only `_bool_value_verdict` cannot see
+    before lowering), the same way `_record_bool_valued` takes it.
     Best-effort by contract: a name this module never concluded a type for
     is not an own global and is left alone."""
     try:
@@ -594,7 +597,9 @@ def _mirror_own_global_bool(gen, name, value) -> None:
         if _own_names is None:
             return
         _own_view = _as_set(_own_names)
-        if _bool_value_verdict(gen, value):
+        _is_bool = (_bool_value_verdict(gen, value) if not force_bool
+                    else True)
+        if _is_bool:
             _own_view.add(key)
         else:
             _own_view.discard(key)
@@ -604,7 +609,7 @@ def _mirror_own_global_bool(gen, name, value) -> None:
         pass
 
 
-def _record_bool_valued(gen, name: str, value) -> None:
+def _record_bool_valued(gen, name: str, value, force_bool=False) -> None:
     """Remember that `name` holds a bool, so `print` can format it as
     True/False.
 
@@ -629,8 +634,11 @@ def _record_bool_valued(gen, name: str, value) -> None:
         bool_names = _as_set(gen._bool_valued)
         # The verdict (BoolLiteral / quick-type / shared-predicate chain)
         # lives in `_bool_value_verdict`, shared with the store-mirror site
-        # so the two records can never disagree about one value.
-        _is_bool = _bool_value_verdict(gen, value)
+        # so the two records can never disagree about one value. A
+        # `force_bool` says the LOWERED value already proved it a `_Bool`
+        # result (e.g. `next()` over a bool iterator).
+        _is_bool = (_bool_value_verdict(gen, value) if not force_bool
+                    else True)
         if _is_bool:
             bool_names.add(key)
         else:
@@ -647,7 +655,7 @@ def _record_bool_valued(gen, name: str, value) -> None:
         if (getattr(gen, '_in_toplevel_gen', False)
                 or gimple_exprtypes._name_set_has(
                     getattr(gen, '_func_declared_globals', None), name)):
-            _mirror_own_global_bool(gen, name, value)
+            _mirror_own_global_bool(gen, name, value, force_bool)
     except Exception:
         # _quick_type is best-effort by contract; a node it cannot type
         # simply leaves the name unmarked (the old behaviour).
@@ -898,7 +906,8 @@ def _gen_stmt_VarDecl(gen, node):
         _ann_et = _annotation_container_elem_type(gen, node.type_ann, actual_dst)
         _init_is_empty = (_ann_et is not None
                           and _is_empty_container_literal(node.value))
-        _record_bool_valued(gen, node.name, node.value)
+        _record_bool_valued(gen, node.name, node.value,
+                            gimple_ctypes.TypeLattice.is_bool(vtype))
         if ((gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype))
                 and v in gen._elem_types and not _init_is_empty):
             _elem_put(gen, node.name, gen._elem_types[v])
@@ -2240,6 +2249,14 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         return
     vtype, v = gen.lower_expr(node.value)
     if (isinstance(node.target, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_bool(vtype)):
+        # The lowered value is a `_Bool` (e.g. `next(it)` over a bool
+        # iterator or a comparison): tell the bool-value record, which the
+        # AST-only walk above cannot see through a call. The slot type may
+        # still be an int word (the arithmetic-safe representation), so the
+        # record is what keeps print/repr spelling it True/False.
+        _record_bool_valued(gen, node.target.name, node.value, True)
+    if (isinstance(node.target, gimple_ctypes.IdentExpr)
             and _as_str(node.target.name) in gen._str_accumulators):
         # Reassigning an owned string accumulator: free the value it replaces
         # (ginf.str_accumulator_store). The store below is unchanged.
@@ -2660,7 +2677,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # read-then-write arm of the gate above) — the write is the
             # event, so the mirror belongs here rather than predicted at the
             # `_record_bool_valued` call earlier in this method.
-            _mirror_own_global_bool(gen, tname, node.value)
+            _mirror_own_global_bool(gen, tname, node.value,
+                                    gimple_ctypes.TypeLattice.is_bool(vtype))
             return
         # Genuine module-scope statement (we're generating THIS module's own
         # _toplevel()/_{module}_toplevel() body — see _in_toplevel_gen) whose
@@ -2708,7 +2726,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # the toplevel gate in `_record_bool_valued`): this store wrote
             # the globals field, so the own-global bool record must
             # describe what it now holds.
-            _mirror_own_global_bool(gen, tname, node.value)
+            _mirror_own_global_bool(gen, tname, node.value,
+                                    gimple_ctypes.TypeLattice.is_bool(vtype))
             return
         # Regular local variable assignment
         # Set True below when the RHS is a syntactically EMPTY container
