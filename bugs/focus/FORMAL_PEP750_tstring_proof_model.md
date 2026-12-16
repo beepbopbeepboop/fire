@@ -3706,6 +3706,51 @@ archs at the emitter — refuses with the identical general
 f-string word (census entry above).  No f-string code changed.
 ELF remains its own doc, untouched.
 
+Round 32 wrap-up (a20n622, loci 1–4 above): census (ancestry of
+the r31 stack + verbatim re-measure (1)–(3) both archs);
+segment identity supplied by construction
+(`templateNewBody_templateAt_walked` + arm/x86 wrappers;
+`_walks_*` companions at all four supply shapes — `hStores`
+extraction from a concrete walked segment remains the walk's
+premise); dup-cond factoring (forced-walk cert cut +
+unreferenced step-lemma drop on two-path files; 893 KB → 561 KB,
+call terminal checks at the default `-M 6144`, returns +
+disjunction kernel-ceiling remains, measured; nested-
+continuation factoring of the returns theorem is the remaining
+programme); followed-callee range loop attempted boundedly
+(callee discovery generates, Lean rejects at the entry loop
+model name; three generalizations named, experiment reverted,
+refusal pin stands); `f"{t}"` boundary re-measured only.
+Final counts on the finished tree (own fresh runs):
+readback layers 1–30 + dead-binding + freshens/supplies/
+chains/walks companions PASS (one gb16 run, peak 4.3 GB);
+`TestCallProofs` + `TestX86TemplateTie` PASS (23 tests, delta
+zero vs the recorded baseline, gb16 peak 1.6 GB);
+conditional-halt + crossed-trap + range-callee neighbours PASS
+(gb16); `test_formal_run.py` t-string set PASS=179 FAIL=0
+(gb8, peak 1.1 GB — delta zero vs the r31 recorded 179);
+`dangling_doc_refs --ratchet` clean (rc 0, zero NEW citations).
+No gate/bootstrap/native/full check (owner's call); touches
+are formal-only (`lib/Extern.lean`, `lib/X86.lean`, the shared
+proof generator), covered by the rows above — no stdlib run
+owed (formal-only, per the standing lane precedent).  No
+Scaffold hole was added (every landed theorem proved; premises
+that remain are named hypotheses in companion signatures).
+
+Still open here, in order: extracting `ws`/`hStores`/
+`frameSize` from a concrete walked argument-setup segment
+(`emit_block`'s path between the chain `BL` and the callee
+entry — the walk's half of segment identity); the returns
+theorem at the DEFAULT `-M 6144` (factoring its nested
+continuation into a shared per-entry lemma; call terminal
+already checks at default, file clean at `-M 8192`);
+followed-callee range-loop contracts (model-name
+parameterization, per-visit exit predicate over `ret_to`,
+flow-order-generalized back-edge tail — entry-only discovery
+today, refusal pin stands); `f"{t}"` with the general f-string
+programme; and the ELF container's own doc.  The doc stays
+open for this remainder; its Done-when remains met.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
