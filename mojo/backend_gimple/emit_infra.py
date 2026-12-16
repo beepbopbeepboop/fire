@@ -10205,6 +10205,16 @@ def _list_repr_fn(gen, rav: str) -> str:
             return 'mojo_repr_list_pairs_d'
         if (gimple_ctypes.TypeLattice.is_str(_as_str(nested[1])) or gimple_ctypes.TypeLattice.is_cstr(_as_str(nested[1]))):
             return 'mojo_repr_list_pairs_s'
+        # A bytes second slot (`list(enumerate([b'a', b'b']))`): the generic
+        # pair helper has no bytes arm, so its int fallback read the
+        # `MojoBytes *` word and printed the pointer's decimal ADDRESS.
+        # `mojo_repr_list_pairs_b` reads slot 1 through the bytes renderer.
+        # The zip value form needs no arm of its own: the elab zip path
+        # records a per-pair kinds row, which the pair helpers' kinds branch
+        # already answers (measured 2026-12-16: `list(zip([b'a'], [b'b']))`
+        # was exact before and after this branch).
+        if gimple_ctypes.TypeLattice.is_bytes(_as_str(nested[1])):
+            return 'mojo_repr_list_pairs_b'
         return 'mojo_repr_list_pairs'
     # A list of int-holding LISTS (a nested list literal): the inner 0 of
     # `[[0, 7], [1, 8]]` printed as `None` through the generic repr's
@@ -14491,7 +14501,7 @@ _OWNED_REPR_FNS = frozenset({
     'mojo_repr_list_ints', 'mojo_repr_list_doubles', 'mojo_repr_list_bools',
     'mojo_repr_list_bytes', 'mojo_repr_list_slotkinds', 'mojo_repr_list_kinds',
     'mojo_repr_list_intlists', 'mojo_repr_list_pairs',
-    'mojo_repr_list_pairs_d', 'mojo_repr_list_pairs_s',
+    'mojo_repr_list_pairs_b', 'mojo_repr_list_pairs_d', 'mojo_repr_list_pairs_s',
     # the generated per-module walkers
     '_mojo_repr_list', '_mojo_repr_dict', '_mojo_repr_set', '_mojo_repr_none',
     '_mojo_repr_pair', '_mojo_repr_intlists', '_mojo_repr_pairlist',
