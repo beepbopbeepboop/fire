@@ -1293,3 +1293,84 @@ class-constant read walk (locus ii's recorded remainder, measured
 again this round in three shapes) -- not this locus.  Row 40's
 remainder is now exactly one provider decision:
 `KGEN_CompilerRT_GetArgV` on the formal link line.
+
+## 2026-12-15 (round 19): lane close-out -- verification tallies on this tree, final row states, doc disposition
+
+**Final row states (re-measured this round, both architectures,
+byte-identical openings within each row):** 34 BUILDS rc=0; 37 BUILDS
+rc=0; 35 unchanged trait-bound refusal as a standalone entry (the
+defining module with no consumer -- the consumer shape is landed,
+round 16); 36 unchanged at `ThinAllocation.write_to`'s `FormatStruct`
+demand (no witness in-file); 38 unchanged at the census dependency
+wall (`std.sys.info` -> `Slice.write_to` `FormatStruct` demand; its
+`stat` construct is a generic-forwarder shape with no concrete caller
+in-file); 39 unchanged past `isnan` at `std.os.os` -> `Slice.write_to`;
+40 unchanged entry-frame refusal standalone (library-import shape
+measured round 18: stands only on the KGEN provider); 41 unchanged at
+the forwarded placeholder bracket (concrete-consumer shape landed,
+round 17).  No live row file moved this lane -- every locus landed on
+its measured minimal shape and is pinned there; the real files' first
+constructs are witness/consumer/provider absences, not the walls the
+loci removed.
+
+**Verification (2026-12-15, memslot gb8/gb16 throughout; machine at
+68-90 GB reserved by sibling lanes during these runs; own-tree
+counts, baselines as given for this lane):**
+
+- `test_formal_run.py` full (suite job): **PASS=1481 FAIL=1** -- the
+  sole FAIL was `constr_refuse_a_no_field_struct_with_an_init_whose_body_is_not_stores`,
+  the iii-1-flipped pin, since flipped to a build case
+  (`constr_no_field_struct_init_effect_inlines`, printf oracle) and
+  PASS in subset both architectures (subset PASS=121 FAIL=0).  Full
+  re-run after the flip was not repeated; expected 1482/0 by
+  construction (given baseline 1480/0 + intervening lands).
+- `test_formal_monomorph.py` full: **PASS=101 FAIL=2** -- the 2 are
+  the baseline's pre-existing names (`a bare call with a non-conforming
+  struct is refused`, `a constants-only module builds and its constants
+  read back`).  A third FAIL seen mid-lane
+  (`a declared field type settles a bare construction`) was bisected
+  to test-file corruption from a pin-edit script (three pre-existing
+  tests' `struct Holder:` gained `[T]`), repaired and re-PASSed; not a
+  code regression (base and iii-2/iii-3 PASS fresh-CAS, HEAD FAIL only
+  with the corrupted test source).
+- `test_formal_specialization.py` PASS (suite job);
+  `test_refusal_taxonomy.py` PASS (suite job).
+- `test_gimple.py` full: **533 passed, 2 failed** -- `callable_return_type_survives_its_carrier`
+  (the given baseline's 1, lane a20n542's, not chased) and
+  `int_dispatch_on_struct_ordinary_path` (text check: generated C
+  carries both `Value___int__` and `mojo_make_int`), reproduced
+  IDENTICALLY on a disposable worktree at lane base `ca1272479`
+  (single-case compare: got `42`, both symbols present) -- zero delta
+  from this lane (no compiled-path file was touched).
+- `test_formal_imports.py` full: **PASS=89 FAIL=13** -- reproduced
+  byte-identically (same 13 names, incl. the bounded-time largest-swept
+  case under 68-90 GB reserved load) on a disposable worktree at lane
+  base `ca1272479` run in full: zero delta.
+- `compile_stdlib.py` (stdlib-syntax): **PASSED 602, FAILED 8 (0
+  expected, 8 unexpected)** -- the same 8 files (`test_simd`, `test_span`,
+  `test_product`, `test_exp`, `test_math`, `test_tanh`, `test_memory`,
+  `test_numerics`; gcc-stage errors) reproduced identically on lane
+  base `ca1272479` in a full disposable-worktree run: zero delta.
+  (Given baseline 610/0 was a20n496's older base; intervening lands
+  moved the base.)  `stdlib-dylib` not run (registered disabled,
+  gate-wide state).
+- `tools/dangling_doc_refs.py --ratchet` exit 0 (zero NEW; doc stays).
+- No gate/bootstrap/native/full-check was run (lane rules).
+
+**Doc disposition: STAYS OPEN.** Rows 34/37 resolved for their files.
+This lane (a20n545) landed, in order: census (round 14, `ef5029dc4`);
+(iii-1) effectful `__init__` inlining as `CONSTRUCTION_INIT_STEPS`
+(round 15); (iii-2) consumer-image publication for trait-bound
+FN-template instantiations (round 16); (iii-3) function-valued
+bracketed admission by declared-function provenance (round 17);
+row 40 measured as a library import + `Pointer.unsafe_dangling()`
+lowering (round 18); verification + two pin repairs (round 19).
+Remaining, precisely: row 35's standalone-entry compile of the
+defining module's own trait-bound body; rows 36/38/39's concrete
+witnesses in-file (the `Slice.write_to`/`ThinAllocation.write_to`
+`FormatStruct` demands in defining libraries with no concrete caller
+in the file); row 38's `stat` behind its generic caller; row 40's
+`KGEN_CompilerRT_GetArgV` provider on the formal link line; row 41's
+concrete `_serialize` consumer (tensor.mojo); struct-template
+bound-receiver dispatch (iii-2's recorded next shape); the
+same-module `Self._Ptr` class-constant locus (ii's remainder).
