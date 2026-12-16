@@ -2977,3 +2977,72 @@ standing emit_loops x13 wall and the uncleared fixed5 remainders
 in a20n542 scope). This doc is NOT deleted: the SPLIT line still
 names part2, part4 and part7 (leaf part7-part1-part1 live), and
 programmes A-D remain.
+
+## Status 2026-12-15 (a20n592 census vs HEAD `84805f80a`): every SPLIT child re-verified; umbrella stays
+
+Branch `work/a20n592-gir-selfhost-worklist`, at `84805f80a`
+(master `07b732839` at census start, 2 ahead - the a20n590 part4
+Status `57e1ac8c6` and its land, touching only that part doc;
+`git rev-list --left-right --count HEAD...master` = 0/2). No
+production code touched. Census method, fresh this round:
+`find bugs -name 'GIR_selfhost_worklist*.md'` plus
+`git merge-base --is-ancestor <closing> HEAD` for every closing
+commit below (all verified ancestors of HEAD). `find bugs` shows
+exactly seven such docs, all under `bugs/focus/`: this umbrella,
+part2, part2-part2, part2-part4, part2-part4-part3, part4, and
+part7-part1-part1. Fleet-green `3169f082c` also verified ancestor.
+This refreshes the a20n587 census at `a005168fd` and finds it
+unchanged apart from sibling-lane doc-only Status rounds landed
+in between (a20n590 part4 on master, a20n591 part7-part1-part1 at
+HEAD - both ancestors of HEAD/master as applicable).
+
+| SPLIT child | doc at HEAD | closing commit (ancestor?) | disposition |
+|---|---|---|---|
+| part2 | present (`...-part2.md`) | its own SPLIT records part1 `8bf0e85cf` (yes) and part3 `0fc68eebc` (yes) | stays until part2-part2 and part2-part4 close (binary half owed there) |
+| part2-part2 (via part2) | present | children `51a2237de`, `5415aa2cf` (yes/yes); its own SPLIT reads none-open, both child docs deleted | sibling-owned (a20n469 tail, refreshed a20n509): its own deletion/binary half still owed; blocked by the standing walls (see addendum) |
+| part2-part4 (via part2) | present | its SPLIT records part1 `ccde47e27` (yes), part2 `51467edc4` (yes) | parent; stays until part2-part4-part3 closes |
+| part2-part4-part3 (via part2-part4) | present | children `f78847ec6`, `a1de23823` (yes/yes); its own SPLIT reads none-open | sibling-owned (a20n472 tail, refreshed a20n505/506): deletion owed there once the walls clear |
+| part3 | ABSENT (no `...-part3.md` anywhere under `bugs/`; the only `*part3*` GIR docs are the part2/part4 subtrees above) | `273c9e9e8` (yes) retired the refusal-half doc (params/41) | FULL-closed for the refusal half; the compile half is programme A recorded in this file, not a SPLIT doc |
+| part4 | present (`...-part4.md`) | every descendant closed: part1 `71dac765a`, part2 `a8f8df18b`, part3 `278a1f8bf`, part3-part3 `eeb3582ba`, part4-part4 (its SPLIT child) `5b145633b`, part5 `8192ee09e` (all yes); zero `part4-part*` docs remain | stays: its own binary verdict at this base still owed (a20n590 partial on master; walls first) |
+| part6 | ABSENT | `a27cfa1e8` (yes), land `f241b5602` (yes) | FULL-closed a20n441 (`strings/10` identical) |
+| part7 | ABSENT root; leaf present | root chain close `79b0f1a35` (yes) deleted six docs; reopen `c4dcaaedf` (yes) re-filed the narrow remainder as part7-part1-part1 (present) | root closed for its original acceptance (funcs/26/41/42/43 identical), but the family is NOT empty: part7-part1-part1's code landed on its rescue lane and its self-hosted verdict is still owed there (refreshed a20n591 at HEAD). Token kept to name the family; umbrella stays |
+| part9 | ABSENT | `e8cda04ca` (yes), land `36559e0f4` (yes) | FULL-closed a20n444 (`funcs/32` + `params/21` identical) |
+
+Already-dropped context, re-verified ancestors and absent at HEAD:
+part1 `a9bb69e2e`, part5 `297fe2535`, part8 `0ff8cd40a`, part10
+`787a08517`.
+
+Walls ancestry-checked at census time on master `07b732839`
+(read-only git only; the successor a20n542 tree and its processes
+were never touched, waited on, or killed):
+
+- emit_loops x13 wall (a20n499 at `b44d5772e`): `git log
+  b44d5772e..master -- mojo/backend_gimple/emit_loops.py` EMPTY
+  (0 over 311 commits), as is the same range on successor lane
+  a20n542's branch `work/a20n542-gir-selfhost-compiled-output-d`
+  (0). That branch's tip IS `0eb929bdb` exactly (0 beyond it,
+  0 unique vs master); `d61a6751a` touches only
+  `emit_calls.py`/`emit_infra.py`/`emit_stmts.py` and `0eb929bdb`
+  deletes two unrelated docs - neither touches `emit_loops.py`.
+  No NEW `-> int` emit_loops commit on any ref
+  (`git log --all -S '-> int'` for that file empty): the
+  annotation fix noted uncommitted/build2-testing at last measure
+  has NOT landed as a commit. Non-master emit_loops hits on other
+  branches, if any, do not clear the master wall. Wall STANDS.
+- int-len fixed5 verdict: recorded RED at pre-wall base
+  `6181c3fbf` (`b691a7ea9`, land `ca1272479`: corpus 10/18,
+  recount 86/314 in `b691a7ea9`, 86/296 in the land); BinOp-
+  left-drop and tsolve-q4 remain in successor a20n542 scope, no
+  successor verdict commits (`ca1272479..<n542>` is exactly
+  `d61a6751a`+`0eb929bdb`). Compiled-output doc: 0 commits in
+  `ca1272479..master`.
+- `_mojo_dup` CLEARED `f08fd5e7d` (ancestor of HEAD/master, yes);
+  `_fwg_children` LANDED `1bc63a1c6` (ancestor, yes).
+
+Done-when (unchanged): delete this file only when the SPLIT line is
+empty AND every programme A-D is met. It is not empty: part2
+(incl. part2-part2/part2-part4/part2-part4-part3), part4 and the
+part7-part1-part1 leaf are all present, and programmes A-D remain.
+Reference-half verification, the pre-decision wall re-check and the
+build decision follow in the addendum to this entry; no child doc
+was edited by this lane (stay-in-stem).
