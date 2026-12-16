@@ -5034,3 +5034,122 @@ zero-NEW. Disposition: doc STAYS, citers untouched; no
 `tools/suite.py` registration names this doc (grep count
 0 this round). This doc must not be deleted on
 reference-path results alone.
+
+## Status (2026-12-15, a20n685: n542 erased-None stack ancestry YES on master; fresh gb8 reference half PASS; sole gb30 build RED at `658b42fd0` on the 11-error wall n683 owns — probes not runnable, doc stays)
+
+Lane `a20n685-gir-selfhost-worklist-part4`, branch
+`work/a20n685-gir-selfhost-worklist-part4`, HEAD `658b42fd0`
+(== master at round start; master moved during the round to
+`67e1d27a8` — the `HEAD..master` diff is 3 bug-doc deletions,
+no compiled path — and ancestry was re-checked against that
+tree at conclusion). Verdict: **partial** (ancestry + fresh
+reference evidence + sole-build measurement; binary clause
+blocked by the build wall below, owned by successor lane
+a20n683; do not burn a second gb30 from this lane).
+
+Ancestry FIRST (read-only git, `git merge-base
+--is-ancestor`, checked at round start and again at
+conclusion against master `67e1d27a8`): the n542
+erased-None stack IS on master — `7489e4820` (parent merge,
+Priority1+2) YES, `1d3fba2a5` (BinOp fold q1/t5, refuse
+pass x104, tsolve q4) YES, `6a561f16a` (subscript `_aapi`
+truthiness) YES, `dc2381982` (emit_loops) YES; each also an
+ancestor of HEAD. Per the brief the corpus on that stack
+reads 124/314 identical (rc 294/17/3), 13/18 funcs, with
+remainders (unpack x5, AttributeError group x6, cpp_async
+Ex_show segv x3 funcs_19/20/22, rc0-diff remainder ~170
+incl. print-separator/`_slit` funcs/41/43, singles x5)
+owned by successor lane a20n683's compiled-output doc.
+That corpus verdict is n542/n683's record, not re-measured
+here; the a20n678 `1d3fba2a5`-not-on-master wall is
+superseded by the YES answers above.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n685-*`, at `658b42fd0`):
+`tools/pydiff.py` over strings/17, 19, 20 `3 programs:
+OK 3` against CPython (peak 0.8 GB, exit 0);
+`test_gimple_list_repr_precedence.py` PASS (peak 0.0 GB);
+`test_rowless_list_repr.py` PASS (peak 0.2 GB);
+`test_ptr_registry.py --group kinds_table` 4/4 PASS
+(peak 0.6 GB); and `test_gir_selfhost_worklist_part4.py`
+with `SELFHOST_OUT` unset FAILS (exit 1, peak 0.0 GB) by
+design. Ratchet before this edit:
+`python3 tools/dangling_doc_refs.py --ratchet` rc=0
+(539 `bugs/`-prefixed across 130 files, 90 bare across
+46 files, all at or below baseline); re-run after.
+No production code touched; no stdlib/test_gimple delta
+owed. This lane's edits stay in `bugs/focus/**`.
+
+Sole fleet-form gb30 build (`python3 tools/memslot.py
+--gb 30 --minutes 240 --label a20n685-build -- python3
+tools/selfhost_probe.py build <abs-out>`, no nested
+memcap beyond memslot's own ceiling, no sibling/CAS
+binary, no `--no-cache`): memslot waited (`84.0 of 96.0
+in use, 1 ahead in line`), then **exit 1 (`BUILD_RC=1`),
+peak 17.0 GB, `build failed`, no `mojo_selfhost`
+produced** (out dir empty). Verbatim, the 11 gcc errors
+(source-echo lines excluded):
+
+- `mojo/middle/loops_shared.py:801:7: error: conflicting types for 'mojo_middle_coro__ParamFlow_use_ok'; have '_Bool(_ParamFlow *, FunctionDef *, char *, MojoSet *)'`
+- `mojo/middle/coro.py:1971:16: error: conflicting types for 'mojo_middle_coro__ParamFlow_use_ok'; have '_Bool(_ParamFlow *, FunctionDef *, char *, MojoSet *)'` — both with note `gimple_codegen.py:315:14: note: previous declaration of 'mojo_middle_coro__ParamFlow_use_ok' with type '_Bool(_ParamFlow *, int64_t,  char *, MojoSet *)'`
+- `myinterpreter.py:4443:56: error: passing argument 3 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:4443:62: error: passing argument 4 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:8788:62: error: passing argument 3 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:8788:69: error: passing argument 4 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:12073:60: error: passing argument 3 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:12073:68: error: passing argument 4 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:12081:60: error: passing argument 3 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]`
+- `myinterpreter.py:12081:68: error: passing argument 4 of 'myinterpreter_Interpreter_invoke' makes pointer from integer without a cast [-Wint-conversion]` — the eight invoke rows with notes `fire.py:7987:74: note: expected 'MojoList *' but argument is of type 'int64_t'` (entries 3/5/7/9 argument 3) and `fire.py:7987:86: note: expected 'MojoDict *' but argument is of type 'int64_t'` (argument 4)
+- `myinterpreter.py:12201:71: error: passing argument 3 of 'myinterpreter_Interpreter__bind_bracket_comptime' makes pointer from integer without a cast [-Wint-conversion]`, note `fire.py:8019:90: note: expected 'MojoList *' but argument is of type 'int64_t'`
+
+Per successor lane a20n683's heads-up this round, this
+is the same wall it measured from-tree at HEAD
+(pre-existing since parent merge `7489e4820`):
+`mojo_middle_coro__ParamFlow_use_ok` conflicting types
+(stub prototype vs definition) plus pointer-from-integer
+in `Interpreter_invoke` / `_bind_bracket_comptime` at
+`myinterpreter.py:4443/8788/12073/12081/12201`; n683 is
+tracing it via a reference dump-full and fixing the
+registrations at arm level in its lane. Do not duplicate
+that fix here, and no second gb30 was burned after this
+failure.
+
+Process note, for build-count honesty: before the fleet
+build, a mistyped probe (`tools/selfhost_probe.py build
+--help`, out_dir=`--help`, no memslot reservation) started
+an unreserved python-phase run; identified by ps tree
+(bash 76706 / python 76712, sibling a20n683 build
+untouched) and SIGTERM-killed by exact pid 76712 at ~2
+min (RSS 2.5 GB, no gcc stage reached, no binary), its
+empty `--help` dir removed. The gb30 above is this
+lane's sole reserved fleet-form build.
+
+Probes strings/17, 19, 20 therefore could not be taken
+this round (no binary); no `identical` claim is made
+here, and build-green alone would not suffice in any
+case. Exact closing sequence (re-check ancestry against
+the then-master FIRST, before queueing any build):
+(1) a20n683 lands its 11-error registrations fix on
+master (and its compiled-output remainders above);
+(2) one sole gb30 fleet-form build from that tree,
+absolute out dir, no nested memcap / sibling / CAS
+binary, no `--no-cache`: `python3 tools/memslot.py
+--gb 30 --minutes 240 -- python3 tools/selfhost_probe.py
+build <abs-out>`; (3) probes strings/17, 19, 20 all
+`identical` (required, not merely build-green) with
+`mojo_repr_list_kinds (` counts 1/2/4, plus
+`SELFHOST_OUT=<abs-out> python3
+test_gir_selfhost_worklist_part4.py` PASS; (4) only then
+delete this doc in the same commit, drop its
+`bugs/hard/README.md:18` row and its token in the parent
+`bugs/focus/GIR_selfhost_worklist.md:1` SPLIT line (both
+verified live this round, part4 present), rewrite
+inbound citations (incl.
+`CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md`
+— recount live at closing) to name the bug and the
+closing commit, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to
+zero-NEW. Disposition: doc STAYS, citers untouched; no
+`tools/suite.py` registration names this doc (grep count
+0 this round). This doc must not be deleted on
+reference-path results or on a green build alone.
