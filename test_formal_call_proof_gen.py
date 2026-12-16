@@ -3256,6 +3256,118 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
 
+    def test_a_tstring_segments_companion_instantiates_the_scanned_segment(self):
+        """Round 33, locus 1: every `_walks_*` gains a `_segments_*`
+        companion instantiated at the concrete walked segment
+        `_walked_segment_offsets` scans out of the caller fn's
+        emitted code — stack-relative stores strictly between the
+        produce call (the last `mojo_template_new` site for a param
+        supply, read from the codegen's extern-site record since an
+        extern BL's immediate is a pre-relocation placeholder; the
+        unique helper call for a return supply) and the end call
+        (the callee BL for param, the last call in the caller range
+        for return).  `ws` is the literal scanned list (values are
+        `seg` binders), `frameSize` the concrete numeral, and
+        `hStores` is proved inside by finite cases — no
+        `ws`/`frameSize`/`hStores` binder remains; the proof
+        applies the `_walks_*` theorem.  Measured scans: param
+        arm64 `[]` (no stack-relative store in its window), param
+        x86_64 and every return shape a store at offset 0.  NOT
+        claimed: the window is a PC interval, not an execution
+        path; pre-index/negative-offset/indexed forms are outside
+        the scan (see `_walked_segment_offsets`)."""
+        _src_param = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        _src_ret = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        _src_direct = ('def mk(n):\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n'
+                       '    printf("[%s]", mk(n).strings[0])\n    return 0\n')
+        _src_list = ('def mk(n):\n    return t"n={n}"\n'
+                     'def main(n) -> Int:\n    xs = [mk(n)]\n'
+                     '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+        for _tag, _src, _want in (
+                ("param", _src_param, "theorem main_segments_f_t_0"),
+                ("ret", _src_ret, "theorem main_segments_mk_return_u_0"),
+                ("direct", _src_direct, "theorem main_segments_mk_call_0"),
+                ("list", _src_list,
+                 "theorem main_segments_mk_list_xs_0_0")):
+            for arch in ("arm64", "x86_64"):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, _src,
+                                       f"tstring_segments_{_tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn(_want, text, _tag)
+                    _thm = _want.split(" ", 1)[1]
+                    _seg = text.split(f"theorem {_thm}", 1)[1]
+                    _seg = _seg.split("\ntheorem ", 1)[0].split(
+                        "\ndef ", 1)[0]
+                    _sig = _seg.split(":= by")[0]
+                    self.assertIn("TemplateNewBody V sChain sChainRet",
+                                  _sig)
+                    self.assertIn("mem_write_u64_list", _sig)
+                    # Segment identity is scanned, not hypothesised:
+                    # no ws/frameSize/hStores binder in the signature.
+                    for _gone in ("(ws :", "(frameSize :", "(hStores :"):
+                        self.assertNotIn(_gone, _sig, _tag)
+                    _walks = _thm.replace("_segments_", "_walks_")
+                    self.assertIn(f"exact {_walks}", _seg)
+                    if (_tag, arch) == ("param", "arm64"):
+                        # Measured empty window: no stack-relative
+                        # store between the template_new site and
+                        # the BL to f in main's range.
+                        self.assertIn(
+                            "mem_write_u64_list (V.mem sChainRet) []",
+                            _sig)
+                    if (_tag, arch) == ("ret", "arm64"):
+                        self.assertIn(
+                            "(V.mem sChainRet) [(V.sp sChain + 0, seg0)]",
+                            _sig)
+        # The param full file Lean-checks at 0 sorries (arm64): the
+        # companion elaborates against the built library.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, _src_param, "tstring_segments_param_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the segments text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+
+    def test_range_loop_model_names_are_parameterized_by_loop_owner(self):
+        """Round 33, locus 3 (generalization 1 of 3, structure):
+        `_gen_range_loop` takes `model_name` (default None →
+        `_lm = name`, the walk's entry) and cites
+        `{_lm}_loop_model`/`_loop_go_unfold`/`_loop_go_zero` in its
+        obligations, while the contract name stays
+        `{name}_ltb_loop` on the walk's namespace.  No caller
+        passes a different model name yet: loop-contract discovery
+        is still entry-only (`_range_loop_pattern(fn)` over the
+        entry fn at both call sites), so every generated file is
+        byte-identical (measured: entry range-loop file SHA
+        unchanged vs the pre-parameterization tree) and the
+        followed-callee refusal pin below stands.  Generalizations
+        (2) per-visit Pf/ret_to and (3) the flow-order back-edge
+        tail remain before a callee-owned loop can close."""
+        _src = open(PROOF_GEN).read()
+        self.assertIn("cbz_bi: int, model_name: str = None", _src)
+        self.assertIn(
+            "_lm = model_name if model_name is not None else name", _src)
+        self.assertIn("{_lm}_loop_model", _src)
+        self.assertIn("{_lm}_loop_go_unfold", _src)
+        self.assertIn("{_lm}_loop_go_zero", _src)
+        # The contract name is NOT parameterized: the walk cites
+        # `{name}_ltb_loop` from its loop-contract dict.
+        self.assertIn("theorem {name}_ltb_loop", _src)
+
     def test_a_source_crossed_trap_at_is_stated_with_both_edges_forced(self):
         """Round 30, locus 3: div-in-one-arm (`if n > 0: printf("%d",
         10 // n)`) carries, beside the weakened `main_call_or_return`
