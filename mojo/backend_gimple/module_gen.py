@@ -5326,8 +5326,10 @@ def _phase17_note_factory_struct_global(self, gname, value) -> None:
     node (`factory_call_key`), so the type seeded here is the type the call
     site actually lowers to: the wrapper pointer when the factory has a
     wrapper, and the inner iterator itself for bare `iter(...)` (whose
-    record has `wrapper is None`). A record with neither (the hand-built
-    `siter_enum` pair, whose wrapper is not a spliced struct) is skipped."""
+    record has `wrapper is None`). The hand-built bytes-enumerate pair
+    (`kind == 'siter_enum'`) has no spliced wrapper name (its record is
+    start-agnostic and its struct is the fixed `_SIterEnumPair`), so it
+    answers that struct's pointer directly rather than being skipped."""
     import mojo.middle.iter_factory as iter_factory
     _fn = getattr(value, 'func', None)
     if isinstance(_fn, IdentExpr):
@@ -5340,6 +5342,9 @@ def _phase17_note_factory_struct_global(self, gname, value) -> None:
     _rec = (getattr(self, '_intu_factory_records', None) or {}).get(
         iter_factory.factory_call_key(_fname, value))
     if _rec is None:
+        return
+    if _rec.get('kind') == 'siter_enum':
+        self._global_actual_types[_as_str(gname)] = '_SIterEnumPair *'
         return
     _mangled = None
     if _rec.get('wrapper') is None:
