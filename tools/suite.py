@@ -2695,8 +2695,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree',
-     disabled='bugs/gate-formal-doc-truth.md')
+          'agrees with the tree')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -5366,8 +5365,7 @@ test('trait-requirement-evidence-diagnostic', [PY, 'test_trait_requirement_evide
      desc='trait method requirement evidence at use sites (part 2): '
           'conditional methods, mismatched constraints, conditional defaults '
           'and the MOCO-4214/4400 shapes are refused with the modular '
-          'diagnostic, and the positive controls still compile',
-     disabled='bugs/gate-trait-requirement-evidence-diagnostic.md')
+          'diagnostic, and the positive controls still compile')
 # Landed with ec12b76e1 ("Diagnose missing witness table for rebind downcast
 # (trait conformance part 7)") and registered nowhere: the same hole the
 # part-2 file was in, one part later, and the same shape the part-4 file was
