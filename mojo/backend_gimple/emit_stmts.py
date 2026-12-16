@@ -837,6 +837,20 @@ def _gen_stmt_VarDecl(gen, node):
                 'VarDecl ctype',
                 f'name={node.name!r} type_ann={node.type_ann!r} '
                 f'vtype={vtype!r} ctype={ctype!r}')
+        # The plain-AssignStmt factory pin, at its VarDecl twin: a
+        # `var g = mk_str("<")` factory result lowers to the word, and
+        # declaring the slot `int64_t` routes `g(">")` through the fnptr
+        # arm whose return lookup answers a stale same-name global record
+        # (measured: `True` for the str result, identical to the assign
+        # shape). The evidence is the callee's return record, read by the
+        # one helper both sites share; the name-keyed carry below
+        # (`carry_callable_ret_from_call`) runs after this declaration and
+        # cannot choose the slot type.
+        if (not _gbanner and _ann_absent(node.type_ann)
+                and gimple_ctypes.TypeLattice.is_int_word(ctype)
+                and (v in gen._bound_method_ret_types
+                     or ginf.factory_bound_method_ret(gen, node.value))):
+            ctype = 'MojoBoundMethod *'
         if not _gbanner:
             ginf._bind_local_decl(gen, node.name, ctype)
         # Use the actual declared type (may differ if variable was already declared
@@ -2938,9 +2952,17 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # store from overwriting the global record that used to
             # mask this). The value's own record is ground truth: pin
             # the slot to `MojoBoundMethod *` so the call dispatches as
-            # the bound call it is.
+            # the bound call it is. The temp itself is NOT in
+            # `_bound_method_ret_types` on the merged tree (measured: the
+            # table is empty at this site; only the callee's return record
+            # in `_return_bound_method_ret_types` knows) -- the carry below
+            # (`carry_callable_ret_from_call`) reads that record onto the
+            # NAME after this declaration, which is too late to choose the
+            # slot type, so this pin reads it here too
+            # (`factory_bound_method_ret`, the one helper both sites share).
             if _pin_to_ground_truth and gimple_ctypes.TypeLattice.is_int_word(ctype) \
-                    and v in gen._bound_method_ret_types:
+                    and (v in gen._bound_method_ret_types
+                         or ginf.factory_bound_method_ret(gen, node.value)):
                 ctype = 'MojoBoundMethod *'
             # `s: Set[Int] = {}` — an ANNOTATED assignment declares a
             # container kind, and an empty `{}` is a dict DISPLAY: evidence

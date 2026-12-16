@@ -2612,6 +2612,32 @@ def carry_callable_ret_types(gen, src: str, dst: str) -> None:
             _tbl[dst] = _tbl[src]
 
 
+def factory_bound_method_ret(gen, value_node) -> str:
+    """The bound-method return type a factory CALL's result carries, read
+    off the callee's own `return` record (`_return_bound_method_ret_types`),
+    or '' when the value is not a call to such a factory.
+
+    This is the evidence `carry_callable_ret_from_call` copies onto the
+    bound NAME after the store; the declaration sites need it BEFORE
+    `_declare_var`, while the name's slot type is still being chosen,
+    because a factory result's lowered temp (`_tN`) is a plain int64_t
+    word that carries no `_bound_method_ret_types` entry of its own --
+    measured on the merged tree (`g = mk_str("<")` with a module-global
+    `g = lambda x: x > 1`): at the declare site the temp was absent from
+    that table (keys empty) while `_return_bound_method_ret_types` held
+    `{'mk_str': 'char *'}`, so the existing pin keyed on the temp never
+    fired, the local stayed `int64_t`, and `g(">")` took the fnptr arm
+    whose return lookup answered the stale same-name global record
+    (`_Bool`) and printed `True` for the str result."""
+    if not isinstance(value_node, gimple_ctypes.CallExpr):
+        return ''
+    _f = getattr(value_node, 'func', None)
+    if not isinstance(_f, gimple_ctypes.IdentExpr):
+        return ''
+    return _as_str(gen._return_ret_for(
+        _as_str(_f.name), (gen._return_bound_method_ret_types,)) or '')
+
+
 def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
     """The `_return_callable_ret_types` hop: a name bound to the RESULT of a
     call to a function that returns a CALLABLE inherits that callable's return
@@ -2661,7 +2687,7 @@ def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
     _frt = gen._return_ret_for(_fname, (gen._return_callable_ret_types,))
     if _frt:
         gen._callable_ret_types[dst] = _frt
-    _brt = gen._return_ret_for(_fname, (gen._return_bound_method_ret_types,))
+    _brt = factory_bound_method_ret(gen, value_node)
     if _brt:
         gen._bound_method_ret_types[dst] = _brt
     # Stage 5c: the same hop for the tagged-word flag. A factory that returns a
