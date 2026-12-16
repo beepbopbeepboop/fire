@@ -2144,7 +2144,18 @@ def _local_value_type(gen, value) -> str:
     # real scalar (`q = 5`) still has no single C type and is boxed below.
     if _is_none_literal(value):
         return _NONE_TYPE_MARKER
-    return gen._quick_type(value)
+    _qt = gen._quick_type(value)
+    # A call to a known VOID callee is Python's `None` too (`n = nothing()`,
+    # `x = c.bump()`): the estimator answers the callee's C `void`, and a
+    # local declared from that spelling is invalid C (`void n;` -- "variable
+    # or field 'n' declared void", measured on `a = nothing(3)`). The value
+    # the lowering hands back for such a call is the None word/box, so the
+    # binding takes the same marker a literal `None` takes: it does not
+    # narrow a pointer slot joined beside it, and a name bound ONLY this way
+    # joins to the int64_t box at the declaration.
+    if gimple_ctypes.TypeLattice.is_void(_qt):
+        return _NONE_TYPE_MARKER
+    return _qt
 
 
 # Marker `_local_value_type` uses for a `None` assignment (see its

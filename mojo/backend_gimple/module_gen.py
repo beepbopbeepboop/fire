@@ -21496,9 +21496,17 @@ def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) 
 # list family (`d.update(x) is None` answers False where CPython answers
 # True); extending the set is a per-family measurement, because the mark also
 # changes the print spelling and the return-slot channel's blast radius.
-# Filed: bugs/CODEGEN_mutator_none_convention_beyond_list.md
+# Measured extension beyond the list family (the mutator-None convention bug):
+# dict `update`, set `add`/`discard`/`remove`, bytearray `remove`, the logging
+# shim's `setLevel`/`addHandler`/`removeHandler` and file `close` all answer
+# Python's `None` through arms that now route through `_mutator_none_value`
+# (or `_void_call`), so a wrapper returning one (`def f(d): return d.update(x)`)
+# must record the same refs-none slot. Direct calls are marked at their own
+# arm and do not consult this set; it only decides the RETURN SLOT.
 _MUTATOR_NONE_METHODS = frozenset({
     'append', 'appendleft', 'extend', 'insert', 'sort', 'reverse', 'clear',
+    'update', 'add', 'discard', 'remove',
+    'setLevel', 'addHandler', 'removeHandler', 'close',
 })
 
 
@@ -21663,6 +21671,14 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         _has_none = False
         _has_scalar = False
         _has_refs = False
+        # Every arm classified so far is a None arm; the first arm that
+        # reaches the classifiers below clears it. The all-None slot at the
+        # recording test is the explicit-`return None` function
+        # (`def f(x): ...; return None`): its C return is the shared None
+        # box, and without a record of that slot a caller's
+        # `b = f(6); print(b)` printed `0` while the direct `print(f(6))`
+        # spelled None (measured).
+        _all_none = True
         for _i in range(len(arms)):
             _v = arms[_i]
             if _v is None or isinstance(_v, NoneLiteral) or (
@@ -21670,6 +21686,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                     and gimple_ctypes.TypeLattice.is_none_type(_as_str(_v.name))):
                 _has_none = True
                 continue
+            _all_none = False
             # A PASS-THROUGH of an UNANNOTATED parameter (`def u(x): return x`)
             # is the same slot one hop out: the call site hands a literal
             # `None` to such a parameter as the shared None BOX
@@ -21769,6 +21786,17 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             # emitter reads (`_is_mixed_return`). The bare list address also
             # collides with a live list's registry key on the self-hosted
             # path.
+            _mixed.add(gimple_exprtypes._nid(body))
+            _names.add(_as_str(key))
+        elif _has_none and _all_none:
+            # The all-None slot above: every return arm is `None`/bare, so
+            # the slot holds the shared None BOX on every path (the body
+            # already answers `mojo_box_none()` for a None arm -- the refs
+            # bare-0 word would mismatch it, `b == box_word(None)` comparing
+            # box-ptr to 0). Recorded in the mixed channel, which marks a
+            # call result boxed+tagged so a bind keeps the box and every
+            # consumer reads it by kind; a generator handle is not a word
+            # at its call sites, so their guards keep this inert there.
             _mixed.add(gimple_exprtypes._nid(body))
             _names.add(_as_str(key))
         elif _has_refs:
