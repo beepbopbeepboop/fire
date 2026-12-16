@@ -4435,8 +4435,10 @@ Resume lane `a20n626-codegen-selfhost-stage2-attrib`, branch
 `efe31c4464b9e2bd6ae15061ad0ba7eab5a13368` (= `master` at claim).
 Master had moved to
 `51b6f4ec324b1b10d3a20ece26b7fe857aba4b96` by the pre-decision
-re-check (modcache re-enable only: `tools/suite.py` +
-deleted `bugs/gate-modcache.md`; relevant compiler-file count
+re-check (modcache re-enable only, commit `aaeb6da60`:
+already fixed upstream, client back under the 6KB guard,
+`tools/suite.py` + its gate-ledger doc removed at that
+re-enable; relevant compiler-file count
 `efe31c446..master` = 0; the criterion-2 `disabled=` line is
 unchanged in substance there, see the gate clause below).
 No production code is changed in this lane (bugs/focus only).
