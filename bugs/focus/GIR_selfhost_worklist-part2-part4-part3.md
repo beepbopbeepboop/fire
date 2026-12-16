@@ -1214,3 +1214,91 @@ base. Fresh reference-half measurements and the final
 build decision follow in the next Status entry (sole gb30
 burned only if a pre-decision re-check shows every wall
 landed on master).
+
+## Status (2026-12-15, lane a20n681 final: fresh gb8 reference/compiler/pins green; walls re-checked pre-decision and STAND on master bcac88e64 — NO gb30 burned, doc stays)
+
+No production code changed (census `3a59122bc` + this
+entry only).
+
+**Fresh gb8 measurements on this tree** (`tools/memslot.py
+--gb 8` unless stated; census base `1f27ba764`):
+
+- Main test `test_gir_selfhost_worklist_part2_part4_part3.py`,
+  `SELFHOST_OUT` unset: `PASS: reference, 6 shapes match
+  CPython`, `PASS: compiler, 28 shapes match CPython`
+  (peak 1.1 GB; exit 1 only at the by-design unset
+  self-hosted probe half).
+- Part1 structural classification pin
+  (`..._part3_part1.py`): PASS 28 shapes (BINDER=9,
+  DECLINE=17, NEITHER=2, none AMBIG), peak 0.1 GB.
+- Part2 structural pin (`..._part3_part2.py`): PASS
+  (`_kwp` scalar capture/read source pin, all
+  fake-probe cases incl. correct/wrongclass/ambig/
+  missing/different/noci/badutf8 behave as pinned),
+  peak 0.0 GB.
+
+**Pre-decision re-check (immediately before the build
+decision, fetching `mainrepo master` again):** master had
+moved `1f27ba764..bcac88e64` (two unrelated land commits);
+the n542 tip was still exactly `1d3fba2a5`, still NOT an
+ancestor of FETCH (1 unique: the three-loci commit,
+0 commits beyond `1d3fba2a5` on its branch). Every locus
+re-read at the new FETCH was unchanged:
+`comptime.py:2237` `bindings.get`, `coro.py:1736,1744`
+`callee is not None`, `tsolve/solve.py:352,356`
+`rep is not None`, `module_gen.py:8594-8595`
+`_aapi is not None`; diff `dc2381982..FETCH` over
+comptime/coro/tsolve is 0 lines and carries 0
+`_slit`/`DBG53`/`_eci`/`_aapi` hits over the wall files.
+emit_loops `dc2381982` remains an ancestor of FETCH.
+
+**NO gb30 build was burned — justified explicitly:** the
+spawn condition (successor LANDED on master AND
+subscript/print-sep loci cleared) is false on both counts
+at the pre-decision FETCH. A binary built from this tree
+would contain none of the three unlanded `1d3fba2a5`
+fixes, not the queued `module_gen.py` `_async_value_api`
+fix (still in-tree awaiting the sibling's build7 round,
+per brief; sibling tree not inspected), and no
+print-sep/`_slit` locus fix; it would only re-measure
+the a20n620 RED (funcs/41/43 print-sep family,
+DIFFERENT on the rc0-linked binary) and the a20n619
+corpus RED families (BinOp-left-drop rc0 diffs,
+refuse-multi-slot rc1, q4 rc139) on the rc0-linked
+emit_loops-cleared binary — it cannot yield the
+Done-when 28-shapes `identical` verdict for this doc,
+and a sibling-built binary is not proof for this tree.
+No `--no-cache` was used anywhere this round.
+
+**Disposition: doc STAYS; citers untouched** (parent
+SPLIT line 1, `bugs/hard/README.md:41`, re-verified at
+census; suite grep 0; ratchet pre rc0, post below). No
+shape is claimed `identical` on a binary from this base
+(the a20n413 evidence above stands for base `459602f07`
+only).
+
+Exact closing sequence (re-check ancestry of every fix
+against the then-master first):
+
+1. `1d3fba2a5` (or its landed successor, after the
+   sibling's build7 round) is an ancestor of master AND
+   the `module_gen.py` `_async_value_api` truthiness fix
+   (8594-8595 site) is committed and landed AND the
+   print-sep/`_slit` family disposition is
+   landed/recorded by its owner lane.
+2. Sole gb30 fleet-form build (`python3
+   tools/memslot.py --gb 30 --minutes 240 -- python3
+   tools/selfhost_probe.py build <abs-dir>`, no nested
+   memcap, no `--no-cache`); binary at
+   `<abs-dir>/mojo_selfhost`.
+3. `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part4_part3.py`
+   verbatim — expect reference 6/6, compiler 28/28,
+   self-hosted 28 shapes `identical` rc=0, binary .ci
+   classes = part1 EXPECTED.
+4. Only on exit 0: DELETE this doc in the same commit,
+   fix the two live citers above (re-check then), run
+   `python3 tools/dangling_doc_refs.py --ratchet` to
+   zero-NEW. If any shape diverges, fix at the first
+   divergence (`emit_calls.py` `_decline_spread_dict_pair`
+   / `_kwp` capture-read) and re-run steps 2-3.
